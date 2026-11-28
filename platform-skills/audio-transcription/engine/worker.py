@@ -206,7 +206,10 @@ def gigaam_v4_decoder(state_root, cancelled):
         # head in the same published checkpoint reformats recognized speech.
         return model._decode_head(model.heads["raw"], model.decodings["raw"], encoded, lengths)
 
-    return lambda pcm: transcribe_pcm(model, torch, pcm, decode_raw, minimum_samples=1600)
+    def decode(pcm):
+        return {"text": transcribe_pcm(model, torch, pcm, decode_raw, minimum_samples=1600)}
+
+    return decode
 
 
 def transcribe_pcm(model, torch, pcm, decode=None, *, minimum_samples=320):
