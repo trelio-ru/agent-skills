@@ -1,0 +1,28 @@
+{
+  "source": {
+    "repository": "https://github.com/salute-developers/GigaAM",
+    "revision": "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d",
+    "files": {
+      "LICENSE": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925",
+      "gigaam/decoder.py": "b1571b5f4a1776f67bd58fece271cc6742534a9bc5dbf944837f06afbba7e4d5",
+      "gigaam/decoding.py": "8a5cd05560a9dfb1c701f0ab3adb50dd02cc61e2c130040052a725b8aac223e1",
+      "gigaam/encoder.py": "fbe148277f21d3bacc584f5b257ed1b05b3e2467e710359f3fe87787a931b4fa",
+      "gigaam/language.py": "3192e7d9f6979d76da468dc506c3bf5c3a4c09a5b974986cfbd41e35b65c14a9",
+      "gigaam/model.py": "2aed6feb569792d5e52bf4345faf9c35f2841a13792f95e81c29125bf42f43d8",
+      "gigaam/preprocess.py": "c09e5da028ff79d475dc6735ed9410b4f76504bd60fb00067fa4c075ddd4360a",
+      "gigaam/streaming.py": "71096b8106250ee140176849cefe1da0d6694493350edc068f161806579cb14e",
+      "gigaam/timestamps_utils.py": "538493d33abc3b5c8eebf7a00bbe177659f871b4722d26f98a2aed9dc64d717d",
+      "gigaam/types.py": "ea6e9f83993f927fce7f73fd7d97fb78d0735ef6429954f7d1502b7a051af765",
+      "gigaam/utils.py": "ff5b3facd2f79c62bd7ffede2f062c2948290c934d17c3222246680bffe3b0e0"
+    }
+  },
+  "model": {
+    "repository": "https://huggingface.co/ai-sage/GigaAM-v4",
+    "revision": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96",
+    "files": {
+      "config.json": "05bc09964ee47e29c1e926ef01d70978e3d686d102f1ca0324067bead88682ca",
+      "raw_tokenizer.model": "dcbe2598d1b374065091832970593a06065d498a43fbb1787de73e180d0556bc",
+      "e2e_tokenizer.model": "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39"
+    }
+  }
+}

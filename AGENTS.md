@@ -326,11 +326,12 @@ provider-копии и без повторного сохранения PNG по
 
 Локальная расшифровка следует [контракту](platform-skills/audio-transcription/references/workflow.md):
 план установки до сети, автоматическая подготовка закреплённых model/runtime bytes,
-проверка SHA-256 перед загрузкой PyTorch checkpoint, закрытое локальное хранение.
-Вероятный русский из контекста – `v3_rnnt` без вопроса; другие, смешанные
-или неизвестные языки и обоснованная повторная попытка – локальный Whisper.
-У каждой модели свой точный план установки. Resume держит модель/ревизию/язык;
-fallback создаёт отдельную job. Host-only source-original сохраняет GigaAM.
+проверка SHA-256 перед загрузкой весов, закрытое локальное хранение.
+Вероятный русский из контекста – raw RNN-T GigaAM-v4 без вопроса. Английский,
+автоопределение, другие языки и обоснованная повторная попытка – Whisper Small.
+У каждой модели свой план установки. Resume держит модель/ревизию/язык,
+включая старый v3; fallback создаёт отдельную job. Новые source-original
+используют GigaAM-v4, а ранее начатые сохраняют контекст прежней job.
 Выход содержит raw text выбранной модели без обязательного редактирования.
 Отдельно запрошенное оформление сохраняет исходник и последовательность слов.
 Старые job другой модели не продолжаются новым decoder-ом; mismatch проверяют
@@ -352,7 +353,7 @@ workflow's completed-result recovery and native reuse regressions.
 First authorized use prepares the fixed signed environment without an owner question; offline doctor stays read-only. One durable setup dispatch is separate from the SAME private source/inference binding; unknown is status-only. No Telegram quota/new task. Native cold-install/inference/reparse/file-integrity gates are mandatory. Atomic progress rotation is pending only; original/final identity and ACL refusals stay strict.
 Windows first-install проверяется без ambient `PROCESSOR_*`, как после signed
 host: provider сам задаёт архитектуру поддерживаемого managed Python.
-Model download uses the fixed digest-addressed Trelio mirror only after upstream
+Legacy v3 model download uses the fixed digest-addressed Trelio mirror only after upstream
 unavailability, with ONE deadline and unchanged full size/SHA checks. Integrity,
 origin, range, ACL and authorization errors never fail over; see ASR workflow.
 Native ASR gates use the SAME full hash-pinned upstream public speech from the

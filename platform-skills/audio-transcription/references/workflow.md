@@ -3,10 +3,13 @@
 ## Архитектура
 
 Подписанный Node entrypoint использует literal argv и `shell=false`. Симлинк
-или Windows junction к тому же физическому entrypoint запускает обычный CLI. GigaAM
-закреплён на commit `7447938d791c4f3e643386ee22c33777004293a5` официального
-`salute-developers/GigaAM`; исходники и MIT notice в package. Перед `torch.load`
-проверяется SHA-256. Произвольные веса и remote code запрещены.
+или Windows junction к тому же физическому entrypoint запускает обычный CLI.
+GigaAM-v4 RNN-T использует raw-голову, закреплённые исходники, конфигурацию
+и токенизаторы из подписанного пакета. Ревизии и SHA-256 исходников записаны
+в `engine/vendor/v4/origin.json`. Веса в Safetensors проверяются по
+`scripts/gigaam-v4-artifacts.json` перед загрузкой. Импорт кода с сервера модели
+для inference запрещён. Старый decoder GigaAM-v3 закреплён отдельно, его
+checkpoint проверяется по SHA-256 до `torch.load`.
 
 Whisper Small использует hash-locked faster-whisper и CTranslate2 (CPU int8).
 Commit Systran, размеры и SHA-256 в `scripts/whisper-artifacts.json`. Inference
@@ -26,18 +29,20 @@ policy. Native read-confirm, owner/source admission и one-start независ�
 
 ## Модель и язык обычного файла
 
-`start --language <код|auto>` выбирает GigaAM при `ru` (или без аргументов),
-Whisper при другом коде или `auto`. `--model whisper-small` позволяет повторить
-русский. GigaAM принимает только `ru`. Whisper выполняет transcription без
+`start --language <код|auto>` выбирает GigaAM-v4 RNN-T при `ru` (или без
+указания языка), Whisper Small при английском, другом коде или `auto`.
+`--model whisper-small` позволяет повторить русский. GigaAM-v4 принимает
+только `ru`. Whisper выполняет transcription без
 перевода и отклоняет неизвестный код (`AUDIO_LANGUAGE_UNSUPPORTED`).
 
 При `auto` язык определяется по фрагментам. Шум и короткие реплики ухудшают
 оценку. Повтор с другой моделью использует тот же файл и новую папку; условия
 перехода см. в SKILL.md.
 
-Whisper добавляет в JSON `modelRevision`, выбранный `language` и при `auto`
-`detectedLanguage`/`languageProbability` по фрагментам с текстом. Это оценка
-языка. Resume сохраняет модель, ревизию и язык.
+GigaAM-v4 и Whisper записывают в JSON `modelRevision` и выбранный `language`.
+При `auto` Whisper также записывает оценки `detectedLanguage` и
+`languageProbability` по фрагментам с текстом. Resume сохраняет модель,
+ревизию и язык. Уже начатые задания `v3_rnnt` продолжаются прежним decoder-ом.
 
 ## Автоматическая подготовка при использовании
 
@@ -61,8 +66,10 @@ Whisper готовится через `doctor/ensure/setup --model whisper-small
 Setup проверяет импорт Whisper в том же закрытом окружении до статуса ready.
 Разрешены лишь отдельные cache/Xet redirects, без зеркала.
 
-Официальный `v3_rnnt.ckpt` занимает 446 390 032 байта (около 426 МиБ).
-Отдельный файл токенизатора не требуется: алфавит хранится в конфигурации модели.
+GigaAM-v4 использует отдельную закрытую папку `v4_rnnt`. В ней свой plan,
+окружение и веса из публичного Hugging Face, 486 276 070 байт. Для установки
+разрешены только закреплённая ревизия и указанные cache/Xet redirects.
+Старый кеш v3 и его receipt остаются доступными для продолжения заданий.
 Дополнительная среда может
 потребовать до 1,5 ГиБ загрузки; перед началом нужен запас 4 ГиБ на диске.
 uv скачивается как закреплённый binary с проверкой SHA-256. Он устанавливает
@@ -76,9 +83,9 @@ uv скачивается как закреплённый binary с провер
 `PROCESSOR_ARCHITEW6432` не наследуется и не меняет выбранную среду.
 
 Источники установки: публичные GitHub releases Astral uv/Python standalone,
-PyPI, CPU wheels PyTorch, официальный CDN GigaAM и резервное зеркало Trelio.
-Зеркало раздаёт только тот же публичный checkpoint, без аудио пользователя.
-Порядок: проверенный локальный файл → официальный источник → закреплённое
+PyPI, CPU wheels PyTorch и Hugging Face. Для восстановления старых задач
+GigaAM-v3 доступны официальный CDN и резервное зеркало Trelio. Порядок для v3:
+проверенный локальный файл → официальный источник → закреплённое
 HTTPS-зеркало при недоступности сети/TLS, HTTP 404/410, 429 или 5xx. Transient
 ошибки сохраняют максимум три прежних попытки на источник; один исходный
 deadline охватывает все источники, redirects, ожидания и bytes. Ошибка TLS не
@@ -86,7 +93,7 @@ deadline охватывает все источники, redirects, ожидан
 загрузку без переключения. `.part` можно продолжить только для тех же size/SHA;
 исполнение разрешено лишь после проверки полного файла и исходного deadline.
 
-Зеркало GigaAM входит в подписанный manifest по full SHA-256. Предыдущий
+Зеркало GigaAM-v3 входит в подписанный manifest по full SHA-256. Предыдущий
 точный receipt с теми же weights/deps/платформой/каталогом остаётся валиден;
 setup нового плана требует его собственный hash.
 
@@ -187,7 +194,11 @@ Atomic замена worker progress `job.json` во время его прове
 в закрытой папке job: часовой таймер исходной local-file receipt не удалит input
 работающего decoder. Эта копия живёт вместе с той же job, не в новом хранилище.
 Потерянный start без job остаётся `unknown`, никогда не resume/restart. Исходный source SHA/size,
-модель и полные выходные файлы проверяются заново. Changed package/model/source
+модель и полные выходные файлы проверяются заново. Начатый v3 source-original
+наблюдается на прежней модели, даже пока v4 ещё не установлен. Для новой
+заявки на те же байты переиспользуется только результат текущей модели.
+Завершённый результат v3 сохраняется, а частичный или неизвестный старт
+по-прежнему блокирует новый декодер. Changed package/model/source
 не разрешает второй decoder либо смешивание текста.
 
 Receipt не содержит audio/transcript/path: только closed state и размер/hash

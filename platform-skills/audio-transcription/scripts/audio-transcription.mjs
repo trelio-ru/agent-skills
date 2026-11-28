@@ -4,13 +4,13 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {artifacts, childEnvironment, ensureSetup, installationPlan, modelDirectory, performSetup, providerRoot, pythonPath, ready, startSetup, whisper} from './bootstrap.mjs';
+import {artifacts, childEnvironment, ensureSetup, gigaamV4, installationPlan, modelDirectory, performSetup, providerRoot, pythonPath, ready, startSetup, whisper} from './bootstrap.mjs';
 import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.mjs';
 
 // The catalog has its own patch history. This executable implements the
 // source-original protocol admitted by the common host/backend from 1.2.0;
 // aligning it down to the catalog version would disable genuine voice reads.
-export const RUNTIME_VERSION = '1.4.3';
+export const RUNTIME_VERSION = '1.5.0';
 const busy = new Set(['queued', 'validating', 'loading', 'transcribing']);
 // The suffix admits a local file to the worker. FFmpeg detects its container
 // from the bytes because some recorders save CAF audio with an .m4a suffix.
@@ -34,17 +34,18 @@ function startSelection({model, language}) {
   // Keep the legacy, no-options caller on GigaAM. The agent can pass a
   // known/likely language or request detection without guessing a locale.
   if (language !== undefined && !/^(?:auto|[a-z]{2,3})$/u.test(language)) throw Error('AUDIO_LANGUAGE_INVALID');
-  const selected = model ?? (language === undefined || language === 'ru' ? artifacts.model : whisper.model);
-  if (selected === artifacts.model && language !== undefined && language !== 'ru') throw Error('AUDIO_LANGUAGE_MODEL_MISMATCH');
+  const selected = model ?? (language === undefined || language === 'ru' ? gigaamV4.model : whisper.model);
+  if (selected === artifacts.model) throw Error('AUDIO_MODEL_RESUME_ONLY');
+  if (selected === gigaamV4.model && language !== undefined && language !== 'ru') throw Error('AUDIO_LANGUAGE_MODEL_MISMATCH');
   return {model: selected, language: language ?? (selected === whisper.model ? 'auto' : 'ru')};
 }
 
 function jobModel(state) {
   // A legacy job stays readable through status. Resume can only append
   // with the decoder that produced the saved segments.
-  if (state.model === artifacts.model || state.model === whisper.model && state.modelRevision === whisper.revision) {
-    return state.model;
-  }
+  if (state.model === artifacts.model
+    || state.model === gigaamV4.model && state.modelRevision === gigaamV4.revision && state.language === 'ru'
+    || state.model === whisper.model && state.modelRevision === whisper.revision) return state.model;
   throw Error('AUDIO_JOB_MODEL_MISMATCH');
 }
 
@@ -75,7 +76,7 @@ function launchWorker(directory, stateRoot, {resume = false} = {}) {
   // a PID read from a job file, so recycled PIDs cannot become a kill target.
   const worker = spawn(pythonPath(stateRoot), ['-I', path.join(providerRoot, 'engine', 'worker.py'),
     '--job-dir', directory, '--state-dir', stateRoot, '--run-id', runId,
-    ...(model === whisper.model ? ['--model', model] : []), ...(resume ? ['--resume'] : [])],
+    '--model', model, ...(resume ? ['--resume'] : [])],
     {shell: false, windowsHide: true, detached: true, stdio: 'ignore', env: childEnvironment(stateRoot)});
   worker.on('error', () => {
     const current = readJson(path.join(directory, 'launch.json'));
@@ -104,7 +105,7 @@ function projection(directory, state) {
   else if (busy.has(state.state) && !processAlive(state.pid) && !launchAlive(launched)) {
     answer.state = 'interrupted'; answer.errorCode = launched?.failed ? 'AUDIO_WORKER_START_FAILED' : 'AUDIO_WORKER_INTERRUPTED';
   }
-  if (state.model === whisper.model) answer.language = state.language;
+  if (state.language !== undefined) answer.language = state.language;
   if (state.state === 'completed') {
     answer.files = ['transcript.txt', 'transcript.srt', 'transcript.json'].map(name => path.join(directory, name));
     // The media job cannot infer or authorize a meeting write. Remind the agent
@@ -122,7 +123,7 @@ export async function run(argv, {root = stateDirectory()} = {}) {
     return {ok: true, guides: [{path: file, bytes: fs.statSync(file).size, sha256: await fileDigest(file)}]};
   }
   if (['doctor', 'ensure', 'setup'].includes(options.command)) {
-    const model = options.model ?? artifacts.model;
+    const model = options.model ?? gigaamV4.model;
     const directory = modelDirectory(root, model);
     const plan = installationPlan(directory, model);
     if (options.command === 'doctor') {
@@ -173,7 +174,7 @@ export async function run(argv, {root = stateDirectory()} = {}) {
   // one job in this still-empty directory, without another owner dialogue.
   if (!ready(stateRoot, model)) return {...ensureSetup(stateRoot, {model}), consentRequired: false, nextCommand: argv};
   atomicJson(path.join(directory, 'job.json'), {schemaVersion: 1, id: randomUUID(), model,
-    ...(model === whisper.model ? {modelRevision: whisper.revision, language} : {}),
+    modelRevision: model === whisper.model ? whisper.revision : gigaamV4.revision, language,
     state: 'queued', runId: randomUUID(), input: path.resolve(input), originalSize: stat.size, originalMtimeMs: stat.mtimeMs,
     segments: [], processedSamples: 0, createdAt: new Date().toISOString()});
   return launchWorker(directory, stateRoot);

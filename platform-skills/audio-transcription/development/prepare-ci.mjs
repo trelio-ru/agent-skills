@@ -4,7 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
-import {installationPlan, ready, whisper} from '../scripts/bootstrap.mjs';
+import {gigaamV4, installationPlan, modelDirectory, ready, whisper} from '../scripts/bootstrap.mjs';
 import {run} from '../scripts/audio-transcription.mjs';
 import {processSourceOriginal, sourceFileFingerprint} from '../scripts/source-original.mjs';
 import {atomicJson, privateDirectory} from '../scripts/storage.mjs';
@@ -27,7 +27,8 @@ if (process.argv[2] === 'package') {
   // before any fixture material, instead of adopting an existing foreign owner.
   const parent = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'trelio-audio-ci-'));
   const root = privateDirectory(path.join(parent, 'private'));
-  const plan = installationPlan(root);
+  const v4Root = modelDirectory(root, gigaamV4.model);
+  const plan = installationPlan(v4Root, gigaamV4.model);
   // Exercise the actual first-use dispatch on every supported OS, rather than
   // hand-authoring a consent fixture and calling the internal installer. The
   // SAME environment/model must become ready without any human receipt, and
@@ -44,21 +45,21 @@ if (process.argv[2] === 'package') {
     original: {filePath: original, ...fingerprint}, outputDirectory: path.join(sourceRoot, 'job')};
   const first = await processSourceOriginal(input, {root, run});
   assert.equal(first.state, 'queued');assert.equal(first.consentRequired, undefined);
-  const dispatch = fs.readFileSync(path.join(root, 'setup-dispatch.json'));
+  const dispatch = fs.readFileSync(path.join(v4Root, 'setup-dispatch.json'));
   assert.equal(JSON.parse(dispatch).planHash, plan.planHash);
   const repeated = await run(['ensure'], {root});
   assert.ok(['installing', 'ready'].includes(repeated.state));
-  assert.deepEqual(fs.readFileSync(path.join(root, 'setup-dispatch.json')), dispatch);
+  assert.deepEqual(fs.readFileSync(path.join(v4Root, 'setup-dispatch.json')), dispatch);
   assert.equal(fs.existsSync(path.join(sourceRoot, '.source-attempt.json')), false);
   const deadline = Date.now() + 31 * 60 * 1000;
-  while (!ready(root) && Date.now() < deadline) {
+  while (!ready(v4Root, gigaamV4.model) && Date.now() < deadline) {
     const status = await run(['doctor'], {root});
     if (status.setup?.state === 'failed') break;
     await delay(1000);
   }
-  assert.equal(fs.existsSync(path.join(root, 'download-consent.json')), false);
-  if (!ready(root)) {
-    process.stderr.write(JSON.stringify(JSON.parse(fs.readFileSync(path.join(root, 'setup.json')))) + '\n');
+  assert.equal(fs.existsSync(path.join(v4Root, 'download-consent.json')), false);
+  if (!ready(v4Root, gigaamV4.model)) {
+    process.stderr.write(JSON.stringify(JSON.parse(fs.readFileSync(path.join(v4Root, 'setup.json')))) + '\n');
     throw Error('audio_ci_setup_failed');
   }
   // Also exercise the ordinary Whisper start on a cold device. Its installer
@@ -80,8 +81,8 @@ if (process.argv[2] === 'package') {
     }
     await delay(1000);
   }
-  assert.equal(ready(root), true);
-  assert.deepEqual(fs.readFileSync(path.join(root, 'setup-dispatch.json')), dispatch);
+  assert.equal(ready(v4Root, gigaamV4.model), true);
+  assert.deepEqual(fs.readFileSync(path.join(v4Root, 'setup-dispatch.json')), dispatch);
   atomicJson(path.join(provider, '.ci-state.json'), {root});
   process.stdout.write('Audio transcription real CPU environments and both pinned models ready.\n');
 }

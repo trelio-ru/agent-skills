@@ -25,6 +25,7 @@ RATE = 16000
 ENGINE = Path(__file__).resolve().parent
 MANIFESTS = ENGINE.parent / "scripts"
 ARTIFACTS = json.loads((MANIFESTS / "artifacts.json").read_text(encoding="utf-8"))
+GIGAAM_V4 = json.loads((MANIFESTS / "gigaam-v4-artifacts.json").read_text(encoding="utf-8"))
 WHISPER = json.loads((MANIFESTS / "whisper-artifacts.json").read_text(encoding="utf-8"))
 
 
@@ -174,17 +175,52 @@ def load_model(state_root, cancelled):
     return model.float().eval(), torch
 
 
-def transcribe_pcm(model, torch, pcm):
+def gigaam_v4_decoder(state_root, cancelled):
+    directory = state_root / "models"
+    verify_model_files(directory, GIGAAM_V4, cancelled)
+    vendor = ENGINE / "vendor" / "v4"
+    # A worker handles exactly one job. Give Hydra's signed gigaam.* targets
+    # only the source revision for this decoder, independently of the v3 cache.
+    sys.path.insert(0, str(vendor))
+    import torch
+    from gigaam.model import GigaAMDualASR
+    from omegaconf import OmegaConf
+    from safetensors.torch import load_file
+
+    torch.set_num_threads(inference_threads())
+    config = OmegaConf.create(json.loads((vendor / "config.json").read_text(encoding="utf-8"))["cfg"])
+    for decoding in config.decodings.values():
+        decoding.model_path = str(vendor / decoding.model_path)
+    model = GigaAMDualASR(config)
+    # This distribution wraps parameters in model.*. Use the pinned tensor
+    # file and require the complete state, with no pickle or repository code.
+    weights = load_file(str(directory / "model.safetensors"), device="cpu")
+    if not all(key.startswith("model.") for key in weights):
+        raise RuntimeError("AUDIO_MODEL_INTEGRITY_FAILED")
+    model.load_state_dict({key.removeprefix("model."): value for key, value in weights.items()}, strict=True)
+    del weights
+    model.eval()
+
+    def decode_raw(encoded, lengths, _audio_lengths):
+        # The raw RNN-T head is the benchmarked verbatim decoder; the other
+        # head in the same published checkpoint reformats recognized speech.
+        return model._decode_head(model.heads["raw"], model.decodings["raw"], encoded, lengths)
+
+    return lambda pcm: transcribe_pcm(model, torch, pcm, decode_raw, minimum_samples=1600)
+
+
+def transcribe_pcm(model, torch, pcm, decode=None, *, minimum_samples=320):
     if not any(pcm):
         return ""
-    # Pad only a final fragment shorter than the 20 ms analysis window. The
-    # stored timestamps still describe its original, unpadded source samples.
-    pcm = pcm + b"\0" * max(0, 320 * 2 - len(pcm))
+    # Pad only very short final fragments. The legacy model needs one 20 ms
+    # analysis window; v4's causal convolution also needs room to downsample.
+    # Stored timestamps still describe the original, unpadded source samples.
+    pcm = pcm + b"\0" * max(0, minimum_samples * 2 - len(pcm))
     with torch.inference_mode():
         audio = torch.frombuffer(bytearray(pcm), dtype=torch.int16).float().div_(32768).unsqueeze(0)
         lengths = torch.tensor([audio.shape[-1]], dtype=torch.long)
         encoded, encoded_lengths = model.forward(audio, lengths)
-        result = model._decode(encoded, encoded_lengths, lengths)
+        result = (decode or model._decode)(encoded, encoded_lengths, lengths)
     return result[0][0]
 
 
@@ -244,7 +280,7 @@ def write_outputs(directory, state):
         os.replace(temporary, directory / name)
     output = {"model": state["model"], "complete": state["state"] == "completed",
               "sampleRate": RATE, "durationSeconds": state["processedSamples"] / RATE, "segments": segments}
-    if state["model"] == WHISPER["model"]:
+    if state["model"] in (WHISPER["model"], GIGAAM_V4["model"]):
         output.update(modelRevision=state["modelRevision"], language=state["language"])
     atomic_json(directory / "transcript.json", output)
 
@@ -256,12 +292,14 @@ def process_job(directory, state_root, run_id, resume=False, model_loader=load_m
         state = json.loads(job_file.read_text(encoding="utf-8"))
         if state["state"] == "completed":
             return
-        # Resume is bound to the persisted model and, for Whisper, its exact
-        # weight revision and original language choice. Check before source I/O.
+        # Validate the decoder before source I/O. V3 predates revision/language
+        # fields; v4 and Whisper only resume with their exact signed revision.
         use_whisper = model_name == WHISPER["model"]
-        if state.get("model") != model_name or model_name not in (ARTIFACTS["model"], WHISPER["model"]):
+        use_v4 = model_name == GIGAAM_V4["model"]
+        if state.get("model") != model_name or model_name not in (ARTIFACTS["model"], GIGAAM_V4["model"], WHISPER["model"]):
             raise RuntimeError("AUDIO_JOB_MODEL_MISMATCH")
-        if use_whisper and state.get("modelRevision") != WHISPER["revision"]:
+        if ((use_v4 and (state.get("modelRevision") != GIGAAM_V4["revision"] or state.get("language") != "ru"))
+                or (use_whisper and state.get("modelRevision") != WHISPER["revision"])):
             raise RuntimeError("AUDIO_JOB_MODEL_MISMATCH")
         if use_whisper and not re.fullmatch(r"auto|[a-z]{2,3}", state.get("language") or ""):
             raise RuntimeError("AUDIO_LANGUAGE_INVALID")
@@ -307,6 +345,8 @@ def process_job(directory, state_root, run_id, resume=False, model_loader=load_m
             save()
             if use_whisper:
                 decode = whisper_decoder(state_root, cancelled, state["language"])
+            elif use_v4:
+                decode = gigaam_v4_decoder(state_root, cancelled)
             else:
                 model, torch = model_loader(state_root, cancelled)
 
@@ -396,7 +436,7 @@ if __name__ == "__main__":
     parser.add_argument("--job-dir", type=Path, required=True)
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--model", choices=(ARTIFACTS["model"], WHISPER["model"]), default=ARTIFACTS["model"])
+    parser.add_argument("--model", choices=(ARTIFACTS["model"], GIGAAM_V4["model"], WHISPER["model"]), default=ARTIFACTS["model"])
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
     try:

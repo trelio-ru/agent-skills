@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "audio-transcription",
-    "version": "1.2.3",
-    "summary": "Локальная расшифровка запускается и возвращает инструкции, когда путь к пакету содержит символическую ссылку.",
-    "routingSummary": "Transcribe audio and video locally using GigaAM for Russian and multilingual Whisper for other languages or poor Russian results."
+    "version": "1.3.0",
+    "summary": "Русская речь расшифровывается локальной моделью GigaAM-v4 RNN-T. Для английского и автоматического определения языка используется Whisper Small.",
+    "routingSummary": "Transcribe audio and video locally using GigaAM-v4 RNN-T for Russian and Whisper Small for English, auto language detection, and other supported languages."
   },
   "connection": null,
   "runtime": {
-    "version": "1.4.3",
+    "version": "1.5.0",
     "minimumHostVersion": "1.4.0",
     "entrypoint": {
       "path": "scripts/audio-transcription.mjs",
@@ -157,6 +157,101 @@
       {
         "source": "engine/whisper/uv.lock",
         "path": "engine/whisper/uv.lock",
+        "mode": 420
+      },
+      {
+        "source": "scripts/gigaam-v4-artifacts.json",
+        "path": "scripts/gigaam-v4-artifacts.json",
+        "mode": 420
+      },
+      {
+        "source": "engine/v4/pyproject.toml",
+        "path": "engine/v4/pyproject.toml",
+        "mode": 420
+      },
+      {
+        "source": "engine/v4/uv.lock",
+        "path": "engine/v4/uv.lock",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/LICENSE",
+        "path": "engine/vendor/v4/LICENSE",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/config.json",
+        "path": "engine/vendor/v4/config.json",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/e2e_tokenizer.model",
+        "path": "engine/vendor/v4/e2e_tokenizer.model",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/__init__.py",
+        "path": "engine/vendor/v4/gigaam/__init__.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/decoder.py",
+        "path": "engine/vendor/v4/gigaam/decoder.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/decoding.py",
+        "path": "engine/vendor/v4/gigaam/decoding.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/encoder.py",
+        "path": "engine/vendor/v4/gigaam/encoder.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/language.py",
+        "path": "engine/vendor/v4/gigaam/language.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/model.py",
+        "path": "engine/vendor/v4/gigaam/model.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/preprocess.py",
+        "path": "engine/vendor/v4/gigaam/preprocess.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/streaming.py",
+        "path": "engine/vendor/v4/gigaam/streaming.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/timestamps_utils.py",
+        "path": "engine/vendor/v4/gigaam/timestamps_utils.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/types.py",
+        "path": "engine/vendor/v4/gigaam/types.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/utils.py",
+        "path": "engine/vendor/v4/gigaam/utils.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/origin.json",
+        "path": "engine/vendor/v4/origin.json",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/raw_tokenizer.model",
+        "path": "engine/vendor/v4/raw_tokenizer.model",
         "mode": 420
       }
     ]

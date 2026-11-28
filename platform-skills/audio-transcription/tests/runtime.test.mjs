@@ -7,7 +7,7 @@ import {EventEmitter} from 'node:events';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {artifacts, childEnvironment, digest, downloadArtifact, ensureSetup, installationPlan, modelDirectory, performSetup, providerRoot, pythonPath, ready, startSetup, unpackUv, whisper} from '../scripts/bootstrap.mjs';
+import {artifacts, childEnvironment, digest, downloadArtifact, ensureSetup, gigaamV4, installationPlan, modelDirectory, performSetup, providerRoot, pythonPath, ready, startSetup, unpackUv, whisper} from '../scripts/bootstrap.mjs';
 import {argumentsObject, run, RUNTIME_VERSION} from '../scripts/audio-transcription.mjs';
 import {atomicJson, privateDirectory} from '../scripts/storage.mjs';
 import {buildRuntimePackage} from '../../tools/build-runtime-package.mjs';
@@ -15,6 +15,8 @@ import {processSourceOriginal,readSourceOriginalInput,readSourceProgressJson,sou
 
 const fixtureFile = path.join(providerRoot, '.ci-state.json');
 const fixture = fs.existsSync(fixtureFile) ? JSON.parse(fs.readFileSync(fixtureFile)) : null;
+const v4Root = fixture && modelDirectory(fixture.root, gigaamV4.model);
+const v4Identity = {model: gigaamV4.model, modelRevision: gigaamV4.revision, language: 'ru'};
 const temporary = () => privateDirectory(path.join(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'trelio-audio-test-')), 'private'));
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const artifact = value => ({url: 'https://cdn.chatwm.opensmodel.sberdevices.ru/GigaAM/synthetic.bin', bytes: value.length, sha256: digest(value)});
@@ -97,7 +99,7 @@ test('source ASR starts once, returns byte-free progress and verifies complete o
   assert.equal(completed.state,'completed');assert.equal(completed.contentRead,false,'host must independently read and verify transcript bytes');
   assert.equal(completed.completionGuidance, undefined, 'protected source protocol stays metadata-only');
   assert.deepEqual(completed.text,{sizeBytes:words.length,sha256:digest(words)});
-  assert.deepEqual(calls,['doctor','start','doctor','status']);
+  assert.deepEqual(calls,['doctor','start','status']);
   assert.doesNotMatch(JSON.stringify(completed),/проверенное|voice\.ogg|job/);
   atomicJson(path.join(input.outputDirectory,'transcript.json'),{model:'v3_rnnt',complete:false});
   await assert.rejects(processSourceOriginal(input,{root:directory,run:execute}),/AUDIO_SOURCE_INPUT_INVALID/);
@@ -150,6 +152,23 @@ test('a fresh exact source reuses complete output without adopting an old job or
   await assert.rejects(processSourceOriginal(input,{root:scratch,run:execute}),/AUDIO_SOURCE_INPUT_INVALID/);
 });
 
+test('a claimed v3 read returns its own result before v4 setup, while a fresh read selects v4',async t=>{
+  const {scratch,input,complete}=completedSourceFixture(t);
+  const old=complete('download-old001'),parent=path.dirname(old);
+  const oldInput={...input,requestId:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',outputDirectory:old};
+  const result=await processSourceOriginal(oldInput,{root:scratch,run:args=>{
+    assert.deepEqual(args,['status','--job-dir',old]);return {ok:true,state:'completed'};
+  }});
+  assert.equal(result.model,artifacts.model);
+  const calls=[];
+  const fresh=await processSourceOriginal(input,{root:scratch,run:args=>{
+    calls.push(args[0]);
+    return args[0]==='doctor'?{ready:true,model:gigaamV4.model}:{ok:true,state:'queued'};
+  }});
+  assert.equal(fresh.state,'queued');assert.deepEqual(calls,['doctor','start']);
+  assert.equal(fs.existsSync(path.join(parent,'source.ogg')),true);
+});
+
 test('partial, conflicting or changed-model source history cannot create another decoder',async t=>{
   const {scratch,input,complete,execute}=completedSourceFixture(t);
   const old=complete('download-old001');
@@ -170,7 +189,9 @@ test('a current unknown source start is never hidden by another completed result
   const {scratch,input,complete,execute}=completedSourceFixture(t);complete('download-old001');
   atomicJson(path.join(path.dirname(input.outputDirectory),'.source-attempt.json'),
     {schemaVersion:1,requestId:input.requestId,original:input.original});
-  const result=await processSourceOriginal(input,{root:scratch,run:execute});
+  const result=await processSourceOriginal(input,{root:scratch,run:()=>{
+    throw Error('claimed unknown result must not prepare or start');
+  }});
   assert.equal(result.state,'unknown');assert.equal(fs.existsSync(input.outputDirectory),false);
 });
 
@@ -348,7 +369,7 @@ test('an earlier E2E installation receipt cannot approve the RNNT model download
   ]}));
   atomicJson(path.join(root, 'installed.json'), {planHash: previousHash, model: 'v3_e2e_rnnt'});
   atomicJson(path.join(root, 'download-consent.json'), {planHash: previousHash});
-  const doctor = await run(['doctor'], {root});
+  const doctor = await run(['doctor', '--model', artifacts.model], {root});
   assert.equal(doctor.ready, false);
   assert.equal(doctor.model, 'v3_rnnt');
   assert.equal(doctor.consentRequired, false);
@@ -564,16 +585,21 @@ test('Whisper setup and model choice stay separate from the default GigaAM plan'
   const defaultArgs = ['doctor'];
   const original = await run(defaultArgs, {root});
   const alternate = await run(['doctor', '--model', whisper.model], {root});
-  assert.equal(original.model, 'v3_rnnt');
+  assert.equal(original.model, gigaamV4.model);
+  assert.equal(original.downloadPlan.directory, modelDirectory(root, gigaamV4.model));
   assert.equal(alternate.model, whisper.model);
   assert.equal(alternate.downloadPlan.directory, modelDirectory(root, whisper.model));
   assert.notEqual(alternate.downloadPlan.planHash, original.downloadPlan.planHash);
   assert.deepEqual(await run(defaultArgs, {root}), original);
   await assert.rejects(run(['setup', '--model', whisper.model, '--approve', original.downloadPlan.planHash], {root}),
     /AUDIO_DOWNLOAD_CONSENT_REQUIRED/u);
-  await assert.rejects(run(['start', '--model', 'v3_rnnt', '--language', 'en'], {root}), /AUDIO_LANGUAGE_MODEL_MISMATCH/u);
+  await assert.rejects(run(['start', '--model', gigaamV4.model, '--language', 'en'], {root}), /AUDIO_LANGUAGE_MODEL_MISMATCH/u);
   await assert.rejects(run(['start', '--language', 'en-US'], {root}), /AUDIO_LANGUAGE_INVALID/u);
+  await assert.rejects(run(['start', '--model', artifacts.model], {root}), /AUDIO_MODEL_RESUME_ONLY/u);
   const job = privateDirectory(path.join(root, 'job'));
+  atomicJson(path.join(job, 'job.json'), {schemaVersion: 1, ...v4Identity, modelRevision: 'old-revision', state: 'cancelled'});
+  await assert.rejects(run(['resume', '--job-dir', job], {root}), /AUDIO_JOB_MODEL_MISMATCH/u);
+  assert.equal(fs.existsSync(path.join(job, 'launch.json')), false);
   atomicJson(path.join(job, 'job.json'), {schemaVersion: 1, model: whisper.model,
     modelRevision: 'old-revision', language: 'auto', state: 'cancelled'});
   await assert.rejects(run(['resume', '--job-dir', job], {root}), /AUDIO_JOB_MODEL_MISMATCH/u);
@@ -582,18 +608,19 @@ test('Whisper setup and model choice stay separate from the default GigaAM plan'
   assert.deepEqual(fs.readdirSync(root), ['job'], 'offline previews and invalid requests must not create setup state');
 });
 
-test('pinned Whisper fetch rejects redirects out of its distribution origins', async t => {
+test('pinned Whisper and GigaAM-v4 weights reject redirects out of their distribution origins', async t => {
   const root = temporary();
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  const model = whisper.models.find(item => item.name === 'model.bin');
-  const requested = [];
-  await assert.rejects(downloadArtifact(model, path.join(root, model.name), {
-    fetcher: async url => {
-      requested.push(url.href);
-      return new Response(null, {status: 302, headers: {location: 'https://github.com/unrelated/model.bin'}});
-    },
-  }), /AUDIO_DOWNLOAD_ORIGIN_DENIED/u);
-  assert.deepEqual(requested, [model.url]);
+  for (const model of [whisper.models.find(item => item.name === 'model.bin'), ...gigaamV4.models]) {
+    const requested = [];
+    await assert.rejects(downloadArtifact(model, path.join(root, model.name), {
+      fetcher: async url => {
+        requested.push(url.href);
+        return new Response(null, {status: 302, headers: {location: 'https://github.com/unrelated/model.bin'}});
+      },
+    }), /AUDIO_DOWNLOAD_ORIGIN_DENIED/u);
+    assert.deepEqual(requested, [model.url]);
+  }
 });
 
 test('signed package binds upstream source, inference entrypoints and full guide, without model bytes', () => {
@@ -609,9 +636,20 @@ test('signed package binds upstream source, inference entrypoints and full guide
   assert.ok(minor >= 2, 'the published executable must satisfy source-original admission');
   assert.equal(bytes.skill.runtimeVersion, RUNTIME_VERSION);
   for (const name of ['scripts/audio-transcription.mjs', 'engine/worker.py', 'engine/uv.lock', 'engine/whisper/uv.lock', 'engine/whisper/pyproject.toml', 'scripts/whisper-artifacts.json', 'references/workflow.md', 'engine/vendor/GigaAM-LICENSE']) assert.ok(bytes.files.some(file => file.path === name), name);
-  assert.ok(!bytes.files.some(file => /\.(?:ckpt|wav|m4a|exe|whl)$/u.test(file.path)));
+  assert.ok(!bytes.files.some(file => /\.(?:ckpt|safetensors|wav|m4a|exe|whl)$/u.test(file.path)));
   const upstream = JSON.parse(fs.readFileSync(path.join(providerRoot, 'engine/vendor/origin.json')));
   for (const [name, expected] of Object.entries(upstream.files)) assert.equal(digest(fs.readFileSync(path.join(providerRoot, 'engine/vendor/gigaam', name))), expected);
+  for (const name of ['engine/v4/pyproject.toml','engine/v4/uv.lock','engine/vendor/v4/gigaam/__init__.py',
+    'engine/vendor/v4/origin.json','scripts/gigaam-v4-artifacts.json']) {
+    assert.ok(bytes.files.some(file => file.path === name), name);
+  }
+  const v4Vendor = 'engine/vendor/v4';
+  const v4 = JSON.parse(fs.readFileSync(path.join(providerRoot, v4Vendor, 'origin.json')));
+  assert.equal(v4.model.revision, gigaamV4.revision);
+  for (const [name, expected] of Object.entries({...v4.source.files, ...v4.model.files})) {
+    const file = bytes.files.find(entry => entry.path === `${v4Vendor}/${name}`);
+    assert.equal(digest(Buffer.from(file.contentBase64, 'base64')), expected, name);
+  }
 });
 
 test('assistant command policy is signed with the actual package and matches only ordinary parser leaves',()=>{
@@ -659,24 +697,24 @@ test('materialized package CLI returns its complete guide through a symlink befo
 
 test('prepared host actually uses a managed Python and official checksum-pinned model', {skip: !fixture && !process.env.CI}, () => {
   assert.ok(fixture, 'CI must run its provider-owned first-install preparation');
-  assert.equal(ready(fixture.root), true);
-  const result = spawnSync(pythonPath(fixture.root), ['-I', '-c', 'import torch,torchaudio,imageio_ffmpeg;print(torch.__version__);print(torchaudio.__version__)'], {env: childEnvironment(fixture.root), encoding: 'utf8', shell: false, timeout: 60000});
+  assert.equal(ready(v4Root, gigaamV4.model), true);
+  const result = spawnSync(pythonPath(v4Root), ['-I', '-c', 'import torch,torchaudio,imageio_ffmpeg;print(torch.__version__);print(torchaudio.__version__)'], {env: childEnvironment(v4Root), encoding: 'utf8', shell: false, timeout: 60000});
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /2\.8\.0/u);
-  for (const item of artifacts.models) assert.equal(fs.statSync(path.join(fixture.root, 'models', item.name)).size, item.bytes);
-  const installed=fs.readFileSync(path.join(fixture.root,'installed.json'));
-  assert.equal(ensureSetup(fixture.root,{launcher:()=>{throw Error('READY_CACHE_MUST_NOT_LAUNCH');}}).state,'ready');
-  assert.deepEqual(fs.readFileSync(path.join(fixture.root,'installed.json')),installed);
+  for (const item of gigaamV4.models) assert.equal(fs.statSync(path.join(v4Root, 'models', item.name)).size, item.bytes);
+  const installed=fs.readFileSync(path.join(v4Root,'installed.json'));
+  assert.equal(ensureSetup(v4Root,{model:gigaamV4.model,launcher:()=>{throw Error('READY_CACHE_MUST_NOT_LAUNCH');}}).state,'ready');
+  assert.deepEqual(fs.readFileSync(path.join(v4Root,'installed.json')),installed);
 });
 
 test('native Windows Python gets its machine marker after a real host-filtered Node launch', {skip: process.platform !== 'win32' || !fixture && !process.env.CI}, () => {
   assert.ok(fixture, 'CI must run its provider-owned first-install preparation');
-  const environment = childEnvironment(fixture.root);
+  const environment = childEnvironment(v4Root);
   delete environment.PROCESSOR_ARCHITECTURE;
   // This control demonstrates the actual CPython failure condition instead of
   // matching a source string. Each probe uses a fresh Python process so its
   // platform.uname() cache cannot conceal a missing environment marker.
-  const baseline = spawnSync(pythonPath(fixture.root), ['-I', '-c', 'import platform;print(platform.machine())'],
+  const baseline = spawnSync(pythonPath(v4Root), ['-I', '-c', 'import platform;print(platform.machine())'],
     {shell: false, env: environment, encoding: 'utf8', timeout: 15000});
   assert.equal(baseline.status, 0, baseline.stderr);
   assert.equal(baseline.stdout.trim(), '');
@@ -689,7 +727,7 @@ test('native Windows Python gets its machine marker after a real host-filtered N
     process.stdout.write(JSON.stringify({status: result.status, machine: result.stdout.trim()}));
   `;
   const repaired = spawnSync(process.execPath, ['--input-type=module', '-e', program,
-    new URL('../scripts/bootstrap.mjs', import.meta.url).href, fixture.root],
+    new URL('../scripts/bootstrap.mjs', import.meta.url).href, v4Root],
     {shell: false, env: environment, encoding: 'utf8', timeout: 20000});
   assert.equal(repaired.status, 0, repaired.stderr);
   assert.deepEqual(JSON.parse(repaired.stdout), {status: 0, machine: 'AMD64'});
@@ -697,7 +735,7 @@ test('native Windows Python gets its machine marker after a real host-filtered N
 
 test('worker subprocess covers sample preservation, cancellation/resume, corrupt source and OS lock', {skip: !fixture && !process.env.CI, timeout: 120000}, () => {
   assert.ok(fixture);
-  const result = spawnSync(pythonPath(fixture.root), ['-I', path.join(providerRoot, 'tests/worker_test.py')], {shell: false, env: childEnvironment(fixture.root), encoding: 'utf8', timeout: 110000});
+  const result = spawnSync(pythonPath(v4Root), ['-I', path.join(providerRoot, 'tests/worker_test.py')], {shell: false, env: childEnvironment(v4Root), encoding: 'utf8', timeout: 110000});
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /OK/u);
 });
@@ -726,7 +764,7 @@ test('real official GigaAM processes >25 seconds through async production CLI an
   prepareSpokenFixture(samplePath);
   const source = path.join(root, 'Длинная запись.wav');
   const program = 'import wave,sys; a=wave.open(sys.argv[1],"rb");p=a.getparams();b=a.readframes(a.getnframes());a.close();o=wave.open(sys.argv[2],"wb");o.setparams(p);o.writeframes(b*4);o.close()';
-  const made = spawnSync(pythonPath(fixture.root), ['-I', '-c', program, samplePath, source], {shell: false, env: childEnvironment(fixture.root), encoding: 'utf8'});
+  const made = spawnSync(pythonPath(v4Root), ['-I', '-c', program, samplePath, source], {shell: false, env: childEnvironment(v4Root), encoding: 'utf8'});
   assert.equal(made.status, 0, made.stderr);
   const directory = path.join(root, 'Результат');
   const started = await run(['start', '--input', source, '--output-dir', directory], {root: fixture.root});
@@ -741,7 +779,7 @@ test('real official GigaAM processes >25 seconds through async production CLI an
   assert.ok(status.totalSeconds > 25);
   const output = JSON.parse(fs.readFileSync(path.join(directory, 'transcript.json'), 'utf8'));
   assert.equal(output.complete, true);
-  assert.equal(output.model, 'v3_rnnt');
+  assert.deepEqual({model:output.model,modelRevision:output.modelRevision,language:output.language},v4Identity);
   assert.ok(output.segments.length >= 2);
   assert.match(fs.readFileSync(path.join(directory, 'transcript.txt'), 'utf8'), /[А-Яа-яЁё]{3}/u);
   assert.match(fs.readFileSync(path.join(directory, 'transcript.srt'), 'utf8'), / --> /u);
@@ -766,9 +804,9 @@ test('native ordinary ASR decodes the same CAF audio with .caf and .m4a suffixes
     'subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-i", sys.argv[2],',
     '                "-c:a", "pcm_s16le", "-f", "caf", sys.argv[3]], check=True)',
   ].join('\n');
-  const converted = spawnSync(pythonPath(fixture.root),
+  const converted = spawnSync(pythonPath(v4Root),
     ['-I', '-c', program, path.join(providerRoot, 'engine', 'worker.py'), speech, caf],
-    {shell: false, env: childEnvironment(fixture.root), encoding: 'utf8', timeout: 15000});
+    {shell: false, env: childEnvironment(v4Root), encoding: 'utf8', timeout: 15000});
   assert.equal(converted.status, 0, converted.stderr);
   assert.equal(fs.readFileSync(caf).subarray(0, 4).toString('ascii'), 'caff');
   fs.copyFileSync(caf, m4a);
@@ -839,15 +877,15 @@ test('native Whisper recognizes explicit English and auto-detects Russian and En
     'o=wave.open(sys.argv[3],"wb"); o.setparams(a.getparams())',
     'o.writeframes(a.readframes(a.getnframes())+bytes(16000*2*12)+b.readframes(b.getnframes())); o.close()',
   ].join('\n');
-  const built = spawnSync(pythonPath(fixture.root), ['-I', '-c', program, englishPath, original, mixed],
-    {encoding: 'utf8', shell: false, env: childEnvironment(fixture.root)});
+  const built = spawnSync(pythonPath(v4Root), ['-I', '-c', program, englishPath, original, mixed],
+    {encoding: 'utf8', shell: false, env: childEnvironment(v4Root)});
   assert.equal(built.status, 0, built.stderr);
   const detected = await transcribe(mixed, 'mixed', ['--language', 'auto']);
   assert.equal(detected.language, 'auto');
   assert.ok(detected.segments.some(x => x.detectedLanguage === 'en' && /your country/iu.test(x.text)));
   assert.ok(detected.segments.some(x => x.detectedLanguage === 'ru' && /[а-яё]{3}/iu.test(x.text)));
   assert.ok(detected.durationSeconds > 30);
-  assert.equal((await run(['doctor'], {root: fixture.root})).model, 'v3_rnnt');
+  assert.equal((await run(['doctor'], {root: fixture.root})).model, gigaamV4.model);
 });
 
 test('native source-original protocol decodes actual audio once with the prepared official model',

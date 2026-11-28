@@ -12,6 +12,7 @@ import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.
 
 export const providerRoot = fileURLToPath(new URL('../', import.meta.url));
 export const artifacts = JSON.parse(fs.readFileSync(new URL('artifacts.json', import.meta.url)));
+export const gigaamV4 = JSON.parse(fs.readFileSync(new URL('gigaam-v4-artifacts.json', import.meta.url)));
 export const whisper = JSON.parse(fs.readFileSync(new URL('whisper-artifacts.json', import.meta.url)));
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 export const platformKey = `${process.platform}-${process.arch}`;
@@ -24,17 +25,22 @@ export async function fileDigest(file) {
 
 export function modelDirectory(root, model) {
   if (model === artifacts.model) return root;
-  if (model === whisper.model) return path.join(root, whisper.model);
+  if (model === gigaamV4.model || model === whisper.model) return path.join(root, model);
   throw Error('AUDIO_MODEL_INVALID');
 }
 
 function engineSource(model) {
-  return model === whisper.model ? path.join(providerRoot, 'engine', 'whisper') : path.join(providerRoot, 'engine');
+  // Keep v3's project and signed installation hash intact for existing jobs.
+  const engine = path.join(providerRoot, 'engine');
+  if (model === gigaamV4.model) return path.join(engine, 'v4');
+  return model === whisper.model ? path.join(engine, 'whisper') : engine;
 }
 
 export function installationPlan(root = stateDirectory(), model = artifacts.model) {
   modelDirectory(root, model); // Validate the identity before interpreting signed plan data.
   const useWhisper = model === whisper.model;
+  const usesHuggingFace = useWhisper || model === gigaamV4.model;
+  const modelManifest = useWhisper ? whisper : model === gigaamV4.model ? gigaamV4 : artifacts;
   const uv = artifacts.uv[platformKey];
   // PyTorch discontinued current Intel macOS wheels. Do not silently substitute
   // an older model/runtime or claim untested binary compatibility on that CPU.
@@ -48,11 +54,11 @@ export function installationPlan(root = stateDirectory(), model = artifacts.mode
   const material = {schemaVersion: 1, platform: platformKey, directory: path.resolve(root),
     model, pythonVersion: artifacts.pythonVersion, uvVersion: artifacts.uvVersion,
     lockSha256: digest(lock), projectSha256: digest(project), uv,
-    models: useWhisper ? whisper.models : artifacts.models, maximumDependencyDownloadBytes: 1536 * 1024 * 1024,
+    models: modelManifest.models, maximumDependencyDownloadBytes: 1536 * 1024 * 1024,
     requiredFreeBytes: 4 * 1024 ** 3,
     sources: ['github.com/astral-sh/uv', 'github.com/astral-sh/python-build-standalone', 'pypi.org', 'files.pythonhosted.org',
-      ...(useWhisper ? ['huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co']
-        : ['download.pytorch.org', 'cdn.chatwm.opensmodel.sberdevices.ru', 'trelio.ru'])],
+      ...(!usesHuggingFace ? ['download.pytorch.org', 'cdn.chatwm.opensmodel.sberdevices.ru', 'trelio.ru']
+        : [...(useWhisper ? [] : ['download.pytorch.org']), 'huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co'])],
     localAudioOnly: true};
   return {...material, planHash: digest(JSON.stringify(material))};
 }
@@ -102,21 +108,22 @@ export function ready(root, model = artifacts.model) {
 
 export async function downloadArtifact(artifact, target, {fetcher = fetch, retryDelays = [2000, 5000]} = {}) {
   const mirrors = artifact.fallbackUrls ?? [];
-  const pinnedWhisper = whisper.models.find(item => item.url === artifact.url
-    && item.bytes === artifact.bytes && item.sha256 === artifact.sha256);
+  const matches = item => item.url === artifact.url
+    && item.bytes === artifact.bytes && item.sha256 === artifact.sha256;
+  const pinned = whisper.models.find(matches) ?? gigaamV4.models.find(matches);
   // This is a fixed public checkpoint mirror, never a model/env URL override
   // or general Trelio HTTP client. Validate the COMPLETE signed source list
   // before the first request; query strings/credentials/ports are not admitted.
   const mirrorUrl = `https://trelio.ru/media/model-artifacts/gigaam/${artifact.sha256}/v3_rnnt.ckpt`;
   if (!Array.isArray(mirrors) || mirrors.length > 1 || !/^[a-f0-9]{64}$/u.test(artifact.sha256)
-    || pinnedWhisper && mirrors.length || mirrors.some(url => url !== mirrorUrl)) throw Error('AUDIO_DOWNLOAD_ORIGIN_DENIED');
+    || pinned && mirrors.length || mirrors.some(url => url !== mirrorUrl)) throw Error('AUDIO_DOWNLOAD_ORIGIN_DENIED');
   // Every origin, redirect, retry, backoff and body uses ONE original deadline.
   // Failover is a bounded read of the SAME size/hash, not another installation
   // attempt, a TLS bypass or permission to try different model bytes.
   const signal = AbortSignal.timeout(artifact.bytes > 50 * 1024 * 1024 ? 15 * 60 * 1000 : 120000);
   for (const url of [artifact.url, ...mirrors]) {
     for (let attempt = 0; ; attempt++) {
-      try { return await downloadOnce({...artifact, url}, target, fetcher, signal, mirrorUrl, pinnedWhisper); }
+      try { return await downloadOnce({...artifact, url}, target, fetcher, signal, mirrorUrl, pinned); }
       catch (error) {
         const transient = ['TypeError', 'TimeoutError', 'AbortError', 'AudioTransportError'].includes(error.name);
         if (signal.aborted || !transient && error.name !== 'AudioUnavailableError') throw error;
@@ -131,21 +138,24 @@ export async function downloadArtifact(artifact, target, {fetcher = fetch, retry
   }
 }
 
-function permittedArtifactOrigin(url, artifact, mirrorUrl, pinnedWhisper) {
+function permittedArtifactOrigin(url, artifact, mirrorUrl, pinned) {
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
-  if (pinnedWhisper) {
-    const cachePath = `/api/resolve-cache/models/Systran/faster-whisper-small/${whisper.revision}/${pinnedWhisper.name}`;
-    if (url.hostname === 'huggingface.co') return url.href === pinnedWhisper.url || url.pathname === cachePath;
-    // The large file is delivered by Hugging Face's signed Xet redirects.
-    // No redirect from the Whisper route can land on a GigaAM or uv origin.
-    return pinnedWhisper.name === 'model.bin'
+  if (pinned) {
+    const v4 = pinned === gigaamV4.models[0];
+    const repository = v4 ? gigaamV4.repository : 'Systran/faster-whisper-small';
+    const revision = v4 ? gigaamV4.revision : whisper.revision;
+    const cachePath = `/api/resolve-cache/models/${repository}/${revision}/${pinned.name}`;
+    if (url.hostname === 'huggingface.co') return url.href === pinned.url || url.pathname === cachePath;
+    // Only the weights can use signed Hugging Face Xet redirects. The
+    // repository-specific origin and final full digest fence both models.
+    return (v4 || pinned.name === 'model.bin')
       && ['us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co'].includes(url.hostname);
   }
   return ['github.com', 'release-assets.githubusercontent.com', 'cdn.chatwm.opensmodel.sberdevices.ru'].includes(url.hostname)
     || artifact.fallbackUrls?.includes(mirrorUrl) && url.href === mirrorUrl;
 }
 
-async function downloadOnce(artifact, target, fetcher, signal, mirrorUrl, pinnedWhisper) {
+async function downloadOnce(artifact, target, fetcher, signal, mirrorUrl, pinned) {
   const existing = fs.lstatSync(target, {throwIfNoEntry: false});
   if (existing?.isSymbolicLink()) throw Error('AUDIO_DOWNLOAD_PATH_INVALID');
   if (existing?.isFile() && existing.size === artifact.bytes && await fileDigest(target) === artifact.sha256) {
@@ -160,7 +170,7 @@ async function downloadOnce(artifact, target, fetcher, signal, mirrorUrl, pinned
   let response;
   for (let redirects = 0; redirects < 6; redirects++) {
     signal.throwIfAborted();
-    if (!permittedArtifactOrigin(url, artifact, mirrorUrl, pinnedWhisper)) throw Error('AUDIO_DOWNLOAD_ORIGIN_DENIED');
+    if (!permittedArtifactOrigin(url, artifact, mirrorUrl, pinned)) throw Error('AUDIO_DOWNLOAD_ORIGIN_DENIED');
     response = await fetcher(url, {redirect: 'manual', headers: offset ? {Range: `bytes=${offset}-`} : {},
       signal});
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
@@ -313,7 +323,7 @@ function dispatchSetup(plan, root, {automatic, launcher}) {
   atomicJson(path.join(root, 'setup.json'), {state: 'installing', stage: 'starting', pid: null});
   let worker;
   try {
-    worker = launcher(process.execPath, [fileURLToPath(new URL('audio-transcription.mjs', import.meta.url)), '__setup', plan.planHash, ...(plan.model === whisper.model ? [plan.model] : [])],
+    worker = launcher(process.execPath, [fileURLToPath(new URL('audio-transcription.mjs', import.meta.url)), '__setup', plan.planHash, ...(plan.model === artifacts.model ? [] : [plan.model])],
       {detached: true, stdio: 'ignore', shell: false, windowsHide: true, env: {...childEnvironment(root), TRELIO_AUDIO_SETUP_ROOT: root}});
   } catch {
     atomicJson(path.join(root, 'setup.json'), {state: 'failed', stage: 'starting', errorCode: 'AUDIO_SETUP_START_FAILED'});
@@ -323,7 +333,7 @@ function dispatchSetup(plan, root, {automatic, launcher}) {
   worker.on('error', () => atomicJson(path.join(root, 'setup.json'),
     {state: 'failed', stage: 'starting', errorCode: 'AUDIO_SETUP_START_FAILED'}));
   worker.unref();
-  return {ok: true, state: 'installing', nextCommand: ['doctor', ...(plan.model === whisper.model ? ['--model', plan.model] : [])]};
+  return {ok: true, state: 'installing', nextCommand: ['doctor', ...(plan.model === gigaamV4.model ? [] : ['--model', plan.model])]};
 }
 
 function isProcessAlive(pid) {

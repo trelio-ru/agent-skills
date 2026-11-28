@@ -8,12 +8,24 @@ import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {atomicJson,privateDirectory} from './storage.mjs';
+import {artifacts,gigaamV4} from './bootstrap.mjs';
 
 const fail=()=>{throw Error('AUDIO_SOURCE_INPUT_INVALID');};
 const exact=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)
   &&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
 const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 const digest=value=>typeof value==='string'&&/^[0-9a-f]{64}$/u.test(value);
+
+const sourceModels=new Set([artifacts.model,gigaamV4.model]);
+const sourceTranscriptMatches=(job,transcript)=>sourceModels.has(job?.model)
+  &&transcript?.complete===true&&transcript.model===job.model
+  &&(job.model!==gigaamV4.model
+    ||job.modelRevision===gigaamV4.revision&&transcript.modelRevision===gigaamV4.revision
+      &&job.language==='ru'&&transcript.language==='ru');
+
+function sourcePathExists(file){
+  try{fs.lstatSync(file);return true;}catch(error){if(error.code==='ENOENT')return false;throw error;}
+}
 
 /** Reject links/junctions at every existing ancestor, before native file I/O.
  * Inputs/destination are host-owned, never a provider/native filename or URL.
@@ -109,7 +121,7 @@ function completedOriginal(parent,original,model){
   const scratch=path.dirname(parent);checkPath(scratch,{directory:true});
   const entries=fs.readdirSync(scratch,{withFileTypes:true});
   if(entries.length>256)fail();
-  let selected=null,matches=0;
+  let selected=null,matches=0,pending=false;
   try{
     for(const entry of entries){
       if(!/^download-[A-Za-z0-9]{6}$/u.test(entry.name))continue;
@@ -125,19 +137,23 @@ function completedOriginal(parent,original,model){
         ||typeof claim.original.filePath!=='string'||!path.isAbsolute(claim.original.filePath))fail();
       if(++matches>8)fail();
       const directory=path.join(candidate,'job'),jobPath=path.join(directory,'job.json');
-      try{fs.lstatSync(jobPath);}catch(error){if(error.code==='ENOENT')continue;throw error;}
+      if(!sourcePathExists(jobPath)){pending=true;continue;}
       let job;
-      try{job=readSourceProgressJson(jobPath);}catch(error){if(error.code==='AUDIO_SOURCE_SNAPSHOT_CHANGED')continue;throw error;}
-      if(job?.state!=='completed'||job.model!==model)continue;
+      try{job=readSourceProgressJson(jobPath);}
+      catch(error){if(error.code==='AUDIO_SOURCE_SNAPSHOT_CHANGED'){pending=true;continue;}throw error;}
+      if(job?.state!=='completed'||!sourceModels.has(job.model)){pending=true;continue;}
       const frozen=path.join(candidate,'source.ogg');
       if(job.input!==frozen||job.originalSize!==original.sizeBytes||job.sourceSha256!==original.sha256)fail();
       const audio=sourceFileFingerprint(frozen,20*1024*1024);
       if(audio.sizeBytes!==original.sizeBytes||audio.sha256!==original.sha256)fail();
       const transcript=sourceJson(path.join(directory,'transcript.json'));
-      if(transcript?.complete!==true||transcript.model!==model)fail();
+      if(!sourceTranscriptMatches(job,transcript))fail();
       const bytes=readSourceBytes(path.join(directory,'transcript.txt'),24*1024*1024,{allowEmpty:true});
       try{
         new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+        // A verified terminal result from v3 is neither a v4 cache hit nor
+        // an unresolved start. A fresh claim can now use the selected model.
+        if(job.model!==model)continue;
         const text={sizeBytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
         if(selected&&(selected.text.sha256!==text.sha256||selected.text.sizeBytes!==text.sizeBytes))fail();
         if(!selected)selected={text,bytes:Buffer.from(bytes)};
@@ -145,7 +161,7 @@ function completedOriginal(parent,original,model){
     }
     // A matching old attempt without a verified terminal result is NOT a
     // cache miss. Its unknown/partial start must never become a new decoder.
-    return selected??(matches?{pending:true}:null);
+    return selected??(pending?{pending:true}:null);
   }catch(error){selected?.bytes.fill(0);throw error;}
 }
 
@@ -153,17 +169,17 @@ function completedOriginal(parent,original,model){
  * The existing fsynced source claim is acquired before this copy. A crash with
  * no complete receipt stays unknown, and can never fall through to a decoder.
  * Text bytes are checked again on each read; no old grant/path is returned. */
-function completedCopy(input,answer,model){
+function completedCopy(input,answer){
   const receiptPath=path.join(input.outputDirectory,'source-result.json');
-  try{fs.lstatSync(receiptPath);}catch(error){if(error.code==='ENOENT')return null;throw error;}
+  if(!sourcePathExists(receiptPath))return null;
   const receipt=sourceJson(receiptPath,8192);
   if(!exact(receipt,['schemaVersion','requestId','original','model','text'])||receipt.schemaVersion!==1
-    ||receipt.requestId!==input.requestId||receipt.model!==model
+    ||receipt.requestId!==input.requestId||!sourceModels.has(receipt.model)
     ||!exact(receipt.original,['sha256','sizeBytes'])||receipt.original.sha256!==input.original.sha256
     ||receipt.original.sizeBytes!==input.original.sizeBytes||!exact(receipt.text,['sha256','sizeBytes']))fail();
   const text=sourceFileFingerprint(path.join(input.outputDirectory,'transcript.txt'),24*1024*1024,{allowEmpty:true});
   if(text.sha256!==receipt.text.sha256||text.sizeBytes!==receipt.text.sizeBytes)fail();
-  return {...answer,state:'completed',model,text};
+  return {...answer,state:'completed',model:receipt.model,text};
 }
 
 export async function processSourceOriginal(input,{root,run}){
@@ -175,37 +191,34 @@ export async function processSourceOriginal(input,{root,run}){
   if(original.sizeBytes!==input.original.sizeBytes||original.sha256!==input.original.sha256)fail();
   const parent=path.dirname(input.outputDirectory);checkPath(parent,{directory:true});
   const answer={schemaVersion:1,protocol:'assistant-source-audio/v1',requestId:input.requestId,contentRead:false};
-  // Doctor remains offline. First authorized use prepares only this signed
-  // provider's fixed model/environment. Pending setup maps to the existing
-  // queued protocol, so the host keeps this SAME intake without an owner
-  // question, a new account/task or an expanded setup command surface.
-  const doctor=await run(['doctor'],{root});
-  if(doctor.ready!==true){
-    const preparation=await run(['ensure'],{root});
-    if(preparation.state==='unknown')return {...answer,state:'unknown',code:'AUDIO_SOURCE_START_UNKNOWN'};
-    if(preparation.ok!==true)return {...answer,state:'unavailable',code:'AUDIO_SOURCE_PROCESSING_UNAVAILABLE'};
-    // Another installer may have completed between doctor and ensure. Keep
-    // this read pending until a fresh doctor confirms the exact model before
-    // creating the source's irreversible decoder claim.
-    return {...answer,state:'queued'};
-  }
   const claimFile=path.join(parent,'.source-attempt.json');
   const claim={schemaVersion:1,requestId:input.requestId,original:input.original};
-  // An EXISTING attempt always keeps its own one-start/unknown fence. Only a
-  // genuinely new source request may use completed derivations of these exact
-  // freshly verified bytes; no existing job/claim is resumed or overwritten.
-  let reused=null;
-  try{fs.lstatSync(claimFile);}catch(error){
-    if(error.code!=='ENOENT')throw error;
-    reused=completedOriginal(parent,input.original,doctor.model);
+  // A claimed read is status-only, even across upgrades or during v4 setup.
+  // Only a fresh source read can prepare the current default and launch it.
+  let newModel,reused=null;
+  if(!sourcePathExists(claimFile)){
+    const doctor=await run(['doctor'],{root});
+    if(doctor.ready!==true){
+      const preparation=await run(['ensure'],{root});
+      if(preparation.state==='unknown')return {...answer,state:'unknown',code:'AUDIO_SOURCE_START_UNKNOWN'};
+      if(preparation.ok!==true)return {...answer,state:'unavailable',code:'AUDIO_SOURCE_PROCESSING_UNAVAILABLE'};
+      // The host polls the same intake. Wait for the next doctor rather than
+      // creating a decoder claim while installation is still being confirmed.
+      return {...answer,state:'queued'};
+    }
+    newModel=doctor.model;
+    if(!sourceModels.has(newModel))fail();
+    reused=completedOriginal(parent,input.original,newModel);
   }
   if(reused?.pending)return {...answer,state:'unknown',code:'AUDIO_SOURCE_START_UNKNOWN'};
   let claimed=false;
-  try{
-    const fd=fs.openSync(claimFile,'wx',0o600);
-    try{fs.writeFileSync(fd,JSON.stringify(claim));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
-    claimed=true;
-  }catch(error){reused?.bytes.fill(0);if(error.code!=='EEXIST')throw error;}
+  if(newModel){
+    try{
+      const fd=fs.openSync(claimFile,'wx',0o600);
+      try{fs.writeFileSync(fd,JSON.stringify(claim));fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+      claimed=true;
+    }catch(error){reused?.bytes.fill(0);if(error.code!=='EEXIST')throw error;}
+  }
   let saved;
   try{saved=sourceJson(claimFile,8192);}catch(error){reused?.bytes.fill(0);throw error;}
   if(!exact(saved,['schemaVersion','requestId','original'])||saved.schemaVersion!==1||saved.requestId!==input.requestId
@@ -221,10 +234,10 @@ export async function processSourceOriginal(input,{root,run}){
       const fd=fs.openSync(path.join(input.outputDirectory,'transcript.txt'),'wx',0o600);
       try{fs.writeFileSync(fd,reused.bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
       atomicJson(path.join(input.outputDirectory,'source-result.json'),{schemaVersion:1,requestId:input.requestId,
-        original:{sha256:input.original.sha256,sizeBytes:input.original.sizeBytes},model:doctor.model,text:reused.text});
+        original:{sha256:input.original.sha256,sizeBytes:input.original.sizeBytes},model:newModel,text:reused.text});
     }finally{reused.bytes.fill(0);}
   }else reused?.bytes.fill(0);
-  const copied=completedCopy(input,answer,doctor.model);if(copied)return copied;
+  const copied=completedCopy(input,answer);if(copied)return copied;
   let result;
   const jobSource=path.join(parent,'source.ogg');
   if(claimed){
@@ -255,7 +268,7 @@ export async function processSourceOriginal(input,{root,run}){
       // not enter this branch, nor do original or terminal transcript reads.
       return {...answer,state:'queued'};
     }
-    if(!job||job.input!==jobSource||job.originalSize!==input.original.sizeBytes)fail();
+    if(!job||!sourceModels.has(job.model)||job.input!==jobSource||job.originalSize!==input.original.sizeBytes)fail();
     result=await run(['status','--job-dir',input.outputDirectory],{root});
   }
   if(result.ok!==true)return {...answer,state:'unavailable',code:'AUDIO_SOURCE_PROCESSING_UNAVAILABLE'};
@@ -264,8 +277,7 @@ export async function processSourceOriginal(input,{root,run}){
   if(result.state!=='completed')return {...answer,state:result.state};
   const job=sourceJson(path.join(input.outputDirectory,'job.json'));
   const transcript=sourceJson(path.join(input.outputDirectory,'transcript.json'));
-  if(job?.state!=='completed'||job.sourceSha256!==input.original.sha256||transcript?.complete!==true
-    ||transcript.model!==doctor.model||job.model!==doctor.model)fail();
+  if(job?.state!=='completed'||job.sourceSha256!==input.original.sha256||!sourceTranscriptMatches(job,transcript))fail();
   const text=sourceFileFingerprint(path.join(input.outputDirectory,'transcript.txt'),24*1024*1024,{allowEmpty:true});
-  return {...answer,state:'completed',model:doctor.model,text};
+  return {...answer,state:'completed',model:job.model,text};
 }
