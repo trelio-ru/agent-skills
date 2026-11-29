@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "perplexity-search",
-    "version": "1.2.0",
-    "summary": "Переход на единую нумерацию версий навыков Trelio",
+    "version": "1.2.1",
+    "summary": "Прямая передача текста запроса через рантайм Trelio",
     "routingSummary": "Research public questions in Perplexity, continue the same thread, and verify cited sources."
   },
   "connection": {
@@ -15,8 +15,8 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.2.0",
-    "minimumHostVersion": "3.34.21",
+    "version": "1.2.1",
+    "minimumHostVersion": "3.36.7",
     "entrypoint": {
       "path": "trelio-perplexity-search.mjs",
       "interpreter": "node"
@@ -37,6 +37,11 @@
         "source": "scripts/trelio-perplexity-search.mjs",
         "path": "trelio-perplexity-search.mjs",
         "mode": 493
+      },
+      {
+        "source": "scripts/trelio-browser-text-input.json",
+        "path": "trelio-browser-text-input.json",
+        "mode": 420
       }
     ]
   }
