@@ -132,23 +132,24 @@ test("Post keeps completion questions and action boundaries in its main text", a
   const decisions = [
     /does not replace required paper original, enclosure inventory, declared-value letter or paper delivery notice/u,
     /If legal sufficiency\/method is unclear, ask before payment or sending/u,
-    /Missing own `runtimeExecution`, `localAction` or rename CLI is not a blocker/u,
-    /Never open personal Chrome or enumerate profiles/u,
-    /No relogin merely to rename/u,
-    /Never inspect\/copy cookies, tokens, storageState or personal profile files/u,
-    /before first login click/u,
-    /Tracking needs Gosuslugi \*\*4\.3\.11\+\*\*/u,
-    /Starting helper only on `passport\.pochta\.ru` misses external state/u,
-    /Pass `login\.request\.arguments` once/u,
-    /No unconditional root `goto` immediately after callback/u,
-    /never pass it to helper/u,
+    /Reuse this conversation's verified signed-in tab/u,
+    /Never search personal browser profiles/u,
+    /relogin merely to rename/u,
+    /Do not inspect\/copy cookies, tokens, storageState or profiles/u,
+    /Post's cabinet command with Gosuslugi in full Playwright/u,
+    /generic visual wrapper or missing rename CLI is not a reason/u,
+    /Automatic cabinet requires Gosuslugi >=4\.6\.3 and host >=3\.36\.9/u,
+    /attaches the ESIA helper before clicking the visible «Войти»/u,
+    /separate «Госуслуги» button on Post ID in the same Page/u,
+    /pass `request\.arguments` once/u,
+    /No unconditional root reload after callback/u,
+    /Never pass a visual browser wrapper as a full Playwright Page/u,
     /Never expose auth DOM\/screenshots, passwords, OTP, OAuth code\/state or network bodies/u,
-    /Attach success\/rejection handlers to both `login\.request` and `login\.authenticated` \*\*before click\*\*/u,
-    /Never block command queue on either promise/u,
-    /no per-step finally close/u,
-    /New authorize needs proven loss\/expiry, not read timeout or selector failure/u,
-    /Human blocker keeps them alive/u,
-    /cannot extend Gosuslugi native credential deadline/u,
+    /requires read-back of that attempt, never a fresh login, transport switch or another click/u,
+    /manual_fallback_available` before dispatch/u,
+    /request only that step in the same bound window/u,
+    /Keep the caller and helper alive across intermediate reads and human checks, within their original deadlines/u,
+    /Only `cabinet_ready` or verified cabinet UI proves access/u,
     /silence is not consent/u,
     /If unavailable, explain and ask how to proceed; never silently omit it/u,
     /up to \*\*300 ₽\*\*; higher price or any changed field needs new confirmation/u,
@@ -165,8 +166,8 @@ test("Post keeps completion questions and action boundaries in its main text", a
     /Reconcile all original numbers including failures/u,
   ];
   for (const decision of decisions) assert.match(text, decision);
-  // No package/reference loader exists for these Markdown surfaces. Their
-  // entire contract must survive the same duplicated transport hazard.
+  // The main instructions for these browser surfaces must survive the
+  // duplicated transport even when a ready-to-run helper is delivered separately.
   for (const skill of ['consultant-plus', 'russian-post-registered-mail']) {
     // Model delivery projects out catalog-only fields before the unchanged envelope guard.
     const main = stripAgentSkillCatalogMetadata(await readFile(new URL(`${skill}/SKILL.md`, platformSkillsDirectory), 'utf8'));
