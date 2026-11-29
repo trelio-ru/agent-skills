@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
   "language": "node",
-  "testFile": "tests/cabinet.test.mjs"
+  "testFile": "tests/cabinet.test.mjs",
+  "prepareFile": "development/prepare-ci.mjs"
 }
