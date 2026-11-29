@@ -178,7 +178,7 @@ export async function startPostBrowser({
     prepareCode = 'post_controller_unavailable';
     return await openBrowserController(client.controller, {
       onClose: close,
-      async handle(command) {
+      async handle(command, browser) {
         switch (command?.action) {
           case 'cabinet-open': return cabinet.open();
           case 'cabinet-advance': return cabinet.advance();
@@ -187,7 +187,12 @@ export async function startPostBrowser({
             const result = await cabinet.status();
             if (typeof handleSiteCommand === 'function' &&
                 ['cabinet_ready', 'cabinet_verification_required'].includes(result.state) &&
-                pageOrigin(page) === targets[target].origin) return handleSiteCommand(page, command);
+                pageOrigin(page) === targets[target].origin) {
+              // Subscribe before a working UI action, after ESIA verification
+              // and the Post origin check. Older hosts keep the same caller API.
+              browser?.observeBrowserPage(page);
+              return handleSiteCommand(page, command);
+            }
             return { state: 'post_cabinet_unavailable' };
           }
         }

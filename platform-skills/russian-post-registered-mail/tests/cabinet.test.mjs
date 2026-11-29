@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { createPostCabinet } from '../scripts/post-cabinet.mjs';
+import { createPostCabinet, startPostBrowser } from '../scripts/post-cabinet.mjs';
 import { observeEsiaAuthorization } from '../../gosuslugi/scripts/playwright-client.mjs';
 
 const letters = 'https://zakaznoe.pochta.ru';
@@ -165,6 +165,43 @@ test('ready requires exact visible cabinet evidence and callback identity', asyn
   assert.equal((await f.cabinet.status()).code, 'post_callback_context_changed');
   assert.throws(() => createPostCabinet(f.fakePage, { target: 'letters', client, esia: f.esia }),
     /post_sign_in_not_authorized/);
+});
+
+test('only working cabinet commands observe the Page, with a compatible legacy handler', async () => {
+  const f = fixture({ signedIn: true });
+  const observed = [];
+  const controller = await startPostBrowser({
+    chromium: { launch: async () => ({
+      newContext: async () => ({ newPage: async () => f.fakePage }),
+      close: async () => {},
+    }) },
+    client: {
+      ...client,
+      ownership: 'caller',
+      browserAccess: 'full_playwright_context',
+      modulePath: fileURLToPath(new URL('../../gosuslugi/scripts/playwright-client.mjs', import.meta.url)),
+      controller: { moduleUrl: 'data:text/javascript,export const openBrowserController=(_, options)=>options' },
+    },
+    target: 'letters',
+    confirm: true,
+    async handleSiteCommand() { observed.push('action'); return { state: 'clicked' }; },
+  });
+  const browser = { observeBrowserPage(page) {
+    assert.equal(page, f.fakePage);
+    observed.push('observe');
+  } };
+  const command = { action: 'open_receipt' };
+  try {
+    assert.equal((await controller.handle(command, browser)).state, 'post_cabinet_unavailable');
+    assert.equal((await controller.handle({ action: 'cabinet-open' }, browser)).state, 'cabinet_ready');
+    assert.equal((await controller.handle({ action: 'cabinet-status' }, browser)).state, 'cabinet_ready');
+    assert.deepEqual(observed, []);
+    assert.equal((await controller.handle(command, browser)).state, 'clicked');
+    assert.equal((await controller.handle(command)).state, 'clicked');
+    assert.deepEqual(observed, ['observe', 'action', 'action']);
+  } finally {
+    await controller.onClose();
+  }
 });
 
 test('the packaged CLI returns its exact caller module and one cabinet action', () => {
