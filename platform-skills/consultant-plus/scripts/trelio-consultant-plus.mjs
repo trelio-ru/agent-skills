@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'consultant-plus';
 // The common external navigation and file mode is enabled by default here.
-const MINIMUM_HOST_VERSION = '3.34.32';
+const MINIMUM_HOST_VERSION = '3.36.7';
 const HOME = 'https://cloud.consultant.ru/';
 const origins = [new URL(HOME).origin];
 const domains = ['consultant.ru'];
@@ -19,7 +19,7 @@ const commands = {
   'read-text': { query: 'string?', offset: 'number?', controlQuery: 'string?', controlOffset: 'number?' },
   screenshot: {}, click: { frameId: 'string', x: 'number', y: 'number' },
   scroll: { frameId: 'string', x: 'number', y: 'number', deltaY: 'number' },
-  'type-text': { frameId: 'string', inputFile: 'string' },
+  'type-text': { frameId: 'string', inputFile: 'string?' },
   key: { frameId: 'string', key: 'string' },
   submit: { frameId: 'string', x: 'number?', y: 'number?' },
   'answer-ready': { frameId: 'string' },
@@ -55,7 +55,7 @@ async function queryFromFile(file, hostUrl) {
   return input.text;
 }
 
-export async function run(argv, env = process.env) {
+export async function run(argv, env = process.env, stdin = process.stdin) {
   // First-time account discovery is structural. It cannot open Chromium or
   // inspect a native profile, including when another client already has one.
   if (argv.length === 1 && argv[0] === '__trelio_accounts_import') return { schemaVersion: 1, accounts: [] };
@@ -76,7 +76,12 @@ export async function run(argv, env = process.env) {
   } else if (operation === 'download-original') {
     operation = 'download-attachment';
   } else if (operation === 'type-text') {
-    args = { frameId: args.frameId, text: await queryFromFile(args.inputFile, hostUrl) };
+    // The typed MCP action pipes the query to this process after checking the
+    // signed opt-in. Keep the older file option for existing local callers.
+    const text = args.inputFile
+      ? await queryFromFile(args.inputFile, hostUrl)
+      : await (await import(new URL('trelio-browser-session.mjs', hostUrl))).readSkillBrowserText(stdin);
+    args = { frameId: args.frameId, text };
   } else if (operation === 'submit') {
     args = Object.hasOwn(args, 'x') ? { action: 'click', ...args } : { action: 'key', key: 'Enter', ...args };
   } else if (operation === 'answer-ready') {
@@ -94,7 +99,7 @@ if (process.argv[1] && await fs.realpath(process.argv[1]) === await fs.realpath(
   catch (error) {
     // Unknown native failures may contain private page data. Keep a closed
     // diagnostic vocabulary and never retry an input from the CLI.
-    const safe = ['MANAGED_SEARCH_INVALID_INPUT', 'MANAGED_SEARCH_HOST_REQUIRED', 'MANAGED_SEARCH_HOST_UPGRADE_REQUIRED'];
+    const safe = ['MANAGED_SEARCH_INVALID_INPUT', 'MANAGED_SEARCH_HOST_REQUIRED', 'MANAGED_SEARCH_HOST_UPGRADE_REQUIRED', 'SKILL_BROWSER_TEXT_INVALID'];
     process.stdout.write(JSON.stringify({ schemaVersion: 1, state: 'error',
       code: safe.includes(error.message) ? error.message : 'MANAGED_SEARCH_RUNTIME_FAILED' }) + '\n');
     process.exitCode = 1;

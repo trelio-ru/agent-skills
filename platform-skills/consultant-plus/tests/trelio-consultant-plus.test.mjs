@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { Readable } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -29,6 +30,15 @@ async function fixture(t) {
       return JSON.parse(await fs.readFile(file,'utf8'));
     }
   `);
+  await fs.writeFile(path.join(dir, 'trelio-browser-session.mjs'), `
+    export async function readSkillBrowserText(stream) {
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+      const text = new TextDecoder('utf-8', {fatal: true}).decode(Buffer.concat(chunks));
+      if (!text.trim()) throw Error('SKILL_BROWSER_TEXT_INVALID');
+      return text;
+    }
+  `);
   const question = path.join(dir, 'question.json');
   await fs.writeFile(question, JSON.stringify({text:'RFC 9110 и пробел'}), {mode:0o600});
   const hostUrl = pathToFileURL(host).href;
@@ -53,6 +63,15 @@ test('signed provider preserves shared headless, paced search, manual handoff an
   assert.equal((await run(['close'], env)).operation, 'close');
   assert.deepEqual((await run(['type-text','--frameId','fresh','--inputFile',question],env)).args,
     {frameId:'fresh',text:'RFC 9110 и пробел'});
+  const text = '  Поиск без файла 🧾\nвторая строка  ';
+  assert.deepEqual((await run(['type-text','--frameId','fresh'], env, Readable.from([Buffer.from(text)]))).args,
+    {frameId:'fresh',text});
+  await assert.rejects(run(['type-text','--frameId','fresh'],env,Readable.from([])), /SKILL_BROWSER_TEXT_INVALID/);
+  // Exercise the real adapter entrypoint and its stdin with no query path in argv.
+  const native = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/trelio-consultant-plus.mjs', import.meta.url)),
+    'type-text', '--frameId', 'fresh'], {env:{...process.env,...env},input:text,encoding:'utf8',timeout:15000});
+  assert.equal(native.status,0,native.stderr);
+  assert.deepEqual(JSON.parse(native.stdout).args,{frameId:'fresh',text});
   assert.deepEqual((await run(['submit','--frameId','fresh'],env)).args,
     {action:'key',key:'Enter',frameId:'fresh'});
   assert.deepEqual((await run(['submit','--frameId','fresh','--x','74','--y','45'],env)).args,
@@ -82,6 +101,8 @@ test('rejects client overrides and unpaced Enter, while the exact package can di
   })),{schemaVersion:1,accounts:[]});
   const built = buildRuntimePackage(root);
   const { files } = JSON.parse(built.packageBytes);
+  assert.deepEqual(JSON.parse(Buffer.from(files.find(file => file.path === 'trelio-browser-text-input.json').contentBase64, 'base64')),
+    {schemaVersion:1});
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'trelio-search-package-')));
   try {
     for (const file of files) await fs.writeFile(path.join(dir,file.path),Buffer.from(file.contentBase64,'base64'));
@@ -100,6 +121,9 @@ test("skill keeps onboarding, browser handoff, workspace evidence, export and fa
   // concise phrasing. These assertions cover the main delivered text itself;
   // the Markdown skill must not depend on inaccessible package references.
   const decisions = [
+    /`parameters\.browserText`/u,
+    /delivers the query over stdin/u,
+
     /The user completes protected input/u,
     /Keep routine work headless/u,
     /will\*\*[\s\S]*Продолжить работу[\s\S]*not logout/u,

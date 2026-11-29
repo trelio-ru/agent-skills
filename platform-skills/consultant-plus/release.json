@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "consultant-plus",
-    "version": "1.1.0",
-    "summary": "Поиск и чтение документов в Chromium Trelio с отдельным видимым входом",
+    "version": "1.1.1",
+    "summary": "Поисковый запрос передаётся прямо в навык, без подготовки временного файла агентом",
     "routingSummary": "Research Russian law in the user's ConsultantPlus account, verify editions and preserve originals."
   },
   "connection": {
@@ -15,8 +15,8 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.0",
-    "minimumHostVersion": "3.34.32",
+    "version": "1.1.1",
+    "minimumHostVersion": "3.36.7",
     "entrypoint": {
       "path": "trelio-consultant-plus.mjs",
       "interpreter": "node"
@@ -37,6 +37,11 @@
         "source": "scripts/trelio-consultant-plus.mjs",
         "path": "trelio-consultant-plus.mjs",
         "mode": 493
+      },
+      {
+        "source": "scripts/trelio-browser-text-input.json",
+        "path": "trelio-browser-text-input.json",
+        "mode": 420
       }
     ]
   }

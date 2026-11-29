@@ -38,10 +38,12 @@ wait for explicit selection of an independent public legal source.
 `read-text` gives bounded text and controls. Read continuation offsets as
 needed. Use a fresh `screenshot` where the UI needs visual inspection. Coordinate
 input always uses that observation's `frameId`. To search, focus the verified
-search field and pass a temporary local owner-only JSON `{"text":"query"}` via
-`type-text --frameId --inputFile`, then remove the file you created. Text and
-credentials do not belong in process arguments. Use `submit` once with the fresh
-frame, Enter or the observed search button. Send `answer-ready` after verifying
+search field. On the exact signed `skill_run` action, set
+`parameters.arguments = ["type-text", "--frameId", frameId]` and put the query
+in `parameters.browserText`. Keep any exact account selector used in the session.
+The host delivers the query over stdin. Use this field for search text only.
+Use `submit` once with the fresh frame, Enter or the observed search button.
+Send `answer-ready` after verifying
 the new results. When the outcome is unclear read back in the same session
 before any new input. Do not restart or repeat unknown operations.
 
