@@ -2,14 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "russian-post-registered-mail",
-    "version": "1.0.14",
-    "summary": "Автоматический вход через Госуслуги выбирается первым для новой сессии. Готовая команда открывает кабинет Почты; ручной вход остаётся доступен при подтверждённом ограничении.",
+    "version": "1.0.15",
+    "summary": "При открытии письма или чека навык сообщает о новой вкладке и результате скачивания.",
     "routingSummary": "Send and track Russian Post electronic registered letters with delivery evidence and delegated ESIA sign-in."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.0",
-    "minimumHostVersion": "3.36.9",
+    "version": "1.0.1",
+    "minimumHostVersion": "3.36.13",
     "entrypoint": { "path": "scripts/post-cabinet.mjs", "interpreter": "node" },
     "capabilities": ["browser"],
     "files": [
