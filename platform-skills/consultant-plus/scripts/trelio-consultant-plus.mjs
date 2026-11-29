@@ -25,10 +25,12 @@ const commands = {
   'answer-ready': { frameId: 'string' },
 };
 const fail = () => { throw new Error('MANAGED_SEARCH_INVALID_INPUT'); };
+const COMMAND_REFUSED = 'MANAGED_SEARCH_UNSUPPORTED_COMMAND';
 
 function parse(argv) {
   const [operation, ...flags] = argv;
-  if (!Object.hasOwn(commands, operation) || flags.length % 2) fail();
+  if (!Object.hasOwn(commands, operation)) throw new Error(COMMAND_REFUSED);
+  if (flags.length % 2) fail();
   const spec = commands[operation], args = {};
   for (let index = 0; index < flags.length; index += 2) {
     const field = flags[index].slice(2), value = flags[index + 1];
@@ -100,8 +102,20 @@ if (process.argv[1] && await fs.realpath(process.argv[1]) === await fs.realpath(
     // Unknown native failures may contain private page data. Keep a closed
     // diagnostic vocabulary and never retry an input from the CLI.
     const safe = ['MANAGED_SEARCH_INVALID_INPUT', 'MANAGED_SEARCH_HOST_REQUIRED', 'MANAGED_SEARCH_HOST_UPGRADE_REQUIRED', 'SKILL_BROWSER_TEXT_INVALID'];
-    process.stdout.write(JSON.stringify({ schemaVersion: 1, state: 'error',
-      code: safe.includes(error.message) ? error.message : 'MANAGED_SEARCH_RUNTIME_FAILED' }) + '\n');
+    // Keep the existing failure code and exit status. The static recovery
+    // hint can safely cross the bridge even when argv contained a query.
+    const result = {
+      schemaVersion: 1,
+      state: 'error',
+      code: safe.includes(error.message) ? error.message : 'MANAGED_SEARCH_RUNTIME_FAILED',
+    };
+    if (error.message === COMMAND_REFUSED) {
+      result.code = 'MANAGED_SEARCH_INVALID_INPUT';
+      result.reason = 'unsupported_command';
+      result.message = 'Неизвестная команда КонсультантПлюс. Вызовите commands через runtimeExecution.localAction с тем же аккаунтом. Для поиска откройте браузер навыка через open, проверьте поле через read-text, передайте запрос через type-text с parameters.browserText и отправьте через submit.';
+      result.nextArguments = ['commands'];
+    }
+    process.stdout.write(JSON.stringify(result) + '\n');
     process.exitCode = 1;
   }
 }

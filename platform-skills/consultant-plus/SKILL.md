@@ -11,8 +11,9 @@ metadata:
 Use the signed Trelio Chromium session with the user's authorized ConsultantPlus
 account. Before the first action load current `get_agent_skill` instructions and
 execution. Call the exact `runtimeExecution.localAction` with the command in
-`parameters.arguments`. `commands` lists the exact arguments. The workflow is
-the same in supported clients with the Trelio local runtime.
+`parameters.arguments`. On `unsupported_command`, call `commands` through the
+same signed action and account. Resume in the skill's browser. Opening the
+client's built-in browser cannot restore that account session.
 
 ## Access and session
 

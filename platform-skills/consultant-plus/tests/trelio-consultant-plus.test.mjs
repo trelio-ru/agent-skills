@@ -72,6 +72,21 @@ test('signed provider preserves shared headless, paced search, manual handoff an
     'type-text', '--frameId', 'fresh'], {env:{...process.env,...env},input:text,encoding:'utf8',timeout:15000});
   assert.equal(native.status,0,native.stderr);
   assert.deepEqual(JSON.parse(native.stdout).args,{frameId:'fresh',text});
+  // An invented shortcut must fail before browser access and explain
+  // recovery to the agent without reflecting the requested text.
+  const unsupported = spawnSync(process.execPath,
+    [fileURLToPath(new URL('../scripts/trelio-consultant-plus.mjs', import.meta.url)),
+      'search', '--query', text],
+    { env: { ...process.env, TRELIO_VISUAL_SESSION_MODULE_URL: 'file:///unreachable-host.mjs' },
+      encoding: 'utf8', timeout: 15000 });
+  assert.equal(unsupported.status, 1, unsupported.stderr);
+  const refusal = JSON.parse(unsupported.stdout);
+  assert.equal(refusal.state, 'error');
+  assert.equal(refusal.code, 'MANAGED_SEARCH_INVALID_INPUT');
+  assert.equal(refusal.reason, 'unsupported_command');
+  assert.deepEqual(refusal.nextArguments, ['commands']);
+  assert.match(refusal.message, /runtimeExecution\.localAction.*parameters\.browserText/u);
+  assert.ok(!unsupported.stdout.includes('Поиск без файла'));
   assert.deepEqual((await run(['submit','--frameId','fresh'],env)).args,
     {action:'key',key:'Enter',frameId:'fresh'});
   assert.deepEqual((await run(['submit','--frameId','fresh','--x','74','--y','45'],env)).args,
