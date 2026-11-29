@@ -8,7 +8,10 @@
       "name": "model.safetensors",
       "url": "https://huggingface.co/ai-sage/GigaAM-v4/resolve/180301a192bb45bc2b2ca122e0d4aab24ffe7a96/model.safetensors",
       "bytes": 486276070,
-      "sha256": "2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a"
+      "sha256": "2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a",
+      "fallbackUrls": [
+        "https://trelio.ru/media/model-artifacts/gigaam/2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a/model.safetensors"
+      ]
     }
   ]
 }

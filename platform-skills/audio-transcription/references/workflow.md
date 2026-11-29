@@ -72,7 +72,8 @@ Setup проверяет импорт Whisper в том же закрытом о
 
 GigaAM-v4 использует отдельную закрытую папку `v4_rnnt`. В ней свой plan,
 окружение и веса из публичного Hugging Face, 486 276 070 байт. Для установки
-разрешены только закреплённая ревизия и указанные cache/Xet redirects.
+разрешены только закреплённая ревизия, указанные cache/Xet redirects и
+резервная неизменяемая копия тех же весов на Trelio.
 Старый кеш v3 и его receipt остаются доступными для продолжения заданий.
 Дополнительная среда может
 потребовать до 1,5 ГиБ загрузки; перед началом нужен запас 4 ГиБ на диске.
@@ -81,14 +82,23 @@ uv скачивается как закреплённый binary с провер
 Системные установки и PATH не меняются; pip/uv config и ambient credentials
 не наследуются. FFmpeg берётся только из закреплённого wheel imageio-ffmpeg,
 никогда из переменной окружения или случайного PATH.
+
+При явном терминальном сетевом сбое запроса к PyPI установщик один раз
+повторяет тот же `uv sync --frozen`. Он выбирает доступный DNS-адрес исходного
+доменного имени после обычной TLS-проверки и передаёт только эти запросы через
+временный loopback CONNECT. TLS и pinned hashes проверяет сам uv. Другие
+поставщики идут прежним путём. Обе попытки делят один лимит времени и одну
+заявку на установку. Ошибки целостности, сертификата, прав доступа и неизвестный
+исход дочернего процесса не открывают повтор. Системный DNS не меняется.
+
 Для поддерживаемого Windows x64 runtime сам задаёт маркер архитектуры
 `AMD64` по архитектуре запущенного Node: общий host не передаёт ambient
 `PROCESSOR_*`. Это нужно managed Python 3.11 и uv; чужой
 `PROCESSOR_ARCHITEW6432` не наследуется и не меняет выбранную среду.
 
 Источники установки: публичные GitHub releases Astral uv/Python standalone,
-PyPI, CPU wheels PyTorch и Hugging Face. Для восстановления старых задач
-GigaAM-v3 доступны официальный CDN и резервное зеркало Trelio. Порядок для v3:
+PyPI, CPU wheels PyTorch и Hugging Face. Модели GigaAM-v3 и GigaAM-v4
+имеют резервные копии на Trelio. Порядок для этих моделей:
 проверенный локальный файл → официальный источник → закреплённое
 HTTPS-зеркало при недоступности сети/TLS, HTTP 404/410, 429 или 5xx. Transient
 ошибки сохраняют максимум три прежних попытки на источник; один исходный
@@ -97,16 +107,17 @@ deadline охватывает все источники, redirects, ожидан
 загрузку без переключения. `.part` можно продолжить только для тех же size/SHA;
 исполнение разрешено лишь после проверки полного файла и исходного deadline.
 
-Зеркало GigaAM-v3 входит в подписанный manifest по full SHA-256. Предыдущий
-точный receipt с теми же weights/deps/платформой/каталогом остаётся валиден;
-setup нового плана требует его собственный hash.
+Зеркала GigaAM входят в подписанные манифесты по полному SHA-256.
+Предыдущие точные квитанции установки с теми же weights/deps/платформой/каталогом
+остаются валидными. Новый setup требует hash текущего плана.
 
-Публичное зеркало: `https://trelio.ru/media/model-artifacts/gigaam/` + SHA-256 +
-`/v3_rnnt.ckpt`. Рядом доступны `LICENSE` и `provenance.json`. Это public static
-media вне product releases и company storage, а не endpoint распознавания.
-Maintainer публикует только проверенную копию 446 390 032 bytes с SHA-256
-`6b902433bfdc707c0995f3cb94f033bddc16bd5d0a1cf3bf0ff10d6b5e36ed12` и MIT
-notice GigaChat Team. Private staging под `/opt/trelio-media/.model-staging/`
+Публичные копии находятся под `https://trelio.ru/media/model-artifacts/gigaam/`
+в каталогах по SHA-256 исходного файла. Имена, размер, digest и первичные
+источники указаны в `scripts/artifacts.json` и `scripts/gigaam-v4-artifacts.json`.
+Рядом с каждой копией есть `LICENSE` и `provenance.json`.
+Это статические файлы вне product releases и company storage.
+Maintainer публикует только проверенную byte-identical копию с её license notice.
+Private staging под `/opt/trelio-media/.model-staging/`
 проверяется целиком до атомарного create-only rename в
 `/opt/trelio-media/public/model-artifacts/gigaam/<sha256>/`; прежний каталог
 никогда не перезаписывается. После публикации обязательны обычный HTTPS,

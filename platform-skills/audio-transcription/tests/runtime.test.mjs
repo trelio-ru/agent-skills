@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {artifacts, childEnvironment, digest, downloadArtifact, ensureSetup, gigaamV4, installationPlan, modelDirectory, performSetup, providerRoot, pythonPath, ready, startSetup, unpackUv, whisper} from '../scripts/bootstrap.mjs';
 import {argumentsObject, run, RUNTIME_VERSION} from '../scripts/audio-transcription.mjs';
+import {installPythonRuntime} from '../scripts/python-install.mjs';
 import {atomicJson, privateDirectory} from '../scripts/storage.mjs';
 import {buildRuntimePackage} from '../../tools/build-runtime-package.mjs';
 import {processSourceOriginal,readSourceOriginalInput,readSourceProgressJson,sourceFileFingerprint} from '../scripts/source-original.mjs';
@@ -428,6 +429,79 @@ test('transient transport/server errors receive three safe attempts, without int
   fs.rmSync(root, {recursive: true});
 });
 
+const resetOutput = (host = 'files.pythonhosted.org') => [
+  'error: Failed to download a dependency',
+  `  cause: Failed to fetch: https://${host}/fixture.whl`,
+  '  cause: client error (Connect)',
+  '  cause: Connection reset by peer (os error 54)',
+].join('\n');
+
+test('uv retries the same frozen install once after a PyPI connection reset', async () => {
+  const calls = [];
+  let closed = 0;
+  const args = ['sync', '--frozen', '--project', 'exact-project'];
+  const env = {UV_NO_CONFIG: '1', UV_CACHE_DIR: 'exact-cache'};
+  const result = await installPythonRuntime('exact-uv', args, env, {
+    launch: async (...call) => {
+      calls.push(call);
+      return calls.length === 1 ? {status: 2, stderr: resetOutput()} : {status: 0};
+    },
+    openTunnel: async host => {
+      assert.equal(host, 'files.pythonhosted.org');
+      return {url: 'http://127.0.0.1:32100', close: () => { closed++; }};
+    },
+  });
+  assert.equal(result.status, 0);
+  assert.equal(calls.length, 2);
+  assert.equal(closed, 1);
+  assert.deepEqual(calls.map(call => call.slice(0, 2)), [['exact-uv', args], ['exact-uv', args]]);
+  assert.equal(calls[0][2], env);
+  assert.equal(calls[1][2].HTTPS_PROXY, 'http://127.0.0.1:32100');
+  assert.equal(calls[1][2].UV_CACHE_DIR, env.UV_CACHE_DIR);
+  assert.match(calls[1][2].NO_PROXY, /(?:^|,)download-r2\.pytorch\.org(?:,|$)/u);
+  assert.ok(calls[1][3] < calls[0][3], 'both launches share one installation deadline');
+});
+
+test('uv refusal, integrity failures and unknown child exit never open the recovery route', async () => {
+  for (const result of [
+    {status: 0},
+    {status: null, stderr: resetOutput(), error: Error('killed')},
+    {status: 2, stderr: resetOutput('download.pytorch.org')},
+    {status: 2, stderr: resetOutput('files.pythonhosted.org.invalid')},
+    {status: 2, stderr: resetOutput() + '\nHash mismatch'},
+    {status: 2, stderr: resetOutput() + '\nunknown certificate issuer'},
+    {status: 2, stderr: resetOutput() + '\n403 Client Error'},
+  ]) {
+    let launches = 0;
+    assert.equal(await installPythonRuntime('exact-uv', [], {}, {
+      launch: async () => { launches++; return result; },
+      openTunnel: () => assert.fail('this outcome does not authorize network recovery'),
+    }), result);
+    assert.equal(launches, 1);
+  }
+});
+
+test('the signed GigaAM-v4 mirror is opened only after upstream unavailability', async t => {
+  const root = temporary(); t.after(() => fs.rmSync(root, {recursive: true}));
+  const model = gigaamV4.models[0], mirror = model.fallbackUrls[0], requested = [];
+  await assert.rejects(downloadArtifact(model, path.join(root, model.name), {
+    retryDelays: [],
+    fetcher: async url => {
+      requested.push(url.href);
+      return new Response(null, {status: url.href === model.url ? 404 : 403});
+    },
+  }), /AUDIO_DOWNLOAD_FAILED/u);
+  assert.deepEqual(requested, [model.url, mirror]);
+  requested.length = 0;
+  await assert.rejects(downloadArtifact(model, path.join(root, model.name), {
+    fetcher: async url => {
+      requested.push(url.href);
+      return new Response(null, {status: 302, headers: {location: mirror}});
+    },
+  }), /AUDIO_DOWNLOAD_ORIGIN_DENIED/u);
+  assert.deepEqual(requested, [model.url]);
+});
+
 const withMirror = value => ({...artifact(value), fallbackUrls: [
   `https://trelio.ru/media/model-artifacts/gigaam/${digest(value)}/v3_rnnt.ckpt`,
 ]});
@@ -489,23 +563,29 @@ test('only the signed digest-addressed HTTPS model mirror is admitted before any
 
 test('adding only a model mirror preserves a completed exact installation, not permission for a new setup',async t=>{
   const root=temporary();t.after(()=>fs.rmSync(root,{recursive:true}));
-  const {planHash,...material}=installationPlan(root);
-  assert.ok(material.models[0].fallbackUrls?.length);
-  const oldMaterial={...material,models:material.models.map(({fallbackUrls,...model})=>model),
-    sources:material.sources.filter(source=>source!=='trelio.ru')};
-  const oldHash=digest(JSON.stringify(oldMaterial));assert.notEqual(oldHash,planHash);
-  // Readiness checks installed identity/file presence, not inference. This
-  // sparse synthetic file is never loaded; native CI separately verifies the
-  // entire genuine checkpoint before actual inference on every supported OS.
-  fs.mkdirSync(path.dirname(pythonPath(root)),{recursive:true});fs.writeFileSync(pythonPath(root),'');
-  fs.mkdirSync(path.join(root,'models'));
-  for(const model of material.models){const file=path.join(root,'models',model.name);fs.writeFileSync(file,'');fs.truncateSync(file,model.bytes);}
-  atomicJson(path.join(root,'installed.json'),{planHash:oldHash,model:material.model});
-  const before=fs.readFileSync(path.join(root,'installed.json'));assert.equal(ready(root),true);
-  assert.deepEqual(fs.readFileSync(path.join(root,'installed.json')),before,'compatibility never rewrites historical consent');
-  atomicJson(path.join(root,'download-consent.json'),{planHash:oldHash});
-  await assert.rejects(performSetup(oldHash,root),/AUDIO_DOWNLOAD_CONSENT_REQUIRED/u);
-  assert.equal(fs.existsSync(path.join(root,'setup.lock')),false);
+  for (const model of [artifacts.model, gigaamV4.model]) {
+    const directory = privateDirectory(path.join(root,model));
+    const {planHash,...material}=installationPlan(directory,model);
+    assert.ok(material.models[0].fallbackUrls?.length);
+    const oldMaterial={...material,models:material.models.map(({fallbackUrls,...model})=>model),
+      sources:material.sources.filter(source=>source!=='trelio.ru')};
+    const oldHash=digest(JSON.stringify(oldMaterial));assert.notEqual(oldHash,planHash);
+    // Readiness checks identity and file presence. Real inference never loads
+    // this sparse fixture and separately verifies the genuine complete digest.
+    fs.mkdirSync(path.dirname(pythonPath(directory)),{recursive:true});fs.writeFileSync(pythonPath(directory),'');
+    fs.mkdirSync(path.join(directory,'models'));
+    for(const item of material.models){
+      const file=path.join(directory,'models',item.name);
+      fs.writeFileSync(file,'');fs.truncateSync(file,item.bytes);
+    }
+    atomicJson(path.join(directory,'installed.json'),{planHash:oldHash,model});
+    const before=fs.readFileSync(path.join(directory,'installed.json'));
+    assert.equal(ready(directory,model),true);
+    assert.deepEqual(fs.readFileSync(path.join(directory,'installed.json')),before);
+    atomicJson(path.join(directory,'download-consent.json'),{planHash:oldHash});
+    await assert.rejects(performSetup(oldHash,directory,{model}),/AUDIO_DOWNLOAD_CONSENT_REQUIRED/u);
+    assert.equal(fs.existsSync(path.join(directory,'setup.lock')),false);
+  }
 });
 
 test('a worker that dies before its first checkpoint is reported as interrupted', async () => {
@@ -640,7 +720,7 @@ test('signed package binds upstream source, inference entrypoints and full guide
   const upstream = JSON.parse(fs.readFileSync(path.join(providerRoot, 'engine/vendor/origin.json')));
   for (const [name, expected] of Object.entries(upstream.files)) assert.equal(digest(fs.readFileSync(path.join(providerRoot, 'engine/vendor/gigaam', name))), expected);
   for (const name of ['engine/v4/pyproject.toml','engine/v4/uv.lock','engine/vendor/v4/gigaam/__init__.py',
-    'engine/vendor/v4/origin.json','scripts/gigaam-v4-artifacts.json']) {
+    'engine/vendor/v4/origin.json','scripts/gigaam-v4-artifacts.json','scripts/python-install.mjs']) {
     assert.ok(bytes.files.some(file => file.path === name), name);
   }
   const v4Vendor = 'engine/vendor/v4';

@@ -9,6 +9,7 @@ import {gunzipSync, inflateRawSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.mjs';
+import {installPythonRuntime} from './python-install.mjs';
 
 export const providerRoot = fileURLToPath(new URL('../', import.meta.url));
 export const artifacts = JSON.parse(fs.readFileSync(new URL('artifacts.json', import.meta.url)));
@@ -58,7 +59,8 @@ export function installationPlan(root = stateDirectory(), model = artifacts.mode
     requiredFreeBytes: 4 * 1024 ** 3,
     sources: ['github.com/astral-sh/uv', 'github.com/astral-sh/python-build-standalone', 'pypi.org', 'files.pythonhosted.org',
       ...(!usesHuggingFace ? ['download.pytorch.org', 'cdn.chatwm.opensmodel.sberdevices.ru', 'trelio.ru']
-        : [...(useWhisper ? [] : ['download.pytorch.org']), 'huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co'])],
+        : [...(useWhisper ? [] : ['download.pytorch.org']), 'huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co',
+          ...(model === gigaamV4.model ? ['trelio.ru'] : [])])],
     localAudioOnly: true};
   return {...material, planHash: digest(JSON.stringify(material))};
 }
@@ -96,7 +98,7 @@ export function ready(root, model = artifacts.model) {
   // bound. This accepts no prior-model/foreign installation and writes no
   // historical consent. A NEW setup still requires the complete current plan.
   const {planHash, ...material} = plan;
-  const previousHash = model === artifacts.model ? digest(JSON.stringify({...material,
+  const previousHash = material.models.some(model => model.fallbackUrls?.length) ? digest(JSON.stringify({...material,
     models: material.models.map(({fallbackUrls, ...model}) => model),
     sources: material.sources.filter(source => source !== 'trelio.ru')})) : null;
   return receipt?.model === plan.model && (receipt?.planHash === planHash || previousHash !== null && receipt?.planHash === previousHash)
@@ -114,9 +116,11 @@ export async function downloadArtifact(artifact, target, {fetcher = fetch, retry
   // This is a fixed public checkpoint mirror, never a model/env URL override
   // or general Trelio HTTP client. Validate the COMPLETE signed source list
   // before the first request; query strings/credentials/ports are not admitted.
-  const mirrorUrl = `https://trelio.ru/media/model-artifacts/gigaam/${artifact.sha256}/v3_rnnt.ckpt`;
+  const v4 = pinned === gigaamV4.models[0];
+  const mirrorName = v4 ? 'model.safetensors' : 'v3_rnnt.ckpt';
+  const mirrorUrl = `https://trelio.ru/media/model-artifacts/gigaam/${artifact.sha256}/${mirrorName}`;
   if (!Array.isArray(mirrors) || mirrors.length > 1 || !/^[a-f0-9]{64}$/u.test(artifact.sha256)
-    || pinned && mirrors.length || mirrors.some(url => url !== mirrorUrl)) throw Error('AUDIO_DOWNLOAD_ORIGIN_DENIED');
+    || pinned && !v4 && mirrors.length || mirrors.some(url => url !== mirrorUrl)) throw Error('AUDIO_DOWNLOAD_ORIGIN_DENIED');
   // Every origin, redirect, retry, backoff and body uses ONE original deadline.
   // Failover is a bounded read of the SAME size/hash, not another installation
   // attempt, a TLS bypass or permission to try different model bytes.
@@ -140,6 +144,11 @@ export async function downloadArtifact(artifact, target, {fetcher = fetch, retry
 
 function permittedArtifactOrigin(url, artifact, mirrorUrl, pinned) {
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
+  // The Trelio file is a separately selected fallback, never an upstream
+  // redirect. Its endpoint must serve the exact file without any redirect.
+  if (url.hostname === 'trelio.ru' || artifact.url === mirrorUrl) {
+    return artifact.url === mirrorUrl && artifact.fallbackUrls?.includes(mirrorUrl) && url.href === mirrorUrl;
+  }
   if (pinned) {
     const v4 = pinned === gigaamV4.models[0];
     const repository = v4 ? gigaamV4.repository : 'Systran/faster-whisper-small';
@@ -151,8 +160,7 @@ function permittedArtifactOrigin(url, artifact, mirrorUrl, pinned) {
     return (v4 || pinned.name === 'model.bin')
       && ['us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co'].includes(url.hostname);
   }
-  return ['github.com', 'release-assets.githubusercontent.com', 'cdn.chatwm.opensmodel.sberdevices.ru'].includes(url.hostname)
-    || artifact.fallbackUrls?.includes(mirrorUrl) && url.href === mirrorUrl;
+  return ['github.com', 'release-assets.githubusercontent.com', 'cdn.chatwm.opensmodel.sberdevices.ru'].includes(url.hostname);
 }
 
 async function downloadOnce(artifact, target, fetcher, signal, mirrorUrl, pinned) {
@@ -341,7 +349,10 @@ function isProcessAlive(pid) {
   try {process.kill(pid, 0); return true;} catch {return false;}
 }
 
-export async function performSetup(approvedHash, root, {installerFailure = null, model = artifacts.model} = {}) {
+export async function performSetup(approvedHash, root, {
+  installerFailure = null, model = artifacts.model,
+  installRuntime = installPythonRuntime, fetcher = fetch,
+} = {}) {
   const plan = installationPlan(root, model);
   const consent = readJson(path.join(root, 'download-consent.json'));
   const request = readJson(path.join(root, 'setup-dispatch.json'));
@@ -371,16 +382,17 @@ export async function performSetup(approvedHash, root, {installerFailure = null,
     for (const child of ['downloads', 'bin', 'models', 'engine']) privateDirectory(path.join(root, child));
     state('runtime-download');
     const archive = path.join(root, 'downloads', `uv-${artifacts.uvVersion}.${plan.uv.format}`);
-    await downloadArtifact(plan.uv, archive);
+    await downloadArtifact(plan.uv, archive, {fetcher});
     const executable = path.join(root, 'bin', process.platform === 'win32' ? 'uv.exe' : 'uv');
     const temporary = executable + '.tmp';
     fs.writeFileSync(temporary, unpackUv(fs.readFileSync(archive), plan.uv.format), {mode: 0o700});
     fs.renameSync(temporary, executable);
     for (const name of ['pyproject.toml', 'uv.lock']) fs.copyFileSync(path.join(engineSource(model), name), path.join(root, 'engine', name));
     state('runtime-install');
-    const installed = spawnSync(executable, ['sync', '--frozen', '--no-dev', '--no-install-project', '--managed-python', '--python', artifacts.pythonVersion,
+    const installed = await installRuntime(executable, ['sync', '--frozen', '--no-dev', '--no-install-project',
+      '--managed-python', '--python', artifacts.pythonVersion,
       ...(model === whisper.model ? ['--no-build'] : []), '--project', path.join(root, 'engine')],
-      {shell: false, windowsHide: true, env: childEnvironment(root), stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 1024 * 1024, timeout: 15 * 60 * 1000});
+      childEnvironment(root));
     if (installed.error || installed.status !== 0 || !fs.existsSync(pythonPath(root))) {
       // Only a provider-owned synthetic CI harness can inject this callback.
       // Production never emits installer stderr, private paths or environment.
@@ -395,7 +407,7 @@ export async function performSetup(approvedHash, root, {installerFailure = null,
       if (probe.error || probe.status !== 0) throw Error('AUDIO_WHISPER_RUNTIME_IMPORT_FAILED');
     }
     state('model-download');
-    for (const model of plan.models) await downloadArtifact(model, path.join(root, 'models', model.name));
+    for (const model of plan.models) await downloadArtifact(model, path.join(root, 'models', model.name), {fetcher});
     atomicJson(path.join(root, 'installed.json'), {planHash: plan.planHash, model: plan.model, installedAt: new Date().toISOString()});
     atomicJson(path.join(root, 'setup.json'), {state: 'ready', stage: 'complete'});
   } catch (error) {
