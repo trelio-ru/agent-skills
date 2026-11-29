@@ -2,12 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "document-facsimile",
-    "version": "1.0.2",
-    "summary": "Временную копию подписи для PDF и других редакторов создаёт и удаляет сам навык."
+    "version": "1.0.3",
+    "summary": "Временную копию подписи для PDF и других редакторов создаёт и удаляет сам навык.",
+    "routingSummary": "Insert authorized signature images into DOCX and PDF documents."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "minimumHostVersion": "3.7.0",
     "entrypoint": { "path": "scripts/trelio-facsimile.py", "interpreter": "python" },
     "capabilities": ["local-session", "local-accounts-v1", "network"],
