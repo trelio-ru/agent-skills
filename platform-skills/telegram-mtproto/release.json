@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.18.1",
-    "summary": "Исправлен предпросмотр ответа в Telegram от личного аккаунта, в том числе с прикреплённым фото.",
+    "version": "2.18.2",
+    "summary": "При сетевой недоступности реестра установщик загружает закреплённые зависимости с зеркала Трелио.",
     "routingSummary": "Read, search, send, and manage Telegram messages, files, and chats, and read individual profile bios."
   },
   "connection": {
@@ -19,7 +19,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.19.1",
+    "version": "2.19.2",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "trelio-telegram.py",
@@ -31,6 +31,16 @@
       "local-accounts-v1"
     ],
     "files": [
+      {
+        "source": "scripts/runtime-requirements.txt",
+        "path": "scripts/runtime-requirements.txt",
+        "mode": 420
+      },
+      {
+        "source": "scripts/runtime-build-constraints.txt",
+        "path": "scripts/runtime-build-constraints.txt",
+        "mode": 420
+      },
       {
         "source": "scripts/trelio-source-media.json",
         "path": "trelio-source-media.json",

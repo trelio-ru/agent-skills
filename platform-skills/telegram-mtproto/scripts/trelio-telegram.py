@@ -54,15 +54,9 @@ LEGACY_API_HASH_FILE_NAME = "api_hash"
 # without migrating or reauthorizing the independent personal session.
 RUNTIME_VERSION = "1"
 POLICY_MODES = ("confirm", "read-only")
-# Windows Python does not ship the IANA timezone database used by export.
-# Pinning tzdata beside the other bootstrap dependencies keeps the same named
-# timezone contract on every supported OS without falling back to guessed UTC
-# offsets or platform-specific timezone names.
-RUNTIME_PYTHON_PACKAGES = (
-    "telethon>=1.45,<2",
-    "qrcode[pil]>=8,<9",
-    "tzdata>=2025.2,<2027",
-)
+RUNTIME_PYTHON_LOCK = Path(__file__).resolve().with_name("runtime-requirements.txt")
+RUNTIME_PYPI = "https://pypi.org/simple/"
+RUNTIME_PYPI_MIRROR = "https://trelio.ru/media/dependency-artifacts/pypi/telegram-v1/simple/"
 MAX_MESSAGE_CHARS = 4096
 # Telethon's client default is Markdown today, but relying on that implicit
 # default makes formatted output changeable by a dependency update or caller
@@ -1432,29 +1426,53 @@ def prompt_choice(
     return prompt_choice_terminal(prompt, choices, cancel_label=cancel_label)
 
 
+def runtime_registry_unavailable(output: str) -> bool:
+    # pip connects only to the declared index and its public file origin. A
+    # hash, certificate, access or build error must never open the mirror.
+    if re.search(r'hash(?:es)? do not match|hash mismatch|SSLError|certificate|\b40[13] (?:Client Error|Forbidden|Unauthorized)', output, re.I):
+        return False
+    return bool(re.search(r'NewConnectionError|ConnectTimeoutError|ReadTimeoutError|ConnectionResetError|NameResolutionError|Temporary failure in name resolution|too many (?:408|429|500|502|503|504) error responses', output, re.I))
+
+
+def install_runtime_dependencies(python: Path, run=subprocess.run) -> None:
+    argv = [str(python), "-I", "-m", "pip", "--isolated", "install",
+            "--disable-pip-version-check", "--no-input", "--no-cache-dir", "--require-hashes",
+            "--retries", "1", "--timeout", "12"]
+    # Ignore ambient pip config and credentials. We install the hash-pinned
+    # tools first so the source-only pyaes cannot resolve a nested build graph.
+    allowed = {"HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "LOCALAPPDATA",
+               "APPDATA", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "PATH"}
+    env = {name: value for name, value in os.environ.items() if name.upper() in allowed}
+    env["PIP_CONFIG_FILE"] = os.devnull
+    origin = RUNTIME_PYPI
+    deadline = time.monotonic() + 180
+    try:
+        for options in (["--no-deps", "--requirement", str(RUNTIME_PYTHON_LOCK.with_name("runtime-build-constraints.txt"))],
+                        ["--no-build-isolation", "--requirement", str(RUNTIME_PYTHON_LOCK)]):
+            def attempt(index):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, 180)
+                return run([*argv, *options, "--index-url", index], env=env, check=False, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=remaining)
+
+            completed = attempt(origin)
+            if origin == RUNTIME_PYPI and completed.returncode > 0 and runtime_registry_unavailable(completed.stderr):
+                origin = RUNTIME_PYPI_MIRROR
+                completed = attempt(origin)
+            if completed.returncode != 0:
+                raise TelegramRuntimeError("Cannot install Telegram runtime dependencies.")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise TelegramRuntimeError("Cannot install Telegram runtime dependencies.") from error
+
+
 def command_bootstrap(_args: argparse.Namespace) -> dict[str, Any]:
     root = runtime_root()
     python = runtime_python()
     ensure_private_directory(root.parent)
     if not python.exists():
         venv.EnvBuilder(with_pip=True, clear=False).create(root)
-    completed = subprocess.run(
-        [
-            str(python),
-            "-m",
-            "pip",
-            "install",
-            "--disable-pip-version-check",
-            *RUNTIME_PYTHON_PACKAGES,
-        ],
-        check=False,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if completed.returncode != 0:
-        detail = completed.stderr.strip().splitlines()[-1] if completed.stderr.strip() else "pip failed"
-        raise TelegramRuntimeError(f"Cannot install Telegram runtime: {detail}")
+    install_runtime_dependencies(python)
     return {"runtimeReady": True, "runtimePython": str(python)}
 
 

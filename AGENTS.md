@@ -356,10 +356,12 @@ workflow's completed-result recovery and native reuse regressions.
 First authorized use prepares the fixed signed environment without an owner question; offline doctor stays read-only. One durable setup dispatch is separate from the SAME private source/inference binding; unknown is status-only. No Telegram quota/new task. Native cold-install/inference/reparse/file-integrity gates are mandatory. Atomic progress rotation is pending only; original/final identity and ACL refusals stay strict.
 Windows first-install проверяется без ambient `PROCESSOR_*`, как после signed
 host: provider сам задаёт архитектуру поддерживаемого managed Python.
-Python runtime recovery makes one frozen uv retry after a terminal PyPI
-transport failure, using an alternate TLS-verified address of the same domain.
-The loopback tunnel is setup-only and preserves lock hashes, private state,
-the original deadline and the refusal of integrity, TLS and authorization errors.
+Python and npm cold bootstrap use the [shared dependency mirror](docs/dependency-mirror.md)
+after a terminal package-origin transport failure. Preserve the original
+dependency graph, download hashes, private state and bounded deadline.
+Integrity, TLS verification, authorization and unknown process exits stay closed.
+Publish exact static mirror bytes before signing a consumer release. Verify real
+empty caches with package registries blocked for the test process only.
 GigaAM v3 and v4 use fixed digest-addressed Trelio mirrors only after upstream
 unavailability, with ONE deadline and unchanged full size/SHA checks. Integrity,
 origin, range, ACL and authorization errors never fail over; see ASR workflow.

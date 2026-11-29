@@ -9,7 +9,7 @@ import {gunzipSync, inflateRawSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.mjs';
-import {installPythonRuntime} from './python-install.mjs';
+import {installPythonRuntime, pythonBuildIndex} from './python-install.mjs';
 
 export const providerRoot = fileURLToPath(new URL('../', import.meta.url));
 export const artifacts = JSON.parse(fs.readFileSync(new URL('artifacts.json', import.meta.url)));
@@ -61,7 +61,7 @@ export function installationPlan(root = stateDirectory(), model = artifacts.mode
       ...(!usesHuggingFace ? ['download.pytorch.org', 'cdn.chatwm.opensmodel.sberdevices.ru', 'trelio.ru']
         : [...(useWhisper ? [] : ['download.pytorch.org']), 'huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co',
           ...(model === gigaamV4.model ? ['trelio.ru'] : [])])],
-    localAudioOnly: true};
+    localAudioOnly: true, dependencyMirror: pythonBuildIndex};
   return {...material, planHash: digest(JSON.stringify(material))};
 }
 
@@ -97,11 +97,12 @@ export function ready(root, model = artifacts.model) {
   // model/dependency hashes, platform, directory and original sources remain
   // bound. This accepts no prior-model/foreign installation and writes no
   // historical consent. A NEW setup still requires the complete current plan.
-  const {planHash, ...material} = plan;
-  const previousHash = material.models.some(model => model.fallbackUrls?.length) ? digest(JSON.stringify({...material,
+  const {planHash, dependencyMirror: _mirror, ...material} = plan;
+  const previousHash = digest(JSON.stringify(material));
+  const beforeModelMirror = material.models.some(model => model.fallbackUrls?.length) ? digest(JSON.stringify({...material,
     models: material.models.map(({fallbackUrls, ...model}) => model),
     sources: material.sources.filter(source => source !== 'trelio.ru')})) : null;
-  return receipt?.model === plan.model && (receipt?.planHash === planHash || previousHash !== null && receipt?.planHash === previousHash)
+  return receipt?.model === plan.model && [planHash, previousHash, beforeModelMirror].filter(Boolean).includes(receipt?.planHash)
     && fs.existsSync(pythonPath(root)) && plan.models.every(model => {
     const stat = fs.lstatSync(path.join(root, 'models', model.name), {throwIfNoEntry: false});
     return stat?.isFile() && !stat.isSymbolicLink() && stat.size === model.bytes;
@@ -392,7 +393,7 @@ export async function performSetup(approvedHash, root, {
     const installed = await installRuntime(executable, ['sync', '--frozen', '--no-dev', '--no-install-project',
       '--managed-python', '--python', artifacts.pythonVersion,
       ...(model === whisper.model ? ['--no-build'] : []), '--project', path.join(root, 'engine')],
-      childEnvironment(root));
+      childEnvironment(root), {lockPath: path.join(root, 'engine', 'uv.lock')});
     if (installed.error || installed.status !== 0 || !fs.existsSync(pythonPath(root))) {
       // Only a provider-owned synthetic CI harness can inject this callback.
       // Production never emits installer stderr, private paths or environment.

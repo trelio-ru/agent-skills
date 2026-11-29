@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.3.1",
-    "summary": "Исправлен запуск WhatsApp и загрузка списка личных аккаунтов в компаниях без старого подключения.",
+    "version": "2.3.2",
+    "summary": "При сетевой недоступности реестра установщик загружает закреплённые зависимости с зеркала Трелио.",
     "routingSummary": "Read WhatsApp without clearing unread counts, explicitly mark one chat as read, and manage messages, media and groups."
   },
   "connection": {
@@ -18,7 +18,7 @@
     ]
   },
   "runtime": {
-    "version": "2.3.1",
+    "version": "2.3.2",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",
@@ -31,6 +31,11 @@
       "local-accounts-v1"
     ],
     "files": [
+      {
+        "source": "scripts/dependency-mirror-npm.mjs",
+        "path": "scripts/dependency-mirror-npm.mjs",
+        "mode": 420
+      },
       {
         "source": "references/commands.md",
         "path": "references/commands.md",
