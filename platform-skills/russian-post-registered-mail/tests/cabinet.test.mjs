@@ -195,6 +195,11 @@ test('only working cabinet commands observe the Page, with a compatible legacy h
     assert.equal((await controller.handle(command, browser)).state, 'post_cabinet_unavailable');
     assert.equal((await controller.handle({ action: 'cabinet-open' }, browser)).state, 'cabinet_ready');
     assert.equal((await controller.handle({ action: 'cabinet-status' }, browser)).state, 'cabinet_ready');
+    // An absent tracking link must fail in the signed handler before it opens
+    // another tab. It must never fall through to a caller-provided handler.
+    assert.deepEqual(await controller.handle({
+      action: 'complete-sent-letter', track: 'RA123456785RU', title: 'Заголовок',
+    }, browser), { state: 'sent_card_unverified' });
     assert.deepEqual(observed, []);
     assert.equal((await controller.handle(command, browser)).state, 'clicked');
     assert.equal((await controller.handle(command)).state, 'clicked');

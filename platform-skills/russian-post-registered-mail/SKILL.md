@@ -80,10 +80,11 @@ await startPostBrowser({
 });
 ```
 
-   Use `target: 'tracking'` for tracking. Supply the needed bounded
-   `handleSiteCommand(page, command)` for normal Post UI work, including
-   `rename_tracking_card` below. Run one long-lived caller, independent of TTY
-   and `write_stdin`. No VM shims, cache edits or descriptor files.
+   Use `target: 'tracking'` for standalone tracking. Supply the needed bounded
+   `handleSiteCommand(page, command)` for other Post UI work. The signed
+   module owns `complete-sent-letter` and `rename_tracking_card`. Run one
+   long-lived caller, independent of TTY and `write_stdin`. No VM shims,
+   cache edits or descriptor files.
 3. Use the Gosuslugi controller and same bound account from its `client` as
    documented in `guidePath`. Check `browser-controller status ID`, then
    `browser-controller submit ID REQUEST_UUID` with
@@ -166,6 +167,20 @@ cost before payment. Exact approved letter includes ordinary postage up to
 store/extract card details; card input, 3-D Secure and SMS/push belong to user.
 After ambiguous response check status/number; no automatic payment/submit retry.
 
+Choose the tracking title before payment. When Post confirms submission and
+the exact outgoing card shows its tracking link, submit
+`{action:'complete-sent-letter', track, title}` in the same controller before
+downloads or handoff. This single call checks the link, saves the tracking
+title and reads it after reload in the same browser context. The outgoing card
+stays open for evidence.
+
+`sent_card_complete` gives the verified title. `sent_card_title_pending`
+gives an exact track and reason. `sent_card_unverified` means the outgoing card
+did not expose a unique official link. Reconcile the same card. For a lost
+reply poll the original command ID. For an uncertain title save use the same
+action with `verifyOnly:true` before deciding on a retry. Record and report
+an unresolved title separately from confirmed payment and sending.
+
 ## Delivery status
 
 `Готово к вручению`, `Хранится`, `Ожидает в отделении` are not delivery. Confirm
@@ -180,86 +195,19 @@ Recover numbers and names from evidence. Only when the track is unknown, find
 the outgoing letter by recipient/date/document. Ask about ambiguous numbers
 while continuing exact ones. Never resend/pay to rename.
 
-For full Playwright, install this handler in the live caller before starting its
-controller. Dispatch `{action:'rename_tracking_card', track, title}` once per
-card to `renameTrackingCard(page, command)`. Use the same UI sequence in an
-already authorized browser tool when full Playwright is unavailable.
-
-```javascript
-async function renameTrackingCard(page, { track, title, verifyOnly = false }) {
-  if (typeof track !== 'string' || !/^[A-Z0-9]{1,32}$/.test(track = track.trim().toUpperCase()) ||
-      typeof title !== 'string' || !(title = title.trim()) || /[\r\n]/.test(title)) {
-    return { state: 'invalid_input' };
-  }
-  const url = 'https://www.pochta.ru/tracking';
-  const isTracking = () => page.url().split(/[?#]/)[0].replace(/\/$/, '') === url;
-  const isPost = () => ['https://www.pochta.ru', 'https://pochta.ru',
-    'https://zakaznoe.pochta.ru'].includes(new URL(page.url()).origin);
-  const wait = { timeout: 5000 };
-  const load = { ...wait, waitUntil: 'domcontentloaded' };
-  const card = page.locator('#tracking-card-portal:visible')
-    .filter({ has: page.getByText(track, { exact: true }) });
-  const number = card.getByText(track, { exact: true });
-  const button = card.locator('#tracking-card__rename-button:visible');
-  const editor = card.locator('#tracking-card__rename-input:visible');
-  const signedOut = () => page.locator('a[href*="/api/auth/login"]:visible').count();
-  async function read() {
-    if (!isTracking()) throw new Error('tracking_required');
-    if (await number.count() !== 1) {
-      const search = page.locator('#tracking-toolbar__search-input:visible');
-      await search.fill(track, wait);
-      await search.press('Enter', wait);
-    }
-    await number.waitFor({ state: 'visible', ...wait });
-    if (!isTracking() || await number.count() !== 1) throw new Error('ambiguous_card');
-    if (await signedOut()) return 'login_required';
-    await button.waitFor({ state: 'visible', ...wait });
-    // This sibling holds the persisted label. Other card text can match the name.
-    const label = button.locator('xpath=preceding-sibling::*[@title][1]');
-    const current = await label.getAttribute('title', wait);
-    if (current === null) throw new Error('missing_title');
-    return current === title ? 'match' : 'different';
-  }
-  let saving = false;
-  try {
-    if (!isPost()) return { state: 'post_page_required' };
-    if (!isTracking()) await page.goto(url, load);
-    else if (verifyOnly) await page.reload(load);
-    const before = await read();
-    if (before === 'match' && !verifyOnly) {
-      await page.reload(load);
-      return { state: await read() };
-    }
-    if (before !== 'different' || verifyOnly) return { state: before };
-    await button.click(wait);
-    if (!isTracking() || await number.count() !== 1) throw new Error('card_changed');
-    await editor.fill(title, wait);
-    // Observe only the UI's exact save response before reload. Never send it directly.
-    const response = page.waitForResponse(r => {
-      const target = new URL(r.url());
-      return target.origin === 'https://www.pochta.ru' &&
-        target.pathname === '/api/tracking/api/v1/trackings/title' &&
-        target.searchParams.get('track-number') === track && r.request().method() === 'PUT';
-    }, wait).catch(() => null);
-    saving = true;
-    try { await editor.press('Enter', wait); } catch { /* Dispatch may have happened. */ }
-    await response;
-    if (!isTracking() || await editor.count()) return { state: 'save_unverified' };
-    await page.reload(load);
-    return { state: await read() === 'match' ? 'saved' : 'save_unverified' };
-  } catch {
-    return { state: saving ? 'save_unverified' : 'tracking_control_unavailable' };
-  }
-}
-```
+For full Playwright, use the built-in controller command
+`{action:'rename_tracking_card', track, title}` in a `target:'tracking'`
+session. With an already authorized visual tool, search the exact track, open
+the matching card's name editor, save once and reload the exact card. Read the
+stored label by the rename control.
 
 `match` confirms the name, `saved` confirms persistence. For a lost controller
 result poll the same UUID first. After `save_unverified` or unknown completion,
 reconcile with `verifyOnly:true` once the editor and pending save have settled.
 The old title permits retry only after establishing current state and no pending
-save. For unavailable controls inspect the same exact card; do not infer auth
-failure. Reconcile all original numbers including failures. Record the verified
-name in already authorized evidence after read-back.
+save. For unavailable controls inspect the same exact card. Reconcile all
+original numbers including failures. Record the verified name in already
+authorized evidence after read-back.
 
 ## Compatibility
 

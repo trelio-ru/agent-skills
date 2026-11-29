@@ -142,6 +142,118 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
   return { open, advance, status, async close() { await helper?.close(); } };
 }
 
+function normalizeTrackingTitle({ track, title, verifyOnly = false }) {
+  if (typeof track !== 'string' || typeof title !== 'string' || typeof verifyOnly !== 'boolean') return null;
+  track = track.trim().toUpperCase();
+  title = title.trim();
+  if (!/^[A-Z0-9]{1,32}$/.test(track) || !title || /[\r\n]/.test(title)) return null;
+  return { track, title, verifyOnly };
+}
+
+export async function renameTrackingCard(page, command) {
+  const input = normalizeTrackingTitle(command);
+  if (!input) return { state: 'invalid_input' };
+  const { track, title, verifyOnly } = input;
+  const { url } = targets.tracking;
+  const isTracking = () => page.url().split(/[?#]/)[0].replace(/\/$/, '') === url;
+  const isPost = () => page.url() === 'about:blank' || [tracking, 'https://pochta.ru', registered].includes(pageOrigin(page));
+  const wait = { timeout: 5000 };
+  const load = { ...wait, waitUntil: 'domcontentloaded' };
+  const card = page.locator('#tracking-card-portal:visible')
+    .filter({ has: page.getByText(track, { exact: true }) });
+  const number = card.getByText(track, { exact: true });
+  const button = card.locator('#tracking-card__rename-button:visible');
+  const editor = card.locator('#tracking-card__rename-input:visible');
+  const signedOut = () => page.locator('a[href*="/api/auth/login"]:visible').count();
+  async function read() {
+    if (!isTracking()) throw new Error('tracking_required');
+    if (await number.count() !== 1) {
+      const search = page.locator('#tracking-toolbar__search-input:visible');
+      await search.fill(track, wait);
+      await search.press('Enter', wait);
+    }
+    await number.waitFor({ state: 'visible', ...wait });
+    if (!isTracking() || await number.count() !== 1) throw new Error('ambiguous_card');
+    if (await signedOut()) return 'login_required';
+    await button.waitFor({ state: 'visible', ...wait });
+    // This sibling holds the persisted label. Other card text can match the name.
+    const label = button.locator('xpath=preceding-sibling::*[@title][1]');
+    const current = await label.getAttribute('title', wait);
+    if (current === null) throw new Error('missing_title');
+    return current === title ? 'match' : 'different';
+  }
+  let saving = false;
+  try {
+    if (!isPost()) return { state: 'post_page_required' };
+    if (!isTracking()) await page.goto(url, load);
+    else if (verifyOnly) await page.reload(load);
+    const before = await read();
+    if (before === 'match' && !verifyOnly) {
+      await page.reload(load);
+      return { state: await read() };
+    }
+    if (before !== 'different' || verifyOnly) return { state: before };
+    await button.click(wait);
+    if (!isTracking() || await number.count() !== 1) throw new Error('card_changed');
+    await editor.fill(title, wait);
+    // Observe only the UI's exact save response before reload. Never send it directly.
+    const response = page.waitForResponse(r => {
+      const target = new URL(r.url());
+      return target.origin === tracking &&
+        target.pathname === '/api/tracking/api/v1/trackings/title' &&
+        target.searchParams.get('track-number') === track && r.request().method() === 'PUT';
+    }, wait).catch(() => null);
+    saving = true;
+    try { await editor.press('Enter', wait); } catch { /* Dispatch may have happened. */ }
+    await response;
+    if (!isTracking() || await editor.count()) return { state: 'save_unverified' };
+    await page.reload(load);
+    return { state: await read() === 'match' ? 'saved' : 'save_unverified' };
+  } catch {
+    return { state: saving ? 'save_unverified' : 'tracking_control_unavailable' };
+  }
+}
+
+async function completeSentLetter(page, command) {
+  const input = normalizeTrackingTitle(command);
+  if (!input) return { state: 'invalid_input' };
+  const { track, title } = input;
+  // Require the visible tracking link of the open outgoing letter. A number
+  // seen elsewhere in the cabinet or supplied from chat cannot select a card.
+  const link = visible(page, 'link', track);
+  try {
+    if (pageOrigin(page) !== registered || await link.count() !== 1) {
+      return { state: 'sent_card_unverified' };
+    }
+    const href = await link.getAttribute('href', { timeout: controlWait.timeout });
+    const target = href && new URL(href, page.url());
+    if (pageOrigin(page) !== registered || target?.origin !== tracking ||
+        target.pathname.replace(/\/$/, '') !== '/tracking' ||
+        (target.hash && target.hash !== '#' + track)) {
+      return { state: 'sent_card_unverified' };
+    }
+  } catch {
+    return { state: 'sent_card_unverified' };
+  }
+
+  let trackingPage;
+  let renaming;
+  try {
+    // Use the same admitted browser context for tracking. The original page
+    // stays open so receipt and letter downloads still target the same card.
+    trackingPage = await page.context().newPage();
+    renaming = (await renameTrackingCard(trackingPage, input)).state;
+  } catch {
+    renaming = 'tracking_control_unavailable';
+  } finally {
+    await trackingPage?.close().catch(() => {});
+  }
+  if (renaming === 'saved' || renaming === 'match') {
+    return { state: 'sent_card_complete', track, renaming, title };
+  }
+  return { state: 'sent_card_title_pending', track, renaming };
+}
+
 // The agent calls this from ordinary Node using only descriptors returned by
 // the two admitted `client` commands. The controller and the native ESIA
 // authorizer retain Gosuslugi's existing account and deadline. Post owns its
@@ -185,15 +297,23 @@ export async function startPostBrowser({
           case 'cabinet-status': return cabinet.status();
           default: {
             const result = await cabinet.status();
-            if (typeof handleSiteCommand === 'function' &&
-                ['cabinet_ready', 'cabinet_verification_required'].includes(result.state) &&
-                pageOrigin(page) === targets[target].origin) {
-              // Subscribe before a working UI action, after ESIA verification
-              // and the Post origin check. Older hosts keep the same caller API.
-              browser?.observeBrowserPage(page);
-              return handleSiteCommand(page, command);
+            if (!['cabinet_ready', 'cabinet_verification_required'].includes(result.state) ||
+                pageOrigin(page) !== targets[target].origin) {
+              return { state: 'post_cabinet_unavailable' };
             }
-            return { state: 'post_cabinet_unavailable' };
+            if (command?.action === 'complete-sent-letter') {
+              return completeSentLetter(page, command);
+            }
+            if (command?.action === 'rename_tracking_card') {
+              return target === 'tracking'
+                ? renameTrackingCard(page, command)
+                : { state: 'tracking_session_required' };
+            }
+            if (typeof handleSiteCommand !== 'function') return { state: 'post_cabinet_unavailable' };
+            // Subscribe before a working UI action, after ESIA verification
+            // and the Post origin check. Older hosts keep the same caller API.
+            browser?.observeBrowserPage(page);
+            return handleSiteCommand(page, command);
           }
         }
       },
