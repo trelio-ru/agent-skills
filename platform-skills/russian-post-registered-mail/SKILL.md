@@ -120,15 +120,11 @@ window. In Codex use native takeover where available. Never pass a visual
 browser wrapper as a full Playwright Page. An authorization refusal, uncertain
 click/callback or provider timeout does not authorize a second attempt.
 
-For evidence links such as «Чек об оплате», use the startup status flag
-`browserEventsSupported`. If absent, subscribe in Playwright before clicking,
-as described in the Gosuslugi client guide. On a supported host inspect events
-in the same command's `poll`. For `page_opened`, inspect the new page in the
-same context. Follow `download_started` through `download_finished` and verify
-a local save before reporting a file. Read late observations with
-`status --after-sequence NEXT_SEQUENCE`. If the poll has no cursor, use the
-last status cursor (0 for the first read). A click alone only confirms dispatch.
-Check its result before trying a different source or closing the browser.
+For «Чек об оплате», check startup status for `browserEventsSupported`. On older
+hosts attach Playwright listeners before clicking (see the Gosuslugi guide).
+Read `poll` and check late events with `status --after-sequence` using the last
+cursor or 0. Inspect new tabs in the same context. After `download_finished`,
+save and verify the file before reporting success or closing the browser.
 
 Keep the caller and helper alive across intermediate reads and human checks,
 within their original deadlines. Repair UI in the same admitted Page. Do not
