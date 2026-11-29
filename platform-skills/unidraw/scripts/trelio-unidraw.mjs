@@ -16,7 +16,7 @@ import { chooseProject, copyBoard, createFromTemplate, gallery } from './boards.
 import { canonicalBoardUrl, compileBoard, inspectScene, readScene, UniDrawError } from './model.mjs';
 
 const SKILL = 'unidraw';
-const VERSION = '0.2.3';
+const VERSION = '0.2.4';
 const ORIGIN = 'https://unidraw.io';
 const DASHBOARD = ORIGIN+'/app';
 const MAX_SPEC_BYTES = 192 * 1024;
@@ -31,8 +31,8 @@ const OPERATIONS = new Set([...SPEC_OPS,'list-templates','commands','doctor','se
 const error = code => { throw new UniDrawError(code); };
 const hash = value => createHash('sha256').update(value).digest('hex');
 
-// The caller names a local file. Neither the plan nor content from the
-// provider is put in argv, the process environment, or diagnostics.
+// Existing local artifacts are read by reference. Model-generated plans
+// arrive through the host's private pipe and never become local files.
 async function readLocal(filename, limit) {
   if (typeof filename!=='string' || !isAbsolute(filename)) error('INVALID_LOCAL_INPUT');
   const handle = await open(filename,constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -57,6 +57,7 @@ async function readJson(filename,limit) {
 export function parseCommand([operation,...args]) {
   if (!OPERATIONS.has(operation)) error('INVALID_COMMAND');
   if (SPEC_OPS.has(operation)) {
+    if (args.length===1 && args[0]==='--input-stdin') return {operation,inputStdin:true};
     if (args.length!==2 || args[0]!=='--spec-file' || !isAbsolute(args[1])) error('INVALID_COMMAND');
     return {operation,specFile:args[1]};
   }
@@ -422,16 +423,23 @@ async function replaceReceipt(file,receipt) {
   finally { await rm(next,{force:true}); }
 }
 
-export async function runUniDraw(argv,env=process.env) {
+export async function runUniDraw(argv,env=process.env,stdin=process.stdin) {
   let operation='parse', stage='preflight', outcome='not_dispatched', receipt=null, receiptFile;
   try {
     if (argv.length===1&&argv[0]==='__trelio_accounts_import') return {schemaVersion:1,accounts:[]};
     const parsed=parseCommand(argv);
     operation=parsed.operation;
-    if (operation==='commands') return {schemaVersion:1,operations:[...OPERATIONS],specFileOperations:[...SPEC_OPS]};
+    if (operation==='commands') return {schemaVersion:1,operations:[...OPERATIONS],specFileOperations:[...SPEC_OPS],skillInputOperations:[...SPEC_OPS]};
     if (operation==='doctor') return {schemaVersion:1,state:'ready',skillVersion:VERSION,browser:'not_checked',connection:'not_checked'};
-    const prepared=parsed.specFile?prepareSpec(operation,await readJson(parsed.specFile,MAX_SPEC_BYTES)):null;
+    let prepared=parsed.specFile?prepareSpec(operation,await readJson(parsed.specFile,MAX_SPEC_BYTES)):null;
     const {host,accountDirectory}=await browserHost(env);
+    if (parsed.inputStdin) {
+      // Parse through the signed host's bounded JSON reader before acquiring
+      // a browser or looking up a receipt. Both routes compute the same digest.
+      if (typeof host.readSkillInput!=='function') error('HOST_UPGRADE_REQUIRED');
+      const specification=await host.readSkillInput(stdin).catch(()=>error('INVALID_LOCAL_JSON'));
+      prepared=prepareSpec(operation,specification);
+    }
     if (operation==='verify-operation') {
       const observed=await receiptAt(join(accountDirectory,'operations',hash(prepared.requestId)+'.json'));
       return {schemaVersion:1,state:'ready',receipt:observed??null};

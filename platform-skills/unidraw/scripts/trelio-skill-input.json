@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "commands": [
+    {
+      "prefix": [
+        "create-board"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "inspect-board"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "apply-board-changes"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "verify-operation"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "copy-board"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "create-template-board"
+      ],
+      "kind": "json"
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { Readable } from 'node:stream';
 import {
   boardText, canonicalBoardUrl, compileBoard, plainText, projectScene, readScene, UniDrawError,
 } from '../scripts/model.mjs';
@@ -94,6 +95,10 @@ test('runtime accepts bounded local specifications and the metadata-only host im
   assert.equal((await runUniDraw(['doctor'],{})).browser,'not_checked');
   assert.equal((await runUniDraw(['setup'],{})).code,'HOST_BINDING_REQUIRED');
   assert.throws(()=>parseCommand(['create-board','--spec-file','relative.json']),{code:'INVALID_COMMAND'});
+  assert.deepEqual(parseCommand(['create-board','--input-stdin']),{operation:'create-board',inputStdin:true});
+  assert.throws(()=>parseCommand(['create-board','--spec-file',join(tmpdir(),'fixture.json'),'--input-stdin']),
+    {code:'INVALID_COMMAND'});
+  assert.throws(()=>parseCommand(['setup','--input-stdin']),{code:'INVALID_COMMAND'});
   const requestId='request-test-00000001';
   assert.throws(()=>prepareSpec('inspect-board',{board:url,limit:31}),{code:'INVALID_INSPECT_RANGE'});
   assert.throws(()=>prepareSpec('apply-board-changes',{board:url,requestId,operations:[{type:'move-group',anchorLabel:'x',dx:9999,dy:0}]}),
@@ -106,6 +111,12 @@ test('runtime accepts bounded local specifications and the metadata-only host im
 test('managed account setup packages only the existing manual login',()=>{
   const {packageBytes}=buildRuntimePackage(fileURLToPath(new URL('../',import.meta.url)));
   const files=JSON.parse(packageBytes).files;
+  const structured=files.find(entry=>entry.path==='trelio-skill-input.json');
+  assert.deepEqual(JSON.parse(Buffer.from(structured.contentBase64,'base64')),{
+    schemaVersion:1,commands:[
+      'create-board','inspect-board','apply-board-changes','verify-operation','copy-board','create-template-board',
+    ].map(operation=>({prefix:[operation],kind:'json'})),
+  });
   const setup=files.find(entry=>entry.path==='trelio-secret-setup.json');
   assert.ok(setup);
   assert.deepEqual(JSON.parse(Buffer.from(setup.contentBase64,'base64')),{
@@ -366,6 +377,11 @@ test('unknown and completed receipts never dispatch the same provider write agai
       export const readBrowserSessionBinding=()=>({});
       export const withPersistentBrowserSession=()=>{throw Error('unexpected browser');};
       export const inspectBrowserRuntime=()=>{throw Error('unexpected browser probe');};
+      export const readSkillInput=async stdin=>{
+        const chunks=[];
+        for await(const bytes of stdin) chunks.push(Buffer.from(bytes));
+        return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      };
     `);
     const env={TRELIO_SKILL_ID:'unidraw',TRELIO_SKILL_COMPANY_ID:company,TRELIO_SKILL_MEMBER_ID:member,
       TRELIO_BROWSER_SESSION_MODULE_URL:pathToFileURL(file).href,
@@ -379,6 +395,9 @@ test('unknown and completed receipts never dispatch the same provider write agai
       const got=await runUniDraw(['create-board','--spec-file',spec],env);
       assert.equal(got.reused,true,got.code);
       assert.equal(got.receipt.outcome,outcome);
+      const fromStdin=await runUniDraw(['create-board','--input-stdin'],env,Readable.from([JSON.stringify(request)]));
+      assert.deepEqual(fromStdin,got);
+
     }
     request.plan.title='Другая доска';
     await writeFile(spec,JSON.stringify(request));
