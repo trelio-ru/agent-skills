@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "yandex-search",
-    "version": "1.2.3",
-    "summary": "Гостевой Яндекс Поиск запускается без ручной настройки аккаунта",
+    "version": "1.2.4",
+    "summary": "Запросы Яндекса и Алисы передаются напрямую, включая продолжение поиска после ручной проверки.",
     "routingSummary": "Search Yandex and discuss follow-up questions with Alice AI in the managed browser."
   },
   "connection": {
@@ -15,8 +15,8 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.2.3",
-    "minimumHostVersion": "3.34.36",
+    "version": "1.2.4",
+    "minimumHostVersion": "3.36.9",
     "entrypoint": {
       "path": "trelio-yandex-search.mjs",
       "interpreter": "node"
@@ -41,6 +41,16 @@
       {
         "source": "trelio-visual-guest-profile.json",
         "path": "trelio-visual-guest-profile.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-browser-text-input.json",
+        "path": "trelio-browser-text-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
         "mode": 420
       }
     ]

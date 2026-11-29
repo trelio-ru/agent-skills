@@ -23,13 +23,13 @@ export function parseArguments(args) {
   const options = {};
   while (rest.length) {
     const flag = rest.shift();
-    requireThat(['--after-phase', '--timeout-seconds', '--session', '--channel', '--confirm', '--account-recovered', '--role', '--ref', '--browser-session', '--request', '--origin', '--navigate', '--click', '--input-file', '--request-title'].includes(flag) && !Object.hasOwn(options, flag), 'unsupported_option');
-    options[flag] = ['--confirm', '--account-recovered'].includes(flag) ? true : rest.shift();
+    requireThat(['--after-phase', '--timeout-seconds', '--session', '--channel', '--confirm', '--account-recovered', '--role', '--ref', '--browser-session', '--request', '--origin', '--navigate', '--click', '--input-file', '--input-stdin', '--request-title'].includes(flag) && !Object.hasOwn(options, flag), 'unsupported_option');
+    options[flag] = ['--confirm', '--account-recovered', '--input-stdin'].includes(flag) ? true : rest.shift();
     requireThat(options[flag] !== undefined, 'option_value_required');
   }
   const allowed = command === 'wait' ? ['--session', '--after-phase', '--timeout-seconds'] : ['status', 'review-role', 'roles', 'snapshot', 'stop'].includes(command) ? ['--session']
     : command === 'resume' ? ['--session', '--account-recovered', '--confirm']
-    : command === 'page' ? ['--session', '--navigate', '--click', '--input-file']
+    : command === 'page' ? ['--session', '--navigate', '--click', '--input-file', '--input-stdin']
     : command === 'choose-role' ? ['--session', '--ref', '--confirm']
     : command === 'authorize' ? ['--browser-session', '--request', '--origin', '--confirm', '--account-recovered', '--role', '--request-title']
     : ['configure', 'forget'].includes(command) ? ['--confirm', '--channel', '--request-title']
@@ -47,7 +47,7 @@ export function parseArguments(args) {
     let origin; try { origin = new URL(options['--origin']); } catch { throw new RuntimeError('authorization_origin_invalid'); }
     requireThat(origin.protocol === 'https:' && origin.origin === options['--origin'] && !origin.username && !origin.password && !origin.port, 'authorization_origin_invalid');
   }
-  requireThat(['--navigate', '--click', '--input-file'].filter(key => Object.hasOwn(options, key)).length <= 1, 'page_input_ambiguous');
+  requireThat(['--navigate', '--click', '--input-file', '--input-stdin'].filter(key => Object.hasOwn(options, key)).length <= 1, 'page_input_ambiguous');
   if (Object.hasOwn(options, '--input-file')) requireThat(path.isAbsolute(options['--input-file']), 'page_input_file_absolute_required');
   if (Object.hasOwn(options, '--click')) requireThat(/^\d+:\d+$/.test(options['--click']), 'page_input_invalid');
   if (Object.hasOwn(options, '--navigate')) {
@@ -146,7 +146,20 @@ async function doctor(directory, helper, root) {
       ? 'Восстановите доступ к связке login средствами macOS; повторный Touch ID не исправляет отказ Keychain.'
       : !runtimeReady ? 'bootstrap' : !configured ? 'start: первичная локальная настройка' : 'start: системная разблокировка без повторного ввода Госуслуг' };
 }
-export async function run(args, statusTimeoutMs = 30000) {
+// Read only after matching the exact active session. Admission supplies this
+// pipe for the commands in the signed package; the worker still validates
+// the original page, script or authorization payload.
+async function readHostedInput(stdin, kind, maximumBytes) {
+  const { readSkillInput } = await import(process.env.TRELIO_BROWSER_SESSION_MODULE_URL);
+  const value = await readSkillInput(stdin).catch(() => { throw new RuntimeError('local_input_invalid'); });
+  const isJson = value && typeof value === 'object' && !Array.isArray(value);
+  const valid = kind === 'json' ? isJson : typeof value === 'string';
+  requireThat(valid && Buffer.byteLength(kind === 'json' ? JSON.stringify(value) : value) <= maximumBytes,
+    'local_input_invalid');
+  return value;
+}
+
+export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) {
   if (args.length === 1 && args[0] === "__trelio_accounts_import") return importExistingAccounts();
   const { command, options } = parseArguments(args);
   if (command === 'guides') return getInstructionGuides();
@@ -288,14 +301,19 @@ export async function run(args, statusTimeoutMs = 30000) {
   if (command === 'choose-role') extra = { ref: options['--ref'], confirmed: true };
   if (command === 'resume' && options['--account-recovered']) extra = { accountRecovered: true };
   if (command === 'page') {
-    // Only a public navigation URL or an opaque snapshot reference goes in
-    // argv. Private form text uses bounded stdin or an explicit owner-only
-    // JSON file; the latter also works through typed MCP actions without stdin.
-    // The file is never deleted implicitly and cannot import vault credentials.
-    extra = options['--navigate'] !== undefined ? { action: 'navigate', url: options['--navigate'] }
-      : options['--click'] !== undefined ? { action: 'click', ref: options['--click'] }
-      : options['--input-file'] !== undefined ? validatedPagePacket(await readPrivateJson(options['--input-file'], helper))
-      : await readPagePacket();
+    // Only public navigation URLs and opaque references go in argv. Form
+    // data travels in the bounded host pipe and uses the existing validator.
+    if (options['--navigate'] !== undefined) {
+      extra = validatedPagePacket({ action: 'navigate', url: options['--navigate'] });
+    } else if (options['--click'] !== undefined) {
+      extra = validatedPagePacket({ action: 'click', ref: options['--click'] });
+    } else if (options['--input-file'] !== undefined) {
+      extra = validatedPagePacket(await readPrivateJson(options['--input-file'], helper));
+    } else if (options['--input-stdin']) {
+      extra = validatedPagePacket(await readHostedInput(stdin, 'json', 16384));
+    } else {
+      extra = await readPagePacket(stdin);
+    }
   }
   const result = await requestControl(control, { ...extra, command, sessionId: lease.leaseId }, statusTimeoutMs);
   if (command === 'stop') {

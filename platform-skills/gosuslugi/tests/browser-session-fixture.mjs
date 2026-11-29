@@ -24,4 +24,12 @@ export const BROWSER_EXECUTION_SESSIONS_API = 'trelio.browser-execution-sessions
 export const browserExecutionDirectory = (directory, environment = process.env) =>
   environment.TRELIO_TEST_SESSION_DIRECTORY || directory;
 
+// The shared host gate owns framing and limits. This seam proves the
+// provider forwards the decoded payload through its own session validator.
+export const readSkillInput = async stream => {
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+};
+
 export { withBrowserAccountState, browserExecutionDirectories } from '../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs';

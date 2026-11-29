@@ -51,20 +51,20 @@ export function parseArguments(args) {
   while (rest.length) {
     const flag = rest.shift();
     requireThat([
-      '--channel', '--click', '--confirm', '--dry-run', '--input-file', '--navigate',
+      '--channel', '--click', '--confirm', '--dry-run', '--input-file', '--input-stdin', '--navigate',
       '--request-title', '--after-phase', '--timeout-seconds', '--session',
     ].includes(flag) && !Object.hasOwn(options, flag), 'unsupported_option');
-    options[flag] = ['--confirm', '--dry-run'].includes(flag) ? true : rest.shift();
+    options[flag] = ['--confirm', '--dry-run', '--input-stdin'].includes(flag) ? true : rest.shift();
     requireThat(options[flag] !== undefined, 'option_value_required');
   }
   const allowed = command === 'wait' ? ['--session', '--after-phase', '--timeout-seconds'] : ['status', 'resume', 'snapshot', 'show', 'stop'].includes(command)
     ? ['--session']
     : command === 'page'
-      ? ['--session', '--confirm', '--dry-run', '--navigate', '--click', '--input-file']
+      ? ['--session', '--confirm', '--dry-run', '--navigate', '--click', '--input-file', '--input-stdin']
       : command === 'script'
-        ? ['--session', '--input-file']
+        ? ['--session', '--input-file', '--input-stdin']
         : command === 'prepare-sign-in'
-          ? ['--session', '--input-file', '--confirm', '--request-title']
+          ? ['--session', '--input-file', '--input-stdin', '--confirm', '--request-title']
           : command === 'start'
             ? ['--channel']
             : command === 'forget'
@@ -81,13 +81,14 @@ export function parseArguments(args) {
   if (['page', 'script', 'prepare-sign-in'].includes(command) && options['--input-file'] !== undefined) {
     requireThat(path.isAbsolute(options['--input-file']), 'input_file_absolute_required');
   }
-  if (command === 'script') requireThat(options['--input-file'], 'script_file_required');
+  if (command === 'script') requireThat(options['--input-file'] || options['--input-stdin'], 'script_file_required');
   if (command === 'prepare-sign-in') {
-    requireThat(options['--input-file'] && options['--confirm'] === true, 'authorization_permission_required');
+    requireThat((options['--input-file'] || options['--input-stdin']) && options['--confirm'] === true, 'authorization_permission_required');
   }
   if (command === 'forget') requireThat(options['--confirm'] === true, 'explicit_confirmation_required');
-  requireThat(['--navigate', '--click', '--input-file'].filter(key => Object.hasOwn(options, key)).length <= 1 ||
+  requireThat(['--navigate', '--click', '--input-file', '--input-stdin'].filter(key => Object.hasOwn(options, key)).length <= 1 ||
     !['page'].includes(command), 'page_input_ambiguous');
+  requireThat(command === 'page' || !(options['--input-stdin'] && options['--input-file']), 'input_ambiguous');
   if (Object.hasOwn(options, '--navigate')) {
     validatedPagePacket({ action: 'navigate', url: options['--navigate'] });
     const url = new URL(options['--navigate']);
@@ -243,7 +244,20 @@ async function doctor(directory, helper) {
   };
 }
 
-export async function run(args, statusTimeoutMs = 30000) {
+// Read only after matching the exact active session. Admission supplies this
+// pipe for the commands in the signed package; the worker still validates
+// the original page, script or authorization payload.
+async function readHostedInput(stdin, kind, maximumBytes) {
+  const { readSkillInput } = await import(process.env.TRELIO_BROWSER_SESSION_MODULE_URL);
+  const value = await readSkillInput(stdin).catch(() => { throw new RuntimeError('local_input_invalid'); });
+  const isJson = value && typeof value === 'object' && !Array.isArray(value);
+  const valid = kind === 'json' ? isJson : typeof value === 'string';
+  requireThat(valid && Buffer.byteLength(kind === 'json' ? JSON.stringify(value) : value) <= maximumBytes,
+    'local_input_invalid');
+  return value;
+}
+
+export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) {
   // Metadata only: do not initialize the native guardian or browser runtime.
   if (args.length === 1 && args[0] === 'guides') return getInstructionGuides();
   const { command, options } = parseArguments(args);
@@ -390,19 +404,26 @@ export async function run(args, statusTimeoutMs = 30000) {
 
   let extra = {};
   if (command === 'page') {
-    extra = options['--navigate'] !== undefined
-      ? validatedPagePacket({ action: 'navigate', url: options['--navigate'] })
-      : options['--click'] !== undefined
-        ? validatedPagePacket({ action: 'click', ref: options['--click'] })
-        : options['--input-file'] !== undefined
-          ? validatedPagePacket(await readPrivateJson(options['--input-file'], helper, 16384))
-          : await readPagePacket();
+    if (options['--navigate'] !== undefined) {
+      extra = validatedPagePacket({ action: 'navigate', url: options['--navigate'] });
+    } else if (options['--click'] !== undefined) {
+      extra = validatedPagePacket({ action: 'click', ref: options['--click'] });
+    } else if (options['--input-file'] !== undefined) {
+      extra = validatedPagePacket(await readPrivateJson(options['--input-file'], helper, 16384));
+    } else if (options['--input-stdin']) {
+      extra = validatedPagePacket(await readHostedInput(stdin, 'json', 16384));
+    } else {
+      extra = await readPagePacket(stdin);
+    }
     if (options['--confirm']) extra.confirm = true;
     if (options['--dry-run']) extra.dryRun = true;
   } else if (command === 'script') {
-    extra.source = await readPrivateScript(options['--input-file'], helper);
+    extra.source = options['--input-stdin'] ? await readHostedInput(stdin, 'text', MAX_SCRIPT_BYTES)
+      : await readPrivateScript(options['--input-file'], helper);
+    if (options['--input-stdin']) compileScenario(extra.source);
   } else if (command === 'prepare-sign-in') {
-    extra.client = await readPrivateJson(options['--input-file'], helper, 128 * 1024);
+    extra.client = options['--input-stdin'] ? await readHostedInput(stdin, 'json', 128 * 1024)
+      : await readPrivateJson(options['--input-file'], helper, 128 * 1024);
     extra.requestTitle = options['--request-title'] || null;
   }
 

@@ -27,16 +27,14 @@
 После `doctor`, `start` и `status.phase=ready` основной рабочий вызов:
 
 ```text
-script --session ID --input-file ABSOLUTE_SCRIPT
+script --session ID
 ```
 
-Файл – UTF-8, owner-only, вне Git/Workspace. Он содержит тело async-функции с
-готовыми настоящими `context` и `page` Playwright, а также `console` для logs.
-Это не JSON-команды и не список разрешённых методов. `import Playwright` не
-нужен; Node-модули можно загрузить через `await import(...)`. Код ограничен
-128 KiB. CLI проверяет файл, читает exact bytes и передаёт их worker по private
-loopback transport, без source/private text в argv или выдуманного MCP `stdin`.
-Удалить временный файл после вызова.
+Передай код строкой в `parameters.skillInput`. Это тело async-функции с
+готовыми `context`, `page` и `console`. Node-модули можно загрузить через
+`await import(...)`. CLI проверяет синтаксис и передаёт код в тот же worker
+по приватному каналу. Код ограничен 128 КиБ.
+
 
 Пример чтения:
 
@@ -128,9 +126,8 @@ context. После результата/отмены выполнить `stop -
 пользователю и без постоянного write-mode. `--dry-run` / `dryRun:true`
 проверяет действие без исполнения и сохранения сессии.
 
-Для форм `page --session ID --input-file ABSOLUTE_JSON` принимает owner-only
-JSON вне Git/Workspace; настоящий stdin также поддерживается с пределом
-16 KiB и ожиданием пять секунд. Каждый пример – отдельный вызов со свежим ref:
+Для форм `page --session ID` принимает объект в `parameters.skillInput`
+до 16 КиБ. Каждый пример – отдельный вызов со свежим ref:
 
 ```jsonl
 {"action":"fill","ref":"1:2","text":"Уточните условия обслуживания","confirm":true}

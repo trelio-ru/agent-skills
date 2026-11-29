@@ -12,7 +12,7 @@
 
 Редакторы Quill и обычные `contenteditable` доступны в `snapshot` как
 `role=textbox`, `type=contenteditable`. Это поля ввода, а не ручной шаг:
-заполняй через тот же `page --input-file` с `action=fill`, свежим ref и
+заполняй через тот же `page --session SESSION_ID` с `parameters.skillInput` с `action=fill`, свежим ref и
 утверждённым plain text. Runtime вводит текст нативным браузерным действием,
 проверяет полный текст в памяти и возвращает только `inputVerified=true`.
 HTML, содержимое прежнего редактора и значения полей в snapshot не выдаются.

@@ -2,14 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "t-bank",
-    "version": "2.3.12",
-    "summary": "При входе в личный кабинет навык пропускает необязательную настройку кода быстрого входа независимо от разметки ячеек.",
+    "version": "2.3.13",
+    "summary": "Данные форм и сценариев передаются напрямую в текущую защищённую сессию.",
     "routingSummary": "Read personal T-Bank accounts and perform explicitly authorized banking operations."
   },
   "connection": null,
   "runtime": {
-    "version": "1.3.12",
-    "minimumHostVersion": "3.31.0",
+    "version": "1.3.13",
+    "minimumHostVersion": "3.36.9",
     "entrypoint": {
       "path": "scripts/trelio-t-bank.mjs",
       "interpreter": "node"
@@ -173,6 +173,11 @@
       {
         "source": "trelio-browser-controller.json",
         "path": "trelio-browser-controller.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
         "mode": 420
       }
     ],

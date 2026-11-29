@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { Readable } from 'node:stream';
 import crypto from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -733,8 +734,8 @@ test('a ready normal session accepts one exact delegated authorization without r
     '--origin', origin, '--confirm']), /stop_existing_authorization_first/);
   assert.equal(packets.length, 1, 'another delegated lease is never replaced');
 });
-test('MCP-compatible page arguments deliver one private packet without stdin or changing lease', { skip: !supported }, async t => {
-  const env = { TRELIO_CONFIG_HOME: nativeRoot, TRELIO_SKILL_ID: 'gosuslugi', TRELIO_SKILL_COMPANY_ID: identity.company, TRELIO_SKILL_MEMBER_ID: identity.member };
+test('MCP-compatible page arguments deliver one private packet by file or host pipe without changing lease', { skip: !supported }, async t => {
+  const env = { TRELIO_CONFIG_HOME: nativeRoot, TRELIO_SKILL_ID: 'gosuslugi', TRELIO_SKILL_COMPANY_ID: identity.company, TRELIO_SKILL_MEMBER_ID: identity.member, TRELIO_BROWSER_SESSION_MODULE_URL: browserSessionModuleUrl };
   const original = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]])); Object.assign(process.env, env);
   t.after(() => { for (const [key, value] of Object.entries(original)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
   const directory = storageDirectory(nativeRoot, identity); await ensurePrivateDirectory(directory, helper);
@@ -756,19 +757,25 @@ test('MCP-compatible page arguments deliver one private packet without stdin or 
   assert.deepEqual(await run(['page', '--session', lease.leaseId, '--input-file', file]), { ok: true, inputVerified: true });
   assert.deepEqual(packets[0], { ...packet, command: 'page', sessionId: lease.leaseId });
   assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).text, packet.text, 'caller owns cleanup');
+  const fromHost = value => Readable.from([Buffer.from(JSON.stringify(value))]);
+  const typed = ['page', '--session', lease.leaseId, '--input-stdin'];
+  assert.deepEqual(await run(typed, 30000, fromHost(packet)), { ok: true, inputVerified: true });
+  assert.deepEqual(packets[1], packets[0], 'same validated packet arrives at the exact session');
+  await assert.rejects(run(typed, 30000, fromHost({ credentials: { password: 'synthetic' } })), /page_input_invalid/);
+  await assert.rejects(run([...typed, '--input-file', file]), /page_input_ambiguous/);
   const target = 'https://pos.gosuslugi.ru/form/?opaId=223643&fz59=false';
   await run(['page', '--session', lease.leaseId, '--navigate', target]);
   await run(['page', '--session', lease.leaseId, '--click', '1:3']);
-  assert.equal(packets[1].url, target); assert.equal(packets[2].ref, '1:3');
+  assert.equal(packets[2].url, target); assert.equal(packets[3].ref, '1:3');
   await assert.rejects(run(['start', '--service', 'gas-pravosudie']), /unsupported_option/);
-  assert.equal(packets.length, 3, 'different service must fail before existing control or OS unlock');
+  assert.equal(packets.length, 4, 'different service must fail before existing control or OS unlock');
   await atomicWrite(file, '{"credentials":{"password":"synthetic"}}', helper);
   await assert.rejects(run(['page', '--session', lease.leaseId, '--input-file', file]), /page_input_invalid/);
   if (process.platform !== 'win32') {
     await fs.chmod(file, 0o644);
     await assert.rejects(run(['page', '--session', lease.leaseId, '--input-file', file]), /unsafe_permissions/);
   }
-  assert.equal(packets.length, 3, 'invalid/private input is rejected before dispatch');
+  assert.equal(packets.length, 4, 'invalid/private input is rejected before dispatch');
 });
 test('status and stop report a dead supervisor as closed without calling its stale control port', { skip: !supported }, async t => {
   const env = { TRELIO_CONFIG_HOME: nativeRoot, TRELIO_SKILL_ID: 'gosuslugi', TRELIO_SKILL_COMPANY_ID: identity.company, TRELIO_SKILL_MEMBER_ID: identity.member };
@@ -909,8 +916,8 @@ test('a submitted local form returns configured through wait after cleanup, with
 });
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
-  assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.31.0');
-  assert.equal(release.release.version, '4.6.2');
+  assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.36.9');
+  assert.equal(release.release.version, '4.6.3');
   assert.deepEqual(release.runtime.browserSession, {
     apiVersion: 1,
     sessionClass: 'protected-snapshot',

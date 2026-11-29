@@ -57,9 +57,10 @@ bindings и machine paths, не bearer и не данные входа.
 - `browser-controller status SESSION_ID [--after-sequence N]` – готовность и
   события; продолжай с nextSequence до sequence. Event overflow требует свежего
   state/read-back и не разрешает повторить действие
-- `browser-controller submit SESSION_ID REQUEST_UUID --input-file ABSOLUTE_JSON`
-  – одна команда из owner-only файла 0600/exact Windows DACL до 64 КиБ вне Git/
-  Workspace. Не помещай credentials/auth URL в файл
+- `browser-controller submit SESSION_ID REQUEST_UUID` – передать одну команду.
+  В том же локальном вызове положи JSON-объект в `parameters.skillInput`.
+  Сохраняй указанные session ID и request UUID. Пакет до 64 КиБ. Данные входа
+  и URL авторизации используют защищённый маршрут.
 - `browser-controller poll SESSION_ID REQUEST_UUID` – читать ту же попытку до
   `completed`; `queued`/`running` не разрешают повтор. При потерянном ответе
   сначала poll того же UUID. Он не исполняется второй раз; изменённый payload
@@ -71,16 +72,6 @@ bindings и machine paths, не bearer и не данные входа.
 Handle возвращает только выбранные сведения до 8 КиБ, событие – до 4 КиБ.
 Oversized/несериализуемый result сохраняется как outcome_unknown после действия;
 не повторяй его ради уменьшенного ответа.
-
-Перед `--input-file` получи физический абсолютный путь **собственного уже
-созданного regular JSON**: `await fs.realpath(ownCommandFile)` либо
-`Path(ownCommandFile).resolve(strict=True)`. Host проверяет весь путь, включая
-родительские каталоги: macOS `/var/...` и `/tmp/...` являются системными
-симлинками; передавай возвращённый `/private/...`, а не исходный алиас.
-Это тот же файл и payload, с прежними owner-only правами и request UUID.
-Не меняй права каталогов, не отключай проверки symlink/reparse и не используй
-realpath для подстановки чужого файла. `BROWSER_CONTROLLER_STORAGE_UNSAFE`
-требует проверки пути/прав; неизвестный результат не разрешает новый submit UUID.
 
 Размер результата считай по полному `Buffer.byteLength(JSON.stringify(result),
 'utf8')`, с запасом под envelope. Лимит символов не гарантирует 8 КиБ: кириллица

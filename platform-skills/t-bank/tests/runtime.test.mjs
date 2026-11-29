@@ -74,6 +74,8 @@ test('scenario validation and result errors never expose script or browser error
 test('full-context script needs an exact local file, with authority kept in agent instructions', () => {
   const file = path.resolve(os.tmpdir(), 'scenario.js');
   assert.equal(parseArguments(['script', '--input-file', file]).command, 'script');
+  assert.equal(parseArguments(['script', '--input-stdin']).options['--input-stdin'], true);
+  assert.throws(() => parseArguments(['script', '--input-stdin', '--input-file', file]), /input_ambiguous/);
   for (const args of [['script'], ['script', '--input-file', 'relative.js'],
     ['script', '--input-file', file, '--confirm'], ['script', '--navigate', 'https://www.tbank.ru/']])
     assert.throws(() => parseArguments(args));
@@ -589,8 +591,8 @@ test('start reuses the running exact lease; new calls cannot renew or use a prev
 });
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
-  assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.31.0');
-  assert.equal(release.release.version, '2.3.12');
+  assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.36.9');
+  assert.equal(release.release.version, '2.3.13');
 });
 test('client obtains its controller from the common host before any native or credential I/O', {
   skip: !['darwin', 'win32'].includes(process.platform),

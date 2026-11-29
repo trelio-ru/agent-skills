@@ -1,0 +1,1 @@
+{"schemaVersion":1,"commands":[{"prefix":["page"],"kind":"json"},{"prefix":["script"],"kind":"text"},{"prefix":["browser-controller","submit"],"kind":"json"}]}

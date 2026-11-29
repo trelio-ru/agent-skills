@@ -29,6 +29,11 @@ async function fixture(t) {
       return JSON.parse(await fs.readFile(file,'utf8'));
     }
   `);
+  await fs.writeFile(path.join(dir, 'trelio-browser-session.mjs'), `
+    async function read(stream) { const chunks = []; for await (const chunk of stream) chunks.push(chunk); return Buffer.concat(chunks).toString('utf8'); }
+    export const readSkillInput = async stream => JSON.parse(await read(stream));
+    export const readSkillBrowserText = read;
+  `);
   const question = path.join(dir, 'question.json');
   await fs.writeFile(question, JSON.stringify({text:'RFC 9110 и пробел'}), {mode:0o600});
   const hostUrl = pathToFileURL(host).href;
@@ -45,7 +50,7 @@ test('published CAPTCHA policy keeps three reviewed attempts in the original ses
   assert.match(policy, /до 3 попыток[^.]+той же\s+сессии для исходного запроса/u);
   assert.match(policy, /только после\s+явного отказа и нового видимого задания/u);
   assert.match(policy, /При неизвестном исходе проверь ту же\s+страницу без повторной отправки/u);
-  assert.match(policy, /трёх отказах[\s\S]+setup --target search --inputFile/u);
+  assert.match(policy, /трёх отказах[\s\S]+setup --target search[^.]+parameters\.skillInput/u);
   assert.match(instructions.slice(instructions.indexOf('## Ручной шаг')), /ручной CAPTCHA по правилам выше/u);
 });
 
@@ -84,6 +89,29 @@ test('signed provider preserves shared headless, pacing, manual handoff and refe
   assert.equal(resume.operation,'navigate');
   assert.equal(setup.args.url,searched.args.url);
   assert.equal(resume.args.url,searched.args.url);
+});
+
+test('typed query retains pacing, handoff and the same URL without staging a file', async t => {
+  const {env, question} = await fixture(t);
+  const text = 'RFC 9110 и пробел';
+  const invoke = (args, input) => spawnSync(process.execPath,
+    [path.join(root, 'scripts/trelio-yandex-search.mjs'), ...args],
+    {env, input, encoding: 'utf8', timeout: 15000});
+  for (const command of [['search'], ['setup', '--target', 'search'], ['resume-search']]) {
+    const legacy = await run([...command, '--inputFile', question], env);
+    const result = invoke([...command, '--input-stdin'], JSON.stringify({text}));
+    assert.equal(result.status, 0);
+    assert.deepEqual(JSON.parse(result.stdout), legacy);
+  }
+  const entered = invoke(['type-text', '--frameId', 'fresh'], text);
+  assert.equal(entered.status, 0);
+  assert.deepEqual(JSON.parse(entered.stdout).args, {frameId:'fresh', text});
+  for (const args of [['search'], ['setup', '--target', 'chat', '--input-stdin'],
+    ['search', '--inputFile', question, '--input-stdin']]) {
+    const rejected = invoke(args, JSON.stringify({text}));
+    assert.equal(rejected.status, 1);
+    assert.equal(JSON.parse(rejected.stdout).code, 'MANAGED_SEARCH_INVALID_INPUT');
+  }
 });
 
 test('rejects client overrides and unpaced Enter, while the exact package can discover accounts', async () => {

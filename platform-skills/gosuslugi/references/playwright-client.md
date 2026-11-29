@@ -114,9 +114,10 @@ Host хранит только временный owner-only transport record; c
 - `browser-controller status SESSION_ID [--after-sequence N]` – готовность и
   события. До `nextSequence=sequence` читай следующие страницы с nextSequence;
   `eventOverflow=true` требует отдельного state/read-back, без повтора действий
-- `browser-controller submit SESSION_ID REQUEST_UUID --input-file ABSOLUTE_JSON`
-  – поставить одну команду в очередь. JSON – обычный owner-only файл 0600/exact
-  Windows DACL вне Git/Workspace, до 64 КиБ; credentials/auth URL там запрещены
+- `browser-controller submit SESSION_ID REQUEST_UUID` – передать одну команду.
+  В том же локальном вызове положи JSON-объект в `parameters.skillInput`.
+  Сохраняй указанные session ID и request UUID. Пакет до 64 КиБ. Данные входа
+  и URL авторизации используют защищённый маршрут.
 - `browser-controller poll SESSION_ID REQUEST_UUID` – результат этой команды.
   `queued`/`running` требуют чтения; `completed` содержит result. При потере
   ответа сначала poll **того же UUID**, без нового submit/click. `outcome_unknown`,
@@ -129,16 +130,6 @@ Host хранит только временный owner-only transport record; c
 Возвращай из handle только выбранные сведения до 8 КиБ; события до 4 КиБ.
 Большой/несериализуемый результат даёт outcome_unknown после выполненного
 действия, поэтому его нельзя повторять ради меньшего ответа.
-
-Перед `--input-file` получи физический абсолютный путь **собственного уже
-созданного regular JSON**: `await fs.realpath(ownCommandFile)` либо
-`Path(ownCommandFile).resolve(strict=True)`. Host проверяет весь путь, включая
-родительские каталоги: macOS `/var/...` и `/tmp/...` являются системными
-симлинками; передавай возвращённый `/private/...`, а не исходный алиас.
-Это тот же файл и payload, с прежними owner-only правами и request UUID.
-Не меняй права каталогов, не отключай проверки symlink/reparse и не используй
-realpath для подстановки чужого файла. `BROWSER_CONTROLLER_STORAGE_UNSAFE`
-требует проверки пути/прав; неизвестный результат не разрешает новый submit UUID.
 
 Размер результата считай по полному `Buffer.byteLength(JSON.stringify(result),
 'utf8')`, с запасом под envelope. Лимит символов не гарантирует 8 КиБ: кириллица

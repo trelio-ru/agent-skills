@@ -739,22 +739,12 @@ dispatch повторно сверяет их и расходует refs до к
 snapshot. Другие URL/подписи, submit/image и финальные действия сохраняют gate;
 новой отправки, согласия, Enter или generic browser fallback нет.
 
-`page --navigate PUBLIC_HTTPS_URL` и `page --click SNAPSHOT_REF` не читают stdin
-и передаются штатным typed action через `parameters.arguments`. Для заполнения
-доступен `page --input-file ABSOLUTE_PATH`: один owner-only обычный JSON-файл,
-не symlink/reparse point, максимум 16 KiB, exact action/url/ref/text schema.
-Пароли/OTP/cookies/scripts не являются допустимыми payload-ами; auth-page и
-опасные controls блокирует тот же `Portal.action`. Файл создаётся вне Git и
-Workspace для одной операции и удаляется вызывающим агентом после использования;
-runtime не удаляет caller-owned файл самостоятельно. Mode 0600 либо exact
-Windows user DACL проверяется штатным native primitive.
-
-Совместимый stdin-режим принимает тот же JSON; неподдерживающий stdin transport
-получает `page_input_required` максимум через пять секунд. UTF-8 декодируется
-с сохранением границ многобайтных символов. `parameters.stdin` не входит в
-схему typed action плагина 2.0.12 и не должен изобретаться. Новые формы ввода
-не отменяют fresh snapshot, native permit и одноразовые refs. Текст заявления
-не оказывается в argv, новый generic host/plugin ABI не требуется.
+`page --navigate PUBLIC_HTTPS_URL` и `page --click SNAPSHOT_REF` передаются
+через `parameters.arguments`. Для заполнения вызови `page --session ID`
+с JSON-объектом в `parameters.skillInput`. Действует прежняя схема
+action/url/ref/text и предел 16 КиБ. Пароли, OTP, cookies и скрипты не входят
+в пакет. Тот же `Portal.action` проверяет свежий snapshot, native permit,
+одноразовый ref, допустимую страницу и действие.
 
 ## Выбор роли
 

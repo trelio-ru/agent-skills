@@ -111,15 +111,15 @@ If tracking needs login, keep the browser context and open
 Use long-lived ordinary Node.js and full Playwright from
 `load_workspace_dependencies` or documented runtime. No VM shims or cache edits.
 
-Before auth, create browser/context/page and the host >=3.24.0 controller from
-Gosuslugi >=4.5.11 `client`. Import exact `controller.moduleUrl`, pass its unchanged
+Before auth, create browser/context/page and the host >=3.36.9 controller from
+Gosuslugi >=4.6.3 `client`. Import exact `controller.moduleUrl`, pass its unchanged
 descriptor to `openBrowserController`, and check status/browser connectivity.
 Start auth separately. Keep caller independent of stdin/TTY/`write_stdin`.
 Use the same verified localAction for `browser-controller status ID`,
-`submit ID REQUEST_UUID --input-file ABSOLUTE_JSON`, `poll ID REQUEST_UUID` and
-`close ID` per the complete `guidePath`. Use a bounded regular owner-only JSON
-outside Git/Workspace, without auth values. Pass its `fs.realpath` (macOS
-`/private/...`). Keep ACL/symlink checks, payload, file and UUID. Return <8 KiB
+`submit ID REQUEST_UUID`, `poll ID REQUEST_UUID` and `close ID`, as described
+in the complete `guidePath`. Keep the `browser-controller` prefix on every
+command. Pass the bounded command object in `parameters.skillInput` on submit.
+Use the protected sign-in flow for auth values. Return <8 KiB
 UTF-8. Retain IDs and poll the same UUID after a lost response. Check live
 state after `outcome_unknown`; no new UUID for an unknown write/login. Never
 attach a new channel to a denied terminal.

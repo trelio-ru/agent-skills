@@ -2,14 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gosuslugi",
-    "version": "4.6.2",
-    "summary": "На формах Госуслуг можно выбирать варианты из открытых списков, даже если портал не указал связь списка с полем. В том числе исправлен выбор категории документов для Госключа.",
+    "version": "4.6.3",
+    "summary": "Данные форм и команды браузера передаются без промежуточного файла.",
     "routingSummary": "Use Gosuslugi services, submit approved POS appeals with verified receipts, send own documents to Goskey, and authorize permitted ESIA sign-ins."
   },
   "connection": null,
   "runtime": {
-    "version": "3.6.2",
-    "minimumHostVersion": "3.31.0",
+    "version": "3.6.3",
+    "minimumHostVersion": "3.36.9",
     "entrypoint": {
       "path": "scripts/trelio-gosuslugi.mjs",
       "interpreter": "node"
@@ -235,6 +235,11 @@
       {
         "source": "scripts/pos-submission.mjs",
         "path": "scripts/pos-submission.mjs",
+        "mode": 420
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
         "mode": 420
       }
     ]

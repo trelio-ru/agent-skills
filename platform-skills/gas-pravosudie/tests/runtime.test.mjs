@@ -129,6 +129,12 @@ test('CLI has no headless, secret or lease extension options; cabinet work needs
     /authorization_permission_required/);
   assert.equal(parseArguments(['prepare-sign-in', '--session', session, '--input-file', '/tmp/client.json', '--confirm'])
     .command, 'prepare-sign-in');
+  assert.throws(() => parseArguments(['prepare-sign-in', '--session', session, '--input-stdin']),
+    /authorization_permission_required/);
+  assert.equal(parseArguments(['prepare-sign-in', '--session', session, '--confirm', '--input-stdin'])
+    .options['--input-stdin'], true);
+  assert.throws(() => parseArguments(['prepare-sign-in', '--session', session, '--confirm', '--input-stdin',
+    '--input-file', path.resolve('client.json')]), /input_ambiguous/);
   assert.throws(() => parseArguments(['forget']), /explicit_confirmation_required/);
   assert.equal(LEASE_MS, 1_800_000);
 });
@@ -359,9 +365,9 @@ test('a replaced court tab is rebound without creating or focusing another page'
 
 test('runtime release binds the common protected-snapshot contract', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
-  assert.equal(release.release.version, '4.1.11');
+  assert.equal(release.release.version, '4.1.12');
   assert.equal(release.runtime.version, RUNTIME_VERSION);
-  assert.equal(release.runtime.minimumHostVersion, '3.31.0');
+  assert.equal(release.runtime.minimumHostVersion, '3.36.9');
   assert.deepEqual(release.runtime.browserSession, {
     apiVersion: 1,
     sessionClass: 'protected-snapshot',

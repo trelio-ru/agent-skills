@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'yandex-search';
-const MINIMUM_HOST_VERSION = '3.34.36';
+const MINIMUM_HOST_VERSION = '3.36.9';
 const targets = {"search": "https://yandex.ru/search/", "chat": "https://alice.yandex.ru/"};
 const origins = ["https://yandex.ru", "https://alice.yandex.ru", "https://ya.ru"];
 const referenceRoutes = [{ origin: 'https://alice.yandex.ru', prefix: '/chat/', suffix: '', selector: 'none' }];
@@ -18,11 +18,11 @@ const commands = {
   'read-text': { query: 'string?', offset: 'number?', controlQuery: 'string?', controlOffset: 'number?' },
   screenshot: {}, click: { frameId: 'string', x: 'number', y: 'number' },
   scroll: { frameId: 'string', x: 'number', y: 'number', deltaY: 'number' },
-  'type-text': { frameId: 'string', inputFile: 'string' },
+  'type-text': { frameId: 'string', inputFile: 'string?' },
   key: { frameId: 'string', key: 'string' },
   submit: { frameId: 'string', x: 'number?', y: 'number?' },
   'answer-ready': { frameId: 'string' },
-  search: { inputFile: 'string' }, 'resume-search': { inputFile: 'string' },
+  search: { inputFile: 'string?' }, 'resume-search': { inputFile: 'string?' },
 };
 const fail = () => { throw new Error('MANAGED_SEARCH_INVALID_INPUT'); };
 
@@ -45,23 +45,32 @@ function parse(argv) {
   return { operation, args };
 }
 
-async function queryFromFile(file, hostUrl) {
+async function readLegacyQueryPacket(file, hostUrl) {
   if (!path.isAbsolute(file)) fail();
   // Read a private regular JSON file through the host's own path/ACL checks.
   // Only its path is sent in argv. The question never appears in diagnostics.
   const { readPrivateJsonFile } = await import(new URL('trelio-workspace.mjs', hostUrl));
-  const input = await readPrivateJsonFile(file, { maximumBytes: 24_576, fatalUtf8: true }).catch(fail);
+  return readPrivateJsonFile(file, { maximumBytes: 24_576, fatalUtf8: true }).catch(fail);
+}
+
+function queryText(input) {
   if (!input || Object.keys(input).length !== 1 || typeof input.text !== 'string'
-    || !input.text.trim() || input.text.length > 4000) fail();
+    || !input.text.trim() || !input.text.isWellFormed() || input.text.includes('\0') || input.text.length > 4000) fail();
   return input.text;
 }
 
-export async function run(argv, env = process.env) {
+export async function run(argv, env = process.env, stdin = process.stdin) {
   // First-time account discovery is structural. It cannot open Chromium or
   // inspect a native profile, including when another client already has one.
   if (argv.length === 1 && argv[0] === '__trelio_accounts_import') return { schemaVersion: 1, accounts: [] };
   if (argv.length === 1 && argv[0] === 'commands') return { schemaVersion: 1, commands };
-  let { operation, args } = parse(argv);
+  // The host appends this flag only for signed commands with structured input.
+  const typed = argv.at(-1) === '--input-stdin';
+  let { operation, args } = parse(typed ? argv.slice(0, -1) : argv);
+  const acceptsTypedQuery = operation === 'search' || operation === 'resume-search'
+    || operation === 'setup' && args.target === 'search';
+  if (typed && (!acceptsTypedQuery || args.inputFile)) fail();
+  if (['search', 'resume-search'].includes(operation) && !typed && !args.inputFile) fail();
   if (operation === 'doctor') return { schemaVersion: 1,
     hostVisualAvailable: Boolean(env.TRELIO_VISUAL_SESSION_MODULE_URL), minimumHostVersion: MINIMUM_HOST_VERSION };
   const hostUrl = new URL(env.TRELIO_VISUAL_SESSION_MODULE_URL || 'about:blank');
@@ -71,12 +80,16 @@ export async function run(argv, env = process.env) {
     || host.VISUAL_EXTERNAL_NAVIGATION_API !== 'trelio.visual-external-navigation/v1'
     || host.VISUAL_SEMANTIC_CONTROLS_API !== 'trelio.visual-semantic-controls/v1'
     || typeof host.runVisualSession !== 'function') throw new Error('MANAGED_SEARCH_HOST_UPGRADE_REQUIRED');
+  const browserInput = () => import(new URL('trelio-browser-session.mjs', hostUrl));
+  const query = async () => queryText(typed
+    ? await (await browserInput()).readSkillInput(stdin).catch(fail)
+    : await readLegacyQueryPacket(args.inputFile, hostUrl));
   if (operation === 'open' || operation === 'setup') {
     const target = args.target || 'chat';
     const url = new URL(targets[target]);
-    if (args.inputFile) {
+    if (args.inputFile || typed) {
       if (target !== 'search') fail();
-      url.searchParams.set('text', await queryFromFile(args.inputFile, hostUrl));
+      url.searchParams.set('text', await query());
     }
     args = { url: url.href };
     if (operation === 'open') operation = 'navigate';
@@ -87,14 +100,15 @@ export async function run(argv, env = process.env) {
     operation = 'navigate';
     args = { url: url.href };
   } else if (operation === 'type-text') {
-    args = { frameId: args.frameId, text: await queryFromFile(args.inputFile, hostUrl) };
+    args = { frameId: args.frameId, text: args.inputFile
+      ? await query() : await (await browserInput()).readSkillBrowserText(stdin).catch(fail) };
   } else if (operation === 'submit') {
     args = Object.hasOwn(args, 'x') ? { action: 'click', ...args } : { action: 'key', key: 'Enter', ...args };
   } else if (operation === 'answer-ready') {
     operation = 'request-ready';
   } else if (operation === 'search' || operation === 'resume-search') {
     const url = new URL(targets.search);
-    url.searchParams.set('text', await queryFromFile(args.inputFile, hostUrl));
+    url.searchParams.set('text', await query());
     const restore = operation === 'resume-search';
     args = restore ? { url: url.href } : { action: 'navigate', url: url.href };
     operation = restore ? 'navigate' : 'submit';

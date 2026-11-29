@@ -224,12 +224,10 @@ Detached Windows guardian использует
 
 ## Передача рабочего context
 
-После доказанного входа `script --session ID --input-file ABSOLUTE_SCRIPT`
-передаёт агентскому коду настоящие `BrowserContext` и `Page` Playwright того же
-браузера. Файл содержит тело async-функции с параметрами `context`, `page`,
-`console`, а не список разрешённых команд. Код компилируется без исполнения
-до handoff; CLI проверяет owner-only файл и передаёт exact прочитанные bytes
-через private control transport. Пароль, seed, key и control/Playwright endpoint
+После доказанного входа `script --session ID` передаёт сценарию настоящие
+`BrowserContext` и `Page` Playwright того же браузера. Передай тело
+async-функции строкой в `parameters.skillInput`. Синтаксис проверяется
+до передачи кода через закрытый канал. Пароль, seed, key и control/Playwright endpoint
 не входят в параметры и публичный ответ. Строка JS исполняется в worker с правами
 текущего OS user: это доверенный код вызывающего агента, не sandbox.
 
