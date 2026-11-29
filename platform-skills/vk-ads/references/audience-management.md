@@ -2,7 +2,7 @@
 
 Runtime 1.4.2. Перед первой такой записью прочитай `reference --name
 audience-management` и общий workflow. Аргументы добавляются только к current
-signed localAction. Все операции используют прежние `plan --file`, scoped hash,
+signed localAction. Все операции используют `plan` со спецификацией в `parameters.skillInput`, scoped hash,
 `apply --plan --hash --operation`, encrypted receipts и GET-only reconcile.
 Прямое разрешение пользователя на exact изменение сохраняется; агентский план
 сначала показывается для решения. Создание/изменение аудитории может повлиять

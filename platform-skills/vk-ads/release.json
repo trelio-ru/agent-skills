@@ -2,14 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "vk-ads",
-    "version": "1.7.3",
-    "summary": "Исправлено подключение на Windows и macOS при уже существующих общих папках Trelio. Права на общие папки и параметры личного подключения сохраняются.",
+    "version": "1.7.4",
+    "summary": "Спецификация рекламного плана передаётся прямо в навык. Для просмотра плана больше не нужен промежуточный JSON-файл.",
     "routingSummary": "Manage VK Ads campaigns, groups, creatives and audiences; read performance and recent delivery statistics with scoped plans and verified results."
   },
   "connection": null,
   "runtime": {
-    "version": "1.7.3",
-    "minimumHostVersion": "3.31.0",
+    "version": "1.7.4",
+    "minimumHostVersion": "3.36.10",
     "entrypoint": {
       "path": "scripts/trelio-vk-ads.mjs",
       "interpreter": "node"
@@ -108,6 +108,11 @@
       {
         "source": "references/audience-management.md",
         "path": "references/audience-management.md",
+        "mode": 420
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
         "mode": 420
       },
       {

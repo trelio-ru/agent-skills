@@ -1,6 +1,6 @@
 # VK Ads API и сценарии
 
-Runtime 1.7.3, Node >=22, macOS/Windows. Фиксированный origin
+Runtime 1.7.4, host >=3.36.10, macOS/Windows. Фиксированный origin
 `https://ads.vk.com`, redirect:error, v2 REST. Старый социальный VK API не
 используется. Иерархия: UI кампания = ad_plan, группа = ad_group (либо campaign
 в режиме совместимости), объявление = banner. Режим задаёт человек при
@@ -84,7 +84,7 @@ approved обновление → read-back → approved очистка. Product
 | `counter-goals --id 123` | цели exact Top@Mail.ru counter_id, не внутреннего ID источника |
 | `placements --group 123` | автоматическая карта выбранных pads по exact пакету и дереву площадок |
 | `optimization --group 123` | группа/родитель/пакет, проверка явной Top goal привязки, без предположения о наследовании |
-| `plan --file /absolute/spec.json` | exact scoped hash; срок 30 минут |
+| `plan` с объектом в `parameters.skillInput` | exact scoped hash; срок 30 минут |
 | `apply --plan UUID --hash HASH --operation stable-operation-id` | один dispatch, persisted receipt, read-back |
 | `receipt --operation stable-operation-id` | сохранённый результат без новой записи/API |
 | `reconcile --operation stable-operation-id` | только чтение для неизвестной записи/непроверенного результата |

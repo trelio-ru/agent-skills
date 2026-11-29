@@ -14,6 +14,11 @@ import { segments, audience, sources, counterGoals, placements, optimization, vk
 
 export function argumentsOf(args) {
   const [command, ...rest] = args; const flags = {};
+  // Only the signed host appends this flag. Keep it exclusive to plan and
+  // reject mixed file/pipe input before opening the account or calling VK.
+  if (command === 'plan' && rest.length === 1 && rest[0] === '--input-stdin') {
+    return { command, flags, inputStdin: true };
+  }
   for (let i = 0; i < rest.length; i += 2) {
     check(/^--[a-z-]+$/.test(rest[i]) && rest[i + 1] !== undefined && !rest[i + 1].startsWith('--') && !Object.hasOwn(flags, rest[i].slice(2)), 'arguments_invalid');
     flags[rest[i].slice(2)] = rest[i + 1];
@@ -106,8 +111,27 @@ export async function setupStatus(store, operation, wait = 0) {
     await new Promise(r => setTimeout(r, Math.min(250, wait - (Date.now() - started))));
   }
 }
-export async function main(args = process.argv.slice(2), env = process.env) {
-  const { command, flags } = argumentsOf(args);
+export async function readPlanInput(stdin) {
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of stdin) {
+      const bytes = Buffer.from(chunk);
+      size += bytes.length;
+      check(size <= 128 * 1024, 'plan_input_invalid');
+      chunks.push(bytes);
+    }
+    const specification = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    check(specification && typeof specification === 'object' && !Array.isArray(specification), 'plan_input_invalid');
+    return specification;
+  } catch {
+    // Neither provider plan text nor JSON parser diagnostics leave the CLI.
+    throw new Fault('plan_input_invalid');
+  }
+}
+
+export async function main(args = process.argv.slice(2), env = process.env, stdin = process.stdin) {
+  const { command, flags, inputStdin } = argumentsOf(args);
   // No historical credentials exist for a new provider. Host metadata import
   // must not open Keychain, DPAPI, files or a provider connection.
   if (command === '__trelio_accounts_import') return { schemaVersion: 1, accounts: [] };
@@ -116,6 +140,7 @@ export async function main(args = process.argv.slice(2), env = process.env) {
     check(['workflow', 'security', 'diagnostics', 'audience-management', 'status-recovery', 'auth-recovery'].includes(flags.name), 'reference_invalid');
     return { markdown: await fs.readFile(new URL(`../references/${flags.name}.md`, import.meta.url), 'utf8') };
   }
+  const stdinSpecification = inputStdin ? await readPlanInput(stdin) : undefined;
   const store = new Store(configRoot(env), owner);
   try {
     await store.init();
@@ -208,6 +233,7 @@ export async function main(args = process.argv.slice(2), env = process.env) {
       { family: flags.family, period: flags.period, metrics: flags.metrics, attribution: flags.attribution,
         conversionType: flags['conversion-type'], breakdown: flags.breakdown });
     if (command === 'plan') {
+      if (inputStdin) return await ops.plan(stdinSpecification);
       check(path.isAbsolute(flags.file || ''), 'plan_file_invalid'); const stat = await fs.lstat(flags.file);
       check(stat.isFile() && !stat.isSymbolicLink() && stat.size <= 200000, 'plan_file_invalid');
       let specification; try { specification = JSON.parse(await fs.readFile(flags.file, 'utf8')); } catch { throw new Fault('plan_file_invalid'); }

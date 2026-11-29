@@ -214,6 +214,7 @@ system settings, other hosts, auth/mutation retries не расширяются.
 Для VK Рекламы читай полный [workflow](platform-skills/vk-ads/references/workflow.md)
 и [security](platform-skills/vk-ads/references/security.md): paused creation,
 scoped планы, persisted receipts, read-back и запрет replay неизвестной записи.
+Спецификацию `plan` передавай через signed `parameters.skillInput` по workflow.
 POST/PUT и структуру групп нельзя менять как fallback после ошибки API.
 Единственный fallback – отдельный signed навык `vk` по
 [контракту перехода](platform-skills/vk-ads/references/workflow.md#fallback-vk);

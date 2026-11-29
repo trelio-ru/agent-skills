@@ -5,13 +5,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { Readable } from 'node:stream';
 import { identity, credentials, Fault, hash, scope, clean, date } from '../scripts/core.mjs';
 import { Store, privateProcess } from '../scripts/storage.mjs';
 import { Api, safeApiErrorDetails, apiValidationDetails } from '../scripts/api.mjs';
 import { AuthRecovery, assertAuthRecoveryIdle } from '../scripts/auth-recovery.mjs';
 import { Operations, prepare, matches } from '../scripts/operations.mjs';
 import { input } from '../scripts/form.mjs';
-import { argumentsOf, configureWorker, setupStatus, accountApi, main } from '../scripts/trelio-vk-ads.mjs';
+import { argumentsOf, configureWorker, setupStatus, accountApi, main, readPlanInput } from '../scripts/trelio-vk-ads.mjs';
 // The provider matrix intentionally invokes this portable entrypoint on all
 // three OS. Register the separate suites here too, so new modules cannot be
 // checked only by a local file-specific command and silently miss hosted CI.
@@ -25,6 +26,23 @@ import './faststat.test.mjs';
 const owner = () => ({ account: crypto.randomUUID(), binding: 'a'.repeat(64), company: crypto.randomUUID(), member: crypto.randomUUID() });
 const auth = () => ({ mode: 'client', groups: 'ad_groups', client_id: 'synthetic-client', client_secret: 'synthetic-only-secret', agency_client: '' });
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+
+test('advertising plan uses the signed JSON input without adding a write path', async () => {
+  const plan = { kind: 'update', entity: 'plans', id: 42, patch: { name: 'Новая кампания' } };
+  assert.deepEqual(argumentsOf(['plan', '--input-stdin']), { command: 'plan', flags: {}, inputStdin: true });
+  assert.deepEqual(await readPlanInput(Readable.from([Buffer.from(JSON.stringify(plan))])), plan);
+  for (const args of [['plan', '--file', '/known/plan.json', '--input-stdin'],
+    ['apply', '--input-stdin'], ['doctor', '--input-stdin']]) {
+    assert.throws(() => argumentsOf(args), { code: 'arguments_invalid' });
+  }
+  for (const invalid of [Buffer.from('[1]'), Buffer.from([0xff]), Buffer.alloc(128 * 1024 + 1)]) {
+    await assert.rejects(readPlanInput(Readable.from([invalid])), { code: 'plan_input_invalid' });
+  }
+  const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url)));
+  const declaration = JSON.parse(await fs.readFile(new URL('../trelio-skill-input.json', import.meta.url)));
+  assert.ok(release.runtime.files.some(file => file.path === 'trelio-skill-input.json' && file.mode === 420));
+  assert.deepEqual(declaration, { schemaVersion: 2, commands: [{ prefix: ['plan'], kind: 'json' }] });
+});
 
 test('delivered instructions route fallback only through vk and preserve failed-write boundaries', async () => {
   // This checks the instructions actually returned by the reference command,
@@ -1102,7 +1120,7 @@ test('signed host queue protects the same account without changing provider rece
   // Validate actual delivered policy, not a second implementation of the lock.
   // OAuth and mutation journals retain their own no-replay/unknown fences.
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url)));
-  assert.equal(release.runtime.minimumHostVersion, '3.31.0');
+  assert.equal(release.runtime.minimumHostVersion, '3.36.10');
   const marker = JSON.parse(await fs.readFile(new URL('../trelio-execution-resource.json', import.meta.url)));
   assert.deepEqual(marker, {schemaVersion: 1, scope: 'account'});
   assert.ok(release.runtime.files.some(file => file.path === 'trelio-execution-resource.json' && file.mode === 420));
