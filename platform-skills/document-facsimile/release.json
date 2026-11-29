@@ -2,12 +2,12 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "document-facsimile",
-    "version": "1.0.1",
-    "summary": "Настройка факсимиле агентом из локального PNG без веб-формы и свободный комментарий в ручной форме."
+    "version": "1.0.2",
+    "summary": "Временную копию подписи для PDF и других редакторов создаёт и удаляет сам навык."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "minimumHostVersion": "3.7.0",
     "entrypoint": { "path": "scripts/trelio-facsimile.py", "interpreter": "python" },
     "capabilities": ["local-session", "local-accounts-v1", "network"],

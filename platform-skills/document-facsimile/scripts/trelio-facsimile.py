@@ -27,10 +27,11 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 MAX_PNG = 8 * 1024 * 1024
 MAX_BUNDLE = MAX_PNG * 2
 MAX_DOCX = 64 * 1024 * 1024
+IMAGE_EXPORT_TTL_SECONDS = 15 * 60
 NS = {
     "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
     "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
@@ -425,6 +426,50 @@ def write_new(path, data):
     return str(path)
 
 
+def image_export_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+
+def set_up_image_exports(root):
+    exports = root / "image-exports"
+    private_directory(exports)
+    # Only this provider's per-account export names qualify for cleanup.
+    # A stale export cannot prevent new work if another process already
+    # released it or if the file no longer passes private-storage checks.
+    cutoff = time.time() - IMAGE_EXPORT_TTL_SECONDS
+    for candidate in exports.glob("*.png"):
+        if not image_export_id(candidate.stem):
+            continue
+        try:
+            if candidate.lstat().st_mtime <= cutoff:
+                private_check(candidate)
+                candidate.unlink(missing_ok=True)
+        except (FileNotFoundError, Failure):
+            continue
+    return exports
+
+
+def export_temporary_image(root, data):
+    with storage_lock(root):
+        exports = set_up_image_exports(root)
+        export_id = uuid.uuid4().hex
+        return write_new(exports / (export_id + ".png"), data), export_id
+
+
+def release_temporary_image(root, export_id):
+    require(image_export_id(export_id), "invalid_export_id")
+    exports = root / "image-exports"
+    with storage_lock(root):
+        try:
+            private_check(exports, directory=True)
+            candidate = exports / (export_id + ".png")
+            private_check(candidate)
+            candidate.unlink()
+        except FileNotFoundError:
+            # Retry after an uncertain cleanup returns the same terminal state.
+            pass
+
+
 def xml(data):
     require(b"\0" not in data and b"<!DOCTYPE" not in data.upper()
             and b"<!ENTITY" not in data.upper(), "unsafe_docx")
@@ -712,9 +757,11 @@ def main(argv=None):
         child = commands.add_parser(command)
         child.add_argument("--author", required=True)
         child.add_argument("--authorized", action="store_true")
-        child.add_argument("--output", required=True)
+        child.add_argument("--output", required=command == "insert-docx")
         if command == "insert-docx":
             child.add_argument("--input", required=True)
+    child = commands.add_parser("release-image")
+    child.add_argument("--export-id", required=True)
     child = commands.add_parser("clear")
     child.add_argument("--expected-revision", type=int, required=True)
     child.add_argument("--confirm", action="store_true")
@@ -739,6 +786,9 @@ def main(argv=None):
             result.update(metadata_update)
         else:
             result = local_form(root)
+    elif args.command == "release-image":
+        release_temporary_image(root, args.export_id)
+        result = {"state": "released", "exportId": args.export_id}
     elif args.command == "clear":
         require(args.confirm, "clear_confirmation_required")
         with storage_lock(root):
@@ -767,9 +817,13 @@ def main(argv=None):
         bundle = authorized_bundle(root, args.author, args.authorized)
         data = (base64.b64decode(bundle["pngBase64"]) if args.command == "image"
                 else insert_docx(args.input, bundle))
-        output = write_new(args.output, data)
+        if args.command == "image" and args.output is None:
+            output, export_id = export_temporary_image(root, data)
+            receipt = {"exportId": export_id}
+        else:
+            output, receipt = write_new(args.output, data), {}
         result = {"state": "prepared", "outputPath": output, "sha256": hashlib.sha256(data).hexdigest(),
-                  "ownerFullName": bundle["ownerFullName"], "visualReviewRequired": True}
+                  "ownerFullName": bundle["ownerFullName"], "visualReviewRequired": True, **receipt}
     return {"schemaVersion": 1, "runtimeVersion": VERSION, "accountId": selected, **result}
 
 

@@ -256,6 +256,25 @@ class FacsimileTests(unittest.TestCase):
         self.assertEqual(self.cli("image", "--output", str(output), "--author", NAME,
                                   "--authorized", expected=2)["code"], "output_exists")
 
+    def test_provider_owns_temporary_image_permissions_and_cleanup(self):
+        self.save()
+        result = self.cli("image", "--author", NAME, "--authorized")
+        output = Path(result["outputPath"])
+        self.assertEqual(output.parent, self.root / "image-exports")
+        self.assertEqual(output.name, result["exportId"] + ".png")
+        runtime.private_check(output)
+        self.assertEqual(self.cli("release-image", "--export-id", "../facsimile",
+                                  expected=2)["code"], "invalid_export_id")
+        for _ in range(2):
+            self.assertEqual(self.cli("release-image", "--export-id", result["exportId"])["state"], "released")
+        self.assertFalse(output.exists())
+        self.assertEqual(self.cli("show")["state"], "configured")
+        old = Path(self.cli("image", "--author", NAME, "--authorized")["outputPath"])
+        os.utime(old, (1, 1))
+        current = Path(self.cli("image", "--author", NAME, "--authorized")["outputPath"])
+        self.assertFalse(old.exists())
+        self.assertTrue(current.exists())
+
     def test_clear_needs_exact_command_and_keeps_aba_tombstone(self):
         self.save()
         self.assertEqual(self.cli("clear", "--expected-revision", "1", expected=2)["code"], "clear_confirmation_required")
