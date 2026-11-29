@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "sourceVersion": "4.6.0",
-  "originalSha256": "496a8ed714ba9926e5a22d247bee3b5d82105725fb079e1f0798f2d1724aa39a",
+  "sourceVersion": "4.6.3",
+  "originalSha256": "39fab70a6517145c37c8f515ac490501a552249ea103758bd87eb53c070ed667",
   "sections": [
     {
       "heading": "---",
@@ -26,8 +26,8 @@
     {
       "heading": "## Защищённый runtime",
       "file": "references/runtime-commands.md",
-      "sha256": "9f4cd6facc7a71a0d770365d8687e2e0f13446db046bcaee5e4ae40a3d1e2ac4",
-      "bytes": 17404,
+      "sha256": "20fc32e44026a1592f232b13822fc360bf848a619e98a66d6b6f5ca83c13ea69",
+      "bytes": 16337,
       "sourceSuffix": "\n"
     },
     {
@@ -53,8 +53,8 @@
     {
       "heading": "## Форма обращения ПОС",
       "file": "references/pos-submission.md",
-      "sha256": "6fe405b5ba982e9f8f80abefb139a29c3ec317820ebb5a80aec08b0e3595138b",
-      "bytes": 15085,
+      "sha256": "0a82c7b8416088f93f304eff61078efb00db9f08dbc6dca306be2e9ae05ecfb2",
+      "bytes": 15120,
       "sourceSuffix": "\n"
     },
     {
@@ -88,8 +88,8 @@
     {
       "heading": "## Заявления на Госуслугах",
       "file": "references/portal-applications.md",
-      "sha256": "5576d589ca1501df14d23e9c4018d829841d33b46d67d49b0c46363d41068dc9",
-      "bytes": 6500,
+      "sha256": "bb0ea71b76bb1b2455d7aac9d5718ae9fbcf79f520bf08602821e593e0893e23",
+      "bytes": 6535,
       "sourceSuffix": "\n"
     },
     {
