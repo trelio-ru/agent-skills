@@ -10,15 +10,11 @@ metadata:
 
 ## Загрузка полного сценария
 
-Полные сценарии находятся в том же signed package.
-Сначала выполни штатный host `account list`: он читает только metadata.
-Используй подтверждённый bound/default аккаунт; при неоднозначности уточни выбор.
-При пустом каталоге предложи новый аккаунт и после выбора создай его через
-`account create --name НАЗВАНИЕ --comment КОММЕНТАРИЙ --expected-revision N`.
-Это только запись каталога, без входа и credentials. Затем тем же signed
-`runtimeExecution.localAction` выполни `guides --local-account UUID`.
-`guides` возвращает точные пути текущего release без browser/vault/form IO.
-Не угадывай пути и не запускай runtime source.
+Штатный host `account list` читает metadata. Выбери подтверждённый bound/default
+аккаунт, при неоднозначности уточни. При пустом списке предложи новый аккаунт,
+после выбора вызови `account create --name НАЗВАНИЕ --comment КОММЕНТАРИЙ --expected-revision N`.
+Это запись каталога без входа и credentials. Затем через `runtimeExecution.localAction`
+вызови `guides --local-account UUID`: точные пути из пакета, без browser/vault/form IO.
 
 До остальных рабочих команд полностью прочитай документы
 `safety`, `accounts`, `runtime`, `browser`, `portalAuth`, `compatibility` и `routing`.

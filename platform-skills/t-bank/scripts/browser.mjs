@@ -2,12 +2,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { authOrigin, bankPageUrl, challengeKind, childEnvironment, officialUrl, providerRequestAllowed, requireThat, RuntimeError, segmentedTotpFields, tIdNationalPhone, totpCode } from './core.mjs';
-import { runPrivate } from './native.mjs';
+import { installLockedNpm, playwrightNpmFiles, playwrightVersion } from './dependency-mirror-npm.mjs';
 import { describeControl, needsAuthorization, protectedControl, validatedPagePacket, workingPageUrl } from './page-actions.mjs';
 import { isOwnedPage, newBackgroundContext } from './windows.mjs';
 import { collectOriginStorage, restoreOriginStorage } from './storage.mjs';
 
-export const PLAYWRIGHT_VERSION = '1.60.0';
+export const PLAYWRIGHT_VERSION = playwrightVersion;
 export function dependenciesDirectory(root) { return path.join(root, 'runtimes', 't-bank', `playwright-${PLAYWRIGHT_VERSION}`); }
 export async function loadPlaywright(root) {
   const base = dependenciesDirectory(root), require = createRequire(path.join(base, 'entry.cjs'));
@@ -17,6 +17,8 @@ export async function loadPlaywright(root) {
   } catch { throw new RuntimeError('bootstrap_required'); }
 }
 export async function bootstrapBrowser(root) {
+  // An exact ready cache may be in use by another browser session. Reuse it.
+  try { await loadPlaywright(root); return; } catch (error) { if (error.code !== 'bootstrap_required') throw error; }
   const base = dependenciesDirectory(root);
   await fs.mkdir(base, { recursive: true, mode: 0o700 });
   const candidates = [path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'),
@@ -30,8 +32,8 @@ export async function bootstrapBrowser(root) {
     } catch {}
   }
   requireThat(npm, 'standalone_node_npm_required');
-  await runPrivate(process.execPath, [npm, 'install', '--prefix', base, '--ignore-scripts', '--no-audit', '--no-fund',
-    '--save-exact', `playwright-core@${PLAYWRIGHT_VERSION}`], { timeout: 120000, limit: 262144 });
+  try { await installLockedNpm({npm, directory: base, ...playwrightNpmFiles(), env: childEnvironment()}); }
+  catch { throw new RuntimeError('native_operation_failed'); }
   await loadPlaywright(root);
 }
 

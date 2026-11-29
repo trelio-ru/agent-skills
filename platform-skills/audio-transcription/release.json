@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "audio-transcription",
-    "version": "1.3.1",
-    "summary": "Установщик восстанавливает загрузку зависимостей при сбое соединения с PyPI. Для весов GigaAM-v4 добавлено резервное зеркало Трелио.",
+    "version": "1.3.2",
+    "summary": "При сетевой недоступности реестра установщик загружает закреплённые зависимости с зеркала Трелио.",
     "routingSummary": "Transcribe audio and video locally using GigaAM-v4 RNN-T for Russian and Whisper Small for English, auto language detection, and other supported languages."
   },
   "connection": null,
   "runtime": {
-    "version": "1.5.1",
+    "version": "1.5.2",
     "minimumHostVersion": "1.4.0",
     "entrypoint": {
       "path": "scripts/audio-transcription.mjs",

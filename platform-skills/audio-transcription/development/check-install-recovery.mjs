@@ -8,10 +8,12 @@ import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {fileDigest, gigaamV4, installationPlan, modelDirectory, performSetup, ready} from '../scripts/bootstrap.mjs';
-import {directInstallerHosts, installPythonRuntime, runUv} from '../scripts/python-install.mjs';
+import {installPythonRuntime, runUv} from '../scripts/python-install.mjs';
 import {run} from '../scripts/audio-transcription.mjs';
 import {atomicJson, privateDirectory} from '../scripts/storage.mjs';
 
+const directInstallerHosts = ['releases.astral.sh', 'github.com', '.githubusercontent.com',
+  'download.pytorch.org', 'download-r2.pytorch.org'].join(',');
 const parent = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'trelio-audio-recovery-'));
 const root = privateDirectory(path.join(parent, 'private'));
 assert.deepEqual(fs.readdirSync(root), []);
@@ -41,7 +43,8 @@ process.stdout.write('Starting without a dependency or model cache.\n');
 try {
   await performSetup(plan.planHash, v4Root, {
     model: gigaamV4.model,
-    installRuntime: (executable, args, env) => installPythonRuntime(executable, args, env, {
+    installRuntime: (executable, args, env, options) => installPythonRuntime(executable, args, env, {
+      ...options,
       launch: async (program, parameters, childEnv, timeout) => {
         counts.uvCalls++;
         if (counts.uvCalls === 1) {
@@ -53,10 +56,13 @@ try {
           process.stdout.write('Observed a real TCP reset from the first uv process.\n');
           return result;
         }
-        assert.notEqual(childEnv.HTTPS_PROXY, failingProxy);
-        const result = await runUv(program, parameters, childEnv, timeout);
+        assert.match(childEnv.UV_DEFAULT_INDEX, /^https:\/\/trelio\.ru\/media\/dependency-artifacts\//u);
+        const faults = counts.resetConnections;
+        const result = await runUv(program, parameters,
+          {...childEnv, HTTPS_PROXY: failingProxy, NO_PROXY: `${directInstallerHosts},trelio.ru`, UV_HTTP_RETRIES: '0'}, timeout);
         assert.equal(result.status, 0, result.stderr?.slice(-2500));
-        process.stdout.write('Installed the frozen Python dependencies on the single recovery attempt.\n');
+        assert.equal(counts.resetConnections, faults, 'the mirror attempt must be independent of PyPI');
+        process.stdout.write('Installed the frozen Python dependencies from Trelio while PyPI was blocked.\n');
         return result;
       },
     }),

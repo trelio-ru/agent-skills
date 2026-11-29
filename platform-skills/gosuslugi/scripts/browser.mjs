@@ -4,10 +4,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { authOrigin, challengeKind, childEnvironment, officialUrl, providerRequestAllowed, qrPasswordChoice, requireThat, RuntimeError, totpCode } from './core.mjs';
-import { runPrivate } from './native.mjs';
+import { installLockedNpm, playwrightNpmFiles, playwrightVersion } from './dependency-mirror-npm.mjs';
 import { accountBlock, credentialsRejected } from './auth-safety.mjs';
 
-export const PLAYWRIGHT_VERSION = '1.60.0';
+export const PLAYWRIGHT_VERSION = playwrightVersion;
 export function dependenciesDirectory(root) { return path.join(root, 'runtimes', 'gosuslugi', `playwright-${PLAYWRIGHT_VERSION}`); }
 export async function loadPlaywright(root) {
   const base = dependenciesDirectory(root), require = createRequire(path.join(base, 'entry.cjs'));
@@ -17,6 +17,8 @@ export async function loadPlaywright(root) {
   } catch { throw new RuntimeError('bootstrap_required'); }
 }
 export async function bootstrapBrowser(root) {
+  // An exact ready cache may be in use by another browser session. Reuse it.
+  try { await loadPlaywright(root); return; } catch (error) { if (error.code !== 'bootstrap_required') throw error; }
   try { await loadPlaywright(root); return; } catch {}
   const base = dependenciesDirectory(root);
   await fs.mkdir(base, { recursive: true, mode: 0o700 });
@@ -31,9 +33,8 @@ export async function bootstrapBrowser(root) {
     } catch {}
   }
   requireThat(npm, 'standalone_node_npm_required');
-  await runPrivate(process.execPath, [npm, 'install', '--prefix', base, '--ignore-scripts', '--no-audit', '--no-fund',
-    '--prefer-offline', '--fetch-retries=3', '--fetch-timeout=15000', '--fetch-retry-mintimeout=1000',
-    '--fetch-retry-maxtimeout=3000', '--save-exact', `playwright-core@${PLAYWRIGHT_VERSION}`], { timeout: 120000, limit: 262144 });
+  try { await installLockedNpm({npm, directory: base, ...playwrightNpmFiles(), env: childEnvironment()}); }
+  catch { throw new RuntimeError('native_operation_failed'); }
   await loadPlaywright(root);
 }
 

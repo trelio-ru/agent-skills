@@ -3,7 +3,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { childEnvironment, digest, requireThat, RuntimeError } from './core.mjs';
-import { runPrivate, SOURCE } from './native.mjs';
+import { SOURCE } from './native.mjs';
+import { installLockedNpm } from './dependency-mirror-npm.mjs';
 
 // The signed package carries the complete lockfile. Bootstrap installs that
 // exact graph with lifecycle scripts disabled; it never resolves a new latest.
@@ -24,9 +25,12 @@ export async function dependencies(root) {
   } catch { throw new RuntimeError('bootstrap_required'); }
 }
 export async function bootstrap(root) {
+  // An exact ready cache may be in use by another browser session. Reuse it.
+  try { await dependencies(root); return; } catch (error) { if (error.code !== 'bootstrap_required') throw error; }
   const base = await dependencyRoot(root);
   await fs.mkdir(base, { recursive: true, mode: 0o700 });
-  for (const name of ['package.json', 'package-lock.json']) await fs.copyFile(path.join(SOURCE, '..', name), path.join(base, name));
+  const [packageJson, packageLock] = await Promise.all(['package.json', 'package-lock.json']
+    .map(name => fs.readFile(path.join(SOURCE, '..', name), 'utf8')));
   const candidates = [path.join(path.dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'),
     path.resolve(path.dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js'),
     ...String(process.env.PATH || '').split(path.delimiter).filter(Boolean).map(dir => path.join(dir, 'npm'))];
@@ -35,7 +39,8 @@ export async function bootstrap(root) {
     try { const resolved = await fs.realpath(candidate); if (path.basename(resolved) === 'npm-cli.js') { npm = resolved; break; } } catch {}
   }
   requireThat(npm, 'standalone_node_npm_required');
-  await runPrivate(process.execPath, [npm, 'ci', '--prefix', base, '--ignore-scripts', '--no-audit', '--no-fund'], { timeout: 120000, limit: 262144 });
+  try { await installLockedNpm({npm, directory: base, packageJson, packageLock, env: childEnvironment()}); }
+  catch { throw new RuntimeError('native_operation_failed'); }
   await dependencies(root);
 }
 export async function launchOwnedBrowser({ playwright, permit, channel = process.platform === 'win32' ? 'msedge' : 'chrome' }) {

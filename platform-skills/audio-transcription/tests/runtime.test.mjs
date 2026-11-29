@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {artifacts, childEnvironment, digest, downloadArtifact, ensureSetup, gigaamV4, installationPlan, modelDirectory, performSetup, providerRoot, pythonPath, ready, startSetup, unpackUv, whisper} from '../scripts/bootstrap.mjs';
 import {argumentsObject, run, RUNTIME_VERSION} from '../scripts/audio-transcription.mjs';
-import {installPythonRuntime} from '../scripts/python-install.mjs';
+import {installPythonRuntime, mirrorPythonLock, pythonBuildIndex} from '../scripts/python-install.mjs';
 import {atomicJson, privateDirectory} from '../scripts/storage.mjs';
 import {buildRuntimePackage} from '../../tools/build-runtime-package.mjs';
 import {processSourceOriginal,readSourceOriginalInput,readSourceProgressJson,sourceFileFingerprint} from '../scripts/source-original.mjs';
@@ -436,37 +436,10 @@ const resetOutput = (host = 'files.pythonhosted.org') => [
   '  cause: Connection reset by peer (os error 54)',
 ].join('\n');
 
-test('uv retries the same frozen install once after a PyPI connection reset', async () => {
-  const calls = [];
-  let closed = 0;
-  const args = ['sync', '--frozen', '--project', 'exact-project'];
-  const env = {UV_NO_CONFIG: '1', UV_CACHE_DIR: 'exact-cache'};
-  const result = await installPythonRuntime('exact-uv', args, env, {
-    launch: async (...call) => {
-      calls.push(call);
-      return calls.length === 1 ? {status: 2, stderr: resetOutput()} : {status: 0};
-    },
-    openTunnel: async host => {
-      assert.equal(host, 'files.pythonhosted.org');
-      return {url: 'http://127.0.0.1:32100', close: () => { closed++; }};
-    },
-  });
-  assert.equal(result.status, 0);
-  assert.equal(calls.length, 2);
-  assert.equal(closed, 1);
-  assert.deepEqual(calls.map(call => call.slice(0, 2)), [['exact-uv', args], ['exact-uv', args]]);
-  assert.equal(calls[0][2], env);
-  assert.equal(calls[1][2].HTTPS_PROXY, 'http://127.0.0.1:32100');
-  assert.equal(calls[1][2].UV_CACHE_DIR, env.UV_CACHE_DIR);
-  assert.match(calls[1][2].NO_PROXY, /(?:^|,)download-r2\.pytorch\.org(?:,|$)/u);
-  assert.ok(calls[1][3] < calls[0][3], 'both launches share one installation deadline');
-});
-
 test('uv refusal, integrity failures and unknown child exit never open the recovery route', async () => {
   for (const result of [
     {status: 0},
     {status: null, stderr: resetOutput(), error: Error('killed')},
-    {status: 2, stderr: resetOutput('download.pytorch.org')},
     {status: 2, stderr: resetOutput('files.pythonhosted.org.invalid')},
     {status: 2, stderr: resetOutput() + '\nHash mismatch'},
     {status: 2, stderr: resetOutput() + '\nunknown certificate issuer'},
@@ -475,10 +448,32 @@ test('uv refusal, integrity failures and unknown child exit never open the recov
     let launches = 0;
     assert.equal(await installPythonRuntime('exact-uv', [], {}, {
       launch: async () => { launches++; return result; },
-      openTunnel: () => assert.fail('this outcome does not authorize network recovery'),
+      lockPath: '/mirror-must-not-read-this-file',
     }), result);
     assert.equal(launches, 1);
   }
+});
+
+test('a frozen setup retries with identical hashes from Trelio and restores the original lock', async t => {
+  const directory = temporary(); t.after(() => fs.rmSync(directory, {recursive: true}));
+  const lockPath = path.join(directory, 'uv.lock');
+  const hash = 'a'.repeat(64);
+  const lock = `version = 1\nsource = { registry = "https://pypi.org/simple" }\nsdist = { url = "https://files.pythonhosted.org/packages/a%2Bb.tar.gz", hash = "sha256:${hash}", size = 1 }\n`;
+  fs.writeFileSync(lockPath, lock);
+  let count = 0;
+  assert.equal((await installPythonRuntime('uv', ['sync', '--frozen'], {}, {lockPath,
+    launch: async (_program, _args, childEnv) => {
+      if (++count === 1) return {status: 2, stderr: resetOutput()};
+      assert.equal(childEnv.UV_DEFAULT_INDEX, pythonBuildIndex);
+      assert.equal(fs.readFileSync(lockPath, 'utf8'), lock.replace('https://files.pythonhosted.org/packages/',
+        `https://trelio.ru/media/dependency-artifacts/python/sha256/${hash}/`));
+      return {status: 0};
+    },
+  })).status, 0);
+  assert.equal(fs.readFileSync(lockPath, 'utf8'), lock);
+  assert.equal(count, 2);
+  assert.throws(() => mirrorPythonLock(lock.replace('files.pythonhosted.org', 'files.pythonhosted.org.example')),
+    /AUDIO_DEPENDENCY_ORIGIN_DENIED/u);
 });
 
 test('the signed GigaAM-v4 mirror is opened only after upstream unavailability', async t => {
@@ -565,7 +560,7 @@ test('adding only a model mirror preserves a completed exact installation, not p
   const root=temporary();t.after(()=>fs.rmSync(root,{recursive:true}));
   for (const model of [artifacts.model, gigaamV4.model]) {
     const directory = privateDirectory(path.join(root,model));
-    const {planHash,...material}=installationPlan(directory,model);
+    const {planHash,dependencyMirror,...material}=installationPlan(directory,model);
     assert.ok(material.models[0].fallbackUrls?.length);
     const oldMaterial={...material,models:material.models.map(({fallbackUrls,...model})=>model),
       sources:material.sources.filter(source=>source!=='trelio.ru')};
@@ -582,6 +577,8 @@ test('adding only a model mirror preserves a completed exact installation, not p
     const before=fs.readFileSync(path.join(directory,'installed.json'));
     assert.equal(ready(directory,model),true);
     assert.deepEqual(fs.readFileSync(path.join(directory,'installed.json')),before);
+    atomicJson(path.join(directory,'installed.json'),{planHash:digest(JSON.stringify(material)),model});
+    assert.equal(ready(directory,model),true);
     atomicJson(path.join(directory,'download-consent.json'),{planHash:oldHash});
     await assert.rejects(performSetup(oldHash,directory,{model}),/AUDIO_DOWNLOAD_CONSENT_REQUIRED/u);
     assert.equal(fs.existsSync(path.join(directory,'setup.lock')),false);
