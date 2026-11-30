@@ -714,6 +714,8 @@ browser-команд. Первый click может открыть только 
 readonly controls меняются через связанные label, неизвестные согласия закрыты.
 Advisory wait без запроса требует осмотра промежуточного экрана, а не повторного
 входа, нового helper или выдуманного ручного challenge.
+Для кнопки, которую потерял текстовый снимок рабочей формы, используй
+[пример локального снимка и клика в той же Page](platform-skills/gosuslugi/references/playwright-client.md#caller-coordinate-dialog).
 Ошибки caller/download не проходят через `safeAuthorizationFailure` и не меняют
 verified callback. Оба concurrent promise сразу наблюдаются; `saveAs` завершается
 до cleanup всех собственных ресурсов даже при отказе одного close. Проверяй

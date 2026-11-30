@@ -34,13 +34,17 @@ async function markStage(value) {
     diagnostic: 'synthetic_worker_interrupted' }), { mode: 0o600 });
 }
 try {
-  // Run the documented caller download recipe against a real browser stream,
-  // rather than maintaining a second, potentially unsafe test-only pattern.
+  // Run the guide's own interaction recipes against a real browser. Test-only
+  // copies would miss regressions in the example shipped to callers.
   const guide = (await fs.readFile(new URL('../references/playwright-client.md', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
-  const downloadRecipe = [...guide.matchAll(/```js\n([\s\S]*?)\n```/g)]
-    .map(match => match[1]).find(code => code.startsWith('async function saveCurrentPageDownload'));
-  assert.ok(downloadRecipe);
-  const saveCurrentPageDownload = new Function(downloadRecipe + '\nreturn saveCurrentPageDownload;')();
+  const recipes = [...guide.matchAll(/```js\n([\s\S]*?)\n```/g)].map(match => match[1]);
+  function loadRecipe(name) {
+    const code = recipes.find(snippet => snippet.startsWith(`function ${name}(`) ||
+      snippet.startsWith(`async function ${name}(`));
+    assert.ok(code, `missing documented recipe: ${name}`);
+    return new Function('fs', 'path', 'randomUUID', code + `\nreturn ${name};`)(fs, path, crypto.randomUUID);
+  }
+  const saveCurrentPageDownload = loadRecipe('saveCurrentPageDownload');
   await markStage('launch');
   const helper = await nativeHelper(config.root);
   const playwright = await loadPlaywright(config.root);
@@ -366,6 +370,61 @@ try {
     await page.goto('https://another-workflow.example.org');
     assert.match(await page.locator('h1').innerText(), /Следующий шаг/);
     await context.close();
+  }
+  await markStage('coordinate_dialog');
+  {
+    const origin = 'https://coordinate-fixture.example.org';
+    const context = await owned.browser.newContext({ viewport: { width: 640, height: 480 }, deviceScaleFactor: 2 });
+    const scratch = await fs.mkdtemp(path.join(config.root, 'address-preview-'));
+    try {
+      await context.route(origin + '/', route => route.fulfill({
+        contentType: 'text/html; charset=utf-8',
+        body: `<main><h1>Кабинет</h1><input id="draft" value="Сохранённый черновик">
+          <section id="address-row" style="position:absolute;left:79px;top:61px;width:256px;height:48px">
+            <input id="home-address" value="Синтетический адрес">
+            <button type="button" style="position:absolute;right:5px;top:5px;width:32px;height:32px"
+                    onclick="document.querySelector('dialog').showModal()">
+              <svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5"/></svg>
+            </button>
+          </section></main>
+          <dialog aria-label="Выбор адреса"><input aria-label="Найти адрес"></dialog>`,
+      }));
+      const page = await context.newPage();
+      await page.goto(origin);
+      const dialog = page.getByRole('dialog', { name: 'Выбор адреса', exact: true });
+      const createAddressPreview = loadRecipe('createAddressPreview');
+      const preview = createAddressPreview(page, {
+        origin, ready: page.getByRole('heading', { name: 'Кабинет' }),
+        area: page.locator('#address-row'), mask: [page.locator('#home-address')], dialog, scratch,
+      });
+      const first = await preview({ action: 'address_preview' });
+      const png = await fs.readFile(first.filePath);
+      // The visible region begins away from (0,0), and screenshot pixels follow
+      // CSS coordinates even when the browser renders at device scale factor 2.
+      assert.equal(png.readUInt32BE(16), 256);
+      assert.equal(png.readUInt32BE(20), 48);
+      const point = { action: 'open_address_dialog', x: 235, y: 21 };
+      await page.locator('button').evaluate(button => { button.style.backgroundColor = 'orange'; });
+      assert.deepEqual(await preview({ ...point, frameId: first.frameId }), { state: 'fresh_preview_required' });
+      assert.equal(await dialog.isVisible(), false);
+      const emptyPoint = await preview({ action: 'address_preview' });
+      assert.deepEqual(await preview({ ...point, frameId: emptyPoint.frameId, x: 200, y: 40 }),
+        { state: 'dialog_unconfirmed' });
+      assert.deepEqual(await preview({ action: 'address_dialog_state' }), { state: 'dialog_not_visible' });
+      const current = await preview({ action: 'address_preview' });
+      // Change only the masked value. Focusing the input would also change the
+      // visible ring around the mask and correctly invalidate the snapshot.
+      await page.locator('#home-address').evaluate(input => { input.value = 'Другое синтетическое значение'; });
+      assert.deepEqual(await preview({ ...point, frameId: current.frameId }), { state: 'dialog_opened' });
+      assert.deepEqual(await preview({ action: 'address_dialog_state' }), { state: 'dialog_opened' });
+      assert.equal(await dialog.isVisible(), true);
+      assert.equal(await page.locator('#draft').inputValue(), 'Сохранённый черновик');
+      assert.deepEqual(context.pages(), [page]);
+      assert.deepEqual(await preview({ ...point, frameId: current.frameId }), { state: 'fresh_preview_required' });
+    } finally {
+      await context.close();
+      await fs.rm(scratch, { recursive: true, force: true });
+    }
   }
   await markStage('claim_during_sso_callback');
   {

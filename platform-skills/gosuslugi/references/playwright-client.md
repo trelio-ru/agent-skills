@@ -287,6 +287,120 @@ evidence. Verified callback проверяется ещё на сайте. Со�
 его изменение не меняет handoff. Terminal failure сохраняется; поздний cleanup
 не отменяет verified callback. Observer не повторяет и не закрывает helper.
 
+<a id="caller-coordinate-dialog"></a>
+
+## Когда текстовый снимок не показывает кнопку
+
+Если после клика по подписи экран остался прежним или в текстовом снимке
+потерялась кнопка-иконка, посмотри на небольшой участок рабочей формы в той же
+`Page`. Для уже разрешённого действия можно выбрать точку по свежему
+изображению. Открытие окна подтверждай по появлению самого окна.
+
+Этот пример открывает выбор адреса на условной форме. Передай проверенные
+селекторы кабинета, области вокруг кнопки, закрываемых на снимке полей и
+самого диалога. Бери их с текущего сайта. Покажи модели только этот участок с
+замаскированными личными данными через разрешённое локальное чтение изображения.
+Не снимай страницы входа и согласия. Если на участке нельзя надёжно закрыть
+приватные данные, останови визуальный шаг.
+
+```js
+function createAddressPreview(page, { origin, ready, area, mask, dialog, scratch }) {
+  let preview;
+  const filePath = path.join(scratch, 'address-preview.png');
+
+  async function workingUrl() {
+    const url = page.url();
+    if (new URL(url).origin !== origin || !await ready.isVisible() || page.url() !== url) {
+      throw new Error('working_page_required');
+    }
+    return url;
+  }
+
+  async function capture() {
+    const url = await workingUrl();
+    const box = await area.boundingBox({ timeout: 2000 });
+    const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+    // Clip и mouse.click используют CSS-пиксели одного viewport, даже на Retina.
+    // Ограничиваем crop видимой частью, чтобы Chromium не обрезал его сам.
+    if (!box) throw new Error('address_area_unavailable');
+    const x = Math.max(0, Math.ceil(box.x));
+    const y = Math.max(0, Math.ceil(box.y));
+    const width = Math.min(viewport.width, Math.floor(box.x + box.width)) - x;
+    const height = Math.min(viewport.height, Math.floor(box.y + box.height)) - y;
+    if (width <= 0 || height <= 0) throw new Error('address_area_unavailable');
+    const clip = { x, y, width, height };
+    const png = await page.screenshot({ clip, scale: 'css', mask, timeout: 3000 });
+    if (await workingUrl() !== url) throw new Error('working_page_changed');
+    return { url, clip, png };
+  }
+
+  return async function addressPreview(command) {
+    if (command.action === 'address_dialog_state') {
+      await workingUrl();
+      return { state: await dialog.isVisible() ? 'dialog_opened' : 'dialog_not_visible' };
+    }
+    if (command.action === 'address_preview') {
+      preview = undefined;
+      await fs.rm(filePath, { force: true });
+      const frame = await capture();
+      await fs.writeFile(filePath, frame.png, { flag: 'wx', mode: 0o600 });
+      preview = { ...frame, frameId: randomUUID() };
+      return { frameId: preview.frameId, filePath, width: frame.clip.width, height: frame.clip.height };
+    }
+
+    if (command.action !== 'open_address_dialog') throw new Error('address_action_unsupported');
+    const { frameId, x, y } = command;
+    const frame = preview;
+    if (!frame || frame.frameId !== frameId) return { state: 'fresh_preview_required' };
+    preview = undefined; // Один снимок разрешает только одну попытку клика.
+    if (!Number.isInteger(x) || !Number.isInteger(y) ||
+        x < 0 || y < 0 || x >= frame.clip.width || y >= frame.clip.height) {
+      return { state: 'point_outside_preview' };
+    }
+    if (await workingUrl() !== frame.url) return { state: 'fresh_preview_required' };
+    if (await dialog.isVisible()) return { state: 'dialog_opened' };
+    const current = await capture();
+    // Та же геометрия может скрывать заменённую кнопку или появившееся перекрытие.
+    if (current.url !== frame.url || JSON.stringify(current.clip) !== JSON.stringify(frame.clip) ||
+        !current.png.equals(frame.png)) return { state: 'fresh_preview_required' };
+
+    await page.mouse.click(frame.clip.x + x, frame.clip.y + y);
+    try { await dialog.waitFor({ state: 'visible', timeout: 2000 }); }
+    catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      return { state: 'dialog_unconfirmed' };
+    }
+    if (await workingUrl() !== frame.url) return { state: 'dialog_unconfirmed' };
+    return { state: 'dialog_opened' };
+  };
+}
+```
+
+Для кода выше нужны `fs` из `node:fs/promises`, `path` из `node:path` и
+`randomUUID` из `node:crypto`. Создай `scratch` в отдельной временной папке
+caller вне Git и Workspace, с доступом только владельца. На POSIX подходит
+`fs.mkdtemp(path.join(os.tmpdir(), 'address-preview-'))` с `os` из `node:os`.
+На Windows используй защищённую временную папку caller с DACL владельца.
+Удали `scratch` в существующем `onClose` вместе с другими ресурсами caller.
+
+После проверенного входа подключи к существующему `handle(command)` только
+`address_preview`, `open_address_dialog` и `address_dialog_state`. Передай
+помощнику ту же `page` и, например, `area: page.locator('#address-row')`,
+`mask: [page.locator('#home-address')]`,
+`dialog: page.getByRole('dialog', { name: 'Выбор адреса', exact: true })`.
+Здесь `ready` – локатор видимого признака готовности рабочего кабинета.
+Агент вызывает `address_preview` через обычный `submit/poll`, открывает
+возвращённый локальный PNG и передаёт
+`{ "action": "open_address_dialog", "frameId": "ID_снимка", "x": 235, "y": 21 }`
+с точкой в исходных пикселях PNG. `poll` возвращает путь и размер вместо
+байтов изображения, чтобы PNG не занимал лимит JSON контроллера.
+
+При `fresh_preview_required` получи новый снимок до клика. При
+`dialog_unconfirmed` или `outcome_unknown` сначала прочитай состояние окна
+через `address_dialog_state`. Не повторяй клик с новыми координатами, пока
+исход прежнего действия не установлен. Для новой вкладки отдельно наблюдай
+Playwright `popup` до клика и проверяй ожидаемый экран в открывшейся странице.
+
 ## Скачивание в caller-owned context
 
 Селектор выбирается по свежей странице: HTML-тег `a` с `role="button"`
