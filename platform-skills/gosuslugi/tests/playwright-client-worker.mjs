@@ -381,7 +381,9 @@ try {
         contentType: 'text/html; charset=utf-8',
         body: `<main><h1>Кабинет</h1><input id="draft" value="Сохранённый черновик">
           <section id="address-row" style="position:absolute;left:79px;top:61px;width:256px;height:48px">
-            <input id="home-address" value="Синтетический адрес">
+            <input id="home-address" value="Синтетический адрес" style="width:156px;height:20px">
+            <i id="paint-noise" aria-hidden="true"
+               style="position:absolute;left:200px;top:3px;width:4px;height:4px;background:rgb(200,201,202)"></i>
             <button type="button" style="position:absolute;right:5px;top:5px;width:32px;height:32px"
                     onclick="document.querySelector('dialog').showModal()">
               <svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5"/></svg>
@@ -403,6 +405,20 @@ try {
       // CSS coordinates even when the browser renders at device scale factor 2.
       assert.equal(png.readUInt32BE(16), 256);
       assert.equal(png.readUInt32BE(20), 48);
+      // Inspect a pixel inside the private field in the PNG handed to the
+      // caller. A paint change after capture can legitimately stale a frame.
+      const maskedPixel = await page.evaluate(async base64 => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${base64}`;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const pixels = canvas.getContext('2d');
+        pixels.drawImage(image, 0, 0);
+        return [...pixels.getImageData(10, 10, 1, 1).data];
+      }, png.toString('base64'));
+      assert.deepEqual(maskedPixel, [255, 0, 255, 255]);
       const point = { action: 'open_address_dialog', x: 235, y: 21 };
       await page.locator('button').evaluate(button => { button.style.backgroundColor = 'orange'; });
       assert.deepEqual(await preview({ ...point, frameId: first.frameId }), { state: 'fresh_preview_required' });
@@ -412,9 +428,9 @@ try {
         { state: 'dialog_unconfirmed' });
       assert.deepEqual(await preview({ action: 'address_dialog_state' }), { state: 'dialog_not_visible' });
       const current = await preview({ action: 'address_preview' });
-      // Change only the masked value. Focusing the input would also change the
-      // visible ring around the mask and correctly invalidate the snapshot.
-      await page.locator('#home-address').evaluate(input => { input.value = 'Другое синтетическое значение'; });
+      // Reproduce the small rounding differences between Chromium captures
+      // even on runners where two ordinary captures happen to be identical.
+      await page.locator('#paint-noise').evaluate(pixel => { pixel.style.backgroundColor = 'rgb(206,197,203)'; });
       assert.deepEqual(await preview({ ...point, frameId: current.frameId }), { state: 'dialog_opened' });
       assert.deepEqual(await preview({ action: 'address_dialog_state' }), { state: 'dialog_opened' });
       assert.equal(await dialog.isVisible(), true);

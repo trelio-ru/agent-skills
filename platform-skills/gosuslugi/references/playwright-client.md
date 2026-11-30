@@ -334,6 +334,27 @@ function createAddressPreview(page, { origin, ready, area, mask, dialog, scratch
     return { url, clip, png };
   }
 
+  async function sameImage(before, after) {
+    if (before.equals(after)) return true;
+    return page.evaluate(async images => {
+      async function pixels(base64) {
+        const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const context = canvas.getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        return context.getImageData(0, 0, canvas.width, canvas.height).data;
+      }
+      const [oldPixels, newPixels] = await Promise.all(images.map(pixels));
+      // При масштабе 2× Chromium может слегка менять оттенки на сглаженных краях.
+      // Сравниваем каждый канал, поэтому видимое смещение или перекрытие
+      // кнопки нельзя усреднить с остальной областью.
+      return oldPixels.length === newPixels.length &&
+        oldPixels.every((channel, index) => Math.abs(channel - newPixels[index]) <= 8);
+    }, [before.toString('base64'), after.toString('base64')]);
+  }
+
   return async function addressPreview(command) {
     if (command.action === 'address_dialog_state') {
       await workingUrl();
@@ -362,7 +383,9 @@ function createAddressPreview(page, { origin, ready, area, mask, dialog, scratch
     const current = await capture();
     // Та же геометрия может скрывать заменённую кнопку или появившееся перекрытие.
     if (current.url !== frame.url || JSON.stringify(current.clip) !== JSON.stringify(frame.clip) ||
-        !current.png.equals(frame.png)) return { state: 'fresh_preview_required' };
+        !await sameImage(frame.png, current.png) || await workingUrl() !== frame.url) {
+      return { state: 'fresh_preview_required' };
+    }
 
     await page.mouse.click(frame.clip.x + x, frame.clip.y + y);
     try { await dialog.waitFor({ state: 'visible', timeout: 2000 }); }
