@@ -16,10 +16,11 @@ test("m-c-p.ru binds site access to the provider's personal OAuth", () => {
   assert.deepEqual(remoteMcp.headers, {});
 });
 
-test("m-c-p.ru requires a fresh confirmation for every operation that can change site state", () => {
-  const { readTools, writeTools, mode } = remoteMcp.toolPolicy;
-  assert.equal(remoteMcp.schemaVersion, 3);
-  assert.equal(mode, "exact_with_confirmed_writes");
+test("m-c-p.ru uses OAuth for writes and publishes an empty per-command confirmation list", () => {
+  const { readTools, writeTools, mode, confirmationTools } = remoteMcp.toolPolicy;
+  assert.equal(remoteMcp.schemaVersion, 5);
+  assert.equal(mode, "exact_with_selective_confirmation");
+  assert.deepEqual(confirmationTools, []);
   assert.deepEqual(readTools, ["account_quota", "list_leads", "list_sites", "list_versions"]);
   assert.deepEqual(writeTools, [
     "configure_form",
