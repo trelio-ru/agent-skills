@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "release": {
+    "skillId": "m-c-p-ru",
+    "catalogSlug": "m-c-p-ru",
+    "catalogVisibility": "platform",
+    "marketplaceCategory": "development",
+    "version": "1.0.0",
+    "title": "m-c-p.ru",
+    "description": "Создание и обновление сайтов с предпросмотром. Публикация на поддомене m-c-p.ru или своём домене, формы и заявки.",
+    "routingSummary": "Stage, preview, publish, and restore static sites and manage forms and domains through the user's hosting account.",
+    "searchTerms": [
+      "m-c-p.ru",
+      "MCP.ru",
+      "хостинг сайтов",
+      "статический сайт",
+      "лендинг",
+      "предпросмотр сайта",
+      "публикация сайта",
+      "формы сайта"
+    ],
+    "summary": "Публикация сайтов на m-c-p.ru с личным OAuth-входом, предпросмотром и подтверждением выбранной версии."
+  },
+  "remoteMcp": {
+    "schemaVersion": 3,
+    "transport": "streamable_http",
+    "endpoint": "https://m-c-p.ru/mcp",
+    "protocolVersion": "2025-03-26",
+    "authentication": {
+      "type": "oauth2_pkce",
+      "clientRegistration": "dynamic",
+      "scopes": ["sites:read", "sites:write", "forms:read"]
+    },
+    "toolPolicy": {
+      "mode": "exact_with_confirmed_writes",
+      "readTools": ["account_quota", "list_leads", "list_sites", "list_versions"],
+      "writeTools": [
+        "configure_form",
+        "create_site",
+        "create_upload",
+        "prepare_domain",
+        "publish_version",
+        "stage_version",
+        "verify_domain"
+      ]
+    },
+    "headers": {},
+    "credentialHelp": null
+  }
+}

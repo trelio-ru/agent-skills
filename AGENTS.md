@@ -5,6 +5,11 @@ OAuth client ID и проверенным списком методов чтен
 личный вход Dodo IS и не переносить содержимое Базы знаний в публичные fixtures.
 Декларации Remote MCP проверяет provider matrix по [контракту CI](docs/github-actions-execution.md#выбор-provider-проверок).
 
+Для m-c-p.ru перед выпуском сверяй live `tools/list` после личного OAuth-входа.
+Проверяй точный сайт и версию через предпросмотр до отдельного подтверждения
+публикации. При неизвестном результате записи перечитывай состояние сайта.
+Контракт и восстановление — [инструкция навыка](platform-skills/m-c-p-ru/SKILL.md).
+
 Apple Calendar: до правки читать полный [CalDAV workflow](platform-skills/apple-calendar/references/workflow.md).
 Сохранять выбранный scope, ETag CAS, organizer/RSVP identity и encrypted unknown
 fence до записи; только GET reconciliation, без replay. Keychain/DPAPI проверяются
