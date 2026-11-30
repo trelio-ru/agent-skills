@@ -11,6 +11,7 @@ import { portalAuthResumeState } from '../scripts/auth-safety.mjs';
 import { withSessionContinuation } from '../scripts/session-wait.mjs';
 import { staticAssetsSmoke } from './static-assets-fixture.mjs';
 import { optionBrowserSmoke } from './option-browser-fixture.mjs';
+import { paymentNavigationBrowserSmoke } from './payment-navigation-browser-fixture.mjs';
 import { petitionCategoryBrowserSmoke } from './petition-category-browser-fixture.mjs';
 import { richTextBrowserSmoke } from './rich-text-browser-fixture.mjs';
 
@@ -169,6 +170,8 @@ else{throw Error('must not double-submit segmented code')}};</script></body></ht
   await checkpoint('fssp_category_navigation');
   await petitionCategoryBrowserSmoke(portal);
   assertBrowserInBackground(browserPid, 'FSSP category navigation');
+  await checkpoint('payment_list_navigation');
+  await paymentNavigationBrowserSmoke(portal);
   await checkpoint('explicit_role_choice');
   await portal.page.goto('https://roles.gosuslugi.ru/roles');
   assert.equal(await portal.authenticate(credentials, 'manual'), false);

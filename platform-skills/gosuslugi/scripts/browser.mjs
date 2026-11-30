@@ -98,6 +98,15 @@ function pageControl(node, expected = null) {
   const meta = { tag: node.tagName.toLowerCase(), type: node.getAttribute('type') || '',
     label: (node.getAttribute('aria-label') || node.labels?.[0]?.textContent ||
       (node.tagName === 'INPUT' ? '' : node.textContent) || '').trim().slice(0, 160) };
+  // The two portal layouts link to different GET-only lists of charges.
+  // Compare complete resolved destinations so that a payment path, query,
+  // fragment or other host cannot inherit the read-only navigation behavior.
+  if (node.matches('a[href]:not([download])') && location.origin === 'https://www.gosuslugi.ru' &&
+      (node.href === 'https://www.gosuslugi.ru/pay' || node.href === 'https://www.gosuslugi.ru/pay/forPayment') &&
+      (node.target || document.querySelector('base[target]')?.target || '_self').toLowerCase() === '_self' &&
+      visible(node) && enabled(node)) {
+    meta.paymentListUrl = node.href;
+  }
   if (['input', 'textarea'].includes(meta.tag)) {
     // Publish only constraints actually declared by this field, never a portal-
     // wide character allowlist. HTML pattern belongs to INPUT, not textarea or
@@ -538,9 +547,9 @@ export class Portal {
       if (!meta) { await element.dispose(); continue; }
       if (/password|hidden|file/.test(meta.type) || /парол|одноразов|TOTP|SMS|смс/i.test(meta.label)) { await element.dispose(); continue; }
       const ref = `${this.snapshotId}:${controls.length + 1}`;
-      // Binding details, including the category screen, remain private RAM;
-      // the agent only needs the option role and redacted display label.
-      const { binding, ...publicMeta } = meta;
+      // Binding details and the payment destination remain in private RAM;
+      // the agent only needs the control identity and redacted display label.
+      const { binding, paymentListUrl, ...publicMeta } = meta;
       // Retain the actual screen or owner/list nodes as well as metadata, so
       // moving a control into an identical replacement container is stale.
       const bindingHandle = binding ? await element.evaluateHandle(pageControl, 'binding') : null;
@@ -565,18 +574,28 @@ export class Portal {
     if (packet.action === 'click') {
       requireThat(fresh.type !== 'contenteditable', 'input_not_allowed');
       const categoryNavigation = fresh.binding?.kind === 'fssp-petition-category';
-      requireThat((categoryNavigation || !/отправ|подпис|оплат|подат|заказ|удал|подтверд|соглас|войти|парол|восстанов/i.test(label)) &&
-        !['submit', 'image'].includes(target.meta.type), 'manual_confirmation_required');
+      // An explicit “Оплатить” action still needs human confirmation, even
+      // if its fallback href happens to be the list. For other payment wording
+      // only the verified read-only destination can qualify.
+      const requiresConfirmation = /отправ|подпис|оплат(?:ить|ите)|подат|заказ|удал|подтверд|соглас|войти|парол|восстанов/i.test(label);
+      requireThat((categoryNavigation || (!requiresConfirmation && (fresh.paymentListUrl || !/оплат/i.test(label)))) &&
+        !['submit', 'image'].includes(fresh.type), 'manual_confirmation_required');
       // target=_blank opens a native tab before Playwright can observe it.
       // The existing ownership policy rejects that tab, so reject the click
       // itself while the owned browser is still in the background.
-      requireThat(!await target.element.evaluate(node => {
+      requireThat(fresh.paymentListUrl || !await target.element.evaluate(node => {
         const link = node.closest('a[href],area[href]');
         return link?.target?.toLowerCase() === '_blank';
       }), 'popup_requires_manual');
       // Consume references before dispatch, including ambiguous click failures.
       // No keyboard fallback may turn choosing a region into form submission.
       this.controls.clear(); await this.permit();
+      if (fresh.paymentListUrl) {
+        // Open the checked URL in this tab. Clicking the anchor could run an
+        // unrelated JavaScript handler even when its href is read-only.
+        await this.page.goto(fresh.paymentListUrl, { waitUntil: 'domcontentloaded' });
+        return;
+      }
       const before = await this.page.evaluate(() => window.__trelioPopupGuard?.());
       requireThat(Number.isInteger(before), 'browser_background_required');
       let clickError = null;
