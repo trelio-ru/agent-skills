@@ -1,17 +1,18 @@
 """Read only a closed list of signed instruction files, before credential IO."""
 import hashlib
+import json
 import pathlib
-
-FILES = ["part-01.md", "part-02.md", "part-03.md", "part-04.md", "part-05.md", "part-06.md", "part-07.md", "part-08.md"]
 
 
 def get_instruction_guides():
     # No caller path, identity, key store, browser, import of provider SDK or
     # external request belongs in this route. Host admission remains upstream.
-    directory = pathlib.Path(__file__).resolve().parent / "instruction-guides"
+    directory = pathlib.Path(__file__).resolve().parent
+    # The host and the value-free CLI test share the same signed inventory.
+    profile = json.loads((directory / "trelio-instruction-guides.json").read_bytes())
     guides = []
-    for name in FILES:
-        path = directory / name
+    for relative_path in profile["files"]:
+        path = directory / relative_path
         content = path.read_bytes()
         guides.append({"path": str(path), "sizeBytes": len(content),
                        "sha256": hashlib.sha256(content).hexdigest()})

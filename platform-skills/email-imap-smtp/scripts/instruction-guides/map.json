@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "originalSha256": "c69ea2ecac578859158937465ae38edc0f72d4f9c922b3a3fdd8e6a7b6b6de72",
+  "originalSha256": "eeb0e2a0a5a671739a12ca97c4035adea79683978d472688b9540fad2d48c010",
   "sections": [
     {
       "file": "part-01.md",
-      "bytes": 4044,
-      "sha256": "7b574066cc5b6671aa029dad8cbe08e376babef6226b9ee1e25d28e4ca574b7f",
+      "bytes": 4412,
+      "sha256": "bba5d92edd40977a04d226ad1985268c8bb6856a3642ebca41f3dafcdc305e35",
       "relocatedLinks": [
         {
           "from": "../../docs/agent-skill-connections.md#email-device-storage",
@@ -16,15 +16,15 @@
     },
     {
       "file": "part-02.md",
-      "bytes": 12635,
-      "sha256": "56fef97e8035ee2b27f35d037fb6f80cdbdcf0a8c5f9094291c328edcd5053c8",
+      "bytes": 14407,
+      "sha256": "1e01107472db29082a619fccc66149d0985d1ed12439a89fae424d6027e5141d",
       "relocatedLinks": [],
       "sourceSuffix": "\n"
     },
     {
       "file": "part-03.md",
-      "bytes": 11681,
-      "sha256": "a4a1f14852701dcb22c32a5628c8b5824c0958278a55ad1ad6c304025308d793",
+      "bytes": 11875,
+      "sha256": "c6c8390974f7f9fbd66b22a5c66793c89c95711d4d0f763e06e4d51a48e9d827",
       "relocatedLinks": [
         {
           "from": "../../docs/email-send-diagnostics.md",
@@ -35,8 +35,8 @@
     },
     {
       "file": "part-04.md",
-      "bytes": 7222,
-      "sha256": "f317b0222270e4fa58bdc094fe6ceb5b8bb82845015766392265f542437b77f5",
+      "bytes": 7466,
+      "sha256": "fbbe93322561bdd8f68e16e93b1090dd61e589a7ef3e7fb5a150e83713467380",
       "relocatedLinks": [
         {
           "from": "../../docs/email-replies.md",
@@ -69,8 +69,14 @@
     },
     {
       "file": "part-08.md",
-      "bytes": 6537,
-      "sha256": "5a449888f1a022a54a3771da33176be5f095ea0cc8a68c007a3a6922ce118ff5",
+      "bytes": 6906,
+      "sha256": "f1fa555f76458a6f293f9e1c8f8d13b954eea6d5ba89ec29fc09381b60cf1011",
+      "relocatedLinks": []
+    },
+    {
+      "file": "part-09.md",
+      "bytes": 5432,
+      "sha256": "43ddfaa6ff2aab438263749b6ada31eaa18cf6e2ba20421d0570b3c701a46196",
       "relocatedLinks": []
     }
   ]
