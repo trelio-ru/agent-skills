@@ -23,6 +23,9 @@ const PROVIDERS = Object.freeze({
   // Its source still needs the shared instruction gate; a fake Node runtime or
   // provider preparation job would misrepresent the dependency and its readiness.
   "giga-concierge": { owner: "general", matrix: null },
+  // Home Assistant uses the client's authorized SSH/API tools. The shared
+  // source checks cover the Markdown release without a provider executable.
+  "home-assistant": { owner: "general", matrix: null },
   "gas-pravosudie": {
     owner: "general",
     matrix: {
