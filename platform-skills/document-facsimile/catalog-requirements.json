@@ -3,5 +3,5 @@
   "companySetup": false,
   "personalAccount": "not_required",
   "authorization": null,
-  "connectionLabel": "Локальная настройка факсимиле из PNG"
+  "connectionLabel": "PNG на устройстве или в Agent Secrets"
 }

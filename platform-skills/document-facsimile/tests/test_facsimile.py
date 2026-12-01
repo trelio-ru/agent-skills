@@ -89,6 +89,28 @@ class FacsimileTests(unittest.TestCase):
         self.addCleanup(self.environment.stop)
         self.root = runtime.storage_root(ACCOUNT)
 
+    def test_secret_account_checkout_keeps_png_out_of_local_storage(self):
+        delivery = self.home / "checkout"
+        runtime.private_directory(delivery)
+        png = synthetic_png()
+        signature = Path(runtime.write_new(delivery / "file-1", png))
+        manifest = runtime.write_new(delivery / "value.json", json.dumps({
+            "owner_full_name": NAME, "signature": {"name": "sample.png", "path": str(signature)},
+        }).encode())
+        env = {**self.env, "TRELIO_AGENT_SECRET_ACCOUNT_FILE": manifest}
+        self.assertEqual(self.cli("doctor", env=env)["ownerFullName"], NAME)
+        source = self.home / "source.docx"
+        target = self.home / "signed.docx"
+        docx(source)
+        self.cli("insert-docx", "--input", str(source), "--output", str(target),
+                 "--author", NAME, "--authorized", env=env)
+        with zipfile.ZipFile(target) as package:
+            image, = [name for name in package.namelist() if name.startswith("word/media/")]
+            self.assertEqual(package.read(image), png)
+        self.assertFalse((self.root / "facsimile.json").exists())
+        self.assertEqual(self.cli("image", "--author", OTHER, "--authorized", env=env,
+                                  expected=2)["code"], "author_mismatch")
+
     def save(self, name=NAME, png=None, revision=0):
         return runtime.save_bundle(self.root, name, png or synthetic_png(), 34, revision)
 

@@ -2,20 +2,49 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "document-facsimile",
-    "version": "1.0.3",
-    "summary": "Временную копию подписи для PDF и других редакторов создаёт и удаляет сам навык.",
+    "version": "1.1.0",
+    "summary": "Можно использовать PNG из карточки Agent Secrets. Локальная настройка факсимиле по-прежнему доступна.",
     "routingSummary": "Insert authorized signature images into DOCX and PDF documents."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.3",
-    "minimumHostVersion": "3.7.0",
-    "entrypoint": { "path": "scripts/trelio-facsimile.py", "interpreter": "python" },
-    "capabilities": ["local-session", "local-accounts-v1", "network"],
+    "version": "1.1.0",
+    "minimumHostVersion": "3.38.8",
+    "entrypoint": {
+      "path": "scripts/trelio-facsimile.py",
+      "interpreter": "python"
+    },
+    "capabilities": [
+      "local-session",
+      "local-accounts-v1",
+      "network"
+    ],
     "files": [
-      { "source": "scripts/trelio-facsimile.py", "path": "scripts/trelio-facsimile.py", "mode": 493 },
-      { "source": "scripts/private-storage.ps1", "path": "scripts/private-storage.ps1", "mode": 420 },
-      { "source": "references/workflow.md", "path": "references/workflow.md", "mode": 420 }
+      {
+        "source": "scripts/trelio-facsimile.py",
+        "path": "scripts/trelio-facsimile.py",
+        "mode": 493
+      },
+      {
+        "source": "scripts/private-storage.ps1",
+        "path": "scripts/private-storage.ps1",
+        "mode": 420
+      },
+      {
+        "source": "references/workflow.md",
+        "path": "references/workflow.md",
+        "mode": 420
+      },
+      {
+        "source": "trelio-account-secret.json",
+        "path": "trelio-account-secret.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-account-secret-files.json",
+        "path": "trelio-account-secret-files.json",
+        "mode": 420
+      }
     ]
   }
 }

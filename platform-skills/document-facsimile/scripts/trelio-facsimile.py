@@ -27,7 +27,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-VERSION = "1.0.3"
+VERSION = "1.1.0"
 MAX_PNG = 8 * 1024 * 1024
 MAX_BUNDLE = MAX_PNG * 2
 MAX_DOCX = 64 * 1024 * 1024
@@ -365,9 +365,38 @@ def save_bundle(root, owner, png, width, expected_revision):
     return safe_metadata(bundle)
 
 
-def authorized_bundle(root, author, authorized):
+def read_secret_bundle(delivery):
+    """Use one protected checkout for one command, with no persistent PNG copy."""
+    try:
+        private_check(delivery.parent, directory=True)
+        private_check(delivery)
+        require(0 < delivery.stat().st_size <= 8192, "invalid_secret_account")
+        fields = json.loads(delivery.read_bytes())
+        require(isinstance(fields, dict) and set(fields) in (
+            {"owner_full_name", "signature"}, {"owner_full_name", "signature", "width_mm"}
+        ), "invalid_secret_account")
+        file = fields["signature"]
+        require(isinstance(file, dict) and set(file) == {"name", "path"}, "invalid_secret_account")
+        image = Path(file["path"])
+        # The host constructs this path. Resolve neither symlinks nor a
+        # path from a different command's temporary checkout directory.
+        require(image.is_absolute() and image.parent == delivery.parent, "invalid_secret_account")
+        private_check(image)
+        require(0 < image.stat().st_size <= MAX_PNG, "invalid_png")
+        cleaned, w, h = png_info(image.read_bytes())
+        return {"schemaVersion": 1, "state": "configured", "revision": 0,
+                "ownerFullName": full_name(fields["owner_full_name"]),
+                "widthMm": width_mm(fields.get("width_mm", 34)),
+                "pixelWidth": w, "pixelHeight": h,
+                "sha256": hashlib.sha256(cleaned).hexdigest(),
+                "pngBase64": base64.b64encode(cleaned).decode("ascii")}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Failure("invalid_secret_account") from None
+
+
+def authorized_bundle(root, author, authorized, *, delivery=None):
     require(authorized, "signing_authority_required")
-    bundle = read_bundle(root)
+    bundle = read_secret_bundle(delivery) if delivery else read_bundle(root)
     require(bundle is not None and bundle["state"] == "configured", "not_configured")
     require(full_name(author).casefold() == bundle["ownerFullName"].casefold(), "author_mismatch")
     return bundle
@@ -771,9 +800,15 @@ def main(argv=None):
         # Workspaces, arbitrary folders, images or business documents.
         return {"schemaVersion": 1, "accounts": []}
     selected = account()
+    delivery_path = os.environ.get("TRELIO_AGENT_SECRET_ACCOUNT_FILE")
+    delivery = Path(delivery_path) if delivery_path else None
+    if delivery:
+        require(delivery.is_absolute() and args.command in (
+            "doctor", "show", "image", "insert-docx", "release-image"
+        ), "secret_account_command_unavailable")
     root = storage_root(selected)
     if args.command in ("doctor", "show"):
-        result = safe_metadata(read_bundle(root))
+        result = safe_metadata(read_secret_bundle(delivery) if delivery else read_bundle(root))
     elif args.command == "configure":
         if any(value is not None for value in (args.image, args.owner_full_name, args.width_mm, args.expected_revision, args.comment)):
             # Partial automation input must not unexpectedly launch a form or
@@ -814,7 +849,7 @@ def main(argv=None):
                 staging.unlink(missing_ok=True)
         result = safe_metadata(tombstone)
     else:
-        bundle = authorized_bundle(root, args.author, args.authorized)
+        bundle = authorized_bundle(root, args.author, args.authorized, delivery=delivery)
         data = (base64.b64decode(bundle["pngBase64"]) if args.command == "image"
                 else insert_docx(args.input, bundle))
         if args.command == "image" and args.output is None:

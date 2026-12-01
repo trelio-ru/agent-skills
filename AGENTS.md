@@ -906,3 +906,6 @@ Instagram использует общий переход Chromium по HTTP(S), 
 callback не даёт нового push/release authority. Один чат может сопровождать
 несколько clone/ticket независимо. Model heartbeat не создаётся. Без native
 context автоматического возврата нет; release/explicit --wait синхронны.
+
+Факсимиле использует выбранный локальный аккаунт или файловый секрет.
+[Контракт](platform-skills/document-facsimile/references/workflow.md#карточка-agent-secrets).
