@@ -36,4 +36,9 @@ if (general) {
   jobs.push(...selected.hostedMatrix.include.map(row => `${row.skill} (${row.os})`));
   requirements.push({file: 'platform-skill-runtimes.yml', jobs});
 }
-await verifyHosted(process.cwd(), sha, requirements, {prepare: true});
+// GitHub-hosted runners may remain queued longer than the shared default.
+// One fixed budget covers the whole verification. Failed CI still stops it.
+await verifyHosted(process.cwd(), sha, requirements, {
+  prepare: true,
+  timeoutMs: 3 * 60 * 60 * 1000,
+});
