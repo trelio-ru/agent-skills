@@ -7,6 +7,19 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 export const repositoryRoot=fileURLToPath(new URL('../../',import.meta.url));
 const slug=/^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+
+function instructionRegistration(directory) {
+  // Even a dangling runtime descriptor blocks the lighter workflow.
+  for (const name of ['release.json', 'remote-mcp.json']) {
+    if (fs.lstatSync(path.join(directory, name), { throwIfNoEntry: false })) {
+      throw Error('provider_ci_instruction_only_with_runtime');
+    }
+  }
+  const source = fs.lstatSync(path.join(directory, 'SKILL.md'), { throwIfNoEntry: false });
+  if (!source?.isFile() || source.size === 0) throw Error('provider_ci_missing_instruction');
+  return { owner: 'general', kind: 'instruction-only', matrix: null };
+}
+
 function sourcePath(root,skill,value,kind) {
   const prefix=kind==='test'?'tests/':'development/';
   if(typeof value!=='string' || !value.startsWith(prefix) || !value.endsWith('.mjs') ||
@@ -24,12 +37,17 @@ function sourcePath(root,skill,value,kind) {
 }
 export function readProviderRegistration(skill,{root=repositoryRoot}={}) {
   if(!slug.test(skill))throw Error('provider_ci_invalid_skill');
-  const file=path.join(root,'platform-skills',skill,'ci.json');
-  if(!fs.existsSync(file))return null;
-  const stat=fs.lstatSync(file);
+  const directory=path.join(root,'platform-skills',skill);
+  const file=path.join(directory,'ci.json');
+  const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+  if(!stat)return null;
+  if(!fs.lstatSync(directory).isDirectory())throw Error('provider_ci_invalid_manifest');
   if(!stat.isFile() || stat.isSymbolicLink() || stat.size>4096)throw Error('provider_ci_invalid_manifest');
   const data=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(!data || Object.keys(data).sort().join()!=='language,prepareFile,schemaVersion,testFile' || data.schemaVersion!==1 || data.language!=='node')throw Error('provider_ci_invalid_schema');
+  if(!data || data.schemaVersion!==1)throw Error('provider_ci_invalid_schema');
+  const keys=Object.keys(data).sort().join();
+  if(keys==='kind,schemaVersion' && data.kind==='instruction-only')return instructionRegistration(directory);
+  if(keys!=='language,prepareFile,schemaVersion,testFile' || data.language!=='node')throw Error('provider_ci_invalid_schema');
   return {owner:'general',matrix:{language:'node',testFile:sourcePath(root,skill,data.testFile,'test')},
     prepareFile:sourcePath(root,skill,data.prepareFile,'prepare')};
 }

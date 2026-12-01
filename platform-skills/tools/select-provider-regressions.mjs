@@ -44,10 +44,6 @@ const PROVIDERS = Object.freeze({
       testFile: "platform-skills/max-web/tests/trelio-max.test.mjs",
     },
   },
-  "ozon-buyer-search": { owner: "general", matrix: null },
-  // Legal research uses the client's existing tools. Check the shared
-  // source contracts without scheduling executable-provider OS jobs.
-  "pravo-rf-open-sources": { owner: "general", matrix: null },
   "telegram-mtproto": { owner: "general", matrix: { language: "python" } },
   "telegram-web": {
     owner: "general",
@@ -142,7 +138,7 @@ export const selectProviderRegressions = (rawFiles, {
     if (Object.hasOwn(PROVIDERS, skill)) throw new Error("Provider CI registration conflicts with a historical route.");
   }
   const providers = { ...PROVIDERS, ...registrations };
-  const registeredSkills = Object.keys(registrations).sort();
+  const registeredRuntimes = Object.keys(registrations).filter(skill => registrations[skill].matrix).sort();
   const files = [...new Set(rawFiles.map(normalizePath).filter(Boolean))].sort();
   const full = files.some((filePath) => (
     filePath === ".github/workflows/platform-skill-runtimes.yml"
@@ -172,15 +168,24 @@ export const selectProviderRegressions = (rawFiles, {
   const selectedSkills = full
     ? Object.keys(providers).filter((skill) => providers[skill].owner === "general").sort()
     : changedProviderIds.filter((skill) => providers[skill]?.owner === "general");
-  const selfHostedSkills = full ? [...FULL_SELF_HOSTED_SKILLS, ...registeredSkills] : [...selectedSkills];
+  const selfHostedSkills = full
+    ? [...FULL_SELF_HOSTED_SKILLS, ...registeredRuntimes]
+    : selectedSkills.filter(skill => providers[skill].kind !== "instruction-only");
   const hostedMatrixSkills = full
-    ? [...FULL_HOSTED_MATRIX_SKILLS, ...registeredSkills]
+    ? [...FULL_HOSTED_MATRIX_SKILLS, ...registeredRuntimes]
     : selectedSkills.filter((skill) => providers[skill].matrix);
 
   const hostedMatrix = buildHostedMatrix(hostedMatrixSkills, providers);
+  // The narrow public-source path is safe only when every changed file
+  // belongs to a declared text skill. Shared files and retired providers
+  // keep their existing checks.
+  const instructionOnly = rawFiles.length > 0
+    && rawFiles.every(file => file === normalizePath(file)
+      && providers[providerFromPath(file)]?.kind === "instruction-only");
   const hasWork = selfHostedSkills.length > 0 || removed.size > 0;
   return {
     full,
+    instructionOnly,
     files,
     changedProviderIds,
     removedProviderIds: [...removed].sort(),
@@ -214,14 +219,16 @@ const parseArguments = (argumentsList) => {
 const readChangedFiles = (base, head) => {
   const result = spawnSync(
     "git",
-    ["diff", "--name-only", "--diff-filter=ACDMRTUXB", `${base}...${head}`],
+    // Both sides of a rename matter: moving a runtime file into a text
+    // provider must still count as a change to the original runtime.
+    ["diff", "--name-only", "--no-renames", "-z", "--diff-filter=ACDMRTUXB", `${base}...${head}`],
     { encoding: "utf8", windowsHide: true },
   );
-  if (result.error || result.status !== 0) {
+  if (result.error || result.status !== 0 || result.stderr || (result.stdout && !result.stdout.endsWith("\0"))) {
     const detail = String(result.stderr || result.stdout || result.error?.message || "").trim();
     throw new Error(`Unable to read pull-request diff${detail ? `: ${detail}` : ""}`);
   }
-  return result.stdout.split(/\r?\n/u).filter(Boolean);
+  return result.stdout.split("\0").filter(Boolean);
 };
 
 const readRemovedProviderIds = (files, head) => {
@@ -245,6 +252,7 @@ const appendGithubOutputs = (outputPath, selection) => {
   // Every value is one-line JSON or a scalar, so GitHub cannot reinterpret a
   // changed filename as a workflow command or multiline output delimiter.
   const outputs = {
+    instruction_only: String(selection.instructionOnly),
     provider_matrix: JSON.stringify(selection.hostedMatrix),
     has_provider_matrix: String(selection.hasHostedMatrix),
     run_package_tool: String(selection.runPackageTool),

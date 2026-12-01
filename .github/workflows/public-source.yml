@@ -15,11 +15,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Audit the tracked public snapshot
         run: node platform-skills/tools/check-public-source.mjs
+      - name: Select checks from the exact pull-request diff
+        id: selection
+        run: >-
+          node platform-skills/tools/select-provider-regressions.mjs
+          --base "${{ github.event.pull_request.base.sha }}"
+          --head "${{ github.event.pull_request.head.sha }}"
+          --github-output "$GITHUB_OUTPUT"
+      - name: Validate instruction delivery limits and catalog metadata
+        if: steps.selection.outputs.instruction_only == 'true'
+        run: |
+          node platform-skills/tools/report-instruction-budget.mjs --strict
+          node --test platform-skills/tools/skill-source-metadata.test.mjs platform-skills/tools/catalog-requirements.test.mjs
       - name: Test the public boundary and package contracts
+        if: steps.selection.outputs.instruction_only != 'true'
         run: node --test platform-skills/tools/*.test.mjs

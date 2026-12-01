@@ -3,7 +3,8 @@ import {read} from '@trelio/git-coordinator/coordinator';
 import {selectProviderRegressions} from '../platform-skills/tools/select-provider-regressions.mjs';
 const [mode, sha] = process.argv.slice(2);
 if (mode !== '--prepare' || !/^[a-f0-9]{40}$/u.test(sha ?? '')) throw Error('Use --prepare SHA');
-const raw = read('git', ['diff', '--name-only', '-z', 'refs/remotes/origin/main...' + sha], process.cwd());
+// Match the hosted selector: a rename changes both the source and destination.
+const raw = read('git', ['diff', '--name-only', '--no-renames', '-z', 'refs/remotes/origin/main...' + sha], process.cwd());
 if (raw && !raw.endsWith('\0')) throw Error('Incomplete source path inventory');
 const files = raw ? raw.slice(0, -1).split('\0') : [];
 const requirements = [

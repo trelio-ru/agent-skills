@@ -100,7 +100,9 @@ test("shared tooling and workflow changes retain the full regression gate", () =
     assert.equal(selection.full, true, filePath);
     // Ten historical matrix providers plus every provider-owned registration.
     // A new ci.json must extend full gates and retain all three OS per skill.
-    const registrations = Object.keys(readProviderRegistrations());
+    const registrations = Object.entries(readProviderRegistrations())
+      .filter(([, registration]) => registration.matrix)
+      .map(([skill]) => skill);
     assert.equal(selection.hostedMatrix.include.length, (10 + registrations.length) * 3, filePath);
     for (const skill of registrations) {
       assert.deepEqual(selection.hostedMatrix.include.filter(row => row.skill === skill).map(row => row.os),
@@ -124,10 +126,38 @@ test("instruction-only providers still run the shared instruction contracts", ()
       `platform-skills/${skill}/SKILL.md`,
     ]);
 
-    assert.deepEqual(selection.selfHostedSkills, [skill]);
-    assert.equal(selection.runSourceTests, true);
+    const narrow = ["ozon-buyer-search", "pravo-rf-open-sources"].includes(skill);
+    assert.deepEqual(selection.selectedSkills, [skill]);
+    assert.equal(selection.instructionOnly, narrow);
     assert.equal(selection.hasHostedMatrix, false);
+    assert.deepEqual(selection.selfHostedSkills, narrow ? [] : [skill]);
+    assert.equal(selection.runSourceTests, !narrow);
+    assert.equal(selection.runPackageTool, !narrow);
   }
+});
+
+test("a text skill never removes checks for the other paths in a mixed change", () => {
+  const instruction = "platform-skills/pravo-rf-open-sources/SKILL.md";
+  const runtime = selectProviderRegressions([instruction, "platform-skills/max-web/SKILL.md"]);
+  assert.equal(runtime.instructionOnly, false);
+  assert.deepEqual(runtime.selfHostedSkills, ["max-web"]);
+  assert.equal(runtime.hostedMatrix.include.length, 3);
+  assert.ok(runtime.hostedMatrix.include.every(({ skill }) => skill === "max-web"));
+  assert.equal(runtime.runPackageTool, true);
+
+  const shared = selectProviderRegressions([instruction, "platform-skills/tools/prepare-provider.mjs"]);
+  assert.equal(shared.instructionOnly, false);
+  assert.equal(shared.full, true);
+  assert.ok(shared.hostedMatrix.include.some(({ skill }) => skill === "max-web"));
+  assert.equal(selectProviderRegressions([instruction, "scripts/verify-integration-ci.mjs"]).instructionOnly, false);
+});
+
+test("the Google AI Search instruction controller keeps its source regression", () => {
+  const selection = selectProviderRegressions(["platform-skills/google-ai-search/SKILL.md"]);
+  assert.equal(selection.instructionOnly, false);
+  assert.equal(selection.runSourceTests, true);
+  assert.deepEqual(selection.selfHostedSkills, ["google-ai-search"]);
+  assert.equal(selection.hasHostedMatrix, false);
 });
 
 test("an unregistered provider fails closed instead of silently skipping CI", () => {
@@ -162,7 +192,7 @@ test("a verified retired provider keeps shared contracts without scheduling miss
   }), /no current CI route/u);
 });
 
-test("the real CLI proves complete deletion from Git and rejects registration-only deletion", () => {
+test("the real CLI selects text-only changes and accounts for renames and retirements", () => {
   // macOS aliases /var to /private/var; the CLI's direct-entry comparison must
   // receive the same physical path that Node resolves for import.meta.url.
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "provider-removal-")));
@@ -185,6 +215,12 @@ test("the real CLI proves complete deletion from Git and rejects registration-on
         schemaVersion: 1, language: "node", testFile: "tests/ci.mjs", prepareFile: "development/prepare.mjs",
       }));
     }
+    const textSkill = path.join(root, "platform-skills", "text-fixture");
+    fs.mkdirSync(textSkill);
+    fs.writeFileSync(path.join(textSkill, "ci.json"), '{"schemaVersion":1,"kind":"instruction-only"}\n');
+    fs.writeFileSync(path.join(textSkill, "SKILL.md"), "# Fixture\n");
+    const runtimeNotes = path.join("platform-skills", "partial-fixture", "README.md");
+    fs.writeFileSync(path.join(root, runtimeNotes), "# Runtime notes\n");
     // Use isolated hooks and explicit fixture identity: the regression must not
     // invoke a developer's signing hooks or depend on their global Git config.
     const git = (...args) => {
@@ -201,9 +237,24 @@ test("the real CLI proves complete deletion from Git and rejects registration-on
     ], { cwd: root, encoding: "utf8", windowsHide: true });
     git("init", "--quiet");
     const base = commit();
+    fs.appendFileSync(path.join(textSkill, "SKILL.md"), "\nA text-only revision.\n");
+    const textHead = commit();
+    const textPlan = select(base, textHead);
+    assert.equal(textPlan.status, 0, textPlan.stderr);
+    assert.equal(JSON.parse(textPlan.stdout).instructionOnly, true);
+
+    // Git's rename detection normally returns only the target in --name-only.
+    // A runtime change must remain in scope when a file moves to a text skill.
+    git("mv", runtimeNotes, "platform-skills/text-fixture/README.md");
+    const rename = commit();
+    const renamePlan = select(textHead, rename);
+    assert.equal(renamePlan.status, 0, renamePlan.stderr);
+    assert.equal(JSON.parse(renamePlan.stdout).instructionOnly, false);
+    assert.deepEqual(JSON.parse(renamePlan.stdout).selfHostedSkills, ["partial-fixture"]);
+
     fs.rmSync(path.join(root, "platform-skills/retired-fixture"), { recursive: true });
     const retired = commit();
-    const accepted = select(base, retired);
+    const accepted = select(rename, retired);
     assert.equal(accepted.status, 0, accepted.stderr);
     const plan = JSON.parse(accepted.stdout);
     assert.deepEqual(plan.removedProviderIds, ["retired-fixture"]);

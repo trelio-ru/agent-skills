@@ -225,11 +225,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      # The dedicated macOS runner owns a current Python 3 installation.
-      # setup-python targets GitHub's hosted toolcache path on this machine,
-      # while these regressions need no third-party Python dependency on macOS.
-      - name: Verify self-hosted Python
-        run: python3 --version
       - name: Select regressions from the exact pull-request diff
         id: selection
         shell: bash
@@ -238,7 +233,12 @@ jobs:
           --base "${{ github.event.pull_request.base.sha }}"
           --head "${{ github.event.pull_request.head.sha }}"
           --github-output "$GITHUB_OUTPUT"
+      # Text-only changes are covered by public-source.yml on Ubuntu.
+      - name: Verify self-hosted Python
+        if: steps.selection.outputs.self_hosted_skills != ''
+        run: python3 --version
       - name: Run selected provider regressions
+        if: steps.selection.outputs.self_hosted_skills != ''
         shell: bash
         run: >-
           bash platform-skills/tools/run-provider-regressions.sh

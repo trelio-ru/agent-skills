@@ -36,6 +36,38 @@ test('registration cannot override a historical provider or escape its own files
     assert.throws(()=>readProviderRegistration('../other',{root:f.root}));
   } finally {f.cleanup();}
 });
+test('instruction-only registration cannot dispatch preparation or mask a runtime', () => {
+  const f = fixture();
+  try {
+    const manifest = { schemaVersion: 1, kind: 'instruction-only' };
+    const instruction = path.join(f.directory, 'SKILL.md');
+    f.write(manifest);
+    assert.throws(() => readProviderRegistration('new-fixture', { root: f.root }), /missing_instruction/u);
+    fs.writeFileSync(instruction, '# Fixture\n');
+    assert.deepEqual(readProviderRegistration('new-fixture', { root: f.root }), {
+      owner: 'general',
+      kind: 'instruction-only',
+      matrix: null,
+    });
+
+    // Runtime tooling must refuse this mode even when called directly,
+    // independently of the workflow that normally selects commands.
+    const options = { root: f.root, run: () => assert.fail('must not dispatch') };
+    assert.equal(prepareProvider('new-fixture', 'check', options), false);
+    for (const mode of ['prepare-test', 'prepare-package', 'test']) {
+      assert.throws(() => prepareProvider('new-fixture', mode, options), /has_no_runtime/u);
+    }
+
+    for (const name of ['release.json', 'remote-mcp.json']) {
+      const descriptor = path.join(f.directory, name);
+      fs.writeFileSync(descriptor, '{}');
+      assert.throws(() => readProviderRegistration('new-fixture', { root: f.root }), /with_runtime/u);
+      fs.unlinkSync(descriptor);
+    }
+    f.write({ ...manifest, testFile: 'tests/ci.mjs' });
+    assert.throws(() => readProviderRegistration('new-fixture', { root: f.root }), /invalid_schema/u);
+  } finally { f.cleanup(); }
+});
 test('registration rejects symlink entrypoints before any preparation',()=>{
   if(process.platform==='win32')return; // Windows unprivileged symlink is not a portable fixture primitive.
   const f=fixture();try {

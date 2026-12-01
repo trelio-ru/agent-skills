@@ -6,7 +6,8 @@ import {readProviderRegistration,readProviderRegistrations,repositoryRoot} from 
 export function prepareProvider(skill,mode,{root=repositoryRoot,run=spawnSync}={}) {
   if(!['check','prepare-test','prepare-package','test'].includes(mode))throw Error('provider_ci_invalid_mode');
   const registration=readProviderRegistration(skill,{root});
-  if(mode==='check')return Boolean(registration);
+  if(mode==='check')return Boolean(registration?.matrix);
+  if(registration?.kind==='instruction-only')throw Error('provider_ci_instruction_only_has_no_runtime');
   // Existing providers retain their reviewed historical workflow unchanged.
   if(!registration)return true;
   const execute=args=>{
@@ -24,7 +25,9 @@ if(process.argv[1] && import.meta.url===pathToFileURL(path.resolve(process.argv[
   try {
     const argv=process.argv.slice(2);
     if(argv.length===2 && argv[0]==='--mode' && argv[1]==='list') {
-      for(const skill of Object.keys(readProviderRegistrations()).sort())process.stdout.write(skill+'\n');
+      for(const [skill, registration] of Object.entries(readProviderRegistrations()).sort()) {
+        if(registration.matrix)process.stdout.write(skill+'\n');
+      }
     } else {
       if(argv.length!==4 || argv[0]!=='--skill' || argv[2]!=='--mode')throw Error('provider_ci_arguments');
       if(!prepareProvider(argv[1],argv[3]))process.exitCode=1;
