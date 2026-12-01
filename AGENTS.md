@@ -391,7 +391,8 @@ git fetch --prune origin, git status -sb, сравнение HEAD с upstream.
 [проверку требований и подтверждений](platform-skills/gas-pravosudie/scripts/instruction-guides/part-03.md#проверка-процессуальной-комплектности)
 и её [forward-сценарии](platform-skills/gas-pravosudie/tests/document-preparation-scenarios.md).
 [Форму подачи и вид подписи](platform-skills/gas-pravosudie/scripts/instruction-guides/part-03.md#выбор-формы-подачи-и-подписи)
-проверяй до Госключа, в том числе при повторной подаче после возврата.
+проверяй до Госключа. Для обращения предпочитай доступное факсимиле по правилам
+навыка. Если его нет, предложи подготовить факсимиле или скан с собственноручной подписью.
 
 Комментируй неочевидные инварианты, права, состояния, retries и восстановление.
 Для Avito, включая диалоги и ограничения первого контакта, читай
