@@ -831,6 +831,9 @@ Gosuslugi использует сценарную карту, остальные
 с настоящим CLI без identity/credentials, включая Python isolated mode.
 Markdown-навыки без package содержат полный компактный контракт в SKILL.md;
 сокращение проверяет каждый прежний safety/evidence/approval/replay сценарий.
+`home-assistant` использует разрешённые SSH и API клиента. Исходники и
+проверенные скрипты установки остаются в её папке. Для платформенного выпуска
+действует общий instruction gate без runtime package.
 `giga-concierge` использует существующий Telegram/MAX через его текущий signed
 контракт: нет собственного connection/runtime либо автоматической установки
 зависимости. Exact bot/account и исходный диалог сохраняются; timeout не
