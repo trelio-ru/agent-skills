@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "regru-domain-check",
+    "version": "1.0.0",
+    "summary": "Гостевая проверка доступности регистрации доменов в Рег.ру.",
+    "routingSummary": "Check exact domain registration availability and displayed prices on the public REG.RU site without signing in."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Проверка работает в гостевом браузере Trelio. Аккаунт Рег.ру не нужен."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.36.9",
+    "entrypoint": {
+      "path": "regru-domain-check.mjs",
+      "interpreter": "node"
+    },
+    "capabilities": [
+      "browser",
+      "local-session",
+      "network",
+      "local-accounts-v1"
+    ],
+    "browserSession": {
+      "apiVersion": 1,
+      "sessionClass": "protected-snapshot",
+      "manualAssist": true
+    },
+    "files": [
+      {
+        "source": "regru-domain-check.mjs",
+        "path": "regru-domain-check.mjs",
+        "mode": 493
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-visual-guest-profile.json",
+        "path": "trelio-visual-guest-profile.json",
+        "mode": 420
+      }
+    ]
+  }
+}
