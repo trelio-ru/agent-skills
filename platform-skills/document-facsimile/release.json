@@ -9,7 +9,7 @@
   "connection": null,
   "runtime": {
     "version": "1.1.0",
-    "minimumHostVersion": "3.38.8",
+    "minimumHostVersion": "3.38.9",
     "entrypoint": {
       "path": "scripts/trelio-facsimile.py",
       "interpreter": "python"
