@@ -126,6 +126,18 @@ _NATIVE_RUNTIME = None
 # Installed only by the owned worker from its private guardian configuration.
 # The public process never reads the checkout value or inherits it into helpers.
 SETUP_SECRET_FILE = None
+SECRET_ACCOUNT = None
+# Keep the portable read/verify paths separate from local config mutation.
+# Use the endpoints from the same authorized card or the signed defaults.
+SECRET_ACCOUNT_COMMANDS = frozenset({
+    "doctor", "folders", "search", "read", "save-message", "attachments", "save-attachment",
+    "read-attachment", "release-attachment", "policy", "signature", "send", "reply",
+})
+SECRET_ACCOUNT_FIELDS = frozenset({"username", "password"})
+SECRET_ACCOUNT_OPTIONAL_FIELDS = frozenset({
+    "email", "imap_host", "imap_port", "smtp_host", "smtp_port", "smtp_security",
+    "connection_mode", "display_name", "signature", "send_mode",
+})
 
 
 def native_runtime():
@@ -375,6 +387,11 @@ def email_policy_path(account_name: str) -> Path:
 
 
 def load_email_policy(account_name: str) -> dict[str, str]:
+    if SECRET_ACCOUNT is not None:
+        account, _, send_mode = SECRET_ACCOUNT
+        if normalize_account_name(account_name) != account.name:
+            raise MailboxError("secret_account_mismatch")
+        return {"sendMode": send_mode}
     path = email_policy_path(account_name)
     if not path.exists():
         return {"sendMode": "confirm"}
@@ -573,6 +590,11 @@ def write_raw_config(data: dict[str, Any]) -> None:
 
 def load_account(name: str) -> Account:
     normalized_name = normalize_account_name(name)
+    if SECRET_ACCOUNT is not None:
+        account, _, _ = SECRET_ACCOUNT
+        if normalized_name != account.name:
+            raise MailboxError("secret_account_mismatch")
+        return account
     raw = load_raw_config().get("accounts", {}).get(normalized_name)
     if not isinstance(raw, dict):
         raise MailboxError(f'Account "{normalized_name}" is not configured. Run configure first.')
@@ -1455,6 +1477,11 @@ def store_password(account: Account, password: str) -> str:
 
 def load_password(account: Account) -> str:
     require_credential_lease()
+    if SECRET_ACCOUNT is not None:
+        current, password, _ = SECRET_ACCOUNT
+        if current != account:
+            raise MailboxError("secret_account_mismatch")
+        return password
     if account.credential_store == "keychain" and sys.platform == "darwin":
         return normalize_password_for_account(account, load_keychain_password(account))
     if account.credential_store == "dpapi" and sys.platform == "win32":
@@ -1647,11 +1674,15 @@ def read_setup_secret_file() -> str:
     ambient env or protocol packet. Only the ordinary OS-vault writer receives
     the password after the live native permit has been checked.
     """
+    return read_private_secret_file(SETUP_SECRET_FILE, MAX_PASSWORD_CHARS * 4)
+
+
+def read_private_secret_file(location: str | None, limit: int) -> str:
     require_credential_lease()
-    if not isinstance(SETUP_SECRET_FILE, str) or not SETUP_SECRET_FILE:
+    if not isinstance(location, str) or not location:
         raise MailboxError("agent_secret_setup_file_required")
     try:
-        source = Path(SETUP_SECRET_FILE)
+        source = Path(location)
         if source.is_symlink() or source.parent.is_symlink():
             raise MailboxError("agent_secret_setup_file_invalid")
         # macOS's system /var alias is legitimate; validate the resolved private
@@ -1666,8 +1697,8 @@ def read_setup_secret_file() -> str:
             helper.verify_path(source.parent, directory=True)
             helper.verify_path(source, directory=False)
         with source.open("rb") as value:
-            raw = value.read(MAX_PASSWORD_CHARS * 4 + 1)
-        if not raw or len(raw) > MAX_PASSWORD_CHARS * 4:
+            raw = value.read(limit + 1)
+        if not raw or len(raw) > limit:
             raise MailboxError("agent_secret_setup_file_invalid")
         value = raw.decode("utf-8", errors="strict")
         if "\x00" in value:
@@ -1676,6 +1707,44 @@ def read_setup_secret_file() -> str:
     except (OSError, UnicodeError, native_runtime().NativeError):
         # Never echo a private path, source bytes or OS diagnostic in stdout.
         raise MailboxError("agent_secret_setup_file_invalid") from None
+
+
+def secret_account_command_allowed(args: argparse.Namespace) -> bool:
+    # Metadata is part of the current Trelio card. The local setter would
+    # create a second source of truth and could weaken the card's policy.
+    return (args.command in SECRET_ACCOUNT_COMMANDS
+            and getattr(args, "policy_command", "show") == "show"
+            and getattr(args, "signature_command", "show") == "show")
+
+
+def open_secret_account(args: argparse.Namespace, location: str) -> tuple[Account, str, str]:
+    # Validate selection and command before reading the private reference.
+    # The worker may hold these bytes only for this native lease. It never
+    # calls store_password, writes accounts.toml or falls back to local login.
+    binding = selected_local_account()
+    if not binding or binding["providerRef"] is not None or binding["mailbox_name"] != args.account:
+        raise MailboxError("secret_account_mismatch")
+    if not secret_account_command_allowed(args):
+        raise MailboxError("secret_account_command_unavailable")
+    try:
+        fields = json.loads(read_private_secret_file(location, 32 * 1024))
+        if not isinstance(fields, dict) or not SECRET_ACCOUNT_FIELDS.issubset(fields) \
+                or set(fields) - SECRET_ACCOUNT_FIELDS - SECRET_ACCOUNT_OPTIONAL_FIELDS or any(
+            not isinstance(value, str) or not value.strip() for value in fields.values()
+        ):
+            raise ValueError
+        # A legacy Login card is sufficient for known domains. Custom
+        # endpoints travel with the credential version and are never taken
+        # from model-supplied argv or the current device's settings.
+        send_mode = fields.get("send_mode", "confirm")
+        if send_mode not in POLICY_MODES:
+            raise ValueError
+        config = {key: value for key, value in fields.items() if key not in {"password", "send_mode"}}
+        config.setdefault("email", fields["username"])
+        account = configure_account(args.account, config)
+        return account, normalize_password_for_account(account, fields["password"]), send_mode
+    except (ValueError, TypeError, MailboxError):
+        raise MailboxError("secret_account_configuration_invalid") from None
 
 
 def decode_mail_bytes(payload: bytes, charset: str | None) -> str:
@@ -3614,6 +3683,8 @@ def add_mailbox_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def command_policy(args: argparse.Namespace) -> dict[str, Any]:
+    if SECRET_ACCOUNT is not None:
+        return {"account": args.account, "policy": load_email_policy(args.account), "source": "agent_secret"}
     if args.policy_command == "set":
         write_email_policy(args.account, args.send_mode)
     return {
@@ -3661,6 +3732,10 @@ def command_signature(args: argparse.Namespace) -> dict[str, Any]:
     The host's selected mailbox remains the only target of the usual CLI route.
     """
 
+    if SECRET_ACCOUNT is not None:
+        account = load_account(args.account)
+        return {"account": account.name, "signature": account.signature,
+                "signatureSha256": signature_sha256(account.signature)}
     name = normalize_account_name(args.account)
     with account_config_lock() if args.signature_command != "show" else contextlib.nullcontext():
         data = load_raw_config()
@@ -4057,6 +4132,9 @@ def main(*, _owned: bool = False) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        account_secret_file = os.environ.get("TRELIO_AGENT_SECRET_ACCOUNT_FILE")
+        if account_secret_file and (_owned or not binding or not secret_account_command_allowed(args)):
+            raise MailboxError("secret_account_command_unavailable")
         if args.command == "monitor":
             validate_email_monitor_arguments(args)
         if args.command == "ack-reference":
@@ -4066,9 +4144,11 @@ def main(*, _owned: bool = False) -> int:
         # Reject unsupported read/reply routes before starting a native worker
         # or unlocking its credential store. The low-level guard also protects
         # internal callers that do not enter through this CLI.
-        if args.command in IMAP_COMMANDS:
+        if args.command in IMAP_COMMANDS and not account_secret_file:
             require_imap(load_account(args.account))
-        if not _owned and args.command not in {"accounts", "description", "signature", "policy", "release-attachment", "webmail"}:
+        if not _owned and (account_secret_file or args.command not in {
+            "accounts", "description", "signature", "policy", "release-attachment", "webmail"
+        }):
             terminal = args.command == "configure" and (
                 args.terminal_prompts or args.password_input == "terminal")
             if terminal and (not sys.stdin.isatty() or not sys.stderr.isatty()):
@@ -4077,7 +4157,8 @@ def main(*, _owned: bool = False) -> int:
                 return native_runtime().supervise(CONFIG_DIR, argv, terminal=terminal,
                                                   started_at=int(time.time() * 1000), opener=open_browser_url,
                                                   setup_secret_file=(os.environ.get("TRELIO_SECRET_FILE")
-                                                      if args.command == "configure" and args.from_agent_secret else None))
+                                                      if args.command == "configure" and args.from_agent_secret else None),
+                                                  account_secret_file=account_secret_file)
             except native_runtime().NativeError as error:
                 raise MailboxError(str(error)) from None
         result = args.handler(args)

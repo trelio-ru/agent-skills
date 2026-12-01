@@ -633,10 +633,12 @@ does not inherit this sampling or its relaxed evidence completeness.
 Не выводи его из ошибки IMAP; отключённые копии не являются сбоем или поводом
 повторять SMTP. Протокольное чтение/reply блокируются до native unlock. Браузерный резерв
 того же адреса доступен и без IMAP.
-Из existing Agent Secret настройка идёт только через one-use Run-bound
-secret-exec → exact signed skill-run и native-owned file reference. Значение
-не добавляется в argv, ambient env, private protocol или Workspace; browser
-fallback после отказа не выполняется автоматически.
+При выборе источника аккаунта агент объясняет локальное хранение и Agent
+Secret, ведёт подключение из чата и проверяет вход. Переносимый аккаунт
+использует актуальную карточку через signed `--agent-secret-account`.
+Разовый импорт SMTP-only в локальное хранилище сохраняет one-use Run-bound
+`secret-exec`. Значения получает только native worker через защищённый файл.
+[Сценарий](platform-skills/email-imap-smtp/scripts/instruction-guides/part-09.md).
 Для ответов в цепочке читай [контракт reply](docs/email-replies.md): provider
 вычисляет адресатов/заголовки и связывает preview с source UIDVALIDITY, точными
 bytes и account/company. Digest не разрешает отправку или повтор неизвестного

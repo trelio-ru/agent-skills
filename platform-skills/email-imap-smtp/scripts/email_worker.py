@@ -88,6 +88,9 @@ def main():
             sys.stdin = open("CONIN$" if os.name == "nt" else device, "r", encoding="utf-8")
             sys.stdout = sys.stderr = open("CONOUT$" if os.name == "nt" else device, "w", encoding="utf-8")
         args = runtime.build_parser().parse_args(config["arguments"])
+        account_secret_file = config.get("accountSecretFile")
+        if account_secret_file is not None:
+            runtime.SECRET_ACCOUNT = runtime.open_secret_account(args, account_secret_file)
         result = args.handler(args)
         payload = {"ok": True, **result}
         code = 0

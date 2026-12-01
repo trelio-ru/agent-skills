@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import unittest
@@ -11,6 +12,7 @@ from unittest import mock
 import test_browser_configure as browser
 
 MODULE = browser.MODULE
+LOAD_PASSWORD = MODULE.load_password
 PASSWORD = " synthetic checkout password "
 SETUP = ["configure", "--account", "work", "--smtp-only", "--from-agent-secret",
          "--email", "sender@example.com", "--display-name", "Synthetic support",
@@ -118,6 +120,91 @@ class SecretSetupTests(unittest.TestCase):
             self.assertEqual(MODULE.main(), 0)
         self.assertEqual(supervise.call_args.kwargs["setup_secret_file"], str(location))
         self.assertNotIn(PASSWORD, repr(supervise.call_args))
+        self.store.assert_not_called()
+
+    def test_portable_account_checks_both_protocols_and_takes_current_password(self):
+        account_id = str(uuid.uuid4())
+        args = MODULE.build_parser().parse_args(["doctor", "--account", account_id])
+        binding = {"id": account_id, "providerRef": None, "companyBinding": "a" * 64}
+        imap = mock.MagicMock()
+        imap.__enter__.return_value.noop.return_value = ("OK", [])
+        with mock.patch.dict(MODULE.os.environ, {"TRELIO_SKILL_ACCOUNT_JSON": json.dumps(binding)}), \
+             mock.patch.object(MODULE, "require_credential_lease"), \
+             mock.patch.object(MODULE, "load_raw_config", side_effect=AssertionError("Read of device account")), \
+             mock.patch.object(MODULE, "imap_connection", return_value=imap) as check_imap, \
+             mock.patch.object(MODULE, "probe_smtp", return_value=True) as check_smtp:
+            for value in ("synthetic-password-one", "synthetic-password-two"):
+                location = self.checkout(json.dumps({"username": "work@ya.ru", "password": value}).encode())
+                account, _, _ = delivery = MODULE.open_secret_account(args, str(location))
+                with mock.patch.object(MODULE, "SECRET_ACCOUNT", delivery):
+                    self.assertEqual(LOAD_PASSWORD(account), value)
+                    result = args.handler(args)
+                self.assertTrue(result["imap"])
+                self.assertTrue(result["smtp"])
+                self.assertEqual(check_imap.call_args.args[0].imap_host, "imap.yandex.ru")
+                self.assertEqual(check_smtp.call_args.args[0].smtp_host, "smtp.yandex.ru")
+        self.store.assert_not_called()
+
+    def test_portable_account_refuses_unrecognized_destination_and_local_setup(self):
+        account_id = str(uuid.uuid4())
+        binding = {"id": account_id, "providerRef": None, "companyBinding": "a" * 64}
+        with mock.patch.dict(MODULE.os.environ, {"TRELIO_SKILL_ACCOUNT_JSON": json.dumps(binding)}), \
+             mock.patch.object(MODULE, "require_credential_lease"):
+            for fields in ({"username": "work@example.com", "password": "unprintable-synthetic"},
+                           {"username": "work@ya.ru", "password": "unprintable-synthetic", "smtp_host": "https://example.com"}):
+                args = MODULE.build_parser().parse_args(["doctor", "--account", account_id])
+                with self.assertRaisesRegex(MODULE.MailboxError, "^secret_account_configuration_invalid$"):
+                    MODULE.open_secret_account(args, str(self.checkout(json.dumps(fields).encode())))
+            args = MODULE.build_parser().parse_args(["configure", "--account", account_id])
+            with mock.patch.object(MODULE, "read_private_secret_file", side_effect=AssertionError("Read before approval")):
+                with self.assertRaisesRegex(MODULE.MailboxError, "^secret_account_command_unavailable$"):
+                    MODULE.open_secret_account(args, "ignored")
+        self.store.assert_not_called()
+
+    def test_portable_account_uses_custom_endpoints_from_credential_version(self):
+        account_id = str(uuid.uuid4())
+        binding = {"id": account_id, "providerRef": None, "companyBinding": "a" * 64}
+        fields = {"username": "login", "password": "synthetic", "email": "work@example.com",
+                  "imap_host": "imap.example.com", "imap_port": "1993",
+                  "smtp_host": "smtp.example.net", "smtp_port": "587", "smtp_security": "starttls"}
+        args = MODULE.build_parser().parse_args(["doctor", "--account", account_id])
+        with mock.patch.dict(MODULE.os.environ, {"TRELIO_SKILL_ACCOUNT_JSON": json.dumps(binding)}), \
+             mock.patch.object(MODULE, "require_credential_lease"):
+            account, _, _ = MODULE.open_secret_account(args, str(self.checkout(json.dumps(fields).encode())))
+        self.assertEqual((account.email_address, account.username), ("work@example.com", "login"))
+        self.assertEqual((account.imap_host, account.imap_port), ("imap.example.com", 1993))
+        self.assertEqual((account.smtp_host, account.smtp_port, account.smtp_security), ("smtp.example.net", 587, "starttls"))
+        self.store.assert_not_called()
+
+
+    def test_portable_smtp_only_keeps_sending_policy_and_signature_in_card(self):
+        account_id = str(uuid.uuid4())
+        binding = {"id": account_id, "providerRef": None, "companyBinding": "a" * 64}
+        fields = {"username": "work@example.com", "password": "synthetic",
+                  "connection_mode": "smtp_only", "smtp_host": "smtp.example.net",
+                  "send_mode": "read-only", "signature": "Synthetic signatures"}
+        parser = MODULE.build_parser()
+        parse = lambda *argv: parser.parse_args([*argv, "--account", account_id])
+        doctor = parse("doctor")
+        with mock.patch.dict(MODULE.os.environ, {"TRELIO_SKILL_ACCOUNT_JSON": json.dumps(binding)}), \
+             mock.patch.object(MODULE, "require_credential_lease"), \
+             mock.patch.object(MODULE, "imap_connection", side_effect=AssertionError("IMAP is disabled")), \
+             mock.patch.object(MODULE, "probe_smtp", return_value=True), \
+             mock.patch.object(MODULE, "write_email_policy") as write_policy:
+            delivery = MODULE.open_secret_account(doctor, str(self.checkout(json.dumps(fields).encode())))
+            with mock.patch.object(MODULE, "SECRET_ACCOUNT", delivery):
+                self.assertEqual(MODULE.command_doctor(doctor)["imapStatus"], "disabled")
+                self.assertEqual(MODULE.command_policy(parse("policy", "show"))["policy"]["sendMode"], "read-only")
+                signature = MODULE.command_signature(parse("signature", "show"))
+                self.assertEqual(signature["signatureSha256"], MODULE.signature_sha256(fields["signature"]))
+                send = parse("send", "--to", "recipient@example.com", "--subject", "synthetic", "--confirm")
+                with self.assertRaisesRegex(MODULE.MailboxError, "read-only"):
+                    MODULE.command_send(send)
+            for args in (parse("policy", "set", "--send-mode", "confirm"),
+                         parse("signature", "set", "--text", "overwrite")):
+                with self.assertRaisesRegex(MODULE.MailboxError, "secret_account_command_unavailable"):
+                    MODULE.open_secret_account(args, "ignored")
+        write_policy.assert_not_called()
         self.store.assert_not_called()
 
 

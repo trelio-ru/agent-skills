@@ -2,14 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "email-imap-smtp",
-    "version": "2.9.3",
-    "summary": "Веб-почта различает запуск браузера, ручной режим, техническую ошибку и необходимость входа.",
+    "version": "2.10.0",
+    "summary": "Почту можно подключить из секрета Trelio, включая ящики со своим IMAP/SMTP-сервером. Агент объясняет варианты хранения и проверяет вход.",
     "routingSummary": "Read and send email over IMAP/SMTP, inspect attachments locally, and use an optional protected webmail session when the protocol connection is unavailable."
   },
   "connection": null,
   "runtime": {
-    "version": "2.11.2",
-    "minimumHostVersion": "3.34.7",
+    "version": "2.12.0",
+    "minimumHostVersion": "3.38.2",
     "entrypoint": {
       "path": "trelio-email.py",
       "interpreter": "python"
@@ -29,6 +29,16 @@
       {
         "source": "scripts/trelio-secret-setup.json",
         "path": "trelio-secret-setup.json",
+        "mode": 420
+      },
+      {
+        "source": "scripts/trelio-account-secret.json",
+        "path": "trelio-account-secret.json",
+        "mode": 420
+      },
+      {
+        "source": "scripts/trelio-instruction-guides.json",
+        "path": "trelio-instruction-guides.json",
         "mode": 420
       },
       {
@@ -124,6 +134,11 @@
       {
         "source": "scripts/instruction-guides/part-08.md",
         "path": "instruction-guides/part-08.md",
+        "mode": 420
+      },
+      {
+        "source": "scripts/instruction-guides/part-09.md",
+        "path": "instruction-guides/part-09.md",
         "mode": 420
       }
     ]
