@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "companySetup": false,
+  "personalAccount": "not_required",
+  "authorization": null,
+  "connectionLabel": "Разрешённое SSH или API-подключение к своей установке Home Assistant"
+}
