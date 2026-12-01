@@ -14,6 +14,7 @@ import { optionBrowserSmoke } from './option-browser-fixture.mjs';
 import { paymentNavigationBrowserSmoke } from './payment-navigation-browser-fixture.mjs';
 import { petitionCategoryBrowserSmoke } from './petition-category-browser-fixture.mjs';
 import { richTextBrowserSmoke } from './rich-text-browser-fixture.mjs';
+import { fileUploadBrowserSmoke } from './file-upload-browser-fixture.mjs';
 
 // Explicit synthetic GUI regression. Every provider request is intercepted;
 // this file neither opens a real account nor touches an existing browser profile.
@@ -172,6 +173,9 @@ else{throw Error('must not double-submit segmented code')}};</script></body></ht
   assertBrowserInBackground(browserPid, 'FSSP category navigation');
   await checkpoint('payment_list_navigation');
   await paymentNavigationBrowserSmoke(portal);
+  await checkpoint('form_file_upload');
+  await fileUploadBrowserSmoke(portal, config.root);
+  assertBrowserInBackground(browserPid, 'file upload');
   await checkpoint('explicit_role_choice');
   await portal.page.goto('https://roles.gosuslugi.ru/roles');
   assert.equal(await portal.authenticate(credentials, 'manual'), false);

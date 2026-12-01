@@ -669,6 +669,10 @@ exact origin/path, native non-submit button, отсутствие полей, п
 связи проверяй один открытый combobox и его единственный listbox в общем
 виджете. Не привязывайся к номеру услуги, тексту поля или CSS-классу.
 [Контракт выбора](platform-skills/gosuslugi/references/secure-runtime.md#выбор-значений-формы).
+Вложения на Госуслугах передавай через `page` с типизированным `upload`
+по свежему ref поля или кнопки выбора файла. Проверяй реальный chooser той же
+страницы и отдельно приём вложения формой. Финальные действия сохраняют
+[действующие ограничения](platform-skills/gosuslugi/references/secure-runtime.md#самостоятельная-отправка-в-госключ).
 Редактор ходатайства проверяй на настоящем Quill той же версии, что публичный
 компонент портала: native fill → user change → form model → переход → review.
 Один textarea fixture не доказывает rich-text ввод. `contenteditable` ref

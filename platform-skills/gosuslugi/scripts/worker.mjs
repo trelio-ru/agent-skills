@@ -542,9 +542,10 @@ try {
         } else if (packet.command === 'page') {
           const result = await portal.action(packet);
           await save(await portal.storage());
-          // Only this content-free read-back flag leaves the adapter. Petition
-          // text and editor HTML never become a command response or a log.
-          respond(200, { ok: true, ...(result?.inputVerified === true ? { inputVerified: true } : {}) });
+          // Only content-free evidence leaves the adapter. No petition text,
+          // editor HTML, filenames, local paths or file bytes in the response.
+          respond(200, { ok: true, ...(result?.inputVerified === true ? { inputVerified: true } : {}),
+            ...(result?.fileAttached === true ? { fileAttached: true } : {}) });
         }
         else throw new RuntimeError('unknown_command');
       } finally { busy = false; }

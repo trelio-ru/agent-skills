@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "sourceVersion": "4.6.3",
-  "originalSha256": "39fab70a6517145c37c8f515ac490501a552249ea103758bd87eb53c070ed667",
+  "sourceVersion": "4.7.0",
+  "originalSha256": "df2850067fb02fdf7ace845f730f9a55c0c2c9cfc401ab147327f7c227dda14d",
   "sections": [
     {
       "heading": "---",
@@ -26,8 +26,8 @@
     {
       "heading": "## Защищённый runtime",
       "file": "references/runtime-commands.md",
-      "sha256": "20fc32e44026a1592f232b13822fc360bf848a619e98a66d6b6f5ca83c13ea69",
-      "bytes": 16337,
+      "sha256": "12118679c4090c8e8ecf6ec12e7d869669243c1eba6d41266779817ec7f09200",
+      "bytes": 17187,
       "sourceSuffix": "\n"
     },
     {
@@ -81,8 +81,8 @@
     {
       "heading": "## Госключ",
       "file": "references/goskey-signing.md",
-      "sha256": "3160675e5e777b0d38a9115ce7fd888d505307387d45d4dcd18f59f0149edf0d",
-      "bytes": 5624,
+      "sha256": "f89914229dd82531482158809b2765be8c29fd32d22c574f0cfa3edbd5d6eeb3",
+      "bytes": 5929,
       "sourceSuffix": "\n"
     },
     {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 test('MCP navigation/click require no stdin; form text uses bounded UTF-8 stdin', async () => {
   const { parseArguments, readPagePacket } = await import('../scripts/trelio-gosuslugi.mjs');
   const { PassThrough, Readable } = await import('node:stream');
@@ -15,4 +16,17 @@ test('MCP navigation/click require no stdin; form text uses bounded UTF-8 stdin'
   await assert.rejects(readPagePacket(Readable.from([])), /page_input_required/);
   await assert.rejects(readPagePacket(new PassThrough(), 20), /page_input_required/);
   await assert.rejects(readPagePacket(Readable.from(['a'.repeat(16385)])), /input_too_large/);
+});
+
+test('page accepts an exact native attachment path only through the structured input', async () => {
+  const { parseArguments, readPagePacket } = await import('../scripts/trelio-gosuslugi.mjs');
+  const { Readable } = await import('node:stream');
+  const read = packet => readPagePacket(Readable.from([JSON.stringify(packet)]));
+  const packet = { action: 'upload', ref: '1:2', filePath: path.resolve('Синтетическое вложение.bin') };
+  assert.deepEqual(await read(packet), packet);
+  for (const invalid of [{ filePath: 'relative.bin' }, { filePath: 'https://example.test/a.bin' },
+    { filePath: packet.filePath + '\0' }, { ref: 'input[type=file]' }, { filePath: ['a.bin'] }, { url: 'https://example.test/' }]) {
+    await assert.rejects(read({ ...packet, ...invalid }), /page_input_invalid/);
+  }
+  assert.throws(() => parseArguments(['page', '--file', packet.filePath]), /unsupported_option/);
 });

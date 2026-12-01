@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gosuslugi",
-    "version": "4.6.6",
-    "summary": "Гайд для агентов показывает, как по скриншоту нажать кнопку в той же вкладке и проверить, открылся ли диалог.",
-    "routingSummary": "Use Gosuslugi services, submit approved POS appeals with verified receipts, send own documents to Goskey, and authorize permitted ESIA sign-ins."
+    "version": "4.7.0",
+    "summary": "Агент может сам прикрепить указанный локальный файл к форме Госуслуг в открытой вкладке, в том числе для Госключа. Допустимые форматы и размеры определяет форма.",
+    "routingSummary": "Use Gosuslugi forms, attach local files, send own documents to Goskey, submit approved POS appeals, and authorize permitted ESIA sign-ins."
   },
   "connection": null,
   "runtime": {
-    "version": "3.6.6",
+    "version": "3.7.0",
     "minimumHostVersion": "3.36.9",
     "entrypoint": {
       "path": "scripts/trelio-gosuslugi.mjs",

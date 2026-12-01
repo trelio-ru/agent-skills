@@ -81,11 +81,15 @@ export async function readPagePacket(input = process.stdin, timeoutMs = 5000) {
   return validatedPagePacket(packet);
 }
 export function validatedPagePacket(packet) {
-  const keys = { navigate: ['action', 'url'], click: ['action', 'ref'], fill: ['action', 'ref', 'text'] }[packet?.action];
-  requireThat(packet && ['navigate', 'click', 'fill'].includes(packet.action) &&
+  const keys = { navigate: ['action', 'url'], click: ['action', 'ref'], fill: ['action', 'ref', 'text'],
+    upload: ['action', 'ref', 'filePath'] }[packet?.action];
+  requireThat(packet && ['navigate', 'click', 'fill', 'upload'].includes(packet.action) &&
     Object.keys(packet).every(key => keys.includes(key)) &&
     (packet.action === 'navigate' ? typeof packet.url === 'string' : typeof packet.ref === 'string') &&
-    (packet.action !== 'fill' || typeof packet.text === 'string'), 'page_input_invalid');
+    (packet.action !== 'fill' || typeof packet.text === 'string') &&
+    (packet.action !== 'upload' || /^\d+:\d+$/.test(packet.ref) && typeof packet.filePath === 'string' &&
+      path.isAbsolute(packet.filePath) && !packet.filePath.includes('\0') &&
+      (process.platform !== 'win32' || /^[A-Za-z]:[\\/][^:]+$/.test(packet.filePath))), 'page_input_invalid');
   return packet;
 }
 export async function readPrivateJson(file, helper) {

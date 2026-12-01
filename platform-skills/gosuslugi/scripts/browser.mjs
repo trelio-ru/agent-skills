@@ -98,6 +98,14 @@ function pageControl(node, expected = null) {
   const meta = { tag: node.tagName.toLowerCase(), type: node.getAttribute('type') || '',
     label: (node.getAttribute('aria-label') || node.labels?.[0]?.textContent ||
       (node.tagName === 'INPUT' ? '' : node.textContent) || '').trim().slice(0, 160) };
+  if (node.matches('label')) {
+    // Retain the actual input, not its id: a label can be rebound while
+    // keeping the same text and the same "for" attribute.
+    const input = node.control;
+    if (!input?.matches('input[type="file"]:enabled') || expected && expected !== 'binding' && expected.input !== input) return null;
+    if (expected === 'binding') return { input };
+    return { ...meta, binding: { kind: 'file-label' } };
+  }
   // The two portal layouts link to different GET-only lists of charges.
   // Compare complete resolved destinations so that a payment path, query,
   // fragment or other host cannot inherit the read-only navigation behavior.
@@ -539,13 +547,13 @@ export class Portal {
       copy.querySelectorAll('script,style,input,textarea,select,[contenteditable],noscript').forEach(node => node.remove());
       return (copy.textContent || '').replace(/\s+/g, ' ').slice(0, 16000);
     });
-    const elements = await this.page.locator('button,a,input,textarea,select,[contenteditable],[role="button"],[role="option"],.select__option[id^="react-select-"]').elementHandles();
+    const elements = await this.page.locator('button,a,input,textarea,select,label,[contenteditable],[role="button"],[role="option"],.select__option[id^="react-select-"]').elementHandles();
     const controls = [];
     for (const element of elements.slice(0, 400)) {
       if (!await element.isVisible()) { await element.dispose(); continue; }
       const meta = await element.evaluate(pageControl);
       if (!meta) { await element.dispose(); continue; }
-      if (/password|hidden|file/.test(meta.type) || /парол|одноразов|TOTP|SMS|смс/i.test(meta.label)) { await element.dispose(); continue; }
+      if (/password|hidden/.test(meta.type) || /парол|одноразов|TOTP|SMS|смс/i.test(meta.label)) { await element.dispose(); continue; }
       const ref = `${this.snapshotId}:${controls.length + 1}`;
       // Binding details and the payment destination remain in private RAM;
       // the agent only needs the control identity and redacted display label.
@@ -571,8 +579,19 @@ export class Portal {
     requireThat(fresh && JSON.stringify(fresh) === JSON.stringify(target.meta), 'fresh_snapshot_required');
     if (fresh.binding) requireThat(await target.element.isVisible() && await target.element.isEnabled(), 'fresh_snapshot_required');
     const label = fresh.label;
-    if (packet.action === 'click') {
+    if (packet.action === 'click' || packet.action === 'upload') {
+      const upload = packet.action === 'upload';
       requireThat(fresh.type !== 'contenteditable', 'input_not_allowed');
+      if (upload) {
+        requireThat(await target.element.evaluate(node => {
+          if (node.matches('input[type="file"]')) return !node.matches(':disabled');
+          if (node.matches('label')) return Boolean(node.control?.matches('input[type="file"]:enabled'));
+          // A button without type inside a form is a submit button in HTML.
+          // The upload action must never use it as an attachment trigger.
+          if (node.matches('button')) return node.type === 'button' || node.type === 'submit' && !node.form;
+          return node.matches('[role="button"]') && !node.closest('a[href],button,input,label');
+        }), 'upload_control_required');
+      }
       const categoryNavigation = fresh.binding?.kind === 'fssp-petition-category';
       // An explicit “Оплатить” action still needs human confirmation, even
       // if its fallback href happens to be the list. For other payment wording
@@ -598,11 +617,16 @@ export class Portal {
       }
       const before = await this.page.evaluate(() => window.__trelioPopupGuard?.());
       requireThat(Number.isInteger(before), 'browser_background_required');
+      // Arm interception before the trusted click, including when a custom
+      // button opens a hidden file input. The system picker stays closed.
+      const chooserPending = upload ? this.page.waitForEvent('filechooser', { timeout: 6000 }).catch(() => null) : null;
       let clickError = null;
-      try { await target.element.click(); } catch (error) { clickError = error; }
+      try { await target.element.click(upload ? { timeout: 5000 } : undefined); } catch (error) { clickError = error; }
+      const chooser = await chooserPending;
       const after = await this.page.evaluate(() => window.__trelioPopupGuard?.()).catch(() => before);
       if (after > before) throw new RuntimeError('popup_requires_manual');
       if (clickError) throw clickError;
+      if (upload) return this.attachFile(target, chooser, packet.filePath);
     } else if (packet.action === 'fill') {
       const editor = fresh.binding?.kind === 'contenteditable';
       requireThat((editor || ['input', 'textarea'].includes(target.meta.tag)) && !/password|file|hidden|submit|button/.test(target.meta.type) &&
@@ -633,6 +657,33 @@ export class Portal {
       }
     } else throw new RuntimeError('unknown_page_action');
     this.controls.clear();
+  }
+  async attachFile(target, chooser, filePath) {
+    requireThat(chooser, 'upload_control_required');
+    const input = chooser.element();
+    try {
+      await this.actionSafe();
+      // Use the chooser from the original document. A popup, iframe or
+      // navigation (even back to the same URL) cannot inherit this file.
+      requireThat(this.page.url() === target.url && await input.ownerFrame() === this.page.mainFrame() &&
+        await target.element.evaluate((node, fileInput) =>
+          node.isConnected && fileInput.isConnected && fileInput.ownerDocument === node.ownerDocument &&
+          fileInput.matches('input[type="file"]:enabled:not([webkitdirectory])') &&
+          (!node.matches('input,label') || fileInput === (node.control || node)), input), 'fresh_snapshot_required');
+      let original;
+      try {
+        original = await fs.realpath(filePath);
+        // Chromium reads the original file locally. Reject directories
+        // (which the picker could expand), special files and leaf symlinks.
+        requireThat((await fs.lstat(filePath)).isFile(), 'upload_file_invalid');
+      } catch { throw new RuntimeError('upload_file_invalid'); }
+      await this.permit();
+      // Attach once. A failed response can follow the page's change event,
+      // so callers must read the form before making any further attempt.
+      try { await chooser.setFiles(original, { timeout: 5000 }); }
+      catch { throw new RuntimeError('upload_result_unknown'); }
+      return { fileAttached: true };
+    } finally { await input.dispose().catch(() => {}); }
   }
   async close() { await this.context?.close(); }
 }
