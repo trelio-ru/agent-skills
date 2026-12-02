@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "companySetup": false,
+  "personalAccount": "required",
+  "authorization": "browser",
+  "connectionLabel": "Личный вход в веб-клиент нужной базы 1С:Предприятия"
+}
