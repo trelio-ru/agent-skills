@@ -205,6 +205,12 @@ test("Telegram package embeds only the declared distributable release input", ()
   // The host can read these pages without a provider process. An allowed CLI
   // command by itself does not give a recovery pass either the pages or the
   // signed evidence it needs for a new history read.
+  // The host rejects an account selector on a static guide request. Check the
+  // catalogue's first instructions, since the agent cannot read the packaged
+  // pages before it makes this call.
+  assert.match(mainInstructions, /вызови `guides` без указания аккаунта/u);
+  assert.doesNotMatch(mainInstructions, /`guides\s+--local-account\b/u);
+  assert.ok(taskPolicy.taskCommands.some(prefix => prefix.length === 1 && prefix[0] === "guides"));
   const guideDeclaration = runtimePackage.files.find(file => file.path === "trelio-instruction-guides.json");
   assert.ok(guideDeclaration, "guides must be declared in the signed package");
   const expectedGuides = guideMap.sections.map(section => `instruction-guides/${section.file}`);
