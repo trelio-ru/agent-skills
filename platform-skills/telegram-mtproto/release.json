@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.19.1",
-    "summary": "Руководство открывается без запуска Telegram. После прерванной работы ассистент может дочитать историю с выбранного аккаунта.",
+    "version": "2.19.2",
+    "summary": "Квитанция отправки текста позволяет сверить уже отправленное сообщение по его ID без второй отправки.",
     "routingSummary": "Read, search, send, and manage Telegram messages, files, and chats, and read individual profiles, linked channels, and visible contact details on request."
   },
   "connection": {
@@ -19,7 +19,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.20.1",
+    "version": "2.20.2",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",
