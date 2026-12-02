@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "1c-enterprise",
+    "version": "1.1.0",
+    "summary": "Вход в веб-публикации 1С в headless с защищённым сохранением учётных данных и поддержкой нескольких вариантов формы.",
+    "routingSummary": "Read and update 1C:Enterprise records, run reports, and download originals through its web client."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Укажите адрес веб-публикации 1С и выберите отдельный локальный аккаунт для этой базы.",
+      "Логин и пароль вводятся в локальной форме Трелио. Для внешнего SSO и второго фактора Трелио открывает видимый браузер."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.1.0",
+    "minimumHostVersion": "3.38.16",
+    "entrypoint": { "path": "trelio-1c-enterprise.mjs", "interpreter": "node" },
+    "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
+    "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },
+    "files": [
+      { "source": "scripts/trelio-1c-enterprise.mjs", "path": "trelio-1c-enterprise.mjs", "mode": 493 }
+    ]
+  }
+}

@@ -1,4 +1,1 @@
-{
-  "schemaVersion": 1,
-  "kind": "instruction-only"
-}
+{ "schemaVersion": 1, "language": "node", "testFile": "tests/one-c-enterprise.test.mjs", "prepareFile": "development/prepare-ci.mjs" }

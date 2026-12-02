@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { test } from 'node:test';
+import { runOneC } from '../scripts/trelio-1c-enterprise.mjs';
+
+const noHost = new Proxy({}, { get() { throw new Error('unexpected host access'); } });
+const base = 'https://one-c.example.test/warehouse/ru_RU/';
+
+async function fixture(t, { documentApi = 'trelio.protected-browser-auth-document/v1' } = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'trelio-one-c-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'host.mjs');
+  await writeFile(file, `
+export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
+export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
+export const VISUAL_AUTHENTICATION_DOCUMENT_API = ${JSON.stringify(documentApi)};
+export function runVisualSession({ env, ...request }) { return request; }
+`);
+  const env = {
+    TRELIO_VISUAL_SESSION_MODULE_URL: pathToFileURL(file).href,
+    TRELIO_SKILL_ID: '1c-enterprise', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"fixture"}',
+  };
+  return (args, override) => runOneC(args, { ...env, ...override });
+}
+
+test('publication and custom entry are canonical and reject argument-side credentials', async () => {
+  for (const address of [
+    'http://one-c.example.test/', 'https://user:password@one-c.example.test/',
+    `${base}?ticket=opaque`, `${base}#session`, `${base}../other/`, `${base}%2fthing/`,
+    'https://one-c.example.test/warehouse/ru_RU', 'https://one-c.example.test/warehouse//ru_RU/',
+  ]) await assert.rejects(runOneC(['navigate', '--base', address], noHost), /ONE_C_COMMAND_INVALID/u);
+  for (const entry of ['/warehouse-test/login', '/warehouse/ru_RU/../login', '/warehouse/ru_RU/auth?code=private',
+    '/warehouse/ru_RU/%5cother', '//foreign.example.test/warehouse/ru_RU/login',
+  ]) for (const flag of ['--entry', '--post-path'])
+    await assert.rejects(runOneC(['authenticate', '--base', base, flag, entry], noHost), /ONE_C_COMMAND_INVALID/u);
+  for (const operation of ['authenticate', 'credentials-setup'])
+    await assert.rejects(runOneC([operation, '--base', base, '--password', 'not-an-argument'], noHost), /ONE_C_COMMAND_INVALID/u);
+});
+
+test('two publications on the same host have different bound routes and human setup labels', async t => {
+  const run = await fixture(t);
+  const first = await run(['credentials-setup', '--base', base]);
+  const secondBase = 'https://one-c.example.test/sales/en_US/';
+  const second = await run(['authenticate', '--base', secondBase, '--entry', '/sales/en_US/login.html',
+    '--post-path', '/sales/en_US/session']);
+  assert.deepEqual(first.origins, second.origins);
+  assert.equal(first.presentation, 'hidden');
+  assert.deepEqual(first.args, {});
+  assert.deepEqual(new Set(first.authentication.steps.map(step => step.documentPath)),
+    new Set(['/warehouse/ru_RU/', '/warehouse/ru_RU/authform.html']));
+  assert.deepEqual(new Set(second.authentication.steps.map(step => step.documentPath)),
+    new Set(['/sales/en_US/', '/sales/en_US/authform.html', '/sales/en_US/login.html']));
+  assert.match(first.authentication.setup.paragraphs[0], /warehouse\/ru_RU/u);
+  assert.ok(second.authentication.setup.paragraphs.some(paragraph => paragraph.includes('/sales/en_US/login.html')));
+  assert.ok(second.authentication.setup.paragraphs.some(paragraph => paragraph.includes('/sales/en_US/session')));
+  for (const path of ['/sales/en_US/', '/sales/en_US/login.html']) {
+    const variants = second.authentication.steps.filter(step => step.documentPath === path);
+    assert.equal(variants.length, 2);
+    assert.ok(variants.every(step => step.protectedPasswordPost && step.postActionPath === '/sales/en_US/session'
+      && step.fields.login && step.fields.password));
+    assert.ok(variants.some(step => step.challenge.includes('input[type="password"]')));
+  }
+});
+
+test('navigation, manual handoff and download keep the same signed browser policy', async t => {
+  const run = await fixture(t);
+  const commands = await runOneC(['commands'], noHost);
+  assert.equal(commands.commands['download-attachment'].frameId, 'string');
+  const navigate = await run(['navigate', '--base', base]);
+  const setup = await run(['setup', '--base', base]);
+  assert.deepEqual(navigate.args, { url: base });
+  assert.deepEqual(setup.args, navigate.args);
+  const alternate = await run(['navigate', '--base', base, '--entry', '/warehouse/ru_RU/sign-in.html']);
+  assert.equal(alternate.args.url, `${base}sign-in.html`);
+  const download = await run(['download-attachment', '--base', base, '--frameId',
+    '00000000-0000-4000-8000-000000000001', '--x', '28', '--y', '32']);
+  assert.equal(download.attachmentDownloads, true);
+  assert.deepEqual(download.authentication, navigate.authentication);
+  assert.deepEqual(download.authentication, setup.authentication);
+  assert.equal(download.args.x, 28);
+  assert.equal(download.args.url, undefined, 'file delivery accepts only a fresh visible control');
+});
+
+test('unbound accounts and older hosts fail before browser or credential I/O', async t => {
+  const current = await fixture(t), old = await fixture(t, { documentApi: '' });
+  await assert.rejects(current(['authenticate', '--base', base], { TRELIO_SKILL_ACCOUNT_JSON: '' }), /ONE_C_ACCOUNT_REQUIRED/u);
+  await assert.rejects(current(['credentials-setup', '--base', base], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' }), /ONE_C_ACCOUNT_REQUIRED/u);
+  await assert.rejects(old(['authenticate', '--base', base]), /ONE_C_HOST_UPGRADE_REQUIRED/u);
+});
