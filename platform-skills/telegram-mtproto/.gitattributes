@@ -1,0 +1,2 @@
+# The host verifies the signed bytes. CRLF would also push part 09 over its 16 KiB bound.
+scripts/instruction-guides/part-*.md text eol=lf

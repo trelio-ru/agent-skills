@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "files": [
+    "instruction-guides/part-01.md",
+    "instruction-guides/part-02.md",
+    "instruction-guides/part-03.md",
+    "instruction-guides/part-04.md",
+    "instruction-guides/part-05.md",
+    "instruction-guides/part-06.md",
+    "instruction-guides/part-07.md",
+    "instruction-guides/part-08.md",
+    "instruction-guides/part-09.md",
+    "instruction-guides/part-10.md",
+    "instruction-guides/part-11.md",
+    "instruction-guides/part-12.md",
+    "instruction-guides/part-13.md"
+  ]
+}

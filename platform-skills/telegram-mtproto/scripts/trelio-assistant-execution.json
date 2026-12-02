@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "taskCommands": [
     ["guides"], ["doctor"], ["policy", "show"],
     ["dialogs"], ["resolve-phone"], ["audience-count"], ["members"], ["folders"],
@@ -7,5 +7,7 @@
     ["scheduled"], ["download"], ["send"], ["reply"], ["transcribe"], ["album"],
     ["channel-stats"], ["message-stats"], ["public-forwards"], ["topics"],
     ["topic-read"], ["poll"], ["pins"], ["chat-info"], ["send-as"], ["draft"]
-  ]
+  ],
+  "deniedOptions": [],
+  "readOnlyCommands": [["read"], ["thread"], ["search"], ["export"]]
 }

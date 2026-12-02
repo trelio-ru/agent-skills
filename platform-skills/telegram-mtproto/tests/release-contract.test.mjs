@@ -109,7 +109,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
       assert.ok(source.includes(field), `Missing delivered Telegram profile contract: ${field}`);
     }
   }
-  assert.equal(releaseManifest.release.version, "2.19.0");
+  assert.equal(releaseManifest.release.version, "2.19.1");
   // Publication binds this reviewed source summary to the immutable release;
   // the catalog title/description must not become an inferred routing fallback.
   assert.match(releaseManifest.release.routingSummary, /^[\x20-\x7e]{12,180}$/u);
@@ -117,7 +117,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
   assert.equal(Object.hasOwn(releaseManifest.release, "state"), false);
   // Catalog and executable versions advance independently. The common host's
   // original-audio admission starts at runtime 2.17.0.
-  assert.equal(releaseManifest.runtime.version, "2.20.0");
+  assert.equal(releaseManifest.runtime.version, "2.20.1");
   assert.deepEqual(releaseManifest.runtime.files.filter(file=>file.path==='trelio-source-media.json'),
     [{source:'scripts/trelio-source-media.json',path:'trelio-source-media.json',mode:420}]);
   assert.deepEqual(JSON.parse(await readFile(new URL('scripts/trelio-source-media.json',skillRoot),'utf8')),
@@ -129,7 +129,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
     }
   }
   assert.ok(releaseManifest.runtime.files.some(file => file.path === "inbox_tools.py"));
-  assert.equal(releaseManifest.runtime.minimumHostVersion, "3.31.0");
+  assert.equal(releaseManifest.runtime.minimumHostVersion, "3.35.0");
   assert.deepEqual(
     releaseManifest.connection.configFields.map((field) => field.key),
     [],
@@ -201,11 +201,30 @@ test("Telegram package embeds only the declared distributable release input", ()
   );
   assert.equal(runtimePackage.files.length, releaseManifest.runtime.files.length);
   assert.deepEqual(runtimePackage.capabilities, ["local-session", "network", "local-accounts-v1"]);
+  const taskPolicy = JSON.parse(Buffer.from(policy.contentBase64, "base64").toString("utf8"));
+  // The host can read these pages without a provider process. An allowed CLI
+  // command by itself does not give a recovery pass either the pages or the
+  // signed evidence it needs for a new history read.
+  const guideDeclaration = runtimePackage.files.find(file => file.path === "trelio-instruction-guides.json");
+  assert.ok(guideDeclaration, "guides must be declared in the signed package");
+  const expectedGuides = guideMap.sections.map(section => `instruction-guides/${section.file}`);
+  assert.deepEqual(JSON.parse(Buffer.from(guideDeclaration.contentBase64, "base64").toString("utf8")),
+    { schemaVersion: 1, files: expectedGuides });
+  for (const guidePath of expectedGuides) {
+    const guide = runtimePackage.files.find(file => file.path === guidePath);
+    assert.ok(guide, guidePath);
+    assert.equal(guide.mode, 420);
+    assert.ok(Buffer.from(guide.contentBase64, "base64").length <= 16 * 1024, guidePath);
+  }
+  assert.deepEqual(taskPolicy.readOnlyCommands, [["read"], ["thread"], ["search"], ["export"]]);
+  assert.ok(taskPolicy.readOnlyCommands.every(prefix => taskPolicy.taskCommands.some(
+    allowed => JSON.stringify(allowed) === JSON.stringify(prefix),
+  )));
 });
 
 
 test('Telegram declares its indivisible protocol session to the common runtime queue', () => {
-  assert.equal(releaseManifest.runtime.minimumHostVersion, '3.31.0');
+  assert.equal(releaseManifest.runtime.minimumHostVersion, '3.35.0');
   const marker = releaseManifest.runtime.files.find(file => file.path === 'trelio-execution-resource.json');
   assert.ok(marker);
   assert.equal(marker.mode, 420);
