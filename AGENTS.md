@@ -157,6 +157,8 @@ Signed `guides` читает страницы из `trelio-instruction-guides.js
 аккаунта и Python. Классификация `read`, `thread`, `search` и `export`
 в подписанном пакете разрешает проверенный следующий интервал в режиме чтения.
 Границы неизвестных результатов и отдельный допуск записи сохраняются.
+Тест публикации сверяет первую команду каталога с подписанным пакетом:
+добавление `--local-account` к `guides` не проходит штатный host.
 Просмотры постов возвращаются как nullable `views` из полученного Message:
 неизвестное значение не становится нулём, чтение не регистрирует просмотр.
 `audience-count` читает число подписчиков/участников из exact live metadata,
@@ -390,6 +392,8 @@ including guides and fixed environment preparation; source-original/__setup
 remain outside that policy. See the workflow's task/source separation.
 The signed guide manifest points to all three ordered ASR guide pages. The
 ordinary diagnostic CLI lists those same bytes without preparing model state.
+The package regression checks the index links and the catalogue continuation
+so opening only the first page cannot silently replace the complete guide.
 Fresh host-source reads may reuse complete, byte-identical original/model results
 inside the SAME private scratch root; never borrow an old grant or decoder claim.
 Conflicts, incomplete jobs and current unknown starts remain fail-closed. See the
