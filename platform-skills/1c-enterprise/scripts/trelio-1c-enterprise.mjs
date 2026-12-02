@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
 const runtimeVersion = '1.1.1';
-const minimumHostVersion = '3.38.20';
+const minimumHostVersion = '3.38.22';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };
 const browserCommands = {

@@ -10,7 +10,7 @@ metadata:
 
 ## Вход и рабочая сессия
 
-Загрузи `get_agent_skill` с секциями `instructions` и `execution`. Команды передавай в `parameters.arguments` объявленного `runtimeExecution.localAction`. Нужен host от `3.38.20`. Рабочий режим headless.
+Загрузи `get_agent_skill` с секциями `instructions` и `execution`. Команды передавай в `parameters.arguments` объявленного `runtimeExecution.localAction`. Нужен host от `3.38.22`. Рабочий режим headless.
 
 1. Выполни `account list` и выбери личное подключение. Новое создавай по выбору пользователя через `account create`. Передавай `--local-account` (UUID) и `--base` (проверенный HTTPS-адрес публикации с завершающим `/`). Рабочую и тестовую базы подключай отдельно, даже на одном домене.
 2. По поручению пользователя вызови `credentials-setup`. Логин и пароль вводятся один раз в защищённой локальной форме Трелио. Дождись сохранения через `wait` или `credentials-status`. Секреты не принимаются в чате, аргументах, файлах или `type-text`. Удаляй пару через `credentials-forget` по прямому запросу.

@@ -17,7 +17,7 @@
   },
   "runtime": {
     "version": "1.1.1",
-    "minimumHostVersion": "3.38.20",
+    "minimumHostVersion": "3.38.22",
     "entrypoint": { "path": "trelio-1c-enterprise.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
     "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },
