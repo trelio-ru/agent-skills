@@ -596,6 +596,26 @@ test('a worker that dies before its first checkpoint is reported as interrupted'
   fs.rmSync(root, {recursive: true});
 });
 
+test('a same-run terminal snapshot published during the PID probe takes precedence', async t => {
+  const root = temporary();
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const file = path.join(root, 'job.json');
+  const active = {schemaVersion: 1, id: 'fixture-job', runId: 'fixture-run', ...v4Identity,
+    state: 'transcribing', pid: 4321, processedSamples: 16000, segments: [{}]};
+  atomicJson(file, active);
+  const probe = t.mock.method(process, 'kill', () => {
+    // Both operations are individually valid: start status from the old
+    // snapshot, then observe the process exit after a durable terminal save.
+    atomicJson(file, {...active, state: 'completed', totalSeconds: 1});
+    throw Error('ESRCH');
+  });
+  const status = await run(['status', '--job-dir', root]);
+  assert.deepEqual(probe.mock.calls.map(call => call.arguments), [[active.pid, 0]]);
+  assert.equal(status.state, 'completed');
+  assert.equal(status.totalSeconds, 1);
+  assert.equal(status.files.length, 3);
+});
+
 test('wrong range, wrong checksum, oversize and untrusted redirect never become usable artifacts', async () => {
   const root = temporary();
   for (const [name, response, expected] of [
@@ -692,10 +712,11 @@ test('a failed Nemotron setup completes admission for implicit ASR and stays a f
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   const asr = modelDirectory(root, gigaamV4.model);
   const plan = installationPlan(asr, gigaamV4.model);
-  // Only test admission on the Node entrypoint here. Keep the executable
-  // inert and use the exact sizes a prepared ASR would advertise.
+  // Only test admission on the Node entrypoint. A real executable is needed
+  // on Windows, where passing an empty .exe to spawn throws EFTYPE. Node exits
+  // on the unsupported Python flag without opening the test model or input.
   fs.mkdirSync(path.dirname(pythonPath(asr)), {recursive: true});
-  fs.writeFileSync(pythonPath(asr), '');
+  fs.copyFileSync(process.execPath, pythonPath(asr));
   fs.mkdirSync(path.join(asr, 'models'));
   for (const artifact of plan.models) {
     const file = path.join(asr, 'models', artifact.name);
@@ -715,8 +736,14 @@ test('a failed Nemotron setup completes admission for implicit ASR and stays a f
   const job = path.join(root, 'default');
   const started = await run(['start', '--input', source, '--output-dir', job], {root});
   assert.equal(started.state, 'queued');
-  await new Promise(resolve => setImmediate(resolve));
-  const observed = await run(['status', '--job-dir', job], {root});
+  // Observe the child exit before removing its copied executable on Windows.
+  let observed;
+  const deadline = Date.now() + 5000;
+  do {
+    await sleep(50);
+    observed = await run(['status', '--job-dir', job], {root});
+  } while (observed.state === 'queued' && Date.now() < deadline);
+  assert.equal(observed.state, 'interrupted');
   assert.deepEqual(observed.diarization, {model: nemotron.model, state: 'unavailable', errorCode});
   assert.equal(fs.existsSync(path.join(companion, 'setup-dispatch.json')), false);
 });

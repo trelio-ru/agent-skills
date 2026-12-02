@@ -133,14 +133,28 @@ function launchAlive(receipt) {
 }
 
 function projection(directory, state) {
-  const answer = {ok: true, model: state.model, state: state.state, completedSegments: state.segments?.length || 0,
-    processedSeconds: state.processedSamples / 16000 || 0, totalSeconds: state.totalSeconds ?? null,
-    errorCode: state.errorCode || null, jobDirectory: directory};
   const launched = readJson(path.join(directory, 'launch.json'));
-  if (state.state !== 'completed' && launched && launched.runId !== state.runId && launchAlive(launched)) answer.state = 'queued';
+  let observed = state.state;
+  let errorCode = state.errorCode || null;
+  if (state.state !== 'completed' && launched && launched.runId !== state.runId && launchAlive(launched)) observed = 'queued';
   else if (busy.has(state.state) && !processAlive(state.pid) && !launchAlive(launched)) {
-    answer.state = 'interrupted'; answer.errorCode = launched?.failed ? 'AUDIO_WORKER_START_FAILED' : 'AUDIO_WORKER_INTERRUPTED';
+    // The worker can publish its final snapshot and exit between our initial
+    // read and the PID probe. Check the same job/run once more before inferring
+    // an interruption. Only a terminal snapshot makes final files visible.
+    const latest = readJson(path.join(directory, 'job.json'));
+    if (latest && latest.id === state.id && latest.runId === state.runId
+      && ['completed', 'cancelled', 'failed'].includes(latest.state)) {
+      state = latest;
+      observed = state.state;
+      errorCode = state.errorCode || null;
+    } else {
+      observed = 'interrupted';
+      errorCode = launched?.failed ? 'AUDIO_WORKER_START_FAILED' : 'AUDIO_WORKER_INTERRUPTED';
+    }
   }
+  const answer = {ok: true, model: state.model, state: observed, completedSegments: state.segments?.length || 0,
+    processedSeconds: state.processedSamples / 16000 || 0, totalSeconds: state.totalSeconds ?? null,
+    errorCode, jobDirectory: directory};
   if (state.language !== undefined) answer.language = state.language;
   if (state.state === 'completed' || state.diarization && state.transcriptionComplete === true) {
     answer.files = ['transcript.txt', 'transcript.srt', 'transcript.json'].map(name => path.join(directory, name));

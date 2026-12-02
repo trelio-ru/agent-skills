@@ -355,6 +355,8 @@ Resume хранит выбор задания, восстанавливает с
 Node launcher и Python worker до inference, без изменения сохранённых результатов.
 Потоковый decoder сохраняет все samples; cursor продвигается после durable
 segment. Resume не теряет cancellation нового run и не меняет исходник.
+Перед `interrupted` перечитывай terminal snapshot того же job/run после
+потери PID; исчезновение процесса само по себе не доказывает прерывание.
 CAF проверяется через обычный CLI с расширениями `.caf` и `.m4a`.
 Подсказка о встрече доступна после полной обычной ASR job. Право сохранения
 определяет исходный запрос и сценарий встреч Trelio. См. [результат ASR](platform-skills/audio-transcription/references/workflow.md#результат-и-ограничения).
