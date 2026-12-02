@@ -255,7 +255,9 @@ export async function processSourceOriginal(input,{root,run}){
       try{fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
     }finally{bytes.fill(0);}
     privateDirectory(input.outputDirectory);
-    result=await run(['start','--input',jobSource,'--output-dir',input.outputDirectory],{root});
+    // Protected voice intake promises only the original-bound TXT. Keep this
+    // one-start path on the ASR it already prepared, even on a cold Nemotron cache.
+    result=await run(['start','--input',jobSource,'--output-dir',input.outputDirectory,'--diarization','off'],{root});
   }else{
     if(!fs.existsSync(path.join(input.outputDirectory,'job.json')))return {...answer,state:'unknown',code:'AUDIO_SOURCE_START_UNKNOWN'};
     checkPath(input.outputDirectory,{directory:true});

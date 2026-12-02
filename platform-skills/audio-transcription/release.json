@@ -3,12 +3,12 @@
   "release": {
     "skillId": "audio-transcription",
     "version": "1.4.0",
-    "summary": "По запросу разделяет реплики по говорящим с помощью локальной модели Nemotron 3 Diarization.",
-    "routingSummary": "Transcribe audio and video locally with GigaAM-v4 or Whisper Small and optionally label speakers in conversations with Nemotron 3 Diarization."
+    "summary": "Автоматически размечает реплики по говорящим локальной моделью Nemotron 3 Diarization. Разметку можно отключить.",
+    "routingSummary": "Transcribe audio and video locally with GigaAM-v4 or Whisper Small and label speakers by default with Nemotron 3 Diarization."
   },
   "connection": null,
   "runtime": {
-    "version": "1.6.0",
+    "version": "1.6.1",
     "minimumHostVersion": "1.4.0",
     "entrypoint": {
       "path": "scripts/audio-transcription.mjs",

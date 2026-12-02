@@ -10,7 +10,7 @@ import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.
 // The catalog has its own patch history. This executable implements the
 // source-original protocol admitted by the common host/backend from 1.2.0;
 // aligning it down to the catalog version would disable genuine voice reads.
-export const RUNTIME_VERSION = '1.6.0';
+export const RUNTIME_VERSION = '1.6.1';
 const busy = new Set(['queued', 'validating', 'loading', 'transcribing', 'diarizing']);
 // The suffix admits a local file to the worker. FFmpeg detects its container
 // from the bytes because some recorders save CAF audio with an .m4a suffix.
@@ -57,6 +57,32 @@ function jobDiarization(state, root) {
     throw Error('AUDIO_DIARIZATION_JOB_MISMATCH');
   }
   return modelDirectory(root, nemotron.model);
+}
+
+function prepareForJob(directory, model, argv) {
+  return {...ensureSetup(directory, {model}), preparingModel: model, consentRequired: false, nextCommand: argv};
+}
+
+function prepareNewDiarization(root, selection, argv) {
+  if (selection === 'off') return {};
+  const directory = modelDirectory(root, nemotron.model);
+  try {
+    if (ready(directory, nemotron.model)) return {diarizationRoot: directory};
+    const preparation = prepareForJob(directory, nemotron.model, argv);
+    if (preparation.state === 'ready') return {diarizationRoot: directory};
+    // Default diarization is an enhancement to the requested transcript. A
+    // confirmed setup failure leaves the ASR usable. Explicit Nemotron use,
+    // an active installer and an ambiguous start retain their own outcomes.
+    if (selection === undefined && preparation.ok === false && preparation.state === 'failed') {
+      return {diarizationSkipped: preparation.errorCode};
+    }
+    return {preparation};
+  } catch (error) {
+    if (selection === undefined && error.message === 'AUDIO_DIARIZATION_PLATFORM_UNSUPPORTED') {
+      return {diarizationSkipped: error.message};
+    }
+    throw error;
+  }
 }
 
 function jobDirectory(options) {
@@ -128,6 +154,8 @@ function projection(directory, state) {
     if (answer.state === 'completed') {
       answer.diarization.files = ['transcript.speakers.txt', 'transcript.speakers.json'].map(name => path.join(directory, name));
     }
+  } else if (typeof state.diarizationSkipped === 'string' && /^AUDIO_[A-Z_]+$/u.test(state.diarizationSkipped)) {
+    answer.diarization = {model: nemotron.model, state: 'unavailable', errorCode: state.diarizationSkipped};
   }
   return answer;
 }
@@ -176,18 +204,16 @@ export async function run(argv, {root = stateDirectory()} = {}) {
     if (state.state === 'completed') return projection(directory, state);
     const stateRoot = modelDirectory(root, model);
     const diarizationRoot = jobDiarization(state, root);
-    if (!ready(stateRoot, model)) return {...ensureSetup(stateRoot, {model}), consentRequired: false, nextCommand: argv};
+    if (!ready(stateRoot, model)) return prepareForJob(stateRoot, model, argv);
     if (diarizationRoot && !ready(diarizationRoot, nemotron.model)) {
-      return {...ensureSetup(diarizationRoot, {model: nemotron.model}), consentRequired: false, nextCommand: argv};
+      return prepareForJob(diarizationRoot, nemotron.model, argv);
     }
     if (diarizationRoot) privateDirectory(path.join(diarizationRoot, 'models'));
     return launchWorker(directory, stateRoot, {resume: true, diarizationRoot});
   }
   const {model, language} = startSelection(options);
   const stateRoot = modelDirectory(root, model);
-  if (options.diarization !== undefined && options.diarization !== nemotron.model) throw Error('AUDIO_DIARIZATION_INVALID');
-  const diarizationRoot = options.diarization ? modelDirectory(root, nemotron.model) : null;
-  const diarizationReady = diarizationRoot && ready(diarizationRoot, nemotron.model);
+  if (![undefined, 'off', nemotron.model].includes(options.diarization)) throw Error('AUDIO_DIARIZATION_INVALID');
   const input = options.input, output = options['output-dir'];
   if (!input || !output || !path.isAbsolute(input) || !path.isAbsolute(output) || !supported.has(path.extname(input).toLowerCase())) throw Error('AUDIO_INPUT_OR_OUTPUT_INVALID');
   const stat = fs.lstatSync(input, {throwIfNoEntry: false});
@@ -197,14 +223,14 @@ export async function run(argv, {root = stateDirectory()} = {}) {
   // Validate the requested local job before starting a download. Preparation
   // creates no inference claim; after ready the SAME command can create its
   // one job in this still-empty directory, without another owner dialogue.
-  if (!ready(stateRoot, model)) return {...ensureSetup(stateRoot, {model}), consentRequired: false, nextCommand: argv};
-  if (diarizationRoot && !diarizationReady) {
-    return {...ensureSetup(diarizationRoot, {model: nemotron.model}), consentRequired: false, nextCommand: argv};
-  }
+  if (!ready(stateRoot, model)) return prepareForJob(stateRoot, model, argv);
+  const {diarizationRoot, diarizationSkipped, preparation} = prepareNewDiarization(root, options.diarization, argv);
+  if (preparation) return preparation;
   if (diarizationRoot) privateDirectory(path.join(diarizationRoot, 'models'));
   atomicJson(path.join(directory, 'job.json'), {schemaVersion: 1, id: randomUUID(), model,
     modelRevision: model === whisper.model ? whisper.revision : gigaamV4.revision, language,
     ...(diarizationRoot ? {diarization: {model: nemotron.model, revision: nemotron.revision, runtimeVersion: nemotron.runtimeVersion}} : {}),
+    ...(diarizationSkipped ? {diarizationSkipped} : {}),
     state: 'queued', runId: randomUUID(), input: path.resolve(input), originalSize: stat.size, originalMtimeMs: stat.mtimeMs,
     segments: [], processedSamples: 0, createdAt: new Date().toISOString()});
   return launchWorker(directory, stateRoot, {diarizationRoot});

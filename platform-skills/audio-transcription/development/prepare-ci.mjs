@@ -69,8 +69,10 @@ if (process.argv[2] === 'package') {
   const englishOutput = path.join(sourceRoot, 'whisper-setup');
   const whisperDoctor = ['doctor', '--model', whisper.model];
   assert.equal((await run(whisperDoctor, {root})).ready, false);
-  const initial = await run(['start', '--input', englishPath, '--output-dir', englishOutput, '--language', 'en'], {root});
+  const initial = await run(['start', '--input', englishPath, '--output-dir', englishOutput, '--language', 'en',
+    '--diarization', 'off'], {root});
   assert.equal(initial.state, 'installing');
+  assert.equal(initial.preparingModel, whisper.model);
   assert.deepEqual(fs.readdirSync(englishOutput), []);
   const whisperDeadline = Date.now() + 31 * 60 * 1000;
   for (;;) {
@@ -83,13 +85,15 @@ if (process.argv[2] === 'package') {
   }
   assert.equal(ready(v4Root, gigaamV4.model), true);
   assert.deepEqual(fs.readFileSync(path.join(v4Root, 'setup-dispatch.json')), dispatch);
-  // Prepare through the real optional start, with an already-ready ASR. A
-  // cold companion must install only the pinned native archive and GGUF.
+  // The protected path and explicit opt-out must not prepare Nemotron. The
+  // first ordinary start with a ready ASR dispatches the companion once.
+  assert.equal(fs.existsSync(modelDirectory(root, nemotron.model)), false);
   const speakerOutput = path.join(sourceRoot, 'diarization-setup');
-  const speakerStart = ['start', '--input', englishPath, '--output-dir', speakerOutput, '--language', 'en',
-    '--diarization', nemotron.model];
+  const speakerStart = ['start', '--input', englishPath, '--output-dir', speakerOutput, '--language', 'en'];
   const speakerSetup = await run(speakerStart, {root});
   assert.equal(speakerSetup.state, 'installing');
+  assert.equal(speakerSetup.preparingModel, nemotron.model);
+  assert.deepEqual(speakerSetup.nextCommand, speakerStart);
   assert.deepEqual(fs.readdirSync(speakerOutput), []);
   const speakerDeadline = Date.now() + 17 * 60 * 1000;
   for (;;) {

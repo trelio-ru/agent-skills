@@ -82,6 +82,7 @@ test('source ASR starts once, returns byte-free progress and verifies complete o
     if(args[0]==='doctor')return {ready:true,model:'v3_rnnt'};
     if(args[0]==='start'){
       assert.equal(args[2],path.join(directory,'source.ogg'));
+      assert.deepEqual(args.slice(5), ['--diarization', 'off']);
       assert.deepEqual(fs.readFileSync(args[2]),fs.readFileSync(input.original.filePath));
       atomicJson(path.join(input.outputDirectory,'job.json'),{schemaVersion:1,input:args[2],
         originalSize:input.original.sizeBytes,model:'v3_rnnt',state:'queued'});
@@ -673,6 +674,7 @@ test('Whisper setup and model choice stay separate from the default GigaAM plan'
   await assert.rejects(run(['start', '--model', gigaamV4.model, '--language', 'en'], {root}), /AUDIO_LANGUAGE_MODEL_MISMATCH/u);
   await assert.rejects(run(['start', '--language', 'en-US'], {root}), /AUDIO_LANGUAGE_INVALID/u);
   await assert.rejects(run(['start', '--model', artifacts.model], {root}), /AUDIO_MODEL_RESUME_ONLY/u);
+  await assert.rejects(run(['start', '--diarization', 'anything-else'], {root}), /AUDIO_DIARIZATION_INVALID/u);
   const job = privateDirectory(path.join(root, 'job'));
   atomicJson(path.join(job, 'job.json'), {schemaVersion: 1, ...v4Identity, modelRevision: 'old-revision', state: 'cancelled'});
   await assert.rejects(run(['resume', '--job-dir', job], {root}), /AUDIO_JOB_MODEL_MISMATCH/u);
@@ -683,6 +685,40 @@ test('Whisper setup and model choice stay separate from the default GigaAM plan'
   assert.equal(fs.existsSync(path.join(job, 'launch.json')), false);
   assert.equal((await run(['status', '--job-dir', job], {root})).model, whisper.model);
   assert.deepEqual(fs.readdirSync(root), ['job'], 'offline previews and invalid requests must not create setup state');
+});
+
+test('a failed Nemotron setup completes admission for implicit ASR and stays a failure when required', async t => {
+  const root = temporary();
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const asr = modelDirectory(root, gigaamV4.model);
+  const plan = installationPlan(asr, gigaamV4.model);
+  // Only test admission on the Node entrypoint here. Keep the executable
+  // inert and use the exact sizes a prepared ASR would advertise.
+  fs.mkdirSync(path.dirname(pythonPath(asr)), {recursive: true});
+  fs.writeFileSync(pythonPath(asr), '');
+  fs.mkdirSync(path.join(asr, 'models'));
+  for (const artifact of plan.models) {
+    const file = path.join(asr, 'models', artifact.name);
+    fs.writeFileSync(file, '');
+    fs.truncateSync(file, artifact.bytes);
+  }
+  atomicJson(path.join(asr, 'installed.json'), {planHash: plan.planHash, model: gigaamV4.model});
+  const companion = privateDirectory(modelDirectory(root, nemotron.model));
+  const errorCode = 'AUDIO_DOWNLOAD_FAILED';
+  atomicJson(path.join(companion, 'setup.json'), {state: 'failed', errorCode});
+  const source = path.join(root, 'speech.wav');
+  prepareSpokenFixture(source);
+  const required = await run(['start', '--input', source, '--output-dir', path.join(root, 'required'),
+    '--diarization', nemotron.model], {root});
+  assert.equal(required.state, 'failed');
+  assert.equal(required.errorCode, errorCode);
+  const job = path.join(root, 'default');
+  const started = await run(['start', '--input', source, '--output-dir', job], {root});
+  assert.equal(started.state, 'queued');
+  await new Promise(resolve => setImmediate(resolve));
+  const observed = await run(['status', '--job-dir', job], {root});
+  assert.deepEqual(observed.diarization, {model: nemotron.model, state: 'unavailable', errorCode});
+  assert.equal(fs.existsSync(path.join(companion, 'setup-dispatch.json')), false);
 });
 
 test('pinned Whisper and GigaAM-v4 weights reject redirects out of their distribution origins', async t => {
@@ -820,7 +856,7 @@ test('worker subprocess covers sample preservation, cancellation/resume, corrupt
   assert.match(result.stderr, /OK/u);
 });
 
-test('real Nemotron labels a two-speaker recording through the ordinary audio CLI', {skip: !fixture && !process.env.CI, timeout: 180000}, async t => {
+test('ordinary audio uses real Nemotron by default with both recognition models', {skip: !fixture && !process.env.CI, timeout: 180000}, async t => {
   assert.ok(fixture, 'CI must prepare the exact official CPU diarizer');
   const root = temporary();
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
@@ -850,8 +886,7 @@ with wave.open(sys.argv[2], 'wb') as audio:
   assert.equal(made.status, 0, made.stderr);
   for (const language of ['ru', 'auto']) {
     const directory = path.join(root, language);
-    const start = await run(['start', '--input', source, '--output-dir', directory, '--language', language,
-      '--diarization', nemotron.model], {root: fixture.root});
+    const start = await run(['start', '--input', source, '--output-dir', directory, '--language', language], {root: fixture.root});
     assert.equal(start.state, 'queued');
     let status;
     const deadline = Date.now() + 80000;
@@ -904,7 +939,7 @@ test('real official GigaAM processes >25 seconds through async production CLI an
   const made = spawnSync(pythonPath(v4Root), ['-I', '-c', program, samplePath, source], {shell: false, env: childEnvironment(v4Root), encoding: 'utf8'});
   assert.equal(made.status, 0, made.stderr);
   const directory = path.join(root, 'Результат');
-  const started = await run(['start', '--input', source, '--output-dir', directory], {root: fixture.root});
+  const started = await run(['start', '--input', source, '--output-dir', directory, '--diarization', 'off'], {root: fixture.root});
   assert.equal(started.state, 'queued');
   let status;
   const deadline = Date.now() + 160000;
@@ -914,6 +949,8 @@ test('real official GigaAM processes >25 seconds through async production CLI an
   } while (['queued', 'validating', 'loading', 'transcribing'].includes(status.state) && Date.now() < deadline);
   assert.equal(status.state, 'completed', JSON.stringify(status));
   assert.ok(status.totalSeconds > 25);
+  assert.equal(status.diarization, undefined);
+  assert.equal(fs.existsSync(path.join(directory, 'transcript.speakers.txt')), false);
   const output = JSON.parse(fs.readFileSync(path.join(directory, 'transcript.json'), 'utf8'));
   assert.equal(output.complete, true);
   assert.deepEqual({model:output.model,modelRevision:output.modelRevision,language:output.language},v4Identity);
@@ -951,7 +988,7 @@ test('native ordinary ASR decodes the same CAF audio with .caf and .m4a suffixes
   const durations = [];
   for (const [index, source] of [caf, m4a].entries()) {
     const job = path.join(root, `job-${index}`);
-    const started = await run(['start', '--input', source, '--output-dir', job], {root: fixture.root});
+    const started = await run(['start', '--input', source, '--output-dir', job, '--diarization', 'off'], {root: fixture.root});
     assert.equal(started.state, 'queued');
     let status;
     const deadline = Date.now() + 45000;
@@ -985,7 +1022,7 @@ test('native Whisper recognizes explicit English and auto-detects Russian and En
 
   async function transcribe(input, name, args) {
     const job = path.join(root, name);
-    assert.equal((await run(['start', '--input', input, '--output-dir', job, ...args], {root: fixture.root})).state, 'queued');
+    assert.equal((await run(['start', '--input', input, '--output-dir', job, '--diarization', 'off', ...args], {root: fixture.root})).state, 'queued');
     let status;
     const deadline = Date.now() + 100000;
     do {
@@ -1045,6 +1082,7 @@ test('native source-original protocol decodes actual audio once with the prepare
     await sleep(200);result=await processSourceOriginal(input,{root:fixture.root,run:execute});
   }
   assert.equal(result.state,'completed',JSON.stringify(result));assert.equal(starts,1);
+  assert.equal(fs.existsSync(path.join(input.outputDirectory,'transcript.speakers.txt')),false);
   assert.equal(result.contentRead,false,'only the host independently verifies and exposes transcript bytes');
   assert.deepEqual(result.text,sourceFileFingerprint(path.join(input.outputDirectory,'transcript.txt'),24*1024*1024));
   assert.match(fs.readFileSync(path.join(input.outputDirectory,'transcript.txt'),'utf8'),/[А-Яа-яЁё]{3}/u);
