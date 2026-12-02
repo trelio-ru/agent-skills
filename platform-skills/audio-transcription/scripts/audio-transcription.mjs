@@ -10,7 +10,7 @@ import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.
 // The catalog has its own patch history. This executable implements the
 // source-original protocol admitted by the common host/backend from 1.2.0;
 // aligning it down to the catalog version would disable genuine voice reads.
-export const RUNTIME_VERSION = '1.6.1';
+export const RUNTIME_VERSION = '1.6.2';
 const busy = new Set(['queued', 'validating', 'loading', 'transcribing', 'diarizing']);
 // The suffix admits a local file to the worker. FFmpeg detects its container
 // from the bytes because some recorders save CAF audio with an .m4a suffix.
@@ -177,9 +177,16 @@ function projection(directory, state) {
 export async function run(argv, {root = stateDirectory()} = {}) {
   const options = argumentsObject(argv);
   if (options.command === 'guides') {
-    const file = path.join(providerRoot, 'references', 'workflow.md');
+    // The host reads the signed pages directly. The diagnostic CLI lists the
+    // same package members in the same order, before setup or model I/O.
+    const declaration = path.join(providerRoot, 'trelio-instruction-guides.json');
+    const {files} = JSON.parse(fs.readFileSync(declaration, 'utf8'));
     const {fileDigest} = await import('./bootstrap.mjs');
-    return {ok: true, guides: [{path: file, bytes: fs.statSync(file).size, sha256: await fileDigest(file)}]};
+    const guides = await Promise.all(files.map(async relative => {
+      const file = path.join(providerRoot, relative);
+      return {path: file, bytes: fs.statSync(file).size, sha256: await fileDigest(file)};
+    }));
+    return {ok: true, guides};
   }
   if (['doctor', 'ensure', 'setup'].includes(options.command)) {
     const model = options.model ?? gigaamV4.model;

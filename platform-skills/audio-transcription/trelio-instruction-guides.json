@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "files": [
+    "references/workflow.md",
+    "references/workflow-runtime.md",
+    "references/workflow-source.md"
+  ]
+}

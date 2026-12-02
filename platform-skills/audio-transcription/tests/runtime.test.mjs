@@ -812,7 +812,7 @@ test('assistant command policy is signed with the actual package and matches onl
   }
 });
 
-test('materialized package CLI returns its complete guide through a symlink before model/cache IO', t => {
+test('materialized package CLI lists every signed guide page through a symlink before model/cache IO', t => {
   const root = temporary(), directory = path.join(root, 'package');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const built = JSON.parse(buildRuntimePackage(providerRoot).packageBytes);
@@ -830,11 +830,20 @@ test('materialized package CLI returns its complete guide through a symlink befo
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal(result.stderr, '');
-  const guide = JSON.parse(result.stdout).guides[0];
-  const expected = path.join(directory, 'references/workflow.md');
-  assert.equal(fs.realpathSync(guide.path), fs.realpathSync(expected));
-  assert.equal(guide.sha256, digest(fs.readFileSync(expected)));
-  assert.equal(guide.bytes, fs.statSync(expected).size);
+  const declaration = JSON.parse(fs.readFileSync(path.join(directory, 'trelio-instruction-guides.json'), 'utf8'));
+  assert.deepEqual(declaration, {schemaVersion: 1, files: [
+    'references/workflow.md', 'references/workflow-runtime.md', 'references/workflow-source.md',
+  ]});
+  const {guides} = JSON.parse(result.stdout);
+  assert.equal(guides.length, declaration.files.length);
+  for (const [index, relative] of declaration.files.entries()) {
+    const guide = guides[index], expected = path.join(directory, relative);
+    const bytes = fs.readFileSync(expected);
+    assert.equal(fs.realpathSync(guide.path), fs.realpathSync(expected));
+    assert.equal(guide.sha256, digest(bytes));
+    assert.equal(guide.bytes, bytes.length);
+    assert.ok(bytes.length <= 16 * 1024, relative);
+  }
   assert.deepEqual(fs.readdirSync(root).sort(), ['linked-package', 'package']);
 });
 

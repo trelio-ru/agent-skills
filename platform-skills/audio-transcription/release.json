@@ -2,14 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "audio-transcription",
-    "version": "1.4.0",
-    "summary": "Автоматически размечает реплики по говорящим локальной моделью Nemotron 3 Diarization. Разметку можно отключить.",
+    "version": "1.4.1",
+    "summary": "Подписанное руководство читается по частям прямо в чате ассистента.",
     "routingSummary": "Transcribe audio and video locally with GigaAM-v4 or Whisper Small and label speakers by default with Nemotron 3 Diarization."
   },
   "connection": null,
   "runtime": {
-    "version": "1.6.1",
-    "minimumHostVersion": "1.4.0",
+    "version": "1.6.2",
+    "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "scripts/audio-transcription.mjs",
       "interpreter": "node"
@@ -152,6 +152,21 @@
       {
         "source": "references/workflow.md",
         "path": "references/workflow.md",
+        "mode": 420
+      },
+      {
+        "source": "references/workflow-runtime.md",
+        "path": "references/workflow-runtime.md",
+        "mode": 420
+      },
+      {
+        "source": "references/workflow-source.md",
+        "path": "references/workflow-source.md",
+        "mode": 420
+      },
+      {
+        "source": "trelio-instruction-guides.json",
+        "path": "trelio-instruction-guides.json",
         "mode": 420
       },
       {

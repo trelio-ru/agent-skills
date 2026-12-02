@@ -380,12 +380,14 @@ segment. Resume не теряет cancellation нового run и не меня
 потери PID; исчезновение процесса само по себе не доказывает прерывание.
 CAF проверяется через обычный CLI с расширениями `.caf` и `.m4a`.
 Подсказка о встрече доступна после полной обычной ASR job. Право сохранения
-определяет исходный запрос и сценарий встреч Trelio. См. [результат ASR](platform-skills/audio-transcription/references/workflow.md#результат-и-ограничения).
+определяет исходный запрос и сценарий встреч Trelio. См. [результат ASR](platform-skills/audio-transcription/references/workflow-source.md#результат-и-ограничения).
 Обязательны нативные first-install/inference gates на всех заявленных OS;
 синтетический decoder не заменяет проверку настоящей официальной модели.
 Task execution explicitly signs its bounded ordinary ASR command prefixes,
 including guides and fixed environment preparation; source-original/__setup
 remain outside that policy. See the workflow's task/source separation.
+The signed guide manifest points to all three ordered ASR guide pages. The
+ordinary diagnostic CLI lists those same bytes without preparing model state.
 Fresh host-source reads may reuse complete, byte-identical original/model results
 inside the SAME private scratch root; never borrow an old grant or decoder claim.
 Conflicts, incomplete jobs and current unknown starts remain fail-closed. See the
