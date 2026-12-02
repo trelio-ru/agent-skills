@@ -834,6 +834,14 @@ test('materialized package CLI lists every signed guide page through a symlink b
   assert.deepEqual(declaration, {schemaVersion: 1, files: [
     'references/workflow.md', 'references/workflow-runtime.md', 'references/workflow-source.md',
   ]});
+  // The signed index and the catalogue must both lead to the complete guide.
+  // Opening the old workflow.md alone would omit setup and source handling.
+  const indexText = fs.readFileSync(path.join(directory, declaration.files[0]), 'utf8');
+  for (const relative of declaration.files.slice(1)) {
+    assert.ok(indexText.includes(`](${path.posix.basename(relative)})`), relative);
+  }
+  const catalogue = fs.readFileSync(path.join(providerRoot, 'SKILL.md'), 'utf8');
+  assert.match(catalogue, /Следующую часть выбирай по\s+`nextCall` или `nextGuidePart` из ответа/u);
   const {guides} = JSON.parse(result.stdout);
   assert.equal(guides.length, declaration.files.length);
   for (const [index, relative] of declaration.files.entries()) {
