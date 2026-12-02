@@ -4,7 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
-import {gigaamV4, installationPlan, modelDirectory, ready, whisper} from '../scripts/bootstrap.mjs';
+import {gigaamV4, installationPlan, modelDirectory, nemotron, ready, whisper} from '../scripts/bootstrap.mjs';
 import {run} from '../scripts/audio-transcription.mjs';
 import {processSourceOriginal, sourceFileFingerprint} from '../scripts/source-original.mjs';
 import {atomicJson, privateDirectory} from '../scripts/storage.mjs';
@@ -83,6 +83,24 @@ if (process.argv[2] === 'package') {
   }
   assert.equal(ready(v4Root, gigaamV4.model), true);
   assert.deepEqual(fs.readFileSync(path.join(v4Root, 'setup-dispatch.json')), dispatch);
+  // Prepare through the real optional start, with an already-ready ASR. A
+  // cold companion must install only the pinned native archive and GGUF.
+  const speakerOutput = path.join(sourceRoot, 'diarization-setup');
+  const speakerStart = ['start', '--input', englishPath, '--output-dir', speakerOutput, '--language', 'en',
+    '--diarization', nemotron.model];
+  const speakerSetup = await run(speakerStart, {root});
+  assert.equal(speakerSetup.state, 'installing');
+  assert.deepEqual(fs.readdirSync(speakerOutput), []);
+  const speakerDeadline = Date.now() + 17 * 60 * 1000;
+  for (;;) {
+    const status = await run(['doctor', '--model', nemotron.model], {root});
+    if (status.ready) break;
+    if (status.setup?.state === 'failed' || Date.now() >= speakerDeadline) {
+      throw Error('audio_ci_diarization_setup_failed: ' + JSON.stringify(status.setup));
+    }
+    await delay(1000);
+  }
+  assert.equal(fs.existsSync(path.join(modelDirectory(root, nemotron.model), 'engine')), false);
   atomicJson(path.join(provider, '.ci-state.json'), {root});
-  process.stdout.write('Audio transcription real CPU environments and both pinned models ready.\n');
+  process.stdout.write('Audio transcription CPU environments and all pinned models ready.\n');
 }

@@ -4,14 +4,14 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {artifacts, childEnvironment, ensureSetup, gigaamV4, installationPlan, modelDirectory, performSetup, providerRoot, pythonPath, ready, startSetup, whisper} from './bootstrap.mjs';
+import {artifacts, childEnvironment, ensureSetup, gigaamV4, installationPlan, modelDirectory, nemotron, performSetup, providerRoot, pythonPath, ready, startSetup, whisper} from './bootstrap.mjs';
 import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.mjs';
 
 // The catalog has its own patch history. This executable implements the
 // source-original protocol admitted by the common host/backend from 1.2.0;
 // aligning it down to the catalog version would disable genuine voice reads.
-export const RUNTIME_VERSION = '1.5.2';
-const busy = new Set(['queued', 'validating', 'loading', 'transcribing']);
+export const RUNTIME_VERSION = '1.6.0';
+const busy = new Set(['queued', 'validating', 'loading', 'transcribing', 'diarizing']);
 // The suffix admits a local file to the worker. FFmpeg detects its container
 // from the bytes because some recorders save CAF audio with an .m4a suffix.
 const supported = new Set(['.wav', '.mp3', '.m4a', '.aac', '.caf', '.flac', '.ogg', '.opus', '.aif', '.aiff', '.mp4', '.mov', '.mkv', '.webm']);
@@ -19,7 +19,7 @@ const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
 
 export function argumentsObject(argv) {
   const result = {command: argv[0] || 'doctor'};
-  const allowed = {ensure: ['model'], setup: ['approve', 'model'], start: ['input', 'output-dir', 'model', 'language'],
+  const allowed = {ensure: ['model'], setup: ['approve', 'model'], start: ['input', 'output-dir', 'model', 'language', 'diarization'],
     status: ['job-dir'], resume: ['job-dir'], cancel: ['job-dir'], doctor: ['model'], guides: []};
   if (!Object.hasOwn(allowed, result.command)) throw Error('AUDIO_COMMAND_INVALID');
   for (let i = 1; i < argv.length; i += 2) {
@@ -36,6 +36,7 @@ function startSelection({model, language}) {
   if (language !== undefined && !/^(?:auto|[a-z]{2,3})$/u.test(language)) throw Error('AUDIO_LANGUAGE_INVALID');
   const selected = model ?? (language === undefined || language === 'ru' ? gigaamV4.model : whisper.model);
   if (selected === artifacts.model) throw Error('AUDIO_MODEL_RESUME_ONLY');
+  if (selected === nemotron.model) throw Error('AUDIO_DIARIZATION_REQUIRES_ASR');
   if (selected === gigaamV4.model && language !== undefined && language !== 'ru') throw Error('AUDIO_LANGUAGE_MODEL_MISMATCH');
   return {model: selected, language: language ?? (selected === whisper.model ? 'auto' : 'ru')};
 }
@@ -49,13 +50,22 @@ function jobModel(state) {
   throw Error('AUDIO_JOB_MODEL_MISMATCH');
 }
 
+function jobDiarization(state, root) {
+  if (state.diarization === undefined) return null;
+  if (state.model === artifacts.model || state.diarization?.model !== nemotron.model
+    || state.diarization?.revision !== nemotron.revision || state.diarization?.runtimeVersion !== nemotron.runtimeVersion) {
+    throw Error('AUDIO_DIARIZATION_JOB_MISMATCH');
+  }
+  return modelDirectory(root, nemotron.model);
+}
+
 function jobDirectory(options) {
   const value = options['job-dir'];
   if (!value || !path.isAbsolute(value) || !fs.existsSync(value)) throw Error('AUDIO_JOB_REQUIRED');
   return privateDirectory(value);
 }
 
-function launchWorker(directory, stateRoot, {resume = false} = {}) {
+function launchWorker(directory, stateRoot, {resume = false, diarizationRoot = null} = {}) {
   const state = readJson(path.join(directory, 'job.json'));
   if (!state || state.schemaVersion !== 1) throw Error('AUDIO_JOB_INVALID');
   // Keep model identity separate from the job schema: a valid pre-upgrade job
@@ -76,7 +86,7 @@ function launchWorker(directory, stateRoot, {resume = false} = {}) {
   // a PID read from a job file, so recycled PIDs cannot become a kill target.
   const worker = spawn(pythonPath(stateRoot), ['-I', path.join(providerRoot, 'engine', 'worker.py'),
     '--job-dir', directory, '--state-dir', stateRoot, '--run-id', runId,
-    '--model', model, ...(resume ? ['--resume'] : [])],
+    '--model', model, ...(diarizationRoot ? ['--diarization-root', diarizationRoot] : []), ...(resume ? ['--resume'] : [])],
     {shell: false, windowsHide: true, detached: true, stdio: 'ignore', env: childEnvironment(stateRoot)});
   worker.on('error', () => {
     const current = readJson(path.join(directory, 'launch.json'));
@@ -106,11 +116,18 @@ function projection(directory, state) {
     answer.state = 'interrupted'; answer.errorCode = launched?.failed ? 'AUDIO_WORKER_START_FAILED' : 'AUDIO_WORKER_INTERRUPTED';
   }
   if (state.language !== undefined) answer.language = state.language;
-  if (state.state === 'completed') {
+  if (state.state === 'completed' || state.diarization && state.transcriptionComplete === true) {
     answer.files = ['transcript.txt', 'transcript.srt', 'transcript.json'].map(name => path.join(directory, name));
     // The media job cannot infer or authorize a meeting write. Remind the agent
     // to carry the original request through completion, including after resume.
     answer.completionGuidance = 'If the user identified this recording as a meeting or call in operational Trelio work, continue the meeting workflow with the complete transcript.txt before replying. Honor transcription-only, analysis-only, read-only and do-not-save requests. Report a specific blocker if capture cannot finish.';
+  }
+  if (state.diarization) {
+    const {model, revision, runtimeVersion} = state.diarization;
+    answer.diarization = {model, revision, runtimeVersion, state: answer.state};
+    if (answer.state === 'completed') {
+      answer.diarization.files = ['transcript.speakers.txt', 'transcript.speakers.json'].map(name => path.join(directory, name));
+    }
   }
   return answer;
 }
@@ -158,11 +175,19 @@ export async function run(argv, {root = stateDirectory()} = {}) {
     const model = jobModel(state);
     if (state.state === 'completed') return projection(directory, state);
     const stateRoot = modelDirectory(root, model);
+    const diarizationRoot = jobDiarization(state, root);
     if (!ready(stateRoot, model)) return {...ensureSetup(stateRoot, {model}), consentRequired: false, nextCommand: argv};
-    return launchWorker(directory, stateRoot, {resume: true});
+    if (diarizationRoot && !ready(diarizationRoot, nemotron.model)) {
+      return {...ensureSetup(diarizationRoot, {model: nemotron.model}), consentRequired: false, nextCommand: argv};
+    }
+    if (diarizationRoot) privateDirectory(path.join(diarizationRoot, 'models'));
+    return launchWorker(directory, stateRoot, {resume: true, diarizationRoot});
   }
   const {model, language} = startSelection(options);
   const stateRoot = modelDirectory(root, model);
+  if (options.diarization !== undefined && options.diarization !== nemotron.model) throw Error('AUDIO_DIARIZATION_INVALID');
+  const diarizationRoot = options.diarization ? modelDirectory(root, nemotron.model) : null;
+  const diarizationReady = diarizationRoot && ready(diarizationRoot, nemotron.model);
   const input = options.input, output = options['output-dir'];
   if (!input || !output || !path.isAbsolute(input) || !path.isAbsolute(output) || !supported.has(path.extname(input).toLowerCase())) throw Error('AUDIO_INPUT_OR_OUTPUT_INVALID');
   const stat = fs.lstatSync(input, {throwIfNoEntry: false});
@@ -173,11 +198,16 @@ export async function run(argv, {root = stateDirectory()} = {}) {
   // creates no inference claim; after ready the SAME command can create its
   // one job in this still-empty directory, without another owner dialogue.
   if (!ready(stateRoot, model)) return {...ensureSetup(stateRoot, {model}), consentRequired: false, nextCommand: argv};
+  if (diarizationRoot && !diarizationReady) {
+    return {...ensureSetup(diarizationRoot, {model: nemotron.model}), consentRequired: false, nextCommand: argv};
+  }
+  if (diarizationRoot) privateDirectory(path.join(diarizationRoot, 'models'));
   atomicJson(path.join(directory, 'job.json'), {schemaVersion: 1, id: randomUUID(), model,
     modelRevision: model === whisper.model ? whisper.revision : gigaamV4.revision, language,
+    ...(diarizationRoot ? {diarization: {model: nemotron.model, revision: nemotron.revision, runtimeVersion: nemotron.runtimeVersion}} : {}),
     state: 'queued', runId: randomUUID(), input: path.resolve(input), originalSize: stat.size, originalMtimeMs: stat.mtimeMs,
     segments: [], processedSamples: 0, createdAt: new Date().toISOString()});
-  return launchWorker(directory, stateRoot);
+  return launchWorker(directory, stateRoot, {diarizationRoot});
 }
 
 // Match the same physical entrypoint under a linked cache directory without

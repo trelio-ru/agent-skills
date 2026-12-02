@@ -15,6 +15,7 @@ export const providerRoot = fileURLToPath(new URL('../', import.meta.url));
 export const artifacts = JSON.parse(fs.readFileSync(new URL('artifacts.json', import.meta.url)));
 export const gigaamV4 = JSON.parse(fs.readFileSync(new URL('gigaam-v4-artifacts.json', import.meta.url)));
 export const whisper = JSON.parse(fs.readFileSync(new URL('whisper-artifacts.json', import.meta.url)));
+export const nemotron = JSON.parse(fs.readFileSync(new URL('nemotron-artifacts.json', import.meta.url)));
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 export const platformKey = `${process.platform}-${process.arch}`;
 export const pythonPath = root => path.join(root, 'engine', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
@@ -26,7 +27,7 @@ export async function fileDigest(file) {
 
 export function modelDirectory(root, model) {
   if (model === artifacts.model) return root;
-  if (model === gigaamV4.model || model === whisper.model) return path.join(root, model);
+  if ([gigaamV4.model, whisper.model, nemotron.model].includes(model)) return path.join(root, model);
   throw Error('AUDIO_MODEL_INVALID');
 }
 
@@ -39,6 +40,24 @@ function engineSource(model) {
 
 export function installationPlan(root = stateDirectory(), model = artifacts.model) {
   modelDirectory(root, model); // Validate the identity before interpreting signed plan data.
+  if (model === nemotron.model) {
+    const native = nemotron.platforms[platformKey];
+    // The pinned binaries target macOS 13.3 and glibc 2.29. An older host
+    // can still run its usual ASR; do not download an unusable companion.
+    const glibc = process.platform === 'linux' ? process.report.getReport().header.glibcVersionRuntime : '';
+    const [major, minor] = (glibc || '').split('.').map(Number);
+    const [darwinMajor, darwinMinor] = os.release().split('.').map(Number);
+    if (!native || (process.platform === 'linux' && !(major > 2 || major === 2 && minor >= 29))
+      || (process.platform === 'darwin' && (darwinMajor < 22 || darwinMajor === 22 && darwinMinor < 4))) {
+      throw Error('AUDIO_DIARIZATION_PLATFORM_UNSUPPORTED');
+    }
+    const material = {schemaVersion: 1, platform: platformKey, directory: path.resolve(root), model,
+      revision: nemotron.revision, runtimeVersion: nemotron.runtimeVersion,
+      models: [native, nemotron.modelArtifact], requiredFreeBytes: 256 * 1024 ** 2,
+      sources: ['github.com/NVIDIA/NeMo-Speech.cpp', 'huggingface.co', 'cas-bridge.xethub.hf.co', 'us.aws.cdn.hf.co'],
+      localAudioOnly: true};
+    return {...material, planHash: digest(JSON.stringify(material))};
+  }
   const useWhisper = model === whisper.model;
   const usesHuggingFace = useWhisper || model === gigaamV4.model;
   const modelManifest = useWhisper ? whisper : model === gigaamV4.model ? gigaamV4 : artifacts;
@@ -91,6 +110,11 @@ export function childEnvironment(root) {
 export function ready(root, model = artifacts.model) {
   const plan = installationPlan(root, model);
   const receipt = readJson(path.join(root, 'installed.json'));
+  const haveArtifacts = () => plan.models.every(item => {
+    const stat = fs.lstatSync(path.join(root, 'models', item.name), {throwIfNoEntry: false});
+    return stat?.isFile() && !stat.isSymbolicLink() && stat.size === item.bytes;
+  });
+  if (model === nemotron.model) return receipt?.model === model && receipt.planHash === plan.planHash && haveArtifacts();
   // Adding a byte-identical transport must not invalidate an already completed
   // installation or force an assistant to reinstall a ready local decoder.
   // Reconstruct ONLY the exact previous plan with the new mirror removed:
@@ -103,17 +127,15 @@ export function ready(root, model = artifacts.model) {
     models: material.models.map(({fallbackUrls, ...model}) => model),
     sources: material.sources.filter(source => source !== 'trelio.ru')})) : null;
   return receipt?.model === plan.model && [planHash, previousHash, beforeModelMirror].filter(Boolean).includes(receipt?.planHash)
-    && fs.existsSync(pythonPath(root)) && plan.models.every(model => {
-    const stat = fs.lstatSync(path.join(root, 'models', model.name), {throwIfNoEntry: false});
-    return stat?.isFile() && !stat.isSymbolicLink() && stat.size === model.bytes;
-  });
+    && fs.existsSync(pythonPath(root)) && haveArtifacts();
 }
 
 export async function downloadArtifact(artifact, target, {fetcher = fetch, retryDelays = [2000, 5000]} = {}) {
   const mirrors = artifact.fallbackUrls ?? [];
   const matches = item => item.url === artifact.url
     && item.bytes === artifact.bytes && item.sha256 === artifact.sha256;
-  const pinned = whisper.models.find(matches) ?? gigaamV4.models.find(matches);
+  const pinned = whisper.models.find(matches) ?? gigaamV4.models.find(matches)
+    ?? (matches(nemotron.modelArtifact) ? nemotron.modelArtifact : undefined);
   // This is a fixed public checkpoint mirror, never a model/env URL override
   // or general Trelio HTTP client. Validate the COMPLETE signed source list
   // before the first request; query strings/credentials/ports are not admitted.
@@ -151,14 +173,14 @@ function permittedArtifactOrigin(url, artifact, mirrorUrl, pinned) {
     return artifact.url === mirrorUrl && artifact.fallbackUrls?.includes(mirrorUrl) && url.href === mirrorUrl;
   }
   if (pinned) {
-    const v4 = pinned === gigaamV4.models[0];
-    const repository = v4 ? gigaamV4.repository : 'Systran/faster-whisper-small';
-    const revision = v4 ? gigaamV4.revision : whisper.revision;
+    const upstream = pinned === gigaamV4.models[0] ? gigaamV4 : pinned === nemotron.modelArtifact ? nemotron : null;
+    const repository = upstream?.repository ?? 'Systran/faster-whisper-small';
+    const revision = upstream?.revision ?? whisper.revision;
     const cachePath = `/api/resolve-cache/models/${repository}/${revision}/${pinned.name}`;
     if (url.hostname === 'huggingface.co') return url.href === pinned.url || url.pathname === cachePath;
     // Only the weights can use signed Hugging Face Xet redirects. The
     // repository-specific origin and final full digest fence both models.
-    return (v4 || pinned.name === 'model.bin')
+    return (upstream || pinned.name === 'model.bin')
       && ['us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co'].includes(url.hostname);
   }
   return ['github.com', 'release-assets.githubusercontent.com', 'cdn.chatwm.opensmodel.sberdevices.ru'].includes(url.hostname);
@@ -380,6 +402,18 @@ export async function performSetup(approvedHash, root, {
     state('disk');
     const space = fs.statfsSync(root);
     if (Number(space.bavail) * Number(space.bsize) < plan.requiredFreeBytes) throw Error('AUDIO_DISK_SPACE_REQUIRED');
+    if (model === nemotron.model) {
+      // Reuse the normal durable installer claim. This companion needs only
+      // pinned data and native libraries; the selected ASR owns Python/FFmpeg.
+      const directory = privateDirectory(path.join(root, 'models'));
+      state('runtime-download');
+      await downloadArtifact(plan.models[0], path.join(directory, plan.models[0].name), {fetcher});
+      state('model-download');
+      await downloadArtifact(plan.models[1], path.join(directory, plan.models[1].name), {fetcher});
+      atomicJson(path.join(root, 'installed.json'), {planHash: plan.planHash, model, installedAt: new Date().toISOString()});
+      atomicJson(path.join(root, 'setup.json'), {state: 'ready', stage: 'complete'});
+      return;
+    }
     for (const child of ['downloads', 'bin', 'models', 'engine']) privateDirectory(path.join(root, child));
     state('runtime-download');
     const archive = path.join(root, 'downloads', `uv-${artifacts.uvVersion}.${plan.uv.format}`);

@@ -15,12 +15,29 @@ import uuid
 import wave
 
 ENGINE = Path(__file__).resolve().parents[1] / "engine"
+sys.path.insert(0, str(ENGINE))
+from diarization import speaker_turns
+
 spec = importlib.util.spec_from_file_location("audio_worker", ENGINE / "worker.py")
 worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_speakers_keep_raw_words_during_overlap_and_missing_alignment(self):
+        segments = [{"startSample": 0, "endSample": 500, "text": "Есть 42 ответа.", "words": [
+            worker.word_span("Есть", 20 / worker.RATE, 100 / worker.RATE),
+            worker.word_span("42", 200 / worker.RATE, 300 / worker.RATE),
+            worker.word_span("ответа.", 360 / worker.RATE, 450 / worker.RATE),
+        ]}, {"startSample": 500, "endSample": 900, "text": "спасибо", "words": []}]
+        turns = speaker_turns(segments, [
+            {"startSample": 0, "endSample": 310, "speaker": 1},
+            {"startSample": 190, "endSample": 470, "speaker": 2},
+        ])
+        self.assertEqual([(t["speaker"], t["text"]) for t in turns], [
+            (1, "Есть"), (None, "42"), (2, "ответа."), (None, "спасибо"),
+        ])
+
     def test_inference_keeps_small_assistant_computers_responsive(self):
         with mock.patch.object(worker.os, "sched_getaffinity", create=True, side_effect=OSError):
             for cpus, expected in [(None, 1), (1, 1), (2, 1), (3, 2), (32, 4)]:
@@ -76,6 +93,35 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue((self.job / "transcript.txt").read_text(encoding="utf-8").startswith("[00:00:00"))
         self.assertIn("Русский текст № 1", (self.job / "transcript.srt").read_text(encoding="utf-8"))
         self.assertTrue(json.loads((self.job / "transcript.json").read_text(encoding="utf-8"))["complete"])
+
+    def test_diarization_failure_keeps_completed_raw_asr_for_retry(self):
+        state = self.state()
+        model = worker.GIGAAM_V4
+        state.update(model=model["model"], modelRevision=model["revision"], language="ru",
+                     diarization={key: worker.NEMOTRON[key] for key in ("model", "revision", "runtimeVersion")})
+        worker.atomic_json(self.job / "job.json", state)
+
+        def decode(_pcm):
+            return {"text": "Слова", "words": [worker.word_span("Слова", 0, 0.5)]}
+
+        with mock.patch.object(worker, "gigaam_v4_decoder", return_value=decode), \
+                mock.patch.object(worker, "start_diarizer", side_effect=OSError):
+            worker.process_job(self.job, self.root, "first", model_name=model["model"], diarization_root=self.root)
+        self.assertEqual(self.state()["errorCode"], "AUDIO_DIARIZATION_FAILED")
+        self.assertTrue(self.state()["transcriptionComplete"])
+        raw_path = self.job / "transcript.json"
+        raw = raw_path.read_bytes()
+        self.assertTrue(json.loads(raw)["complete"])
+        self.assertFalse((self.job / "transcript.speakers.json").exists())
+        diarizer = mock.Mock()
+        diarizer.finish.return_value = [{"startSample": 0, "endSample": len(self.pcm) // 2, "speaker": 1}]
+        with mock.patch.object(worker, "start_diarizer", return_value=diarizer), \
+                mock.patch.object(worker, "gigaam_v4_decoder", side_effect=AssertionError("ASR already complete")):
+            worker.process_job(self.job, self.root, "retry", resume=True, model_name=model["model"], diarization_root=self.root)
+        self.assertEqual(self.state()["state"], "completed")
+        self.assertEqual(raw_path.read_bytes(), raw)
+        self.assertEqual(b"".join(call.args[0] for call in diarizer.push.call_args_list), self.pcm)
+        self.assertIn("Спикер 1", (self.job / "transcript.speakers.txt").read_text(encoding="utf-8"))
 
     def test_queued_cancellation_is_not_lost_on_startup(self):
         worker.atomic_json(self.job / "cancel.json", {"runId": "first"})

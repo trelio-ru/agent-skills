@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "audio-transcription",
-    "version": "1.3.2",
-    "summary": "При сетевой недоступности реестра установщик загружает закреплённые зависимости с зеркала Трелио.",
-    "routingSummary": "Transcribe audio and video locally using GigaAM-v4 RNN-T for Russian and Whisper Small for English, auto language detection, and other supported languages."
+    "version": "1.4.0",
+    "summary": "По запросу разделяет реплики по говорящим с помощью локальной модели Nemotron 3 Diarization.",
+    "routingSummary": "Transcribe audio and video locally with GigaAM-v4 or Whisper Small and optionally label speakers in conversations with Nemotron 3 Diarization."
   },
   "connection": null,
   "runtime": {
-    "version": "1.5.2",
+    "version": "1.6.0",
     "minimumHostVersion": "1.4.0",
     "entrypoint": {
       "path": "scripts/audio-transcription.mjs",
@@ -137,6 +137,16 @@
       {
         "source": "engine/worker.py",
         "path": "engine/worker.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/diarization.py",
+        "path": "engine/diarization.py",
+        "mode": 420
+      },
+      {
+        "source": "scripts/nemotron-artifacts.json",
+        "path": "scripts/nemotron-artifacts.json",
         "mode": 420
       },
       {

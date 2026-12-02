@@ -7,7 +7,7 @@ import {EventEmitter} from 'node:events';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {artifacts, childEnvironment, digest, downloadArtifact, ensureSetup, gigaamV4, installationPlan, modelDirectory, performSetup, providerRoot, pythonPath, ready, startSetup, unpackUv, whisper} from '../scripts/bootstrap.mjs';
+import {artifacts, childEnvironment, digest, downloadArtifact, ensureSetup, gigaamV4, installationPlan, modelDirectory, nemotron, performSetup, providerRoot, pythonPath, ready, startSetup, unpackUv, whisper} from '../scripts/bootstrap.mjs';
 import {argumentsObject, run, RUNTIME_VERSION} from '../scripts/audio-transcription.mjs';
 import {installPythonRuntime, mirrorPythonLock, pythonBuildIndex} from '../scripts/python-install.mjs';
 import {atomicJson, privateDirectory} from '../scripts/storage.mjs';
@@ -713,7 +713,10 @@ test('signed package binds upstream source, inference entrypoints and full guide
   assert.ok(minor >= 2, 'the published executable must satisfy source-original admission');
   assert.equal(bytes.skill.runtimeVersion, RUNTIME_VERSION);
   for (const name of ['scripts/audio-transcription.mjs', 'engine/worker.py', 'engine/uv.lock', 'engine/whisper/uv.lock', 'engine/whisper/pyproject.toml', 'scripts/whisper-artifacts.json', 'references/workflow.md', 'engine/vendor/GigaAM-LICENSE']) assert.ok(bytes.files.some(file => file.path === name), name);
-  assert.ok(!bytes.files.some(file => /\.(?:ckpt|safetensors|wav|m4a|exe|whl)$/u.test(file.path)));
+  for (const name of ['engine/diarization.py', 'scripts/nemotron-artifacts.json']) {
+    assert.ok(bytes.files.some(file => file.path === name), name);
+  }
+  assert.ok(!bytes.files.some(file => /\.(?:ckpt|safetensors|wav|m4a|exe|whl|gguf|dll|dylib)$/u.test(file.path)));
   const upstream = JSON.parse(fs.readFileSync(path.join(providerRoot, 'engine/vendor/origin.json')));
   for (const [name, expected] of Object.entries(upstream.files)) assert.equal(digest(fs.readFileSync(path.join(providerRoot, 'engine/vendor/gigaam', name))), expected);
   for (const name of ['engine/v4/pyproject.toml','engine/v4/uv.lock','engine/vendor/v4/gigaam/__init__.py',
@@ -815,6 +818,63 @@ test('worker subprocess covers sample preservation, cancellation/resume, corrupt
   const result = spawnSync(pythonPath(v4Root), ['-I', path.join(providerRoot, 'tests/worker_test.py')], {shell: false, env: childEnvironment(v4Root), encoding: 'utf8', timeout: 110000});
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /OK/u);
+});
+
+test('real Nemotron labels a two-speaker recording through the ordinary audio CLI', {skip: !fixture && !process.env.CI, timeout: 180000}, async t => {
+  assert.ok(fixture, 'CI must prepare the exact official CPU diarizer');
+  const root = temporary();
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  const russian = path.join(root, 'russian.wav');
+  prepareSpokenFixture(russian);
+  const english = JSON.parse(fs.readFileSync(path.join(providerRoot, 'development/english-fixture.json')));
+  const englishPath = path.join(providerRoot, 'development', english.localFile);
+  assert.equal(digest(fs.readFileSync(englishPath)), english.sha256);
+  const source = path.join(root, 'Два говорящих.wav');
+  // Convert the two immutable public voices to the same PCM grid, then
+  // alternate them across ordinary ASR chunk boundaries. No new audio is
+  // shipped. There is a known return to speaker 1 late in the recording.
+  const combine = `
+import importlib.util, subprocess, sys, wave
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('worker', sys.argv[1])
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+voices = [subprocess.check_output(worker.ffmpeg_arguments(worker.ffmpeg_executable(), Path(path))) for path in sys.argv[3:]]
+with wave.open(sys.argv[2], 'wb') as audio:
+    audio.setparams((1, 2, worker.RATE, 0, 'NONE', ''))
+    for voice in voices * 2:
+        audio.writeframes(voice)
+`;
+  const made = spawnSync(pythonPath(v4Root), ['-I', '-c', combine, path.join(providerRoot, 'engine/worker.py'), source, russian, englishPath],
+    {shell: false, env: childEnvironment(v4Root), encoding: 'utf8'});
+  assert.equal(made.status, 0, made.stderr);
+  for (const language of ['ru', 'auto']) {
+    const directory = path.join(root, language);
+    const start = await run(['start', '--input', source, '--output-dir', directory, '--language', language,
+      '--diarization', nemotron.model], {root: fixture.root});
+    assert.equal(start.state, 'queued');
+    let status;
+    const deadline = Date.now() + 80000;
+    do {
+      await sleep(200);
+      status = await run(['status', '--job-dir', directory], {root: fixture.root});
+    } while (['queued', 'validating', 'loading', 'transcribing', 'diarizing'].includes(status.state) && Date.now() < deadline);
+    assert.equal(status.state, 'completed', JSON.stringify(status));
+    assert.equal(status.diarization.revision, nemotron.revision);
+    const raw = JSON.parse(fs.readFileSync(status.files[2]));
+    const speakers = JSON.parse(fs.readFileSync(status.diarization.files[1]));
+    assert.equal(raw.complete, true);
+    assert.equal(speakers.durationSeconds, raw.durationSeconds);
+    assert.ok(speakers.durationSeconds > 25);
+    assert.ok(speakers.activity.some(span => span.speaker === 1 && span.startSample > 23 * 16000));
+    assert.deepEqual(new Set(speakers.activity.map(span => span.speaker)), new Set([1, 2]));
+    assert.ok(speakers.turns.some(turn => turn.speaker === 1));
+    assert.ok(speakers.turns.some(turn => turn.speaker === 2));
+    const compact = items => items.map(item => item.text.replace(/\s/gu, '')).join('');
+    assert.equal(compact(speakers.turns), compact(raw.segments));
+    assert.ok(raw.segments.every(segment => !Object.hasOwn(segment, 'words')));
+    assert.match(fs.readFileSync(status.diarization.files[0], 'utf8'), /Спикер [12]/u);
+  }
 });
 
 test('native ready launcher refuses an old-model resume before creating a worker receipt', {skip: !fixture && !process.env.CI}, async () => {
