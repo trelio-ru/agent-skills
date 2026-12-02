@@ -248,6 +248,8 @@ search-files --direction incoming|outgoing|both --filename TEXT
 get-document --direction incoming|outgoing --document-id UUID
 list-files --direction incoming|outgoing --document-id UUID
 download-file --scheme new|old --file-id UUID --output PATH
+download-pdf --direction incoming|outgoing --document-id UUID --output PATH.pdf
+  [--scheme new|old --file-id UUID]
 forget-credentials
 ```
 
@@ -273,7 +275,29 @@ typed `secret_exec`: его child arguments детерминированно с�
 признаком legacy layout. Последний подтверждает только отдельный
 `TRELIO_WORKSPACE_LAYOUT_MIGRATION_BLOCKED` с exact blocking details.
 
+## Готовый PDF во вложениях
+
+`download-pdf` использует два существующих каталога вложений и тот же
+read-only файловый сервис. Достаточно точного направления и UUID документа.
+Перед скачиванием runtime сверяет владельца файла в новой схеме и цепочку
+документ → сообщение → файл в старой. Он скачивает единственный найденный
+вариант с именем `.pdf`, если просмотренная выборка полна. При нескольких
+вариантах возвращает `choose_attachment` с именами, схемами и UUID.
+`incomplete` сообщает о неполной выборке. `no_named_pdf` означает, что
+среди проверенных вложений нет имени с расширением `.pdf`.
+
+При явном выборе указываются обе опции `--scheme` и `--file-id`. Это также
+позволяет выбрать файл из `list-files`, если отображаемое имя без расширения.
+Перед атомарной заменой результата runtime сверяет начало и конец PDF,
+полноту по `Content-Length` при его наличии и лимит размера. Содержимое
+сохраняется побайтово, ответ включает SHA-256 и `source=stored_attachment`.
+Готовое вложение может отличаться от штатной формы 1С. Команда не формирует
+PDF из XML и не проверяет электронную подпись PDF.
+
 ## Публикация и проверка
+
+Minor `1.2.0` добавляет `download-pdf`. Версия runtime — `1.2.0`.
+Пакет использует прежние host ABI, подключение, Agent Secret и personal ACL.
 
 `platform-skills/1c-edo/release.json` задаёт instruction-only release `1.1.1`,
 который переиспользует runtime `1.1.0` и требует minimum host `2.0.10`.

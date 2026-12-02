@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import importlib.util
 import io
@@ -122,8 +123,8 @@ class OneCEdoRuntimeTest(unittest.TestCase):
         self.assertNotIn("runtimeExecution.command` **without", source)
 
         release = json.loads(RELEASE.read_text(encoding="utf-8"))
-        self.assertEqual(release["release"]["version"], "1.1.3")
-        self.assertEqual(release["runtime"]["version"], "1.1.2")
+        self.assertEqual(release["release"]["version"], "1.2.0")
+        self.assertEqual(release["runtime"]["version"], "1.2.0")
         # Read commands also persist personal access status. Scheduling belongs
         # to the signed host policy, while this provider retains its namespace.
         self.assertEqual(release["runtime"]["minimumHostVersion"], "3.31.0")
@@ -140,7 +141,7 @@ class OneCEdoRuntimeTest(unittest.TestCase):
         return identity, config, credentials
 
     def test_browser_connect_release_and_cli_contract(self) -> None:
-        self.assertEqual(MODULE.RUNTIME_VERSION, "1.1.2")
+        self.assertEqual(MODULE.RUNTIME_VERSION, "1.2.0")
 
         default_args = MODULE.build_parser().parse_args(["connect"])
         terminal_args = MODULE.build_parser().parse_args(
@@ -880,6 +881,112 @@ class OneCEdoRuntimeTest(unittest.TestCase):
         self.assertEqual(request.call_args.args[0], "GET")
         self.assertIsNone(request.call_args.kwargs["x_odata"])
         self.assertEqual(list(destination.parent.glob("*.part")), [])
+
+    def test_download_pdf_uses_exact_existing_attachment_routes(self) -> None:
+        self.store_connected_credentials()
+        body = b"%PDF-1.7\nSynthetic fixture\n%%EOF\n"
+        direction = MODULE.DOCUMENT_ENTITIES["incoming"]
+        xml_file = {
+            "Ref_Key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "Description": "UD.xml",
+            "ВладелецФайла": DOCUMENT_ID,
+            "ВладелецФайла_Type": direction,
+        }
+        new_pdf = {**xml_file, "Ref_Key": FILE_ID, "Description": "UD.PDF"}
+        message = {
+            "Ref_Key": MESSAGE_ID,
+            "ЭлектронныйДокумент": DOCUMENT_ID,
+            "ЭлектронныйДокумент_Type": direction,
+        }
+        old_file_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        old_pdf = {
+            "Ref_Key": old_file_id,
+            "Description": "Print form",
+            "ВладелецФайла_Key": MESSAGE_ID,
+        }
+        output = Path(self.temporary.name) / "download.pdf"
+        base_args = [
+            "download-pdf", "--direction", "incoming", "--document-id", DOCUMENT_ID,
+            "--output", str(output),
+        ]
+        for options, expected_scheme in (([], "new"), (["--scheme", "old", "--file-id", old_file_id], "old")):
+            with self.subTest(scheme=expected_scheme):
+                args = MODULE.build_parser().parse_args([*base_args, *options])
+                with mock.patch.object(MODULE, "_request_odata", side_effect=[
+                    {"value": [xml_file, new_pdf]}, {"value": [message]}, {"value": [old_pdf]},
+                ]) as metadata, mock.patch.object(
+                    MODULE, "_http_open",
+                    return_value=FakeResponse(body, {"Content-Length": str(len(body))}),
+                ) as download:
+                    result = args.handler(args)
+                self.assertEqual(result["status"], "downloaded")
+                self.assertEqual(result["source"], "stored_attachment")
+                self.assertEqual(result["scheme"], expected_scheme)
+                self.assertEqual(output.read_bytes(), body)
+                self.assertEqual(result["sha256"], hashlib.sha256(body).hexdigest())
+                self.assertEqual(metadata.call_args_list[0].args[2], MODULE.NEW_FILE_ENTITY)
+                self.assertIn(DOCUMENT_ID, dict(metadata.call_args_list[0].args[3])["$filter"])
+                self.assertIn(DOCUMENT_ID, dict(metadata.call_args_list[1].args[3])["$filter"])
+                self.assertIn(MESSAGE_ID, dict(metadata.call_args_list[2].args[3])["$filter"])
+                download.assert_called_once()
+                self.assertEqual(download.call_args.args[0], "GET")
+                self.assertTrue(download.call_args.args[1].endswith("/" + result["fileId"]))
+                self.assertIsNone(download.call_args.kwargs["x_odata"])
+
+    def test_download_pdf_does_not_guess_or_download_from_incomplete_inventory(self) -> None:
+        self.store_connected_credentials()
+        output = Path(self.temporary.name) / "output.pdf"
+        args = MODULE.build_parser().parse_args([
+            "download-pdf", "--direction", "incoming", "--document-id", DOCUMENT_ID,
+            "--output", str(output),
+        ])
+        first = {
+            "Ref_Key": FILE_ID, "Description": "first.pdf", "ВладелецФайла": DOCUMENT_ID,
+            "ВладелецФайла_Type": MODULE.DOCUMENT_ENTITIES["incoming"],
+        }
+        second = {**first, "Ref_Key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "Description": "second.pdf"}
+        for new_result, status, expected_names in (
+            ({"value": [first, second]}, "choose_attachment", ["first.pdf", "second.pdf"]),
+            ({"value": [first], "odata.nextLink": "opaque continuation"}, "incomplete", ["first.pdf"]),
+            ({"value": [{**first, "ВладелецФайла": OUTGOING_DOCUMENT_ID}]}, "incomplete", []),
+            ({"value": [{**first, "Description": "UD.xml"}]}, "no_named_pdf", []),
+        ):
+            with self.subTest(status=status, new_result=new_result):
+                with mock.patch.object(MODULE, "_request_odata", side_effect=[
+                    new_result, {"value": []},
+                ]), mock.patch.object(MODULE, "_http_open") as download:
+                    result = args.handler(args)
+                download.assert_not_called()
+                self.assertEqual(result["status"], status)
+                self.assertEqual([row["name"] for row in result["candidates"]], expected_names)
+                self.assertIsNone(result["path"])
+                self.assertFalse(output.exists())
+
+    def test_download_pdf_keeps_destination_on_bad_content_or_short_transfer(self) -> None:
+        self.store_connected_credentials()
+        output = Path(self.temporary.name) / "existing.pdf"
+        output.write_bytes(b"existing")
+        args = MODULE.build_parser().parse_args([
+            "download-pdf", "--direction", "outgoing", "--document-id", OUTGOING_DOCUMENT_ID,
+            "--output", str(output),
+        ])
+        attachment = {
+            "Ref_Key": FILE_ID, "Description": "document.pdf", "ВладелецФайла": OUTGOING_DOCUMENT_ID,
+            "ВладелецФайла_Type": MODULE.DOCUMENT_ENTITIES["outgoing"],
+        }
+        valid_body = b"%PDF-1.7\nSynthetic fixture\n%%EOF\n"
+        for body, size in ((b"<html>not a PDF</html>", 22), (valid_body, len(valid_body) + 1)):
+            with self.subTest(size=size):
+                with mock.patch.object(MODULE, "_request_odata", side_effect=[
+                    {"value": [attachment]}, {"value": []},
+                ]), mock.patch.object(MODULE, "_http_open", return_value=FakeResponse(
+                    body, {"Content-Length": str(size)},
+                )):
+                    with self.assertRaises(MODULE.OneCEdoError) as error:
+                        args.handler(args)
+                self.assertEqual(error.exception.code, "invalid_pdf_attachment")
+                self.assertEqual(output.read_bytes(), b"existing")
+                self.assertEqual(list(output.parent.glob("*.part")), [])
 
     def test_search_follows_business_contract_chain_for_both_directions(self) -> None:
         self.store_connected_credentials()

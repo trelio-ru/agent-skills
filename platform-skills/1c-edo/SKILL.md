@@ -109,7 +109,8 @@ For the opened active Agent Run:
    environment.
 
 This checkout is used for `search-documents`, `search-files`, `get-document`
-and `list-files`. `download-file` still uses the
+and `list-files`. `download-pdf` uses it for the attachment lookup.
+`download-file` uses the
 same approved secret-exec wrapper for a uniform one-use execution boundary,
 although the file endpoint itself receives only personal Basic Auth.
 
@@ -196,6 +197,16 @@ Use these runtime commands:
   document-message-`ВладелецФайла_Key` chain.
 - `download-file --scheme new|old --file-id UUID --output PATH` downloads one
   exact listed file atomically and returns its byte count and SHA-256.
+- For a stored PDF, resolve the exact document and run
+  `download-pdf --direction incoming|outgoing --document-id UUID --output PATH.pdf`.
+  It uses both attachment catalogs. A single verified `.pdf` candidate is
+  downloaded. For `choose_attachment`, present the candidates and repeat with
+  the chosen `--scheme new|old --file-id UUID`. These options also select an
+  exact file from `list-files` when its displayed name omits the extension.
+  `incomplete` means the inventory could not establish uniqueness or absence.
+  `no_named_pdf` means no attachment listed a `.pdf` filename. Report these
+  results accurately. The command checks PDF boundaries before saving the
+  original bytes. It retrieves a stored file and cannot generate a print form.
 - `doctor` checks local state and the fixed OData endpoint.
 - `forget-credentials` removes only this employee's local personal
   credentials and resets the local state to `unknown`. Run it only on the

@@ -49,7 +49,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator
 
 SKILL_ID = "1c-edo"
 CREDENTIAL_PROVIDER_NAMESPACE = SKILL_ID
-RUNTIME_VERSION = "1.1.2"
+RUNTIME_VERSION = "1.2.0"
 X_ODATA_ENV = "TRELIO_1C_EDO_X_ODATA"
 CONNECTION_CONFIG_ENV = "TRELIO_SKILL_CONNECTION_CONFIG_JSON"
 ACCESS_STATES = ("unknown", "no_access", "connected", "needs_reconnect")
@@ -3172,11 +3172,28 @@ def command_get_document(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _attachment_rows(
+    payload: dict[str, Any],
+    limit: int,
+    incomplete: list[str] | None,
+) -> list[dict[str, Any]]:
+    rows = _odata_rows(payload)
+    if incomplete is None:
+        return rows
+    # Keep the existing per-request and legacy fan-out limits. A full page
+    # or pagination hint cannot prove that a visible PDF is the only one.
+    if len(rows) >= limit or payload.get("odata.nextLink") or payload.get("@odata.nextLink"):
+        incomplete.append("bounded_page")
+    return rows[:limit]
+
+
 def _new_files(
     config: CompanyConfig,
     credentials: Credentials,
     document_id: str,
     document_entity: str,
+    *,
+    incomplete: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     direction = next(
         (
@@ -3194,7 +3211,7 @@ def _new_files(
     owner_filter = (
         f"ВладелецФайла eq cast(guid'{document_id}', '{document_entity}')"
     )
-    rows = _odata_rows(
+    rows = _attachment_rows(
         _request_odata(
             config,
             credentials,
@@ -3206,7 +3223,19 @@ def _new_files(
             ),
             diagnostic_stage=f"files.{direction}.new",
         ),
+        config.max_rows,
+        incomplete,
     )
+    if incomplete is not None:
+        # A filter alone is insufficient if the provider ignores it. Verify
+        # the returned composite owner before allowing an automatic download.
+        scoped = [
+            row for row in rows
+            if _document_reference_from_composite(row, field="ВладелецФайла") == (direction, document_id)
+        ]
+        if len(scoped) != len(rows):
+            incomplete.append("unverified_owner")
+        rows = scoped
     return [
         {
             "scheme": "new",
@@ -3221,6 +3250,8 @@ def _old_files(
     credentials: Credentials,
     document_id: str,
     document_entity: str,
+    *,
+    incomplete: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     direction = next(
         (
@@ -3238,7 +3269,7 @@ def _old_files(
     document_filter = (
         f"ЭлектронныйДокумент eq cast(guid'{document_id}', '{document_entity}')"
     )
-    message_rows = _odata_rows(
+    message_rows = _attachment_rows(
         _request_odata(
             config,
             credentials,
@@ -3250,16 +3281,28 @@ def _old_files(
             ),
             diagnostic_stage=f"files.{direction}.old-messages",
         ),
+        config.max_rows,
+        incomplete,
     )
     result: list[dict[str, Any]] = []
     for message in message_rows:
         if len(result) >= config.max_rows * config.max_pages:
+            if incomplete is not None:
+                incomplete.append("bounded_files")
             break
         message_id = message.get("Ref_Key")
         if not isinstance(message_id, str) or not UUID_RE.fullmatch(message_id):
+            if incomplete is not None:
+                incomplete.append("unverified_message")
             continue
-        file_filter = f"ВладелецФайла_Key eq guid'{str(uuid.UUID(message_id))}'"
-        file_rows = _odata_rows(
+        if incomplete is not None and _document_reference_from_composite(
+            message, field="ЭлектронныйДокумент",
+        ) != (direction, document_id):
+            incomplete.append("unverified_owner")
+            continue
+        message_id = str(uuid.UUID(message_id))
+        file_filter = f"ВладелецФайла_Key eq guid'{message_id}'"
+        file_rows = _attachment_rows(
             _request_odata(
                 config,
                 credentials,
@@ -3271,11 +3314,23 @@ def _old_files(
                 ),
                 diagnostic_stage=f"files.{direction}.old-files",
             ),
+            config.max_rows,
+            incomplete,
         )
+        if incomplete is not None:
+            scoped = [
+                row for row in file_rows
+                if str(row.get("ВладелецФайла_Key", "")).lower() == message_id
+            ]
+            if len(scoped) != len(file_rows):
+                incomplete.append("unverified_owner")
+            if len(result) + len(scoped) > config.max_rows * config.max_pages:
+                incomplete.append("bounded_files")
+            file_rows = scoped
         result.extend(
             {
                 "scheme": "old",
-                "messageId": str(uuid.UUID(message_id)),
+                "messageId": message_id,
                 "file": _safe_selected_record(row, OLD_FILE_SELECT_FIELDS),
             }
             for row in file_rows
@@ -3716,10 +3771,17 @@ def command_search_files(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def command_download_file(args: argparse.Namespace) -> dict[str, Any]:
-    identity, config, credentials = _connected_context()
-    url = _file_url(config, args.scheme, args.file_id)
-    destination = Path(args.output).expanduser().resolve()
+def _download_attachment(
+    identity: Identity,
+    config: CompanyConfig,
+    credentials: Credentials,
+    scheme: str,
+    file_id: str,
+    destination: Path,
+    *,
+    require_pdf: bool = False,
+) -> dict[str, Any]:
+    url = _file_url(config, scheme, file_id)
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{destination.name}.",
@@ -3736,9 +3798,10 @@ def command_download_file(args: argparse.Namespace) -> dict[str, Any]:
             credentials=credentials,
             timeout=config.request_timeout_seconds,
             x_odata=None,
-            diagnostic_stage=f"file.{args.scheme}.download",
+            diagnostic_stage=f"file.{scheme}.download",
         )
-        with response, os.fdopen(descriptor, "wb") as output:
+        with response, os.fdopen(descriptor, "w+b" if require_pdf else "wb") as output:
+            declared_size = None
             content_length = response.headers.get("Content-Length")
             if content_length:
                 try:
@@ -3759,6 +3822,20 @@ def command_download_file(args: argparse.Namespace) -> dict[str, Any]:
                     raise OneCEdoError("file_too_large", "Файл превышает company limit.")
                 output.write(chunk)
                 digest.update(chunk)
+            if require_pdf:
+                # A filename can hide an HTML error or an interrupted transfer.
+                # Check PDF boundaries while the bytes are still in the temp
+                # file. The original destination stays intact on any failure.
+                output.seek(0)
+                header = output.read(9)
+                output.seek(max(0, total - 1024))
+                footer = output.read().rstrip(b"\x00\t\n\x0c\r ")
+                if (
+                    not re.fullmatch(rb"%PDF-[0-9]\.[0-9][\r\n]", header)
+                    or not footer.endswith(b"%%EOF")
+                    or (declared_size is not None and declared_size != total)
+                ):
+                    raise OneCEdoError("invalid_pdf_attachment", "1С вернула неполный файл или не PDF.")
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, destination)
@@ -3777,9 +3854,79 @@ def command_download_file(args: argparse.Namespace) -> dict[str, Any]:
         "path": str(destination),
         "sizeBytes": total,
         "sha256": digest.hexdigest(),
-        "scheme": args.scheme,
-        "fileId": _uuid(args.file_id, "file id"),
+        "scheme": scheme,
+        "fileId": _uuid(file_id, "file id"),
     }
+
+
+def command_download_file(args: argparse.Namespace) -> dict[str, Any]:
+    identity, config, credentials = _connected_context()
+    return _download_attachment(
+        identity, config, credentials, args.scheme, args.file_id,
+        Path(args.output).expanduser().resolve(),
+    )
+
+
+def command_download_pdf(args: argparse.Namespace) -> dict[str, Any]:
+    destination = Path(args.output).expanduser().resolve()
+    if destination.suffix.lower() != ".pdf":
+        raise OneCEdoError("invalid_pdf_output", "Укажите выходной путь с расширением .pdf.")
+    document_id = _uuid(args.document_id, "document id")
+    if bool(args.scheme) != bool(args.file_id):
+        raise OneCEdoError("invalid_pdf_selection", "Укажите --scheme и --file-id вместе.")
+    selected_id = _uuid(args.file_id, "file id") if args.file_id else None
+    document_entity = DOCUMENT_ENTITIES[args.direction]
+    identity, config, credentials = _connected_context()
+    incomplete: list[str] = []
+    try:
+        files = [
+            *_new_files(config, credentials, document_id, document_entity, incomplete=incomplete),
+            *_old_files(config, credentials, document_id, document_entity, incomplete=incomplete),
+        ]
+    except AuthenticationError:
+        _mark_auth_failure(identity, config)
+        raise
+
+    named_pdfs: dict[tuple[str, str], dict[str, str]] = {}
+    selected = None
+    for entry in files:
+        file = entry["file"]
+        name = file.get("Description")
+        file_id = file.get("Ref_Key")
+        if not isinstance(file_id, str) or not UUID_RE.fullmatch(file_id):
+            incomplete.append("unverified_file")
+            continue
+        scheme = entry["scheme"]
+        file_id = str(uuid.UUID(file_id))
+        candidate = {"scheme": scheme, "fileId": file_id, "name": name if isinstance(name, str) else ""}
+        if candidate["name"].strip().casefold().endswith(".pdf"):
+            named_pdfs[(scheme, file_id)] = candidate
+        if (scheme, file_id) == (args.scheme, selected_id):
+            selected = candidate
+
+    basis = {
+        "direction": args.direction,
+        "documentId": document_id,
+        "candidates": list(named_pdfs.values()),
+        "inventoryComplete": not incomplete,
+    }
+    # An explicit file choice can be verified even if a different page was
+    # cut short. The chosen row must still belong to this exact document.
+    if selected_id is not None and selected is None:
+        status = "incomplete" if incomplete else "selection_not_found"
+    elif selected is None and incomplete:
+        status = "incomplete"
+    elif selected is None and len(named_pdfs) != 1:
+        status = "choose_attachment" if named_pdfs else "no_named_pdf"
+    else:
+        chosen = selected if selected is not None else next(iter(named_pdfs.values()))
+        downloaded = _download_attachment(
+            identity, config, credentials, chosen["scheme"], chosen["fileId"],
+            destination, require_pdf=True,
+        )
+        return {**basis, **downloaded, "status": "downloaded", "source": "stored_attachment"}
+    save_access_state(identity, config, "connected")
+    return {**basis, "status": status, "path": None}
 
 
 def command_forget_credentials(_: argparse.Namespace) -> dict[str, Any]:
@@ -3888,6 +4035,14 @@ def build_parser() -> argparse.ArgumentParser:
     download.add_argument("--file-id", required=True)
     download.add_argument("--output", required=True)
     download.set_defaults(handler=command_download_file)
+
+    download_pdf = subparsers.add_parser("download-pdf", help="Download a stored PDF attachment of one EDO document")
+    download_pdf.add_argument("--direction", choices=["incoming", "outgoing"], required=True)
+    download_pdf.add_argument("--document-id", required=True)
+    download_pdf.add_argument("--output", required=True)
+    download_pdf.add_argument("--scheme", choices=["new", "old"])
+    download_pdf.add_argument("--file-id")
+    download_pdf.set_defaults(handler=command_download_pdf)
 
     forget = subparsers.add_parser("forget-credentials")
     forget.set_defaults(handler=command_forget_credentials)
