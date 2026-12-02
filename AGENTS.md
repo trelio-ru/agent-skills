@@ -78,6 +78,11 @@ keys сюда не добавляются. Перед правкой прочи�
 Для Windows/native bootstrap прочитай полный
 [windows-native-runtime.md](docs/windows-native-runtime.md). Общий статический
 gate обходит все provider-ы; native gate выполняется на реальной Windows.
+Личные профили Telegram следуют [контракту карточки](docs/telegram-mtproto-message-workflows.md#карточка-чата).
+`chat-info` показывает канал и активные username. Телефон и дата рождения доступны
+только через отдельный `profile-details` с явно выбранным полем и вне signed
+task surface ассистента. Используй одну свежую карточку выбранного аккаунта.
+
 Для Telegram views/reactions, search, folder scope, cursor и context grouping читай полный
 [контракт сообщений](docs/telegram-mtproto-message-workflows.md). Обзор всех чатов
 использует отдельные проходы закреплённых/обычных диалогов и проверку

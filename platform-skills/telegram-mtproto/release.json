@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.18.2",
-    "summary": "При сетевой недоступности реестра установщик загружает закреплённые зависимости с зеркала Трелио.",
-    "routingSummary": "Read, search, send, and manage Telegram messages, files, and chats, and read individual profile bios."
+    "version": "2.19.0",
+    "summary": "Карточка профиля показывает личный канал и активные имена пользователя. Телефон и дата рождения доступны по запросу, если их возвращает Telegram.",
+    "routingSummary": "Read, search, send, and manage Telegram messages, files, and chats, and read individual profiles, linked channels, and visible contact details on request."
   },
   "connection": {
     "schemaVersion": 1,
@@ -19,7 +19,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.19.2",
+    "version": "2.20.0",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "trelio-telegram.py",

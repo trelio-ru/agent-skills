@@ -141,6 +141,88 @@ class InteractionTests(unittest.TestCase):
                 self.assertIs(result["aboutTruncated"], truncated)
                 self.assertNotIn("PRIVATE_", json.dumps(result))
 
+    def test_profile_projects_verified_channel_aliases_and_only_requested_contact_fields(self):
+        from telethon import types, utils
+
+        self.enterContext(mock.patch.object(community.U, "get_peer_id", utils.get_peer_id))
+        now = datetime(2026, 9, 5, tzinfo=timezone.utc)
+        # A fictional NANP number reserved for examples. The unrelated user,
+        # the inactive alias and other native profile fields must never leak.
+        user = types.User(id=8, username="SampleUser", phone="12025550123", usernames=[
+            types.Username("sampleuser", active=True),
+            types.Username("alias", active=True),
+            types.Username("PRIVATE_INACTIVE_ALIAS", active=False),
+        ], access_hash=711222333)
+        channel = types.Channel(id=90, title="Личный канал", photo=types.ChatPhotoEmpty(),
+                                date=now, broadcast=True, username="sample_channel")
+        unrelated = types.User(id=9, phone="12025550124")
+        full = types.UserFull(
+            id=8, settings=types.PeerSettings(), notify_settings=types.PeerNotifySettings(),
+            common_chats_count=0, birthday=types.Birthday(29, 2),
+            personal_channel_id=90, personal_channel_message=12345,
+            note=types.TextWithEntities("PRIVATE_NOTE", []),
+        )
+        self.client.dispatch = lambda request: types.users.UserFull(full, [self.group, channel], [unrelated, user])
+
+        result = self.cli("chat-info", "--chat", "@alice")
+        self.assertEqual(result["usernames"], [
+            {"username": "SampleUser", "url": "https://t.me/SampleUser"},
+            {"username": "alias", "url": "https://t.me/alias"},
+        ])
+        self.assertEqual(result["personalChannel"], {
+            "id": 90, "peerId": -1000000000090, "title": "Личный канал",
+            "username": "sample_channel", "url": "https://t.me/sample_channel",
+        })
+        self.assertNotIn("profileDetails", result)
+        self.assertNotIn(user.phone, json.dumps(result))
+        self.assertEqual(self.cli("profile-details", "--chat", "@alice", "--field", "phone")["profileDetails"],
+                         {"phone": "+12025550123"})
+        self.assertEqual(self.cli("profile-details", "--chat", "@alice", "--field", "birthday")["profileDetails"],
+                         {"birthday": {"day": 29, "month": 2, "year": None}})
+        result = self.cli("profile-details", "--chat", "@alice", "--field", "phone", "--field", "birthday")
+        self.assertEqual(result["profileDetails"], {
+            "phone": "+12025550123", "birthday": {"day": 29, "month": 2, "year": None},
+        })
+        self.assertEqual([type(call).__name__ for call in self.client.calls], ["GetFullUserRequest"] * 4)
+        self.assertFalse(result["readState"]["marksRead"])
+        self.assertEqual(self.client.reads, [])
+        for value in ("PRIVATE_", unrelated.phone, str(user.access_hash), str(full.personal_channel_message)):
+            self.assertNotIn(value, json.dumps(result))
+
+    def test_profile_keeps_missing_and_foreign_fields_unavailable(self):
+        from telethon import types
+
+        # The initially resolved handle or a minimal entry cannot supply a
+        # hidden phone. A linked ID alone must not invent a channel link.
+        full = TL("UserFull")(id=8, personal_channel_id=90)
+        minimal = types.User(id=8, phone="12025550123", min=True)
+        self.client.dispatch = lambda request: NS(full_user=full, users=[minimal], chats=[self.group])
+        args = ("profile-details", "--chat", "@alice", "--field", "phone", "--field", "birthday")
+        result = self.cli(*args)
+        self.assertEqual(result["profileDetails"], {"phone": None, "birthday": None})
+        self.assertEqual(result["personalChannel"], {
+            "id": 90, "peerId": None, "title": None, "username": None, "url": None,
+        })
+
+        full.birthday = types.Birthday(12, 4, 1985)
+        self.assertEqual(self.cli(*args)["profileDetails"]["birthday"], {"day": 12, "month": 4, "year": 1985})
+        full.id = 9
+        result = self.cli(*args)
+        self.assertEqual(result["aboutStatus"], "invalid_response")
+        self.assertEqual(result["profileDetails"], {"phone": None, "birthday": None})
+        self.assertIsNone(result["personalChannel"])
+
+    def test_contact_fields_require_an_explicit_profile_details_command(self):
+        # An invocation admitted for ordinary chat-info cannot select the
+        # private projection through an option or parser abbreviation.
+        for argv in (["chat-info", "--chat", "@alice", "--field", "phone"],
+                     ["profile-details", "--chat", "@alice"]):
+            with self.subTest(argv=argv), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                M.build_parser().parse_args(argv)
+        with self.assertRaisesRegex(M.TelegramRuntimeError, "require an exact Telegram user"):
+            self.cli("profile-details", "--chat", "@group", "--field", "phone")
+        self.assertEqual(self.client.calls, [])
+
     def test_members_to_profile_by_id_reuses_native_session_peer(self):
         from telethon import TelegramClient, functions, types, utils
 

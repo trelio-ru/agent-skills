@@ -35,7 +35,8 @@ class AssistantCommandPolicy(unittest.TestCase):
                        ["send-series"], ["archive"], ["unarchive"], ["mute"], ["unmute"],
                        ["mentions"], ["unread-reactions"], ["drafts"], ["folder-info"], ["dialog-state"],
                        ["folder-create"], ["folder-rename"], ["folder-add-chat"], ["folder-remove-chat"],
-                       ["chat-pin"], ["chat-unpin"], ["mark-read"], ["mark-unread"]):
+                       ["chat-pin"], ["chat-unpin"], ["mark-read"], ["mark-unread"],
+                       ["profile-details", "--chat", "me", "--field", "phone"]):
             self.assertFalse(any(denied[:len(prefix)] == prefix for prefix in prefixes), denied)
         self.assertIn(["read-reference"], prefixes)
         self.assertIn(["reply"], prefixes)

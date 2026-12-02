@@ -105,11 +105,11 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
     assert.match(source, /views=null|`null`/u);
   }
   for (const source of [skillInstructions, connectionDocs]) {
-    for (const field of ["users.getFullUser", "aboutStatus", "not_returned", "access_denied"]) {
+    for (const field of ["users.getFullUser", "aboutStatus", "not_returned", "access_denied", "personalChannel", "usernames", "profile-details", "profileDetails", "--field phone", "--field birthday"]) {
       assert.ok(source.includes(field), `Missing delivered Telegram profile contract: ${field}`);
     }
   }
-  assert.equal(releaseManifest.release.version, "2.18.2");
+  assert.equal(releaseManifest.release.version, "2.19.0");
   // Publication binds this reviewed source summary to the immutable release;
   // the catalog title/description must not become an inferred routing fallback.
   assert.match(releaseManifest.release.routingSummary, /^[\x20-\x7e]{12,180}$/u);
@@ -117,7 +117,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
   assert.equal(Object.hasOwn(releaseManifest.release, "state"), false);
   // Catalog and executable versions advance independently. The common host's
   // original-audio admission starts at runtime 2.17.0.
-  assert.equal(releaseManifest.runtime.version, "2.19.2");
+  assert.equal(releaseManifest.runtime.version, "2.20.0");
   assert.deepEqual(releaseManifest.runtime.files.filter(file=>file.path==='trelio-source-media.json'),
     [{source:'scripts/trelio-source-media.json',path:'trelio-source-media.json',mode:420}]);
   assert.deepEqual(JSON.parse(await readFile(new URL('scripts/trelio-source-media.json',skillRoot),'utf8')),
@@ -194,7 +194,7 @@ test("Telegram package embeds only the declared distributable release input", ()
   const policy = runtimePackage.files.find(file => file.path === 'trelio-assistant-execution.json');
   assert.ok(policy, 'the task restriction must be signed file content');
   assert.deepEqual(JSON.parse(Buffer.from(policy.contentBase64, 'base64').toString('utf8')).taskCommands
-    .filter(prefix => ['login', 'bootstrap', 'monitor', 'delete', 'edit'].includes(prefix[0])), []);
+    .filter(prefix => ['login', 'bootstrap', 'monitor', 'delete', 'edit', 'profile-details'].includes(prefix[0])), []);
   assert.equal(
     Buffer.from(credentialFile.contentBase64, "base64").toString("utf8"),
     distributableInput,

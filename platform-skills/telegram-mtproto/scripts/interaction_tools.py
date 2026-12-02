@@ -8,9 +8,10 @@ import argparse
 import copy
 import re
 from contextlib import contextmanager
+from datetime import date
 
 VERSION = "2.13.0"
-READS = {"chat-info", "send-as"}
+READS = {"chat-info", "profile-details", "send-as"}
 MUTATIONS = {"delete"}
 COMMANDS = READS | MUTATIONS
 
@@ -19,6 +20,10 @@ def add_parsers(commands, positive_id):
     for name in sorted(COMMANDS):
         p = commands.add_parser(name, help="Read exact Telegram capabilities or delete one own message")
         p.add_argument("--chat", required=True)
+        if name == "profile-details":
+            # Keep opt-in personal fields on their own command. The signed
+            # assistant policy admits chat-info by prefix, including its options.
+            p.add_argument("--field", action="append", choices=("phone", "birthday"), required=True)
         if name == "delete":
             def native_id(value):
                 number = positive_id(value)
@@ -122,10 +127,11 @@ def verify_sender(message, entity, selected, r, u):
         raise r.TelegramRuntimeError("Telegram did not confirm the selected sender; do not retry automatically.")
 
 
-async def chat_info(client, entity, r, f, u):
+async def chat_info(client, entity, r, f, u, *, requested_fields=()):
     kind = type(entity).__name__
     full = None
     about_status = None
+    profile_fields = {}
     if kind in {"Channel", "Chat"}:
         response = await client(f.channels.GetFullChannelRequest(channel=entity) if kind == "Channel"
                                 else f.messages.GetFullChatRequest(chat_id=entity.id))
@@ -140,7 +146,9 @@ async def chat_info(client, entity, r, f, u):
         entity = matches[0]
         raw_about = getattr(full, "about", None)
     elif kind == "User":
-        raw_about, about_status = await read_user_about(client, entity, r, f)
+        response, profile_status = await read_user_profile(client, entity, r, f)
+        profile_fields = project_user_profile(response, entity.id, requested_fields, r, u)
+        raw_about, about_status = user_about(response, profile_status)
     else:
         raise r.TelegramRuntimeError("Unsupported Telegram chat type.")
     about, clipped = r.bounded_string(raw_about, 4096)
@@ -183,11 +191,12 @@ async def chat_info(client, entity, r, f, u):
             "allowedReactions": {"mode": {"ChatReactionsAll": "all", "ChatReactionsNone": "none", "ChatReactionsSome": "selected"}.get(reaction_kind, "unknown"), "reactions": allowed},
             "serverChecksRequired": True, "snapshotAtomic": False,
             "readState": {"marksRead": False, "mode": "chat-metadata-only"},
+            **profile_fields,
             **({"aboutStatus": about_status} if about_status is not None else {})}
 
 
-async def read_user_about(client, entity, r, f):
-    """Project only the requested user's bio from one account-scoped RPC."""
+async def read_user_profile(client, entity, r, f):
+    """Keep the full response local and verify its exact account-scoped peer."""
 
     # Telethon resolves the exact User to InputUser inside the active session.
     # No peer hash enters the command arguments or the agent-visible response.
@@ -212,7 +221,13 @@ async def read_user_about(client, entity, r, f):
     user_id = getattr(full, "id", None)
     if type(full).__name__ != "UserFull" or type(user_id) is not int or user_id != entity.id:
         return None, "invalid_response"
-    raw_about = getattr(full, "about", None)
+    return response, None
+
+
+def user_about(response, profile_status):
+    if response is None:
+        return None, profile_status
+    raw_about = getattr(response.full_user, "about", None)
     # An unset optional field cannot distinguish an empty bio from one Telegram
     # withheld for this account. Only an explicit empty string is known empty.
     if raw_about is None:
@@ -220,6 +235,90 @@ async def read_user_about(client, entity, r, f):
     if not isinstance(raw_about, str):
         return None, "invalid_response"
     return raw_about, "available" if raw_about else "empty"
+
+
+def matching_profile_entity(rows, kind, expected_id):
+    # Never use the first dictionary entry or a cached substitute: full
+    # responses can carry other users/channels and their private fields.
+    matches = [
+        row for row in rows
+        if type(row).__name__ == kind and type(row.id) is int and row.id == expected_id
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def active_usernames(entity):
+    # Primary username is active by definition. Preserve Telegram's order and
+    # deduplicate case-insensitively. Validate before building a t.me URL.
+    candidates = [getattr(entity, "username", None)]
+    candidates.extend(
+        row.username for row in (getattr(entity, "usernames", None) or [])
+        if type(row).__name__ == "Username" and row.active is True
+    )
+    unique = {}
+    for username in candidates:
+        if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{1,32}", username):
+            unique.setdefault(username.lower(), username)
+    return list(unique.values())
+
+
+def profile_channel(response, r, u):
+    channel_id = getattr(getattr(response, "full_user", None), "personal_channel_id", None)
+    if type(channel_id) is not int or channel_id <= 0:
+        return None
+    # A linked ID is evidence of the relationship, not access to the channel.
+    # Only use display metadata from the matching broadcast in the same RPC.
+    channel = matching_profile_entity(getattr(response, "chats", ()), "Channel", channel_id)
+    if getattr(channel, "broadcast", False) is not True:
+        channel = None
+    names = active_usernames(channel)
+    title = getattr(channel, "title", None)
+    return {
+        "peerId": u.get_peer_id(channel) if channel is not None else None,
+        "id": channel_id,
+        "title": r.optional_bounded_string(title, r.MAX_ENTITY_TITLE_CHARS) if isinstance(title, str) else None,
+        "username": names[0] if names else None,
+        "url": f"https://t.me/{names[0]}" if names else None,
+    }
+
+
+def profile_birthday(full_user):
+    birthday = getattr(full_user, "birthday", None)
+    if type(birthday).__name__ != "Birthday":
+        return None
+    day, month, year = birthday.day, birthday.month, birthday.year
+    if type(day) is not int or type(month) is not int or (year is not None and type(year) is not int):
+        return None
+    try:
+        # If Telegram omits the year, validate against a leap year so 29
+        # February stays valid. Never present that validation year as data.
+        date(2000 if year is None else year, month, day)
+    except (ValueError, OverflowError):
+        return None
+    return {"day": day, "month": month, "year": year}
+
+
+def project_user_profile(response, user_id, requested_fields, r, u):
+    user = matching_profile_entity(getattr(response, "users", ()), "User", user_id)
+    result = {
+        "usernames": [{"username": name, "url": f"https://t.me/{name}"} for name in active_usernames(user)],
+        "personalChannel": profile_channel(response, r, u),
+    }
+    if requested_fields:
+        details = {}
+        if "phone" in requested_fields:
+            # Only the fresh full user can provide the profile number. Do not
+            # recover it from a cached/minimal peer, bio or phone lookup.
+            raw_phone = getattr(user, "phone", None) if not getattr(user, "min", False) else None
+            details["phone"] = (
+                f"+{raw_phone}"
+                if isinstance(raw_phone, str) and re.fullmatch(r"[1-9][0-9]{0,14}", raw_phone)
+                else None
+            )
+        if "birthday" in requested_fields:
+            details["birthday"] = profile_birthday(getattr(response, "full_user", None))
+        result["profileDetails"] = details
+    return result
 
 
 def validate_approval(args, r):
@@ -375,6 +474,10 @@ async def run(args, identity, r):
         me = await client.get_me()
         if args.command == "chat-info":
             result = await chat_info(client, entity, r, f, u)
+        elif args.command == "profile-details":
+            if type(entity).__name__ != "User":
+                raise r.TelegramRuntimeError("Profile details require an exact Telegram user.")
+            result = await chat_info(client, entity, r, f, u, requested_fields=args.field)
         elif args.command == "send-as":
             rows = await sender_catalog(client, entity, me, r, f, u)
             result = {"chat": r.public_entity(entity), "senders": [sender_row(value, premium, me, r, u) for value, premium in rows],
