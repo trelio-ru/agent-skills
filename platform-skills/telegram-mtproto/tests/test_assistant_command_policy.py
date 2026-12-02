@@ -11,8 +11,10 @@ class AssistantCommandPolicy(unittest.TestCase):
     def test_native_read_and_correspondence_surface_never_includes_setup_or_admin(self):
         file = pathlib.Path(M.__file__).with_name("trelio-assistant-execution.json")
         policy = json.loads(file.read_text(encoding="utf-8"))
-        self.assertEqual(set(policy), {"schemaVersion", "taskCommands"})
-        self.assertEqual(policy["schemaVersion"], 1)
+        self.assertEqual(set(policy), {"schemaVersion", "taskCommands", "deniedOptions", "readOnlyCommands"})
+        self.assertEqual(policy["schemaVersion"], 3)
+        self.assertEqual(policy["deniedOptions"], [])
+        self.assertEqual(policy["readOnlyCommands"], [["read"], ["thread"], ["search"], ["export"]])
         prefixes = policy["taskCommands"]
         self.assertEqual(len(prefixes), len({tuple(prefix) for prefix in prefixes}))
         for prefix in prefixes:
