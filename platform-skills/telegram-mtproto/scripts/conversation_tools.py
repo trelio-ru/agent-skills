@@ -162,13 +162,18 @@ def quote_selection(target, quote, offset, r):
     return {"text": quote, "offset": offset}, entities
 
 
-async def send_native(client, entity, body, entities, reply, sender, args, r, f, t, u, scheduled=None):
+async def send_native(client, entity, body, entities, reply, sender, args, r, f, t, u, scheduled=None, *,
+                      sender_peer_id=None, before_send=None, record_message_id=None):
     """Use explicit TL InputReplyTo: SDK's int reply helper drops quote fields."""
     request = f.messages.SendMessageRequest(peer=await client.get_input_entity(entity), message=body,
         random_id=secrets.randbits(63), entities=entities, reply_to=reply, send_as=sender,
         silent=args.silent, no_webpage=args.no_link_preview, clear_draft=False, schedule_date=scheduled)
     if scheduled:
         r.assert_schedule_lead_time(scheduled)
+    # A caller's durable receipt is reserved after resolving the request,
+    # immediately before the single native send.
+    if before_send is not None:
+        before_send()
     response = await client(request)
     if type(response).__name__ == "UpdateShortSentMessage":
         message_id = response.id
@@ -182,6 +187,16 @@ async def send_native(client, entity, body, entities, reply, sender, args, r, f,
         message_id = mappings[0]
     if type(message_id) is not int or not 0 < message_id < 2**31:
         raise ValueError("Invalid sent message ID")
+    # A received Telegram ID lets a later invocation finish the same read-back
+    # even if the client loses its connection after receiving the send result.
+    if record_message_id is not None:
+        record_message_id(message_id)
+    if sender is not None and sender_peer_id is None:
+        sender_peer_id = u.get_peer_id(sender)
+    return await confirm_native_send(client, entity, message_id, body, entities, reply, sender_peer_id, args, r, u, scheduled)
+
+
+async def confirm_native_send(client, entity, message_id, body, entities, reply, sender_peer_id, args, r, u, scheduled=None):
     after = await r.get_scheduled_target(client, entity, message_id) if scheduled else await client.get_messages(entity, ids=message_id)
     r.exact_provider_message(after, entity, message_id, u)
     if (getattr(after, "out", None) is not True or after.message != body or
@@ -191,8 +206,8 @@ async def send_native(client, entity, body, entities, reply, sender, args, r, f,
         raise ValueError("Unexpected outgoing media")
     if args.silent and getattr(after, "silent", None) is not True:
         raise ValueError("Silent delivery was not confirmed")
-    if sender is not None:
-        r.import_interaction_tools().verify_sender(after, entity, {"peerId": u.get_peer_id(sender)}, r, u)
+    if sender_peer_id is not None:
+        r.import_interaction_tools().verify_sender(after, entity, {"peerId": sender_peer_id}, r, u)
     header = getattr(after, "reply_to", None)
     if reply is not None:
         reply_peer = getattr(header, "reply_to_peer_id", None)
@@ -293,7 +308,10 @@ async def delivery(client, entity, target, args, identity, me, r, f, t, u, markd
             # A series has one selected topic, not a chain of accidental replies
             # to the preceding part. Each native call is individually verified.
             attempted = n + 1
-            after = await send_native(client, entity, text, styles, reply, sender, args, r, f, t, u, scheduled)
+            # InputPeerSelf has no numeric identifier. Use the actual peer
+            # returned by the existing sender selection.
+            after = await send_native(client, entity, text, styles, reply, sender, args, r, f, t, u, scheduled,
+                                      sender_peer_id=selected["peerId"])
             if target is not None and r.message_thread_id(target) is not None and r.message_thread_id(after) != r.message_thread_id(target):
                 raise ValueError("Quoted reply thread was not confirmed")
             if topic_state and topic_state["id"] != 1 and r.message_thread_id(after) != topic_state["id"]:

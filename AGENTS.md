@@ -143,6 +143,14 @@ Explicit monitor presence never forces offline or changes Telegram privacy.
 Monitor failures use fixed codes and implementation-selected stages, never
 classification by error text. Session contention keeps the native owner lock;
 test it with real separate processes/pipes, without a personal session or SDK.
+
+Telegram `send --delivery-id` supports one immediate own text send under the
+existing session lock and send policy. Persist the exact request digest before
+MTProto and the returned message ID before read-back. Only read the same ID when
+recovering that attempt. Keep unknown attempts without an ID fenced across
+process restart. The caller retains the original operation UUID.
+See the [send receipt contract](docs/telegram-mtproto-message-workflows.md#квитанции-отправки-текста).
+
 No diagnostic permits login/reset, a cursor change or replay.
 First-send `--conversation-reference` uses the SAME provider monitor scope;
 no hint failure may replay a positive send. [Contract](docs/agent-skill-connections.md#first-outgoing-routing).

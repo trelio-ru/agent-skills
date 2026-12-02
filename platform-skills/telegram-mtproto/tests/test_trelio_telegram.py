@@ -266,6 +266,84 @@ class TrelioTelegramTests(unittest.TestCase):
         self.assertEqual(result["parseMode"], "telegram-markdown")
         client.disconnect.assert_awaited_once()
 
+    def test_text_send_receipt_survives_reopen_and_never_replays_unknown_send(self):
+        from telethon.tl import functions, types
+
+        chat = types.Channel(id=77, title="Example chat", photo=types.ChatPhotoEmpty(),
+                             date=None, access_hash=100, megagroup=True)
+        input_peer = types.InputPeerChannel(77, 100)
+        sender = types.InputPeerSelf()
+        ok_id = "d874eb53-bcb4-4a14-842e-1d4e8752726c"
+        recoverable_id = "f2481034-9cd4-41bc-8ab6-a8f1826d80a0"
+        unknown_id = "cef76c07-ca77-4dd0-a8d2-aa3f55eec574"
+
+        def message(message_id, peer=77):
+            return types.Message(id=message_id, peer_id=types.PeerChannel(peer), from_id=types.PeerUser(12),
+                                 out=True, message="Проверила чаты", entities=[types.MessageEntityBold(0, 14)])
+
+        client = mock.AsyncMock(side_effect=[
+            types.UpdateShortSentMessage(101, 1, 1, None, out=True),
+            types.UpdateShortSentMessage(102, 2, 1, None, out=True),
+            TimeoutError("lost send response"),
+        ])
+        client.get_entity = mock.AsyncMock(return_value=chat)
+        client.get_me = mock.AsyncMock(return_value=SimpleNamespace(id=12))
+        client.get_input_entity = mock.AsyncMock(side_effect=[
+            MODULE.TelegramRuntimeError("Peer became unavailable before dispatch."),
+            input_peer, input_peer, input_peer,
+        ])
+        client.get_messages = mock.AsyncMock(side_effect=[
+            message(101), TimeoutError("lost read-back"), message(102, peer=78), message(102),
+        ])
+
+        def send(delivery, text="**Проверила чаты**"):
+            args = MODULE.build_parser().parse_args(self.telegram_cli_prefix() + [
+                "send", "--chat", "-1000000000077", "--message", text, "--confirm", "--delivery-id", delivery,
+            ])
+            return asyncio.run(MODULE.command_send_async(args, self.identity()))
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(MODULE.os.environ, {
+            "TRELIO_CONFIG_HOME": directory,
+        }), mock.patch.object(MODULE, "build_client", return_value=client), mock.patch.object(
+            MODULE, "ensure_authorized", new=mock.AsyncMock()
+        ), mock.patch.object(
+            MODULE.import_interaction_tools(), "select_sender", new=mock.AsyncMock(return_value=(sender, {"peerId": 12}))
+        ):
+            with self.assertRaisesRegex(MODULE.TelegramRuntimeError, "before dispatch"):
+                send(ok_id)
+            first = send(ok_id)
+            self.assertEqual(first["deliveryReceipt"], {"deliveryId": ok_id, "messageId": 101, "state": "confirmed"})
+            self.assertEqual(first["link"], "https://t.me/c/77/101")
+            self.assertEqual(send(ok_id), first)
+            with self.assertRaises(MODULE.TelegramRuntimeError) as changed:
+                send(ok_id, "Другой текст")
+            self.assertEqual(changed.exception.code, "TELEGRAM_DELIVERY_CONFLICT")
+            self.assertEqual(client.await_count, 1)
+
+            # A lost read and a same-ID message from a foreign chat cannot
+            # confirm the send. Keep checking its original Telegram ID.
+            for _ in range(2):
+                with self.assertRaises(MODULE.TelegramRuntimeError) as unknown:
+                    send(recoverable_id)
+                self.assertEqual(unknown.exception.code, "TELEGRAM_ACTION_OUTCOME_UNKNOWN")
+            self.assertEqual(send(recoverable_id)["messageId"], 102)
+            self.assertEqual(client.await_count, 2)
+            self.assertEqual([call.kwargs["ids"] for call in client.get_messages.await_args_list],
+                             [101, 102, 102, 102])
+
+            # Without a native ID, reopening the same durable reservation
+            # cannot enter the MTProto sender or fabricate a successful read.
+            for _ in range(2):
+                with self.assertRaises(MODULE.TelegramRuntimeError) as unknown:
+                    send(unknown_id)
+                self.assertEqual(unknown.exception.code, "TELEGRAM_ACTION_OUTCOME_UNKNOWN")
+            self.assertEqual(client.await_count, 3)
+            for call in client.await_args_list:
+                request = call.args[0]
+                self.assertIsInstance(request, functions.messages.SendMessageRequest)
+                self.assertEqual(request.send_as, sender)
+                self.assertEqual(request.peer, input_peer)
+
     def test_schedule_time_requires_an_explicit_zone_and_safe_future_lead(self):
         """Never guess a timezone or let Telegram turn a schedule into an immediate send."""
 

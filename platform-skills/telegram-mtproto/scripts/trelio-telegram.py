@@ -25,6 +25,7 @@ import math
 import os
 import re
 import secrets
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -6563,8 +6564,108 @@ def outgoing_text(args: argparse.Namespace) -> str:
     return text
 
 
+def text_delivery_id(value: str) -> str:
+    """A stable operation key supplied by the caller that owns the send."""
+
+    if not re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", value):
+        raise argparse.ArgumentTypeError("Choose the original delivery UUID.")
+    return value
+
+
+async def send_text_with_receipt(client, entity, args, identity: Identity, text: str, mode: str) -> dict[str, Any]:
+    """Use the ordinary MTProto sender and read-back behind a durable send fence.
+
+    The CLI already holds the account's session lock. Persist the request hash,
+    native ID and verification state. A reserved row without an ID is unknown
+    even if the worker stops just before the RPC or after Telegram accepted it.
+    Neither a lost process reply nor a new connection starts that send again.
+    """
+
+    runtime = sys.modules[__name__]
+    interaction = import_interaction_tools()
+    functions, types, utils, markdown = interaction.api(runtime)
+    account = await client.get_me()
+    peer_id = utils.get_peer_id(entity)
+    if getattr(entity, "send_paid_messages_stars", None):
+        raise TelegramRuntimeError("Paid Telegram destinations are unsupported.")
+    body, entities = markdown.parse(text)
+    if not body or len(body.encode("utf-16-le")) // 2 > MAX_MESSAGE_CHARS:
+        raise TelegramRuntimeError("Telegram needs a non-empty message of at most 4096 UTF-16 units.")
+    request_hash = edit_approval_hash({
+        "sender": account.id,
+        "peer": peer_id,
+        "text": text,
+        "deliveryOptions": import_authoring_tools().delivery_options(args),
+    })
+    path = connection_root(identity) / "config" / "text-send-receipts.sqlite"
+    ensure_private_file(path)
+    if not path.exists():
+        write_private_text(path, "")
+    conversation = import_conversation_tools()
+    with contextlib.closing(sqlite3.connect(path)) as journal:
+        journal.execute("""CREATE TABLE IF NOT EXISTS text_send_receipts (
+            delivery_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, message_id INTEGER,
+            confirmed INTEGER NOT NULL DEFAULT 0
+        )""")
+        old = journal.execute(
+            "SELECT request_hash, message_id, confirmed FROM text_send_receipts WHERE delivery_id=?",
+            (args.delivery_id,),
+        ).fetchone()
+        if old and old[0] != request_hash:
+            raise TelegramRuntimeError("This delivery UUID already belongs to different Telegram send arguments.",
+                                       code="TELEGRAM_DELIVERY_CONFLICT")
+        if old and old[1] is None:
+            raise TelegramRuntimeError("The original Telegram send has an unknown outcome. Read its chat for evidence.",
+                                       code="TELEGRAM_ACTION_OUTCOME_UNKNOWN")
+
+        reserved = old is not None
+        message_id, confirmed = old[1:] if old else (None, False)
+
+        def reserve() -> None:
+            nonlocal reserved
+            with journal:
+                journal.execute("INSERT INTO text_send_receipts (delivery_id, request_hash) VALUES (?, ?)",
+                                (args.delivery_id, request_hash))
+            reserved = True
+
+        def record_message_id(native_id: int) -> None:
+            with journal:
+                journal.execute("UPDATE text_send_receipts SET message_id=? WHERE delivery_id=?",
+                                (native_id, args.delivery_id))
+
+        if not confirmed:
+            try:
+                if message_id is None:
+                    sender, selected = await interaction.select_sender(client, entity, account, "self", runtime)
+                    sent = await conversation.send_native(
+                        client, entity, body, entities, None, sender, args, runtime, functions, types, utils,
+                        sender_peer_id=selected["peerId"], before_send=reserve, record_message_id=record_message_id,
+                    )
+                    message_id = sent.id
+                else:
+                    await conversation.confirm_native_send(client, entity, message_id, body, entities, None,
+                                                           account.id, args, runtime, utils)
+                with journal:
+                    journal.execute("UPDATE text_send_receipts SET confirmed=1 WHERE delivery_id=?", (args.delivery_id,))
+            except Exception as error:
+                if not reserved:
+                    raise
+                raise TelegramRuntimeError("The original Telegram send could not be confirmed. Read its chat for evidence.",
+                                           code="TELEGRAM_ACTION_OUTCOME_UNKNOWN") from error
+    return {
+        "sent": True, "scheduled": False, "chat": public_entity(entity), "messageId": message_id,
+        "link": message_link(entity, message_id),
+        "parseMode": TELEGRAM_TEXT_PARSE_MODE_NAME, "policyMode": mode,
+        "deliveryReceipt": {"deliveryId": args.delivery_id, "messageId": message_id, "state": "confirmed"},
+    }
+
+
 async def command_send_async(args: argparse.Namespace, identity: Identity) -> dict[str, Any]:
     selected_author = getattr(args, "send_as", None) is not None
+    delivery_id = getattr(args, "delivery_id", None)
+    if delivery_id is not None and (selected_author or args.file or getattr(args, "schedule_at", None)
+                                    or getattr(args, "conversation_reference", False)):
+        raise TelegramRuntimeError("--delivery-id is for one immediate text message from the selected account.")
     if not selected_author and (getattr(args, "dry_run", False) or getattr(args, "approval_hash", None)):
         raise TelegramRuntimeError("--dry-run/--approval-hash on send require --send-as.")
     mode = assert_send_allowed(identity, confirmed=args.confirm) if not selected_author else None
@@ -6579,6 +6680,8 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
     try:
         await ensure_authorized(client)
         entity = await resolve_entity(client, args.chat)
+        if delivery_id is not None:
+            return await send_text_with_receipt(client, entity, args, identity, text, mode)
         # Correlation is prepared before the single send. Failure to obtain a
         # hint is not sending failure and must never invite a repeated send.
         conversation = await outgoing_conversation_reference(client, identity, entity) if getattr(args, "conversation_reference", False) else None
@@ -8038,6 +8141,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Future RFC 3339 timestamp with seconds and an explicit UTC offset or Z",
     )
     send.add_argument("--confirm", action="store_true")
+    send.add_argument("--delivery-id", type=text_delivery_id, help="Reuse the durable receipt of one immediate text send")
     send.add_argument("--conversation-reference", action="store_true", help="Return an opaque account-bound routing hint; no task/read authority")
     import_authoring_tools().delivery_parsers(send)
     import_interaction_tools().sender_parser(send, simple=True)
