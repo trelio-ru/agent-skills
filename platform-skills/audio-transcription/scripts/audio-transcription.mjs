@@ -10,7 +10,7 @@ import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.
 // The catalog has its own patch history. This executable implements the
 // source-original protocol admitted by the common host/backend from 1.2.0;
 // aligning it down to the catalog version would disable genuine voice reads.
-export const RUNTIME_VERSION = '1.6.2';
+export const RUNTIME_VERSION = '1.6.3';
 const busy = new Set(['queued', 'validating', 'loading', 'transcribing', 'diarizing']);
 // The suffix admits a local file to the worker. FFmpeg detects its container
 // from the bytes because some recorders save CAF audio with an .m4a suffix.
