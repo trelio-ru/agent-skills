@@ -392,6 +392,8 @@ including guides and fixed environment preparation; source-original/__setup
 remain outside that policy. See the workflow's task/source separation.
 The signed guide manifest points to all three ordered ASR guide pages. The
 ordinary diagnostic CLI lists those same bytes without preparing model state.
+The package regression checks the index links and the catalogue continuation
+so opening only the first page cannot silently replace the complete guide.
 Fresh host-source reads may reuse complete, byte-identical original/model results
 inside the SAME private scratch root; never borrow an old grant or decoder claim.
 Conflicts, incomplete jobs and current unknown starts remain fail-closed. See the
