@@ -49,6 +49,8 @@ test('two publications on the same host have different bound routes and human se
   assert.deepEqual(first.origins, second.origins);
   assert.equal(first.presentation, 'hidden');
   assert.deepEqual(first.args, {});
+  assert.equal(first.authentication.postSubmitTimeoutMs, 300_000);
+  assert.equal(second.authentication.postSubmitTimeoutMs, 300_000);
   assert.deepEqual(new Set(first.authentication.steps.map(step => step.documentPath)),
     new Set(['/warehouse/ru_RU/', '/warehouse/ru_RU/authform.html']));
   assert.deepEqual(new Set(second.authentication.steps.map(step => step.documentPath)),

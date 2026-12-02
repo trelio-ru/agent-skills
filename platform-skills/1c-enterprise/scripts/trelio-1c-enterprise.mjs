@@ -3,8 +3,8 @@ import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
-const runtimeVersion = '1.1.0';
-const minimumHostVersion = '3.38.16';
+const runtimeVersion = '1.1.1';
+const minimumHostVersion = '3.38.20';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };
 const browserCommands = {
@@ -101,6 +101,9 @@ function passwordRecipe(base, entryPath, postPath) {
   const successPaths = [...new Set([new URL('mainform.html', base).pathname, base.pathname])];
   return {
     steps,
+    // The 1C platform can take several minutes to initialize the workspace
+    // after accepting the form. All supported layouts use the same wait.
+    postSubmitTimeoutMs: 300_000,
     success: successPaths.map(documentPath => ({
       origin: base.origin, documentPath, selector: 'body.main-form #surface:has(> :not([hidden]))',
     })),

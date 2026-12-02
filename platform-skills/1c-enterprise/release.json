@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "1c-enterprise",
-    "version": "1.1.0",
-    "summary": "Вход в веб-публикации 1С в headless с защищённым сохранением учётных данных и поддержкой нескольких вариантов формы.",
+    "version": "1.1.1",
+    "summary": "После отправки формы входа навык ждёт загрузки рабочего экрана 1С до пяти минут.",
     "routingSummary": "Read and update 1C:Enterprise records, run reports, and download originals through its web client."
   },
   "connection": {
@@ -16,8 +16,8 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.0",
-    "minimumHostVersion": "3.38.16",
+    "version": "1.1.1",
+    "minimumHostVersion": "3.38.20",
     "entrypoint": { "path": "trelio-1c-enterprise.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
     "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },
