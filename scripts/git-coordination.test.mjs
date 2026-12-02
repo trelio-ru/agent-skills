@@ -1,3 +1,4 @@
+import { verifySourceGate } from './verify-tagged-source.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -66,4 +67,38 @@ test('pinned consumer CLI reads an unknown ticket without claiming integration s
     {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
   assert.equal(observed.status, 0, observed.stderr);
   assert.deepEqual(JSON.parse(observed.stdout), {id: '999999999999', state: 'unknown'});
+});
+
+test('tag source reuses the other OS job from the same exact PR run', async () => {
+  const sha = 'a'.repeat(40);
+  const run = { id: 20, run_attempt: 2, head_sha: sha, status: 'completed', conclusion: 'success',
+    event: 'pull_request', path: '.github/workflows/tbank-security.yml' };
+  const name = os => `Native vault and bank authentication (${os})`;
+  const job = (id, os, attempt, conclusion) => ({ id, name: name(os), run_attempt: attempt,
+    run_id: run.id, head_sha: sha, status: 'completed', conclusion });
+  const retained = [job(1, 'macos-latest', 1, 'success'), job(2, 'windows-latest', 1, 'failure')];
+  let retry = job(3, 'windows-latest', 2, 'success');
+  let latestRun = run;
+  const github = { rest: { repos: { compareCommitsWithBasehead: () => ({ data: { status: 'ahead' } }) },
+    actions: {
+      listWorkflowRuns: input => {
+        assert.equal(input.head_sha, sha);
+        assert.equal(input.status, undefined);
+        return { data: { workflow_runs: [latestRun] } };
+      },
+      listJobsForWorkflowRun: input => {
+        assert.equal(input.filter, 'all');
+        return { data: { total_count: 3, jobs: [...retained, retry] } };
+      },
+      getWorkflowRun: () => ({ data: latestRun }),
+    },
+  } };
+  const context = { repo: { owner: 'trelio-ru', repo: 'agent-skills' }, sha,
+    payload: { repository: { default_branch: 'main' } } };
+  const verify = () => verifySourceGate(github, context, 't-bank');
+  await verify();
+  retry = { ...retry, conclusion: 'failure' };
+  await assert.rejects(verify(), /tagged_source_missing_required_job/u);
+  latestRun = { ...run, id: run.id + 1, conclusion: 'failure' };
+  await assert.rejects(verify(), /tagged_source_missing_green_pr_gate/u);
 });

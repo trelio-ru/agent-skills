@@ -288,55 +288,19 @@ jobs:
           echo "skill_directory_id=$skill_directory_id" >> "$GITHUB_OUTPUT"
           echo "skill_version=$skill_version" >> "$GITHUB_OUTPUT"
           echo "release_kind=$release_kind" >> "$GITHUB_OUTPUT"
+      - name: Install exact release verifier
+        if: contains(fromJSON('["t-bank", "whatsapp-web", "telegram-mtproto"]'), steps.tag.outputs.skill_directory_id)
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify exact tagged source already passed pull-request gates
         if: contains(fromJSON('["t-bank", "whatsapp-web", "telegram-mtproto"]'), steps.tag.outputs.skill_directory_id)
+        env:
+          TRELIO_TAGGED_SKILL: ${{ steps.tag.outputs.skill_directory_id }}
         uses: actions/github-script@v7
         with:
           script: |
-            // A release tag points to the exact already-tested PR head commit.
-            // The tag job proves that commit is now reachable from main, then
-            // retains its artifact without spending minutes on the same tests.
-            const comparison = await github.rest.repos.compareCommitsWithBasehead({
-              ...context.repo,
-              basehead: `${context.sha}...${context.payload.repository.default_branch}`,
-            });
-            if (!['ahead', 'identical'].includes(comparison.data.status)) {
-              core.setFailed('tagged_source_is_not_reachable_from_default_branch');
-              return;
-            }
-            const skill = '${{ steps.tag.outputs.skill_directory_id }}';
-            const required = skill === 'telegram-mtproto'
-              ? ['Platform skill runtimes', 'Public source boundary']
-              : [skill === 't-bank' ? 'T-Bank cross-platform security' : 'WhatsApp browser compatibility'];
-            const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
-              ...context.repo,
-              event: 'pull_request',
-              head_sha: context.sha,
-              status: 'success',
-              per_page: 100,
-            });
-            const successful = new Set(runs.map(run => run.name));
-            const missing = required.filter(name => !successful.has(name));
-            if (missing.length) {
-              core.setFailed(`tagged_source_missing_green_pr_gate: ${missing.join(', ')}`);
-              return;
-            }
-            if (skill === 'telegram-mtproto') {
-              // A green empty selection cannot prove Telegram OS coverage.
-              // Reuse only all three jobs in this exact successful PR attempt.
-              const run = runs.find(run => run.name === 'Platform skill runtimes');
-              const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
-                ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
-              });
-              for (const os of ['ubuntu-latest', 'macos-latest', 'windows-latest']) {
-                const matches = jobs.filter(job => job.name === `${skill} (${os})`);
-                if (matches.length !== 1 || matches[0].conclusion !== 'success') {
-                  core.setFailed(`tagged_source_missing_telegram_os_gate: ${os}`);
-                  return;
-                }
-              }
-            }
-            core.info(`Reused exact green PR evidence for ${context.sha}.`);
+            const { verifySourceGate } = await import(require('node:url').pathToFileURL(
+              require('node:path').resolve('scripts/verify-tagged-source.mjs')));
+            await verifySourceGate(github, context, process.env.TRELIO_TAGGED_SKILL);
       - name: Prepare registered provider source for the signed package
         if: steps.tag.outputs.release_kind == 'runtime'
         run: >-
