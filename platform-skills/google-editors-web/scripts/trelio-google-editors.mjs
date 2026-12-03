@@ -9,7 +9,7 @@ export const SKILL_ID = 'google-editors-web';
 export const SKILL_VERSION = '1.3.1';
 // The signed host must be able to select a guest even when a personal account
 // is already bound. The provider never rewrites the host's session identity.
-export const MINIMUM_HOST_VERSION = '3.39.4';
+export const MINIMUM_HOST_VERSION = '3.39.5';
 const origins = [
   'https://docs.google.com', 'https://drive.google.com', 'https://accounts.google.com',
   'https://workspace.google.com', 'https://accounts.google.ru', 'https://accounts.youtube.com',
