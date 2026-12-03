@@ -91,6 +91,11 @@ test('navigation, manual handoff and download keep the same signed browser polic
   const download = await run(['download-attachment', '--base', base, '--frameId',
     '00000000-0000-4000-8000-000000000001', '--x', '28', '--y', '32']);
   assert.equal(download.attachmentDownloads, true);
+  // An opaque original such as MXL uses the same browser owner and adds no
+  // separate CDN, origin or account to the reviewed download.
+  assert.deepEqual(navigate.attachmentFilePolicy, { origins: [] });
+  assert.deepEqual(download.attachmentFilePolicy, navigate.attachmentFilePolicy);
+  assert.deepEqual(setup.attachmentFilePolicy, navigate.attachmentFilePolicy);
   assert.deepEqual(download.authentication, navigate.authentication);
   assert.deepEqual(download.authentication, setup.authentication);
   assert.equal(download.args.x, 28);

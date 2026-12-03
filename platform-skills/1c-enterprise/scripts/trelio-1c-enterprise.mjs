@@ -3,7 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
-const runtimeVersion = '1.1.2';
+const runtimeVersion = '1.1.3';
 const minimumHostVersion = '3.38.22';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };
@@ -142,7 +142,12 @@ export async function runOneC(argv, env = process.env) {
   // password delivery is the signed form at this exact publication path.
   return host.runVisualSession({
     origins: [base.origin], externalNavigation: true, profileAuthentication: true,
-    presentation: 'hidden', attachmentDownloads: true, authentication: passwordRecipe(base, entryPath, postPath),
+    presentation: 'hidden', attachmentDownloads: true,
+    // 1C exports native MXL and can use configuration-specific formats.
+    // Reuse the host's opaque attachment receipt for explicit file responses.
+    // An empty list adds no file-only origins to normal browser navigation.
+    attachmentFilePolicy: { origins: [] },
+    authentication: passwordRecipe(base, entryPath, postPath),
     operation, args: operation === 'setup' || operation === 'navigate' ? { url: new URL(entryPath || base.href, base).href } : args, env,
   });
 }
