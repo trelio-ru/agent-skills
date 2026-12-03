@@ -58,7 +58,7 @@ const assertDocumentAvailable = (page) => {
   if (failure) throw new MaxRuntimeError("MAX_SERVICE_HTTP_ERROR", "MAX returned an HTTP error.", failure);
 };
 const POLICY_MODES = new Set(["confirm", "read-only"]);
-const ADAPTER_VERSION = "53";
+const ADAPTER_VERSION = "54";
 const MEMBER_REMOVE_ACTION = /(?:удалить|исключить|убрать)\s+(?:участника|из\s+(?:чата|группы|беседы))|(?:remove|kick)\s+(?:participant|member|from\s+(?:chat|group))/iu;
 const MAX_UI_READY_TIMEOUT_MS = 10_000;
 // A cold worker must launch Chrome, hydrate home and then resolve the exact
@@ -5920,10 +5920,50 @@ const installAttachmentTransfer = async (page, { output, timeoutMs, onPending = 
   };
 };
 
+const observePhotoViewer = ({ tileSource, expectedViewerSource = null }) => {
+  const dialogs = document.querySelectorAll("dialog[open]");
+  if (dialogs.length !== 1) return false;
+  const [dialog] = dialogs;
+  // The viewer's photo sits in the zoomable content. Older layouts expose
+  // only one non-avatar image in the dialog and have no zoomable container.
+  const imageSelector = dialog.querySelector(".mover > .content") ? ".mover > .content img" : "img";
+  const images = Array.from(dialog.querySelectorAll(imageSelector))
+    .filter(image => !image.classList.contains("avatarImage"));
+  if (images.length !== 1) return false;
+  const source = images[0].getAttribute("src");
+  if (!source) return false;
+  if (expectedViewerSource !== null) {
+    // After installing the transfer handler, the same marked dialog must
+    // still show the exact viewer URL already proven below.
+    return dialog.getAttribute("data-trelio-max-photo-viewer") === "true"
+      && source === expectedViewerSource;
+  }
+  if (source !== tileSource) {
+    // MAX's tile appends fn=w_<width> to the original CDN URL. The viewer
+    // opens that original. Remove only this known rendering parameter from
+    // the already verified tile and compare the entire resource and grant.
+    try {
+      const thumbnail = new URL(tileSource);
+      const sizes = thumbnail.searchParams.getAll("fn");
+      if (sizes.length !== 1 || !/^w_[1-9][0-9]*$/u.test(sizes[0])) return false;
+      thumbnail.searchParams.delete("fn");
+      const original = new URL(source);
+      // Serialize both queries in the same form after removing the width.
+      // Do not ignore other parameters, normalize resource paths, or make
+      // another CDN request as a substitute for matching the active photo.
+      original.search = original.searchParams.toString();
+      if (original.href !== thumbnail.href) return false;
+    } catch { return false; }
+  }
+  dialog.setAttribute("data-trelio-max-photo-viewer", "true");
+  return source;
+};
+
 const downloadPhotoAttachment = async (page, options, refresh) => {
   const target = await findPhotoDownloadTarget(page, options, refresh);
   let transfer;
   let timer;
+  let stage = "open-viewer";
   try {
     if (await page.locator("dialog[open]").count() !== 0) throw new MaxRuntimeError(
       "MAX_PHOTO_VIEWER_UNVERIFIED", "Close the existing MAX dialog before selecting a photo.");
@@ -5931,15 +5971,11 @@ const downloadPhotoAttachment = async (page, options, refresh) => {
     // use a message/album position, a page-global Download button or a guessed
     // original-image URL. MAX itself chooses the original transfer.
     await target.image.locator("xpath=ancestor::button[contains(concat(' ', normalize-space(@class), ' '), ' tile ')][1]").click({ timeout: options.timeoutMs });
-    await page.waitForFunction((source) => {
-      const dialogs = Array.from(document.querySelectorAll("dialog[open]"));
-      if (dialogs.length !== 1) return false;
-      const images = Array.from(dialogs[0].querySelectorAll("img"))
-        .filter(image => !image.classList.contains("avatarImage"));
-      if (images.length !== 1 || images[0].getAttribute("src") !== source) return false;
-      dialogs[0].setAttribute("data-trelio-max-photo-viewer", "true");
-      return true;
-    }, target.source, { timeout: options.timeoutMs });
+    stage = "verify-viewer";
+    const proof = await page.waitForFunction(observePhotoViewer, { tileSource: target.source }, { timeout: options.timeoutMs });
+    let viewerSource;
+    try { viewerSource = await proof.jsonValue(); }
+    finally { await proof.dispose().catch(() => undefined); }
     const viewer = page.locator('dialog[open][data-trelio-max-photo-viewer="true"]');
     const button = viewer.getByRole("button", { name: /^(?:скачать|download)$/iu });
     if (normalizeChatUrl(page.url()) !== options.chat || await button.count() !== 1) {
@@ -5954,19 +5990,17 @@ const downloadPhotoAttachment = async (page, options, refresh) => {
     // Recheck the image immediately before the one download click: gallery
     // navigation or replacement while the handler was installed is not consent
     // to download another image. No Next/Previous control is ever invoked.
-    const unchanged = await viewer.evaluate((dialog, source) => {
-      const images = Array.from(dialog.querySelectorAll('img')).filter(image => !image.classList.contains('avatarImage'));
-      return images.length === 1 && images[0].getAttribute('src') === source;
-    }, target.source);
+    const unchanged = await page.evaluate(observePhotoViewer, { expectedViewerSource: viewerSource });
     if (!unchanged || normalizeChatUrl(page.url()) !== options.chat) throw new MaxRuntimeError(
       "MAX_PHOTO_VIEWER_UNVERIFIED", "The exact MAX photo changed before download.");
+    stage = "download";
     await button.click({ timeout: options.timeoutMs });
     return { downloaded: true, ...(await completed), sourceMessage: target.message, downloadRef: target.downloadRef };
   } catch (error) {
     if (error instanceof MaxRuntimeError) throw error;
     // Browser failures can embed request URLs. Never expose a signed image
     // source, provider response or raw Playwright exception to the model.
-    throw new MaxRuntimeError("MAX_PHOTO_VIEWER_UNVERIFIED", "The exact MAX photo viewer or its download could not be verified.");
+    throw new MaxRuntimeError("MAX_PHOTO_VIEWER_UNVERIFIED", "The exact MAX photo viewer or its download could not be verified.", { stage });
   } finally {
     clearTimeout(timer);
     await transfer?.stop();

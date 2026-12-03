@@ -22,7 +22,7 @@ const jpeg = Buffer.from([255,216,255,224,0,10,1,2,3,4,255,217]);
 // Execute the actual DOM callbacks in an isolated realm. Only browser transport
 // and clicks are simulated; lookup/ref hashing, viewer verification and the
 // production atomic save/transfer all run unchanged.
-const fixture = (html, { wrongViewer=false, replaceOnTransfer=false, onScroll=()=>{} }={}) => {
+const fixture = (html, { wrongViewer=false, viewerSource, zoomLayout=false, replaceOnTransfer=false, onScroll=()=>{} }={}) => {
   const {window,document}=parseHTML(`<html><body>${html}</body></html>`);
   window.HTMLElement.prototype.getBoundingClientRect=()=>({width:300,height:60,right:900});
   const realm=vm.createContext({document,window:{location:{href:'https://web.max.ru/123'},innerWidth:1280,
@@ -42,13 +42,20 @@ const fixture = (html, { wrongViewer=false, replaceOnTransfer=false, onScroll=()
     waitFor:async()=>{assert.ok(document.querySelector(selector));},
     locator:xpath=>xpath==='img.image'?wrap(`${selector} img.image`):({click:async()=>{assert.match(xpath,/ancestor::button/);log.push('open-photo');
       const original=document.querySelector(selector).getAttribute('src');
-      document.body.insertAdjacentHTML('beforeend',`<dialog open><img src="${wrongViewer?source('other'):original}"><button>Скачать</button></dialog>`);}}),
+      const displayed = wrongViewer ? source('other') : viewerSource?.(original) ?? original;
+      const image = `<img src="${displayed}">`;
+      const content = zoomLayout
+        ? `<header><img src="${source('avatar')}"></header><div class="mover"><div class="content">${image}</div></div>`
+        : image;
+      document.body.insertAdjacentHTML('beforeend',`<dialog open>${content}<button>Скачать</button></dialog>`);}}),
     getByRole:()=>({count:async()=>document.querySelectorAll(`${selector} button`).length,
       click:async()=>{log.push('download-photo');await events.get('download')({url:()=> 'blob:https://web.max.ru/synthetic',
         suggestedFilename:()=> 'photo.jpg',saveAs:async file=>fs.writeFileSync(file,jpeg)});}})});
   const page={document,context:()=>context,url:()=> 'https://web.max.ru/123',evaluate,
     locator:wrap,on:(name,fn)=>events.set(name,fn),off:name=>events.delete(name),
-    waitForFunction:async(fn,arg)=>{if(!await evaluate(fn,arg))throw Error('Synthetic viewer timeout');}};
+    waitForFunction:async(fn,arg)=>{const value=await evaluate(fn,arg);
+      if(!value)throw Error('Synthetic viewer timeout');
+      return { jsonValue:async()=>value, dispose:async()=>{} };}};
   return {page,log};
 };
 const read = async(page,opts=options())=>{const messages=await visibleMessages(page,100);
@@ -104,6 +111,40 @@ test('MAX photo download never clicks Download for a wrong or subsequently repla
   await assert.rejects(downloadPhotoAttachment(page,{...options(),attachmentRef:candidates[0].downloadRef}),{code:'MAX_PHOTO_VIEWER_UNVERIFIED'});
   assert.deepEqual(log,['open-photo']);
  }
+});
+
+test('MAX photo download links a resized gallery tile to its original viewer image', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'max-photo-resize-'));
+  try {
+    const thumbnail = `${source('one')}&fn=w_480`;
+    const { page, log } = fixture(bubble('one').replace(source('one'), thumbnail), {
+      viewerSource: () => source('one'),
+      zoomLayout: true,
+    });
+    const { candidates } = await read(page);
+    const output = path.join(directory, 'saved.jpg');
+    const result = await downloadPhotoAttachment(page, { ...options(), attachmentRef: candidates[0].downloadRef, output });
+    assert.deepEqual(log, ['open-photo', 'download-photo']);
+    assert.deepEqual(fs.readFileSync(output), jpeg);
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-|expires|i\.oneme/);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('MAX does not infer a viewer match from a different CDN grant, resource, or unknown transformation', async () => {
+  for (const displayed of [
+    source('other'),
+    source('one').replace('expires=123', 'expires=789'),
+    source('one').replace('i.oneme.ru', 'example.com'),
+    `${source('one')}&fn=w_480&fn=w_720`,
+    `${source('one')}&fn=sqr_480`,
+  ]) {
+    const thumbnail = `${source('one')}&fn=w_480`;
+    const { page, log } = fixture(bubble('one').replace(source('one'), thumbnail), { viewerSource: () => displayed });
+    const { candidates } = await read(page);
+    await assert.rejects(downloadPhotoAttachment(page, { ...options(), attachmentRef: candidates[0].downloadRef }),
+      { code: 'MAX_PHOTO_VIEWER_UNVERIFIED' });
+    assert.deepEqual(log, ['open-photo']);
+  }
 });
 
 test('MAX photo identity rejects redirects, non-images, oversized/incomplete bodies and redacts network errors',async()=>{
