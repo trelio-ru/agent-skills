@@ -16,19 +16,7 @@ test("m-c-p.ru binds site access to the provider's personal OAuth", () => {
   assert.deepEqual(remoteMcp.headers, {});
 });
 
-test("m-c-p.ru uses OAuth for writes and publishes an empty per-command confirmation list", () => {
-  const { readTools, writeTools, mode, confirmationTools } = remoteMcp.toolPolicy;
-  assert.equal(remoteMcp.schemaVersion, 5);
-  assert.equal(mode, "exact_with_selective_confirmation");
-  assert.deepEqual(confirmationTools, []);
-  assert.deepEqual(readTools, ["account_quota", "list_leads", "list_sites", "list_versions"]);
-  assert.deepEqual(writeTools, [
-    "configure_form",
-    "create_site",
-    "create_upload",
-    "prepare_domain",
-    "publish_version",
-    "stage_version",
-    "verify_domain",
-  ]);
+test("m-c-p.ru discovers the account's live catalog and retains its OAuth-only call policy", () => {
+  assert.equal(remoteMcp.schemaVersion, 6);
+  assert.deepEqual(remoteMcp.toolPolicy, { mode: "server_catalog", confirmationTools: [] });
 });

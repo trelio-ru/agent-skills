@@ -5,7 +5,7 @@
     "catalogSlug": "m-c-p-ru",
     "catalogVisibility": "platform",
     "marketplaceCategory": "development",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "title": "m-c-p.ru",
     "description": "Создание и обновление сайтов с предпросмотром. Публикация на поддомене m-c-p.ru или своём домене, формы и заявки.",
     "routingSummary": "Stage, preview, publish, and restore static sites and manage forms and domains through the user's hosting account.",
@@ -19,10 +19,10 @@
       "публикация сайта",
       "формы сайта"
     ],
-    "summary": "Порученные изменения сайта выполняются после личного OAuth-входа без отдельных подтверждений каждой команды."
+    "summary": "Навык автоматически подхватывает новые команды из каталога m-c-p.ru для подключённого аккаунта."
   },
   "remoteMcp": {
-    "schemaVersion": 5,
+    "schemaVersion": 6,
     "transport": "streamable_http",
     "endpoint": "https://m-c-p.ru/mcp",
     "protocolVersion": "2025-03-26",
@@ -32,17 +32,7 @@
       "scopes": ["sites:read", "sites:write", "forms:read"]
     },
     "toolPolicy": {
-      "mode": "exact_with_selective_confirmation",
-      "readTools": ["account_quota", "list_leads", "list_sites", "list_versions"],
-      "writeTools": [
-        "configure_form",
-        "create_site",
-        "create_upload",
-        "prepare_domain",
-        "publish_version",
-        "stage_version",
-        "verify_domain"
-      ],
+      "mode": "server_catalog",
       "confirmationTools": []
     },
     "headers": {},
