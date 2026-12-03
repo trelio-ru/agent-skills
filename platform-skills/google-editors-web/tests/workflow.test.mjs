@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -206,6 +206,14 @@ test('guest routing rejects account-only operations before loading the browser',
   for (const argv of [['setup'], ['navigate', '--url', docUrl], ['replace-document-text', '--spec', JSON.stringify(docSpec)]]) {
     assert.equal((await runEditors(argv, env)).code, 'EDITORS_GUEST_READ_ONLY');
   }
+});
+
+test('the published package declares a guest browser and the catalogue makes its account optional', async () => {
+  const release = JSON.parse(await readFile(new URL('../release.json', import.meta.url), 'utf8'));
+  const requirements = JSON.parse(await readFile(new URL('../catalog-requirements.json', import.meta.url), 'utf8'));
+  const marker = release.runtime.files.find(file => file.path === 'trelio-visual-guest-profile.json');
+  assert.deepEqual(JSON.parse(await readFile(new URL('../' + marker.source, import.meta.url), 'utf8')), { schemaVersion: 1 });
+  assert.equal(requirements.personalAccount, 'optional');
 });
 
 test('replacement keeps the already verified file and tab open but navigates from a different tab', async (t) => {

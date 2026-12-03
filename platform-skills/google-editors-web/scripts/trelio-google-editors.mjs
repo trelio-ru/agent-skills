@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { directDocumentReads, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
-export const SKILL_VERSION = '1.3.0';
+export const SKILL_VERSION = '1.3.1';
 // The signed host must be able to select a guest even when a personal account
 // is already bound. The provider never rewrites the host's session identity.
 export const MINIMUM_HOST_VERSION = '3.39.4';

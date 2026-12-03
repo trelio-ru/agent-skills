@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "companySetup": false,
-  "personalAccount": "required",
+  "personalAccount": "optional",
   "authorization": "browser",
-  "connectionLabel": "Личный аккаунт Google в отдельном браузере Trelio"
+  "connectionLabel": "Аккаунт Google для закрытых документов и Таблиц"
 }

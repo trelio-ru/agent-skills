@@ -2,13 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-editors-web",
-    "version": "1.3.0",
+    "version": "1.3.1",
     "summary": "Чтение Google Документов по открытой ссылке без входа. Для закрытого документа агент может проверить уже привязанные аккаунты.",
     "routingSummary": "Read public Google Docs links without an account, inspect Google Sheets ranges, and find or replace text through the managed browser."
   },
   "connection": {
     "schemaVersion": 1,
     "intro": [
+      "Документ по открытой ссылке можно прочитать без подключения аккаунта.",
       "Войдите в Google в отдельном видимом Chromium Trelio. После входа закройте окно или сообщите «готово».",
       "Сессия сохраняется локально в защищённом снимке. Обычная работа выполняется без открытия окна."
     ],
@@ -16,7 +17,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.3.0",
+    "version": "1.3.1",
     "minimumHostVersion": "3.39.4",
     "entrypoint": { "path": "trelio-google-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
