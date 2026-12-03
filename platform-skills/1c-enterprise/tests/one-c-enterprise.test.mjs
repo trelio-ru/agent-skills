@@ -51,6 +51,17 @@ test('two publications on the same host have different bound routes and human se
   assert.deepEqual(first.args, {});
   assert.equal(first.authentication.postSubmitTimeoutMs, 300_000);
   assert.equal(second.authentication.postSubmitTimeoutMs, 300_000);
+  for (const [plan, address] of [[first, base], [second, secondBase]]) {
+    const publication = new URL(address);
+    // Both addresses can host the platform's mounted application. The
+    // startup/error overlay at #surface never witnesses an authenticated UI.
+    assert.deepEqual(plan.authentication.success, [
+      new URL('mainform.html', publication).pathname, publication.pathname,
+    ].map(documentPath => ({
+      origin: publication.origin, documentPath,
+      selector: 'body.main-form #mainSurface:has(> :not([hidden]))',
+    })));
+  }
   assert.deepEqual(new Set(first.authentication.steps.map(step => step.documentPath)),
     new Set(['/warehouse/ru_RU/', '/warehouse/ru_RU/authform.html']));
   assert.deepEqual(new Set(second.authentication.steps.map(step => step.documentPath)),

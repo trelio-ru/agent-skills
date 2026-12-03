@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "1c-enterprise",
-    "version": "1.1.1",
-    "summary": "После отправки формы входа навык ждёт загрузки рабочего экрана 1С до пяти минут.",
+    "version": "1.1.2",
+    "summary": "Фоновый вход подтверждается по рабочему экрану 1С после загрузки приложения.",
     "routingSummary": "Read and update 1C:Enterprise records, run reports, and download originals through its web client."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.1",
+    "version": "1.1.2",
     "minimumHostVersion": "3.38.22",
     "entrypoint": { "path": "trelio-1c-enterprise.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

@@ -3,7 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
-const runtimeVersion = '1.1.1';
+const runtimeVersion = '1.1.2';
 const minimumHostVersion = '3.38.22';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };
@@ -99,13 +99,17 @@ function passwordRecipe(base, entryPath, postPath) {
     }];
   });
   const successPaths = [...new Set([new URL('mainform.html', base).pathname, base.pathname])];
+  // The platform mounts its real application inside mainSurface. The older
+  // surface selector matched a splash/error layer that 1C hides on startup.
+  // Require the rendered application, not the empty shell served before login.
+  const workspace = 'body.main-form #mainSurface:has(> :not([hidden]))';
   return {
     steps,
     // The 1C platform can take several minutes to initialize the workspace
     // after accepting the form. All supported layouts use the same wait.
     postSubmitTimeoutMs: 300_000,
     success: successPaths.map(documentPath => ({
-      origin: base.origin, documentPath, selector: 'body.main-form #surface:has(> :not([hidden]))',
+      origin: base.origin, documentPath, selector: workspace,
     })),
     setup: { paragraphs: [
       `Веб-публикация 1С: ${base.href}`,
