@@ -412,11 +412,11 @@ class InteractionTests(unittest.TestCase):
             self.assertEqual(preview["preview"]["text"], "Подпись")
             self.assertEqual(preview["preview"]["file"]["sha256"], hashlib.sha256(content).hexdigest())
 
-            # Resolving the current account is still a comparison with the
-            # reviewed sender. A different account must fail before approval.
-            native._mb_entity_cache.set_self_user(peer.id, False, peer.access_hash)
-            with self.assertRaisesRegex(M.TelegramRuntimeError, "input sender identity changed"):
-                self.cli(*reply)
+            # A private chat has no per-message author override. Confirming
+            # this preview must bind the native account without an extra
+            # InputPeerSelf resolution against the SDK's entity cache.
+            with mock.patch.object(self.client, "get_peer_id", side_effect=AssertionError("unexpected author lookup")):
+                self.assertEqual(self.cli(*reply)["preview"]["sender"]["peerId"], owner.id)
         self.client.send_message.assert_not_called()
         native._sender.send.assert_not_awaited()
 

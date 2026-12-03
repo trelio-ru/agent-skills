@@ -1,7 +1,10 @@
 import { registerInstructionGuideContract } from "../../tools/instruction-guide-contract.mjs";
 registerInstructionGuideContract(new URL("../", import.meta.url));
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -28,6 +31,41 @@ const [
   readFile(new URL("platform-skills/telegram-mtproto/scripts/trelio-telegram.py", repositoryRoot), "utf8"),
 ]);
 const releaseManifest = JSON.parse(releaseSource);
+
+test("packaged Telegram bootstrap resolves both exact dependency locks from its entrypoint", async () => {
+  const built = buildRuntimePackage(fileURLToPath(skillRoot), {
+    environment: { TRELIO_TELEGRAM_APP_CREDENTIAL_JSON: JSON.stringify({ api_id: "12345", api_hash: "a".repeat(32) }) },
+  });
+  const directory = await mkdtemp(join(tmpdir(), "telegram-bootstrap-contract-"));
+  try {
+    const artifact = JSON.parse(built.packageBytes);
+    for (const file of artifact.files) {
+      const target = join(directory, file.path);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, Buffer.from(file.contentBase64, "base64"));
+    }
+    // Keep the actual packaged entrypoint and pip argv. The stand-in pip
+    // reads the shipped locks without downloading or installing anything.
+    const driver = `
+import pathlib, runpy, subprocess, sys
+entrypoint = pathlib.Path(sys.argv[1])
+runtime = runpy.run_path(str(entrypoint))
+locks = []
+def run(argv, **kwargs):
+    lock = pathlib.Path(argv[argv.index("--requirement") + 1])
+    assert lock.read_bytes()
+    locks.append(lock.name)
+    return subprocess.CompletedProcess(argv, 0, "", "")
+runtime["install_runtime_dependencies"](pathlib.Path(sys.executable), run=run)
+assert locks == ["runtime-build-constraints.txt", "runtime-requirements.txt"]
+`;
+    execFileSync(process.platform === "win32" ? "python" : "python3", [
+      "-I", "-B", "-c", driver, join(directory, releaseManifest.runtime.entrypoint.path),
+    ], { cwd: directory, timeout: 15_000 });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("Telegram MTProto release preserves privacy, search, scheduled-message, edit and Markdown contracts", async () => {
   assert.match(skillInstructions, /members --chat ID_OR_USERNAME/u);
@@ -109,7 +147,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
       assert.ok(source.includes(field), `Missing delivered Telegram profile contract: ${field}`);
     }
   }
-  assert.equal(releaseManifest.release.version, "2.19.2");
+  assert.equal(releaseManifest.release.version, "2.19.3");
   // Publication binds this reviewed source summary to the immutable release;
   // the catalog title/description must not become an inferred routing fallback.
   assert.match(releaseManifest.release.routingSummary, /^[\x20-\x7e]{12,180}$/u);
@@ -117,7 +155,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
   assert.equal(Object.hasOwn(releaseManifest.release, "state"), false);
   // Catalog and executable versions advance independently. The common host's
   // original-audio admission starts at runtime 2.17.0.
-  assert.equal(releaseManifest.runtime.version, "2.20.2");
+  assert.equal(releaseManifest.runtime.version, "2.20.3");
   for (const source of [skillInstructions, connectionDocs]) {
     assert.match(source, /send --confirm --delivery-id UUID/u);
     assert.match(source, /deliveryReceipt/u);

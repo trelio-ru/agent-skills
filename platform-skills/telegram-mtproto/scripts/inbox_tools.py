@@ -75,6 +75,7 @@ def safe_error(error, r, *, stage="provider_command"):
         "UserBannedInChannelError": ("TELEGRAM_ACCESS_DENIED", "chat_unavailable", "check_chat_access"),
         "ChatAdminRequiredError": ("TELEGRAM_PERMISSION_REQUIRED", "admin_required", "check_permissions"),
         "ChatWriteForbiddenError": ("TELEGRAM_PERMISSION_REQUIRED", "write_forbidden", "check_permissions"),
+        "ChatSendPlainForbiddenError": ("TELEGRAM_PERMISSION_REQUIRED", "text_forbidden", "check_permissions"),
         "ChatSendMediaForbiddenError": ("TELEGRAM_PERMISSION_REQUIRED", "media_forbidden", "check_permissions"),
         "AuthKeyUnregisteredError": ("TELEGRAM_SESSION_UNAVAILABLE", "authorization_required", "review_personal_connection"),
         "SessionRevokedError": ("TELEGRAM_SESSION_UNAVAILABLE", "session_revoked", "review_personal_connection"),

@@ -1,7 +1,9 @@
 Перед первым использованием запусти `bootstrap`, который установит зависимости
 Telegram и QR-кода, затем напрямую `doctor`. Новые message workflows требуют
 Telethon `>=1.45,<2`; если сохранилась старая зависимость, один `bootstrap`
-обновляет её без нового входа. Локальная
+обновляет её без нового входа. При `TELEGRAM_BOOTSTRAP_FAILED` смотри стадию
+и категорию отказа. `doctor.runtimeReady` подтверждает загрузку библиотек
+сообщений и QR, `sessionPresent` отдельно сообщает о наличии файла сессии. Локальная
 identity всегда задаётся trusted host-ом из текущих `companyId`, `memberId` и
 `connectionId`; агент не переносит эти значения в runtime arguments.
 `--api-id` у runtime больше нет. Package credential не копируется в локальный
@@ -36,6 +38,9 @@ sandbox и approval mode клиента не заменяют, не выдают
 UUID операции и передать его в `send --confirm --delivery-id UUID`. При сверке
 используй тот же UUID, аккаунт, чат, текст и параметры. `deliveryReceipt`
 подтверждает точный ID. Если Telegram не вернул ID, сверяй исходный чат.
+Если ошибка содержит `deliveryState`, `not_started` относится только к
+текущему вызову, `dispatch_unknown` требует сверки истории, а
+`readback_required` разрешает сверить сохранённый ID тем же UUID без отправки.
 Другой UUID относится к отдельному поручению. Режим не меняет согласование отправки.
 
 `edit` всегда является отдельной подтверждаемой mutation независимо от разрешения на переписку. Сначала выполни `edit --chat EXACT --message-id ID --message TEXT

@@ -547,7 +547,12 @@ async def mutation(client, entity, args, identity, r, f, t, u, markdown):
         poll = t.Poll(id=0, question=t.TextWithEntities(text=question, entities=[]), hash=0,
                       answers=[t.PollAnswer(text=t.TextWithEntities(text=label, entities=[]), option=bytes([i])) for i, label in enumerate(labels)],
                       multiple_choice=args.multiple, public_voters=args.public_voters)
-        request = f.messages.SendMediaRequest(peer=entity, media=t.InputMediaPoll(poll=poll), message="", clear_draft=False, send_as=native_sender if selected_sender is not None else t.InputPeerSelf())
+        # A channel can use a different default sender. In a basic group
+        # or private chat the authenticated account is already the author.
+        if selected_sender is None and type(entity).__name__ == "Channel":
+            native_sender = t.InputPeerSelf()
+        request = f.messages.SendMediaRequest(peer=entity, media=t.InputMediaPoll(poll=poll),
+                                             message="", clear_draft=False, send_as=native_sender)
     elif command == "invite-create":
         await admin(entity, r)
         title = text(args.title, 32, r)

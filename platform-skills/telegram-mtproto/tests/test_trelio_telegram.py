@@ -287,7 +287,7 @@ class TrelioTelegramTests(unittest.TestCase):
             TimeoutError("lost send response"),
         ])
         client.get_entity = mock.AsyncMock(return_value=chat)
-        client.get_me = mock.AsyncMock(return_value=SimpleNamespace(id=12))
+        client.get_me = mock.AsyncMock(return_value=types.User(id=12, is_self=True))
         client.get_input_entity = mock.AsyncMock(side_effect=[
             MODULE.TelegramRuntimeError("Peer became unavailable before dispatch."),
             input_peer, input_peer, input_peer,
@@ -326,6 +326,7 @@ class TrelioTelegramTests(unittest.TestCase):
                 with self.assertRaises(MODULE.TelegramRuntimeError) as unknown:
                     send(recoverable_id)
                 self.assertEqual(unknown.exception.code, "TELEGRAM_ACTION_OUTCOME_UNKNOWN")
+                self.assertEqual(unknown.exception.details["deliveryState"], "readback_required")
             self.assertEqual(send(recoverable_id)["messageId"], 102)
             self.assertEqual(client.await_count, 2)
             self.assertEqual([call.kwargs["ids"] for call in client.get_messages.await_args_list],
@@ -337,12 +338,57 @@ class TrelioTelegramTests(unittest.TestCase):
                 with self.assertRaises(MODULE.TelegramRuntimeError) as unknown:
                     send(unknown_id)
                 self.assertEqual(unknown.exception.code, "TELEGRAM_ACTION_OUTCOME_UNKNOWN")
+                self.assertEqual(unknown.exception.details["deliveryState"], "dispatch_unknown")
             self.assertEqual(client.await_count, 3)
             for call in client.await_args_list:
                 request = call.args[0]
                 self.assertIsInstance(request, functions.messages.SendMessageRequest)
                 self.assertEqual(request.send_as, sender)
                 self.assertEqual(request.peer, input_peer)
+
+    def test_receipted_text_uses_native_personal_authorship_in_basic_and_private_chats(self):
+        from telethon import TelegramClient, types, utils
+        from telethon.sessions import MemorySession
+
+        owner = types.User(id=12, is_self=True, access_hash=1212)
+        native = TelegramClient(MemorySession(), 1, "synthetic")
+        cases = [
+            (types.Chat(id=77, title="Example chat", photo=types.ChatPhotoEmpty(),
+                        participants_count=2, date=None, version=1),
+             types.PeerChat(77), types.PeerUser(owner.id)),
+            (types.User(id=78, access_hash=7878), types.PeerUser(78), None),
+        ]
+        for chat, destination, from_id in cases:
+            with self.subTest(chat=type(chat).__name__), tempfile.TemporaryDirectory() as directory:
+                # Exercise the real TL serializer and peer conversion. A
+                # brokered test reply models the basic/private API rejecting
+                # an optional author override it does not support.
+                async def dispatch(request):
+                    self.assertIsNone(request.send_as)
+                    self.assertEqual(utils.get_peer_id(request.peer), utils.get_peer_id(destination))
+                    self.assertTrue(bytes(request))
+                    return types.UpdateShortSentMessage(301, 1, 1, None, out=True)
+
+                client = mock.AsyncMock(side_effect=dispatch)
+                client.get_entity = mock.AsyncMock(return_value=chat)
+                client.get_me = mock.AsyncMock(return_value=owner)
+                client.get_input_entity = native.get_input_entity
+                client.get_messages = mock.AsyncMock(return_value=types.Message(
+                    id=301, peer_id=destination, from_id=from_id, out=True, message="Привет",
+                ))
+                client.disconnect = mock.AsyncMock(side_effect=OSError("synthetic cleanup error"))
+                args = MODULE.build_parser().parse_args(self.telegram_cli_prefix() + [
+                    "send", "--chat", str(utils.get_peer_id(chat)), "--message", "Привет", "--confirm",
+                    "--delivery-id", "d874eb53-bcb4-4a14-842e-1d4e8752726c",
+                ])
+                with mock.patch.dict(MODULE.os.environ, {"TRELIO_CONFIG_HOME": directory}), \
+                        mock.patch.object(MODULE, "build_client", return_value=client), \
+                        mock.patch.object(MODULE, "ensure_authorized", new=mock.AsyncMock()):
+                    for _ in range(2):
+                        result = asyncio.run(MODULE.command_send_async(args, self.identity()))
+                        self.assertEqual(result["deliveryReceipt"]["messageId"], 301)
+                    client.assert_awaited_once()
+                    client.get_messages.assert_awaited_once_with(chat, ids=301)
 
     def test_schedule_time_requires_an_explicit_zone_and_safe_future_lead(self):
         """Never guess a timezone or let Telegram turn a schedule into an immediate send."""

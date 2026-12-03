@@ -107,6 +107,11 @@ async def select_sender(client, entity, me, selector, r):
     public = sender_row(value, premium, me, r, u)
     if not public["available"]:
         raise r.TelegramRuntimeError("This Telegram sender requires Premium on the actual account.")
+    if type(entity).__name__ in {"User", "Chat"}:
+        # Telegram only supports overriding the displayed author in channels
+        # and supergroups. In private chats and basic groups, the selected
+        # account is already the only candidate. Don't set the send_as flag.
+        return None, public
     native = await client.get_input_entity(value)
     # Telethon may represent the signed-in user as InputPeerSelf, which
     # has no numeric ID of its own. Resolve it on this client, then verify
@@ -118,6 +123,10 @@ async def select_sender(client, entity, me, selector, r):
 
 def verify_sender(message, entity, selected, r, u):
     raw = getattr(message, "from_id", None)
+    if raw is None and type(entity).__name__ == "User" and getattr(message, "out", None) is True:
+        # An exact outgoing private message can omit from_id. Its only
+        # possible author was already bound to this authenticated client.
+        return
     actual = u.get_peer_id(raw) if raw is not None else None
     # Native broadcast posts can omit from_id when the channel itself is the
     # displayed author. Do not generalize this to anonymous groups or users.

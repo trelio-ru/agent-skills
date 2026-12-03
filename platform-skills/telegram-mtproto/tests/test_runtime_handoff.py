@@ -177,6 +177,29 @@ class TelegramFirstLoginPreparationTests(unittest.TestCase):
     def test_scope_refusal_never_starts_the_venv_provider(self):
         self.assertEqual(self.exercise("monitor", present=True, scope_failure=True)[:2], (0, 0))
 
+    def test_existing_venv_without_dependencies_is_not_ready(self):
+        with tempfile.TemporaryDirectory(prefix="telegram-not-ready-") as directory:
+            root = pathlib.Path(directory)
+            venv.EnvBuilder(with_pip=False).create(root)
+            python = root / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+            self.assertTrue(python.is_file())
+            self.assertFalse(self.runtime.runtime_dependencies_ready(python))
+
+    def test_bootstrap_retains_safe_stage_and_category_after_mirror_failure(self):
+        run = mock.Mock(side_effect=[
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 1, "", "ConnectionResetError PRIVATE_PIP_OUTPUT"),
+            subprocess.CompletedProcess([], 1, "", "PRIVATE_MIRROR_OUTPUT"),
+        ])
+        with self.assertRaises(self.runtime.TelegramRuntimeError) as caught:
+            self.runtime.install_runtime_dependencies(pathlib.Path("python"), run=run)
+        failure = caught.exception.public_payload()
+        self.assertEqual(failure["code"], "TELEGRAM_BOOTSTRAP_FAILED")
+        self.assertEqual(failure["details"], {"stage": "provider_sdk", "reason": "install_failed"})
+        self.assertNotIn("PRIVATE_", json.dumps(failure))
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list],
+                         [self.runtime.RUNTIME_PYPI, self.runtime.RUNTIME_PYPI, self.runtime.RUNTIME_PYPI_MIRROR])
+
 
 @unittest.skipUnless(sys.platform == "win32", "Native Windows job/handle/session-lock contract")
 class TelegramWindowsLifetimeTests(unittest.TestCase):

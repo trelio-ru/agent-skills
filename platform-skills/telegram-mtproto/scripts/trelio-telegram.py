@@ -56,6 +56,7 @@ LEGACY_API_HASH_FILE_NAME = "api_hash"
 RUNTIME_VERSION = "1"
 POLICY_MODES = ("confirm", "read-only")
 RUNTIME_PYTHON_LOCK = Path(__file__).resolve().with_name("runtime-requirements.txt")
+MIN_TELETHON_WORKFLOW_VERSION = (1, 45)
 RUNTIME_PYPI = "https://pypi.org/simple/"
 RUNTIME_PYPI_MIRROR = "https://trelio.ru/media/dependency-artifacts/pypi/telegram-v1/simple/"
 MAX_MESSAGE_CHARS = 4096
@@ -1447,14 +1448,16 @@ def install_runtime_dependencies(python: Path, run=subprocess.run) -> None:
     env["PIP_CONFIG_FILE"] = os.devnull
     origin = RUNTIME_PYPI
     deadline = time.monotonic() + 180
-    try:
-        for options in (["--no-deps", "--requirement", str(RUNTIME_PYTHON_LOCK.with_name("runtime-build-constraints.txt"))],
-                        ["--no-build-isolation", "--requirement", str(RUNTIME_PYTHON_LOCK)]):
+    for stage, options in (
+        ("build_tools", ["--no-deps", "--requirement", str(RUNTIME_PYTHON_LOCK.with_name("runtime-build-constraints.txt"))]),
+        ("provider_sdk", ["--no-build-isolation", "--requirement", str(RUNTIME_PYTHON_LOCK)]),
+    ):
+        try:
             def attempt(index):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(argv, 180)
-                return run([*argv, *options, "--index-url", index], env=env, check=False, text=True,
+                return run([*argv, *options, "--index-url", index], env=env, check=False, encoding="utf-8", errors="replace",
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=remaining)
 
             completed = attempt(origin)
@@ -1462,9 +1465,19 @@ def install_runtime_dependencies(python: Path, run=subprocess.run) -> None:
                 origin = RUNTIME_PYPI_MIRROR
                 completed = attempt(origin)
             if completed.returncode != 0:
-                raise TelegramRuntimeError("Cannot install Telegram runtime dependencies.")
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise TelegramRuntimeError("Cannot install Telegram runtime dependencies.") from error
+                reason = "registry_unavailable" if runtime_registry_unavailable(completed.stderr) else "install_failed"
+                raise runtime_bootstrap_failure(stage, reason)
+        except subprocess.TimeoutExpired as error:
+            raise runtime_bootstrap_failure(stage, "timeout") from error
+        except OSError as error:
+            raise runtime_bootstrap_failure(stage, "launch_failed") from error
+
+
+def runtime_bootstrap_failure(stage: str, reason: str) -> TelegramRuntimeError:
+    # pip diagnostics can contain URLs, system paths and other local data.
+    # Expose only the step and a category selected by this installer.
+    return TelegramRuntimeError(f"Cannot prepare Telegram runtime ({stage}: {reason}).",
+                               code="TELEGRAM_BOOTSTRAP_FAILED", details={"stage": stage, "reason": reason})
 
 
 def command_bootstrap(_args: argparse.Namespace) -> dict[str, Any]:
@@ -1472,7 +1485,10 @@ def command_bootstrap(_args: argparse.Namespace) -> dict[str, Any]:
     python = runtime_python()
     ensure_private_directory(root.parent)
     if not python.exists():
-        venv.EnvBuilder(with_pip=True, clear=False).create(root)
+        try:
+            venv.EnvBuilder(with_pip=True, clear=False).create(root)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise runtime_bootstrap_failure("venv", "creation_failed") from error
     install_runtime_dependencies(python)
     return {"runtimeReady": True, "runtimePython": str(python)}
 
@@ -1709,7 +1725,7 @@ def import_telethon_workflows():
         from telethon import events, functions, types, utils
         from telethon.extensions import markdown
         version = tuple(int(part) for part in telethon.__version__.split(".")[:2])
-        if version < (1, 45):
+        if version < MIN_TELETHON_WORKFLOW_VERSION:
             raise ImportError
     except (ImportError, ValueError) as error:
         raise TelegramRuntimeError(
@@ -6572,6 +6588,24 @@ def text_delivery_id(value: str) -> str:
     return value
 
 
+def text_send_failure(error: Exception, stage: str, delivery_state: str) -> TelegramRuntimeError:
+    if delivery_state == "dispatch_unknown":
+        failure = TelegramRuntimeError("Telegram did not confirm dispatch. Check the original chat before any retry.",
+                                       code="TELEGRAM_ACTION_OUTCOME_UNKNOWN")
+    elif delivery_state == "readback_required":
+        failure = TelegramRuntimeError("Telegram returned a message ID. Verify that same delivery without sending again.",
+                                       code="TELEGRAM_ACTION_OUTCOME_UNKNOWN")
+    elif isinstance(error, TelegramRuntimeError) and (
+        stage != "receipt_journal" or error.code == "TELEGRAM_DELIVERY_CONFLICT"
+    ):
+        failure = error
+    else:
+        failure = TelegramRuntimeError(f"Telegram send stopped before dispatch ({stage}).",
+                                       code="TELEGRAM_SEND_PREPARATION_FAILED")
+    failure.details = {**(failure.details or {}), "sendStage": stage, "deliveryState": delivery_state}
+    return failure
+
+
 async def send_text_with_receipt(client, entity, args, identity: Identity, text: str, mode: str) -> dict[str, Any]:
     """Use the ordinary MTProto sender and read-back behind a durable send fence.
 
@@ -6582,60 +6616,72 @@ async def send_text_with_receipt(client, entity, args, identity: Identity, text:
     """
 
     runtime = sys.modules[__name__]
-    interaction = import_interaction_tools()
-    functions, types, utils, markdown = interaction.api(runtime)
-    account = await client.get_me()
-    peer_id = utils.get_peer_id(entity)
-    if getattr(entity, "send_paid_messages_stars", None):
-        raise TelegramRuntimeError("Paid Telegram destinations are unsupported.")
-    body, entities = markdown.parse(text)
-    if not body or len(body.encode("utf-16-le")) // 2 > MAX_MESSAGE_CHARS:
-        raise TelegramRuntimeError("Telegram needs a non-empty message of at most 4096 UTF-16 units.")
-    request_hash = edit_approval_hash({
-        "sender": account.id,
-        "peer": peer_id,
-        "text": text,
-        "deliveryOptions": import_authoring_tools().delivery_options(args),
-    })
-    path = connection_root(identity) / "config" / "text-send-receipts.sqlite"
-    ensure_private_file(path)
-    if not path.exists():
-        write_private_text(path, "")
-    conversation = import_conversation_tools()
-    with contextlib.closing(sqlite3.connect(path)) as journal:
-        journal.execute("""CREATE TABLE IF NOT EXISTS text_send_receipts (
-            delivery_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, message_id INTEGER,
-            confirmed INTEGER NOT NULL DEFAULT 0
-        )""")
-        old = journal.execute(
-            "SELECT request_hash, message_id, confirmed FROM text_send_receipts WHERE delivery_id=?",
-            (args.delivery_id,),
-        ).fetchone()
-        if old and old[0] != request_hash:
-            raise TelegramRuntimeError("This delivery UUID already belongs to different Telegram send arguments.",
-                                       code="TELEGRAM_DELIVERY_CONFLICT")
-        if old and old[1] is None:
-            raise TelegramRuntimeError("The original Telegram send has an unknown outcome. Read its chat for evidence.",
-                                       code="TELEGRAM_ACTION_OUTCOME_UNKNOWN")
+    stage, delivery_state = "prepare_message", "not_started"
+    try:
+        interaction = import_interaction_tools()
+        functions, types, utils, markdown = interaction.api(runtime)
+        account = await client.get_me()
+        if type(account).__name__ != "User" or type(account.id) is not int or account.id <= 0:
+            raise TelegramRuntimeError("Telegram did not confirm the actual personal account.")
+        if getattr(entity, "send_paid_messages_stars", None):
+            raise TelegramRuntimeError("Paid Telegram destinations are unsupported.")
+        body, entities = markdown.parse(text)
+        if not body or len(body.encode("utf-16-le")) // 2 > MAX_MESSAGE_CHARS:
+            raise TelegramRuntimeError("Telegram needs a non-empty message of at most 4096 UTF-16 units.")
+        request_hash = edit_approval_hash({
+            "sender": account.id,
+            "peer": utils.get_peer_id(entity),
+            "text": text,
+            "deliveryOptions": import_authoring_tools().delivery_options(args),
+        })
+        stage = "receipt_journal"
+        path = connection_root(identity) / "config" / "text-send-receipts.sqlite"
+        # A first send uses the same atomic creator as other local state.
+        # An existing journal is checked once and never recreated on failure.
+        if path.exists():
+            ensure_private_file(path)
+        else:
+            write_private_text(path, "")
+        conversation = import_conversation_tools()
+        with contextlib.closing(sqlite3.connect(path)) as journal:
+            journal.execute("""CREATE TABLE IF NOT EXISTS text_send_receipts (
+                delivery_id TEXT PRIMARY KEY, request_hash TEXT NOT NULL, message_id INTEGER,
+                confirmed INTEGER NOT NULL DEFAULT 0
+            )""")
+            old = journal.execute(
+                "SELECT request_hash, message_id, confirmed FROM text_send_receipts WHERE delivery_id=?",
+                (args.delivery_id,),
+            ).fetchone()
+            if old and old[0] != request_hash:
+                raise TelegramRuntimeError("This delivery UUID already belongs to different Telegram send arguments.",
+                                           code="TELEGRAM_DELIVERY_CONFLICT")
+            if old and old[1] is None:
+                delivery_state = "dispatch_unknown"
+                raise TelegramRuntimeError("The original Telegram send has no known native ID.")
 
-        reserved = old is not None
-        message_id, confirmed = old[1:] if old else (None, False)
+            message_id, confirmed = old[1:] if old else (None, False)
 
-        def reserve() -> None:
-            nonlocal reserved
-            with journal:
-                journal.execute("INSERT INTO text_send_receipts (delivery_id, request_hash) VALUES (?, ?)",
-                                (args.delivery_id, request_hash))
-            reserved = True
+            def reserve() -> None:
+                nonlocal stage, delivery_state
+                stage = "receipt_journal"
+                with journal:
+                    journal.execute("INSERT INTO text_send_receipts (delivery_id, request_hash) VALUES (?, ?)",
+                                    (args.delivery_id, request_hash))
+                # Only this invocation's committed reservation leads to the
+                # native call. A previously reserved ID can never enter it.
+                stage, delivery_state = "dispatch", "dispatch_unknown"
 
-        def record_message_id(native_id: int) -> None:
-            with journal:
-                journal.execute("UPDATE text_send_receipts SET message_id=? WHERE delivery_id=?",
-                                (native_id, args.delivery_id))
+            def record_message_id(native_id: int) -> None:
+                nonlocal stage, delivery_state
+                stage = "receipt_journal"
+                with journal:
+                    journal.execute("UPDATE text_send_receipts SET message_id=? WHERE delivery_id=?",
+                                    (native_id, args.delivery_id))
+                stage, delivery_state = "readback", "readback_required"
 
-        if not confirmed:
-            try:
+            if not confirmed:
                 if message_id is None:
+                    stage = "prepare_request"
                     sender, selected = await interaction.select_sender(client, entity, account, "self", runtime)
                     sent = await conversation.send_native(
                         client, entity, body, entities, None, sender, args, runtime, functions, types, utils,
@@ -6643,15 +6689,17 @@ async def send_text_with_receipt(client, entity, args, identity: Identity, text:
                     )
                     message_id = sent.id
                 else:
+                    stage, delivery_state = "readback", "readback_required"
                     await conversation.confirm_native_send(client, entity, message_id, body, entities, None,
                                                            account.id, args, runtime, utils)
+                stage = "receipt_journal"
                 with journal:
                     journal.execute("UPDATE text_send_receipts SET confirmed=1 WHERE delivery_id=?", (args.delivery_id,))
-            except Exception as error:
-                if not reserved:
-                    raise
-                raise TelegramRuntimeError("The original Telegram send could not be confirmed. Read its chat for evidence.",
-                                           code="TELEGRAM_ACTION_OUTCOME_UNKNOWN") from error
+    except Exception as error:
+        failure = text_send_failure(error, stage, delivery_state)
+        if failure is error:
+            raise
+        raise failure from error
     return {
         "sent": True, "scheduled": False, "chat": public_entity(entity), "messageId": message_id,
         "link": message_link(entity, message_id),
@@ -6676,12 +6724,26 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
         else None
     )
     client = build_client(args, identity)
+    if delivery_id is not None:
+        try:
+            try:
+                await ensure_authorized(client)
+                entity = await resolve_entity(client, args.chat)
+            except Exception as error:
+                failure = text_send_failure(error, "resolve_session_or_chat", "not_started")
+                if failure is error:
+                    raise
+                raise failure from error
+            return await send_text_with_receipt(client, entity, args, identity, text, mode)
+        finally:
+            # Closing the connection cannot invalidate a durable receipt or
+            # give us better evidence about an earlier dispatch failure.
+            with contextlib.suppress(Exception):
+                await client.disconnect()
     mutation_started = False
     try:
         await ensure_authorized(client)
         entity = await resolve_entity(client, args.chat)
-        if delivery_id is not None:
-            return await send_text_with_receipt(client, entity, args, identity, text, mode)
         # Correlation is prepared before the single send. Failure to obtain a
         # hint is not sending failure and must never invite a repeated send.
         conversation = await outgoing_conversation_reference(client, identity, entity) if getattr(args, "conversation_reference", False) else None
@@ -7257,6 +7319,24 @@ async def command_transcribe_async(args: argparse.Namespace, identity: Identity)
         await client.disconnect()
 
 
+def runtime_dependencies_ready(python: Path) -> bool:
+    # A failed bootstrap can leave a Python executable behind. Probe the
+    # libraries that the signed entrypoint actually uses in that interpreter,
+    # without reading a Telegram session, preparing a venv or touching the network.
+    try:
+        result = subprocess.run(
+            [str(python), "-I", "-B", "-c",
+             "import runpy, sys; runtime = runpy.run_path(sys.argv[1]); "
+             "runtime['import_telethon_workflows'](); runtime['import_qrcode']()",
+             str(Path(__file__).resolve())],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=False, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
 def command_doctor(args: argparse.Namespace) -> dict[str, Any]:
     identity = identity_from_args(args)
     root = connection_root(identity)
@@ -7265,7 +7345,7 @@ def command_doctor(args: argparse.Namespace) -> dict[str, Any]:
         ensure_private_file(session_file)
     _api_id, _api_hash, legacy_cache_removed = require_app_credentials(identity)
     return {
-        "runtimeReady": runtime_python().exists(),
+        "runtimeReady": runtime_dependencies_ready(runtime_python()),
         "appCredentialsBundled": True,
         "appCredentialBoundary": "signed-runtime-package",
         "appCredentialsUserConfigRequired": False,
@@ -8329,7 +8409,10 @@ def main() -> int:
             # generic pass would erase it with `provider_command`.
             error_payload = error.public_payload()
         else:
-            error_payload = import_inbox_tools().safe_error(error, sys.modules[__name__]).public_payload()
+            send_stage = error.details.get("sendStage") if isinstance(error, TelegramRuntimeError) and error.details else None
+            error_payload = import_inbox_tools().safe_error(
+                error, sys.modules[__name__], stage=send_stage or "provider_command",
+            ).public_payload()
         if BROWSER_PROMPT_SESSION is not None:
             BROWSER_PROMPT_SESSION.finish(
                 title="Вход не завершён",

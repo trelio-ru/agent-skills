@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.19.2",
-    "summary": "Квитанция отправки текста позволяет сверить уже отправленное сообщение по его ID без второй отправки.",
+    "version": "2.19.3",
+    "summary": "Исправлена отправка с квитанцией в обычные группы и личные чаты, восстановлена установка зависимостей из подписанного пакета, уточнена диагностика отправки.",
     "routingSummary": "Read, search, send, and manage Telegram messages, files, and chats, and read individual profiles, linked channels, and visible contact details on request."
   },
   "connection": {
@@ -19,7 +19,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.20.2",
+    "version": "2.20.3",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",
@@ -33,12 +33,12 @@
     "files": [
       {
         "source": "scripts/runtime-requirements.txt",
-        "path": "scripts/runtime-requirements.txt",
+        "path": "runtime-requirements.txt",
         "mode": 420
       },
       {
         "source": "scripts/runtime-build-constraints.txt",
-        "path": "scripts/runtime-build-constraints.txt",
+        "path": "runtime-build-constraints.txt",
         "mode": 420
       },
       {

@@ -229,6 +229,16 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual(result["poll"]["question"], "Когда?")
         self.assertTrue(result["poll"]["anonymous"])
         self.assertTrue(preview["preview"]["anonymous"])
+        self.assertEqual(type(self.client.calls[-1].send_as).__name__, "InputPeerSelf")
+
+    def test_basic_group_poll_does_not_send_an_author_override(self):
+        basic = TL("Chat")(id=77, title="Example chat")
+        self.client.group = basic
+        self.group = basic
+        message = self.message
+        self.message = lambda message_id, **kwargs: message(message_id, peer_id=TL("PeerChat")(id=77), **kwargs)
+        self.apply("poll-create", "--chat", "-77", "--question", "Когда?", "--option", "Сегодня", "--option", "Завтра")
+        self.assertIsNone(self.client.calls[-1].send_as)
 
     def test_pins_read_and_silent_pin_unpin_own_incoming_message(self):
         self.apply("pin", "--chat", "@group", "--message-id", "42")

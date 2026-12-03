@@ -152,6 +152,11 @@ MTProto and the returned message ID before read-back. Only read the same ID when
 recovering that attempt. Keep unknown attempts without an ID fenced across
 process restart. The caller retains the original operation UUID.
 See the [send receipt contract](docs/telegram-mtproto-message-workflows.md#квитанции-отправки-текста).
+Private chats and basic groups use the authenticated author without a
+`send_as` override. The shared sender selector still verifies overrides
+for channels and supergroups. Cleanup cannot erase a verified text receipt.
+Test dependency paths from the actual package entrypoint. A venv executable
+alone does not establish `doctor.runtimeReady`.
 
 No diagnostic permits login/reset, a cursor change or replay.
 First-send `--conversation-reference` uses the SAME provider monitor scope;
