@@ -58,7 +58,7 @@ const assertDocumentAvailable = (page) => {
   if (failure) throw new MaxRuntimeError("MAX_SERVICE_HTTP_ERROR", "MAX returned an HTTP error.", failure);
 };
 const POLICY_MODES = new Set(["confirm", "read-only"]);
-const ADAPTER_VERSION = "52";
+const ADAPTER_VERSION = "53";
 const MEMBER_REMOVE_ACTION = /(?:удалить|исключить|убрать)\s+(?:участника|из\s+(?:чата|группы|беседы))|(?:remove|kick)\s+(?:participant|member|from\s+(?:chat|group))/iu;
 const MAX_UI_READY_TIMEOUT_MS = 10_000;
 // A cold worker must launch Chrome, hydrate home and then resolve the exact
@@ -3129,18 +3129,23 @@ const findPhotoDownloadTarget = async (page, options, refresh) => {
 
 const findMessageTarget = async (page, options, { outgoingOnly = false } = {}) => {
   const messages = await visibleMessages(page, 100);
+  // MAX can display forwarded file names with decomposed Cyrillic letters.
+  // A copied selector may use either Unicode form. Compare both sides in NFC,
+  // keeping compatibility characters distinct and leaving the read snapshot
+  // (including messageKey and source-reference inputs) unchanged.
+  const normalizeTarget = (value) => value.normalize("NFC").replace(/\s+/gu, " ").trim();
   const normalizedTargetText = options.targetText
-    ? options.targetText.normalize("NFKC").replace(/\s+/gu, " ").trim()
+    ? normalizeTarget(options.targetText)
     : null;
   const normalizedTargetAuthor = options.targetAuthor
-    ? options.targetAuthor.normalize("NFKC").replace(/\s+/gu, " ").trim().toLocaleLowerCase("ru-RU")
+    ? normalizeTarget(options.targetAuthor).toLocaleLowerCase("ru-RU")
     : null;
   const matches = messages.filter((message) => {
     if (options.messageId && message.providerMessageId !== options.messageId) return false;
-    if (normalizedTargetText && message.text !== normalizedTargetText) return false;
+    if (normalizedTargetText && normalizeTarget(message.text) !== normalizedTargetText) return false;
     if (
       normalizedTargetAuthor
-      && String(message.author || "").toLocaleLowerCase("ru-RU") !== normalizedTargetAuthor
+      && normalizeTarget(message.author || "").toLocaleLowerCase("ru-RU") !== normalizedTargetAuthor
     ) return false;
     if (outgoingOnly && !message.isOutgoing) return false;
     return true;
@@ -6180,7 +6185,8 @@ const downloadSelectedAttachment = async (page, options) => {
   }
   if (options.attachmentIndex > count) {
     throw new Error(
-      `MAX message exposes ${count} downloadable attachment(s); requested index ${options.attachmentIndex}.`,
+      `The selected MAX message exposes ${count} downloadable attachment(s); requested index ${options.attachmentIndex}. `
+      + "Attachment indexes start at 1 in each message.",
     );
   }
   const transfer = await installAttachmentTransfer(page, { output: options.output, timeoutMs: options.timeoutMs });

@@ -198,8 +198,8 @@ test("MAX worker closure receipt is private, credential-free and cannot replace 
 
 test("MAX release opts into the shared browser session with manual assist", () => {
   const release = JSON.parse(fs.readFileSync(new URL("../release.json", import.meta.url), "utf8"));
-  assert.equal(release.release.version, "2.13.7");
-  assert.equal(release.runtime.version, "2.13.7");
+  assert.equal(release.release.version, "2.13.8");
+  assert.equal(release.runtime.version, "2.13.8");
   assert.equal(release.runtime.minimumHostVersion, "3.34.7");
   assert.deepEqual(release.runtime.browserSession, {
     apiVersion: 1,
@@ -398,7 +398,7 @@ test("MAX local policy defaults to confirm and keeps state outside workspace", (
 test("MAX exposes a versioned, content-free live probe command", () => {
   const options = parseRuntimeArguments(["probe"]);
   assert.equal(options.command, "probe");
-  assert.equal(ADAPTER_VERSION, "52");
+  assert.equal(ADAPTER_VERSION, "53");
 });
 
 test("MAX exposes bounded assisted recovery for reads and exact manual operations", () => {
@@ -2251,12 +2251,55 @@ test("MAX selects a document without provider ID or author by the complete read 
   );
 });
 
+test("MAX selects each forwarded file by the complete read text with canonically equivalent Unicode", async () => {
+  const firstName = "Сводныи\u0306 отчёт.pdf";
+  const secondName = "Проверка+итоговои\u0306+сводки.pdf";
+  const author = "Андреи\u0306 Тестов";
+  const forwardedFile = (name, time) => '<div class="messageWrapper">'
+    + `<span>Переслано: <span class="name">${author}</span></span> `
+    + `<div class="fileType">PDF</div> <span>${name}</span> `
+    + `<button>Скачать</button> • 80 KB <span class="meta">${time}</span></div>`;
+  const html = forwardedFile(firstName, "11:35") + forwardedFile(secondName, "11:36");
+  const page = domPage(html);
+  page.locator = (selector) => ({
+    count: async () => page.document.querySelectorAll(selector).length,
+    selector,
+  });
+  const messages = await visibleMessages(page, 20);
+  for (const [index, message] of messages.entries()) {
+    assert.equal(message.providerMessageId, null);
+    assert.equal(message.author, author);
+    assert.notEqual(message.text, message.text.normalize("NFC"));
+    // Cover both verbatim read -> download and clients that compose Cyrillic й
+    // while copying arguments. Returned message text itself stays untouched.
+    for (const form of ["NFD", "NFC"]) {
+      const target = await findMessageTarget(page, {
+        targetText: message.text.normalize(form),
+        targetAuthor: message.author.normalize(form),
+      });
+      assert.equal(target.locator.selector, `[data-trelio-max-message="${index}"]`);
+      assert.equal(target.message.messageKey, message.messageKey);
+    }
+  }
+  await assert.rejects(() => findMessageTarget(page, {
+    targetText: messages[0].text,
+    targetAuthor: "Другой автор",
+  }), /No exact MAX messages/u);
+
+  const duplicatePage = domPage(html + forwardedFile(firstName, "11:35").normalize("NFC"));
+  await assert.rejects(() => findMessageTarget(duplicatePage, {
+    targetText: messages[0].text,
+    targetAuthor: messages[0].author,
+  }), /Several exact MAX messages/u);
+});
+
 test("MAX download instructions distinguish provider identity from snapshot metadata", () => {
   const instructions = readSkillInstructions(new URL("../", import.meta.url));
   assert.match(instructions, /providerMessageId=null/u);
   assert.match(instructions, /messageKey.*локальный хеш/u);
   assert.match(instructions, /весь.*message\.text/u);
   assert.match(instructions, /при `author=null`\s+опусти/u);
+  assert.match(instructions, /Индекс начинается с 1 в каждом сообщении/u);
 });
 
 test("MAX member removal accepts member-scoped wording but not chat deletion", () => {

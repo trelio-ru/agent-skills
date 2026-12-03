@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "max-web",
-    "version": "2.13.7",
-    "summary": "Короткая ссылка Госключа открывает диалог после перехода MAX на числовой адрес. Перед чтением или отправкой навык сверяет имя пользователя и ссылку в профиле бота.",
+    "version": "2.13.8",
+    "summary": "MAX выбирает пересланные файлы по полному тексту сообщения, даже если кириллица в имени файла записана разными Unicode-последовательностями. Индекс вложения отсчитывается заново в каждом сообщении.",
     "routingSummary": "Read MAX chats, transcribe voice messages in MAX, and manage messages, files and Goskey requests."
   },
   "connection": {
@@ -18,7 +18,7 @@
     ]
   },
   "runtime": {
-    "version": "2.13.7",
+    "version": "2.13.8",
     "minimumHostVersion": "3.34.7",
     "entrypoint": {
       "path": "trelio-max.mjs",
