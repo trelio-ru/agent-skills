@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-editors-web",
-    "version": "1.2.0",
-    "summary": "Ассистент может проверить диапазон Google Таблицы и найти нужные строки без сохранения копии файла",
-    "routingSummary": "Inspect Google Sheets ranges and find or replace Google Docs text using a managed browser without Google APIs."
+    "version": "1.3.0",
+    "summary": "Чтение Google Документов по открытой ссылке без входа. Для закрытого документа агент может проверить уже привязанные аккаунты.",
+    "routingSummary": "Read public Google Docs links without an account, inspect Google Sheets ranges, and find or replace text through the managed browser."
   },
   "connection": {
     "schemaVersion": 1,
@@ -16,13 +16,14 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.2.0",
-    "minimumHostVersion": "3.35.11",
+    "version": "1.3.0",
+    "minimumHostVersion": "3.39.4",
     "entrypoint": { "path": "trelio-google-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
     "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },
     "files": [
       { "source": "scripts/trelio-google-editors.mjs", "path": "trelio-google-editors.mjs", "mode": 493 },
+      { "source": "scripts/trelio-visual-guest-profile.json", "path": "trelio-visual-guest-profile.json", "mode": 420 },
       { "source": "scripts/trelio-assistant-execution.json", "path": "trelio-assistant-execution.json", "mode": 420 },
       { "source": "scripts/editor-workflows.mjs", "path": "editor-workflows.mjs", "mode": 420 },
       { "source": "scripts/editor-data.mjs", "path": "editor-data.mjs", "mode": 420 },

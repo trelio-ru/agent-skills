@@ -108,6 +108,7 @@ const fields = {
 const createKind = { 'create-document': 'document', 'create-spreadsheet': 'spreadsheets' };
 const titleLabels = { document: ['Google Docs', 'Google Документы'], spreadsheets: ['Google Sheets', 'Google Таблицы'] };
 const newTitles = { document: ['Untitled document', 'Новый документ'], spreadsheets: ['Untitled spreadsheet', 'Новая таблица'] };
+export const directDocumentReads = ['read-document', 'read-document-section'];
 
 function regularText(value, limit, allowEmpty = false) {
   return typeof value === 'string' && value.length <= limit && (allowEmpty || value.length > 0)
@@ -123,9 +124,9 @@ export function parseWorkflow(name, raw) {
     return { kind: createKind[name], newTitle: spec.title };
   }
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  // Inspection can discover a title from an exact editor link. All other
-  // workflows still require the previously observed title as a second check.
-  const discoverTitle = name === 'inspect-file' && !Object.hasOwn(spec, 'title');
+  // A direct document read can discover its visible title in the same visit.
+  // Writes still require a separately observed title before using controls.
+  const discoverTitle = (name === 'inspect-file' || directDocumentReads.includes(name)) && !Object.hasOwn(spec, 'title');
   const required = ['url', ...(discoverTitle ? [] : ['title']), ...fields[name]];
   if (Object.keys(spec).length !== required.length || required.some(key => !Object.hasOwn(spec, key))
       || (!discoverTitle && !regularText(spec.title, 180)) || !regularText(spec.url, 480)) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -168,15 +169,30 @@ const findMenu = /^(?:Find and replace|Найти и заменить)(?: [⌘Ct
 const downloadMenu = /^(?:Download|Скачать)(?: [►▸])?$/u;
 const findOptions = [[UI.regex, false], [UI.accents, false], [UI.matchCase, true]];
 
+function documentAccessRequired(frame) {
+  if (frame?.state === 'error') {
+    return frame.reason === 'http_document_failure' && ['https://docs.google.com', 'https://accounts.google.com'].includes(frame.origin)
+      && [401, 403].includes(frame.httpStatus)
+      || frame.authenticationDiagnostic === 'password_form_visible';
+  }
+  if (frame?.kind !== 'trelio.browser-text/v1') return false;
+  // A public editor can offer Sign in in its toolbar. Require the dedicated
+  // Google sign-in page or the access page's own message, not that control.
+  return /^(?:Sign in\s*[-–]\s*Google Accounts|Google Docs:\s*Sign[ -]in|Вход\s*[-–]\s*Аккаунты Google|Google Документы:\s*вход в систему)$/iu.test(frame.title ?? '')
+    || !visibleEditorTitle(frame.title, 'document')
+      && /^(?:You need access|Вам нужен доступ|У вас нет доступа|Войдите, чтобы продолжить)\s*$/imu.test(frame.text ?? '');
+}
+
 function labelledOption(label, prefix) {
   return label === prefix || (label.startsWith(prefix + ' (') && label.endsWith(')'));
 }
 
 class Editor {
-  constructor(perform, spec, platform) {
+  constructor(perform, spec, platform, directRead) {
     this.perform = perform;
     this.spec = spec;
     this.platform = platform;
+    this.directRead = directRead;
     this.sessionId = null;
     this.stage = 'preflight';
   }
@@ -186,6 +202,9 @@ class Editor {
   }
 
   acceptReady(value) {
+    if (this.directRead && this.stage === 'document_navigation' && documentAccessRequired(value)) {
+      throw new EditorFailure('EDITORS_DOCUMENT_ACCESS_REQUIRED', this.stage);
+    }
     if (value?.state !== 'ready') {
       const codes = { document_blocked: 'EDITORS_DOCUMENT_BLOCKED', attachment_unsupported: 'EDITORS_EXPORT_UNVERIFIED',
         attachment_link_required: 'EDITORS_UI_UNSUPPORTED', attachment_too_large: 'EDITORS_RESULT_TOO_LARGE' };
@@ -621,13 +640,21 @@ async function readDocumentSection(editor, { offset, limit }) {
 
 export async function executeWorkflow(name, spec, perform, { platform = process.platform } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  const editor = new Editor(perform, spec, platform);
+  const directRead = directDocumentReads.includes(name);
+  const editor = new Editor(perform, spec, platform, directRead);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
   if (name === 'replace-document-text') {
     await editor.prepareReplacement();
     return replaceDocument(editor, spec);
   }
+  if (directRead) editor.stage = 'document_navigation';
   const opened = await editor.reopen();
+  if (directRead && spec.discoverTitle) {
+    // Pin the observed title before using a download control. Rechecks use
+    // both this title and the exact original file and tab.
+    editor.spec = { ...spec, title: visibleEditorTitle(opened.title, spec.kind), discoverTitle: false };
+  }
+  if (directRead) editor.stage = 'document_read';
   if (name === 'inspect-file') return {
     kind: spec.kind, title: visibleEditorTitle(opened.title, spec.kind), url: editorLink(opened.documentReference, spec.kind).url,
   };

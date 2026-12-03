@@ -173,6 +173,41 @@ test('a stale baseline export is read again in the same editor without replacing
   assert.deepEqual(fake.state(), { document: 'second marker', writes: 1, navigations: 0, exports: 3 });
 });
 
+test('a direct read discovers the title and reads only the requested document', async t => {
+  const fake = await docsFixture(t);
+  const read = parseWorkflow('read-document', JSON.stringify({ url: docUrl }));
+  assert.deepEqual(await executeWorkflow('read-document', read, fake.perform),
+    { text: 'first marker', representation: 'plain_text_export' });
+  assert.deepEqual(fake.state(), { document: 'first marker', writes: 0, navigations: 1, exports: 1 });
+  assert.throws(() => parseWorkflow('replace-document-text', JSON.stringify({ url: docUrl, search: 'a', replacement: 'b' })),
+    /EDITORS_SPEC_INVALID/u);
+});
+
+test('direct reads distinguish Google access denial from a browser failure without taking action', async () => {
+  const spec = parseWorkflow('read-document', JSON.stringify({ url: docUrl }));
+  for (const [reply, expected] of [
+    [{ state: 'error', reason: 'http_document_failure', origin: 'https://docs.google.com', httpStatus: 403 }, 'EDITORS_DOCUMENT_ACCESS_REQUIRED'],
+    [{ state: 'error', reason: 'http_document_failure', origin: 'https://docs.google.com', httpStatus: 500 }, 'EDITORS_BROWSER_UNAVAILABLE'],
+    [{ state: 'ready', kind: 'trelio.browser-text/v1', title: 'Sign in - Google Accounts' }, 'EDITORS_DOCUMENT_ACCESS_REQUIRED'],
+    [{ state: 'ready', kind: 'trelio.browser-text/v1', title: 'Google Документы: вход в систему' }, 'EDITORS_DOCUMENT_ACCESS_REQUIRED'],
+    [{ state: 'error', reason: 'document_blocked' }, 'EDITORS_DOCUMENT_BLOCKED'],
+  ]) {
+    const calls = [];
+    await assert.rejects(executeWorkflow('read-document', spec, async op => {
+      calls.push(op);
+      return reply;
+    }), { code: expected, outcome: 'not_dispatched' });
+    assert.deepEqual(calls, ['navigate']);
+  }
+});
+
+test('guest routing rejects account-only operations before loading the browser', async () => {
+  const env = { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' };
+  for (const argv of [['setup'], ['navigate', '--url', docUrl], ['replace-document-text', '--spec', JSON.stringify(docSpec)]]) {
+    assert.equal((await runEditors(argv, env)).code, 'EDITORS_GUEST_READ_ONLY');
+  }
+});
+
 test('replacement keeps the already verified file and tab open but navigates from a different tab', async (t) => {
   const targetReference = docUrl + '?tab=t.0';
   const spec = parseWorkflow('replace-document-text', JSON.stringify({ ...docSpec, url: targetReference }));

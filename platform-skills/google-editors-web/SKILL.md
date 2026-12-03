@@ -1,9 +1,9 @@
 ---
 name: google-editors-web
-description: Open Google Sheets and Docs, inspect bounded ranges and find or replace text through Trelio's managed Chromium without Google APIs. Use the same controlled session for visual recovery.
+description: Read public Google Docs links as a guest, inspect Google Sheets ranges, and find or replace text through Trelio's managed Chromium without Google APIs.
 metadata:
   catalog_title: "Google Таблицы и Документы"
-  catalog_description: "Работа с Google Таблицами и Документами через отдельный браузер Trelio. Видимый вход, обычные операции без окна."
+  catalog_description: "Чтение Google Документов по открытой ссылке без входа. Работа с закрытыми документами и Google Таблицами через личное подключение."
 ---
 
 # Google Таблицы и Документы
@@ -11,5 +11,7 @@ metadata:
 Работай только через подписанный браузерный рантайм этого навыка. Вход проходит человек в видимом Chromium. После сохранения личной сессии выполнение идёт в headless Chromium. Отдельные браузеры, API Google, приватные HTTP endpoints и импорт других сессий не подставляются.
 
 Перед первой рабочей командой вызови `guides` и полностью прочитай все части в возвращённом порядке. Сверь каждый путь, размер и SHA-256 с ответом. Если часть недоступна, обрезана или не совпала, останови работу. Точный перечень команд возвращает `commands`.
+
+Для чтения Google Документа по точной ссылке начни с `read-document` и host-селектора `--local-guest`. Если Google требует доступ, можешь проверить уже привязанные аккаунты тем же чтением по правилам рабочего гайда. Соблюдай явно выбранный пользователем аккаунт.
 
 Прежде чем менять данные, сверь выбранный человеком аккаунт, файл, лист или вкладку и точный объём поручения. Готовая команда предпочтительна. При подтверждённой остановке до записи можно продолжить по текущим labels/PNG в той же сессии. После возможной записи сначала перечитай фактическое состояние и сохрани неизвестный исход при недостатке доказательств. После работы закрой только сессию навыка.

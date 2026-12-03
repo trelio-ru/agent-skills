@@ -3,13 +3,13 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
+import { directDocumentReads, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
-export const SKILL_VERSION = '1.2.0';
-// A passive range read consumes the browser's bounded CSV in this process.
-// An older worker must never fall back to creating a download on disk.
-export const MINIMUM_HOST_VERSION = '3.35.11';
+export const SKILL_VERSION = '1.3.0';
+// The signed host must be able to select a guest even when a personal account
+// is already bound. The provider never rewrites the host's session identity.
+export const MINIMUM_HOST_VERSION = '3.39.4';
 const origins = [
   'https://docs.google.com', 'https://drive.google.com', 'https://accounts.google.com',
   'https://workspace.google.com', 'https://accounts.google.ru', 'https://accounts.youtube.com',
@@ -51,6 +51,7 @@ const fixedErrors = new Set([
   'EDITORS_FIND_MODE_UNVERIFIED', 'EDITORS_REPLACEMENT_ALREADY_PRESENT', 'EDITORS_ACTION_UNKNOWN', 'EDITORS_RESULT_TOO_LARGE',
   'EDITORS_OFFICE_EXPORT_INVALID',
   'EDITORS_MANUAL_INPUT_REQUIRED',
+  'EDITORS_DOCUMENT_ACCESS_REQUIRED', 'EDITORS_GUEST_READ_ONLY',
 ]);
 const failure = (code, outcome = 'not_dispatched', stage = 'preflight') => ({
   schemaVersion: 1, state: 'error', code, outcome, stage,
@@ -121,6 +122,12 @@ export async function runEditors(argv, env = process.env) {
         { path: file, sizeBytes: source.length, sha256: createHash('sha256').update(source).digest('hex') },
       ] };
     }
+    const guest = env.TRELIO_SKILL_VISUAL_GUEST_PROFILE === '1';
+    // A guest is deliberately limited to direct document reads and cleanup.
+    // No browser input, login or account-only workflow runs in this profile.
+    if (guest && !directDocumentReads.includes(operation) && operation !== 'close') {
+      throw new EditorFailure('EDITORS_GUEST_READ_ONLY');
+    }
     let adapter;
     try { adapter = new URL(env.TRELIO_VISUAL_SESSION_MODULE_URL); } catch { throw new EditorFailure('EDITORS_HOST_REQUIRED'); }
     if (env.TRELIO_SKILL_ID !== SKILL_ID || adapter.protocol !== 'file:') throw new EditorFailure('EDITORS_HOST_REQUIRED');
@@ -139,7 +146,8 @@ export async function runEditors(argv, env = process.env) {
     }
     const perform = (op, args) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
       semanticControls: true, fieldCheckPolicy, referenceRoutes, attachmentDownloads: true,
-      attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: true, fileUploadPickerPaths: ['/picker'], operation: op, args, env });
+      attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
+      ...(guest ? { externalNavigation: false } : {}), operation: op, args, env });
     dispatched = true;
     if (parsed.spec) {
       const result = await executeWorkflow(operation, parsed.spec, perform);
