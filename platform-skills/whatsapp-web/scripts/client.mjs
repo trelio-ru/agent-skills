@@ -133,8 +133,8 @@ export function messageView(raw, sdk) {
 }
 
 export class WhatsAppClient {
-  constructor({ sdk, pino, permit, persist, onQr, onPhase, onFatal, saved }) {
-    Object.assign(this, { sdk, permit, persist, onQr, onPhase, onFatal });
+  constructor({ sdk, pino, permit, persist, onQr, onPhase, onFatal, saved, fetchVersion }) {
+    Object.assign(this, { sdk, permit, persist, onQr, onPhase, onFatal, fetchVersion });
     this.diagnostics = new ConnectionDiagnostics();
     this.network = createProtocolNetwork({ permit, onDiagnostic: value => this.diagnostics.network(value) });
     this.onPhase = phase => { this.diagnostics.phase(phase); onPhase(phase); };
@@ -193,8 +193,30 @@ export class WhatsAppClient {
     this.generation = generation;
     await this.permit(); requireThat(!this.closed, 'session_closed');
     if (generation !== this.generation) return;
-    this.diagnostics.connecting();
     const sdk = this.sdk;
+    let version;
+    if (this.fetchVersion) {
+      // WhatsApp can reject the SDK's bundled revision for both new and saved
+      // devices. Read its public service worker before starting the socket,
+      // without sending any account data or following a redirect.
+      const current = await this.fetchVersion({
+        signal: AbortSignal.any([this.network.signal, AbortSignal.timeout(6000)]),
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+      });
+      if (this.closed || generation !== this.generation) return;
+      // The version read may outlive the native permit or a newer connect.
+      // Check admission again before opening an authenticated socket.
+      await this.permit();
+      if (this.closed || generation !== this.generation) return;
+      // Baileys returns its bundled default on HTTP/parse failures and turns
+      // the public revision string into a number. Only pass a live uint32
+      // revision to the SDK; otherwise keep its ordinary connection path.
+      const revision = current.version[2];
+      if (current.isLatest && Number.isInteger(revision) && revision > 0 && revision <= 0xffffffff) version = current.version;
+    }
+    this.diagnostics.connecting();
     const auth = { creds: this.data.creds, keys: {
       get: async (type, ids) => {
         await this.permit(); requireThat(generation === this.generation, 'stale_provider_connection'); const result = {};
@@ -214,7 +236,7 @@ export class WhatsAppClient {
         await this.save();
       }
     } };
-    const socket = sdk.default({ auth, logger: this.logger, browser: sdk.Browsers.macOS('Trelio'), agent: this.network.agent,
+    const socket = sdk.default({ ...(version && { version }), auth, logger: this.logger, browser: sdk.Browsers.macOS('Trelio'), agent: this.network.agent,
       markOnlineOnConnect: false, syncFullHistory: false, emitOwnEvents: true,
       connectTimeoutMs: 30000, defaultQueryTimeoutMs: 15000,
       maxMsgRetryCount: 0, enableAutoSessionRecreation: false, enableRecentMessageCache: false,

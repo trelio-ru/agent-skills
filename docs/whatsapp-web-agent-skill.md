@@ -77,6 +77,13 @@ POST проверяет Origin и текущую revision; одновремен�
 
 ### Диагностика соединения
 
+Перед открытием протокольного socket для новой или сохранённой привязки
+Baileys читает актуальную ревизию из публичного `https://web.whatsapp.com/sw.js`.
+Это отдельный HTTPS GET без данных аккаунта и переходов по redirect, до шести
+секунд и с отменой при stop. После него worker снова проверяет исходный native
+permit. Если живую ревизию получить не удалось, socket использует версию,
+встроенную в SDK. Остальные параметры socket и привязка устройства сохраняются.
+
 `status`, `wait` и `doctor` возвращают `connectionDiagnostics` protocol-сессии.
 Один bounded снимок содержит stage, фактическое число socket attempts,
 reconnectAttempts/maxReconnectAttempts, отдельный pairingRestartUsed,

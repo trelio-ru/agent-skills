@@ -103,5 +103,5 @@ export function createProtocolNetwork({ permit, onDiagnostic = () => {}, lookup 
   // An Agent changes name lookup only: the WebSocket URL, Host, TLS SNI and
   // certificate verification remain web.whatsapp.com. Never set rejectUnauthorized
   // false or send the authenticated socket to a raw-IP URL.
-  return { agent, close() { stopped=true; controller.abort(); cache=null; agent.destroy(); } };
+  return { agent, signal: controller.signal, close() { stopped=true; controller.abort(); cache=null; agent.destroy(); } };
 }

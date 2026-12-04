@@ -126,6 +126,7 @@ async function initialize() {
   else await save(null);
   const libs=await dependencies(config.root);
   client=new WhatsAppClient({ ...libs, saved, permit, persist:save, onQr:showQr,
+    fetchVersion:libs.sdk.fetchLatestWaWebVersion,
     onPhase:value=>{void setPhase(value).catch(()=>stop());},
     onFatal:code=>{ finalError=code; void stop(); } });
   await setPhase('connecting'); await client.connect();

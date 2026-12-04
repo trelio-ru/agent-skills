@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.3.2",
-    "summary": "При сетевой недоступности реестра установщик загружает закреплённые зависимости с зеркала Трелио.",
+    "version": "2.3.3",
+    "summary": "Протокольное подключение использует актуальную ревизию WhatsApp Web, в том числе для уже привязанных аккаунтов.",
     "routingSummary": "Read WhatsApp without clearing unread counts, explicitly mark one chat as read, and manage messages, media and groups."
   },
   "connection": {
@@ -18,7 +18,7 @@
     ]
   },
   "runtime": {
-    "version": "2.3.2",
+    "version": "2.3.3",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",

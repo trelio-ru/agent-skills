@@ -11,18 +11,86 @@ import { waitForSessionChange, withSessionContinuation } from '../scripts/sessio
 import { ConnectionDiagnostics, disconnectEvidence, connectionDiagnosticsFields, connectionRequiredAction } from '../scripts/connection-diagnostics.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
-function fixture() {
+function fixture({ saved, fetchVersion, permit = async () => {} } = {}) {
   const sockets = [], phases = [], fatals = [];
-  const client = new WhatsAppClient({ sdk: { ...sdk, default: () => {
-    const socket = { ev: new EventEmitter(), ws: new EventEmitter(), end: () => {} };
+  const client = new WhatsAppClient({ sdk: { ...sdk, default: options => {
+    const socket = { ev: new EventEmitter(), ws: new EventEmitter(), end: () => {}, options };
     sockets.push(socket); return socket;
-  } }, pino, permit: async () => {}, persist: async () => {}, onQr: async () => {},
+  } }, pino, saved, fetchVersion, permit, persist: async () => {}, onQr: async () => {},
   onPhase: phase => phases.push(phase), onFatal: code => fatals.push(code) });
   const close = (code, extra = {}, socket = sockets.at(-1)) => socket.ev.emit('connection.update', {
     connection: 'close', lastDisconnect: { error: { output: { statusCode: code }, ...extra } },
   });
   return { client, sockets, phases, fatals, close };
 }
+
+test('a saved device advertises the live WhatsApp revision and reaches ready with its original credentials', async t => {
+  const version = [2, 3000, 1057361001];
+  const original = fixture();
+  original.client.data.creds.registered = true;
+  const saved = original.client.serialize();
+  original.client.close();
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://web.whatsapp.com/sw.js');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    return new Response(`{"client_revision":${version[2]}}`);
+  });
+  const { client, sockets, phases } = fixture({ saved, fetchVersion: sdk.fetchLatestWaWebVersion });
+  t.after(() => client.close());
+  await client.connect();
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(sockets[0].options.version, version);
+  assert.equal(sockets[0].options.auth.creds, client.data.creds);
+  assert.equal(client.serialize(), saved);
+  sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await tick();
+  assert.equal(phases.at(-1), 'ready');
+});
+
+test('a failed public version read leaves the SDK connection defaults available', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  const { client, sockets } = fixture({ fetchVersion: sdk.fetchLatestWaWebVersion });
+  t.after(() => client.close());
+  await client.connect();
+  assert.equal(Object.hasOwn(sockets[0].options, 'version'), false);
+  assert.equal(client.diagnostics.snapshot().attempts, 1);
+});
+
+test('stop aborts the version lookup and a late response cannot open a socket', async () => {
+  let resolveVersion;
+  let signal;
+  const { client, sockets } = fixture({ fetchVersion: options => {
+    signal = options.signal;
+    return new Promise(resolve => { resolveVersion = resolve; });
+  } });
+  const connecting = client.connect();
+  await tick();
+  client.close();
+  assert.equal(signal.aborted, true);
+  resolveVersion({ isLatest: true, version: [2, 3000, 1057361001] });
+  await connecting;
+  assert.equal(sockets.length, 0);
+  assert.equal(client.diagnostics.snapshot().attempts, 0);
+});
+
+test('a live revision cannot open a socket after the native permit expires', async t => {
+  let permitActive = true;
+  const { client, sockets } = fixture({
+    permit: async () => {
+      if (!permitActive) throw new RuntimeError('session_expired');
+    },
+    fetchVersion: async () => {
+      permitActive = false;
+      return { isLatest: true, version: [2, 3000, 1057361001] };
+    },
+  });
+  t.after(() => client.close());
+  await assert.rejects(client.connect(), { code: 'session_expired' });
+  assert.equal(sockets.length, 0);
+});
 
 test('diagnostics classify only numeric disconnect reasons and known transport codes', () => {
   const cases = [[401, 'logged_out'], [403, 'forbidden'], [408, 'connection_lost_or_timed_out'],
