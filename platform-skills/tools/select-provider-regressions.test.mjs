@@ -121,12 +121,12 @@ test("shared tooling and workflow changes retain the full regression gate", () =
 });
 
 test("instruction-only providers still run the shared instruction contracts", () => {
-  for (const skill of ["ozon-buyer-search", "google-ai-search", "giga-concierge", "pravo-rf-open-sources"]) {
+  for (const skill of ["giga-concierge", "pravo-rf-open-sources"]) {
     const selection = selectProviderRegressions([
       `platform-skills/${skill}/SKILL.md`,
     ]);
 
-    const narrow = ["ozon-buyer-search", "pravo-rf-open-sources"].includes(skill);
+    const narrow = skill === "pravo-rf-open-sources";
     assert.deepEqual(selection.selectedSkills, [skill]);
     assert.equal(selection.instructionOnly, narrow);
     assert.equal(selection.hasHostedMatrix, false);
@@ -152,12 +152,19 @@ test("a text skill never removes checks for the other paths in a mixed change", 
   assert.equal(selectProviderRegressions([instruction, "scripts/verify-integration-ci.mjs"]).instructionOnly, false);
 });
 
-test("the Google AI Search instruction controller keeps its source regression", () => {
-  const selection = selectProviderRegressions(["platform-skills/google-ai-search/SKILL.md"]);
-  assert.equal(selection.instructionOnly, false);
-  assert.equal(selection.runSourceTests, true);
-  assert.deepEqual(selection.selfHostedSkills, ["google-ai-search"]);
-  assert.equal(selection.hasHostedMatrix, false);
+test("Google Search and Ozon use the hosted signed-provider checks", () => {
+  for (const skill of ["google-ai-search", "ozon-buyer-search"]) {
+    const selection = selectProviderRegressions([`platform-skills/${skill}/SKILL.md`]);
+
+    assert.deepEqual(selection.selectedSkills, [skill]);
+    assert.equal(selection.instructionOnly, false);
+    assert.deepEqual(selection.selfHostedSkills, [skill]);
+    assert.deepEqual(
+      selection.hostedMatrix.include.map(({ os, skill: provider, test_file }) => [os, provider, test_file]),
+      ["ubuntu-latest", "macos-latest", "windows-latest"].map((os) =>
+        [os, skill, `platform-skills/${skill}/tests/runtime.test.mjs`]),
+    );
+  }
 });
 
 test("an unregistered provider fails closed instead of silently skipping CI", () => {

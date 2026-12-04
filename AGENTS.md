@@ -518,17 +518,20 @@ PEEK, а synthetic dispatch не доказывает live VK compatibility.
 отказа по [контракту](platform-skills/vk/references/security.md).
 Форматы не запрещаются; source/его ACL не меняются, input не повторяется.
 Изменение поведения одновременно обновляет контракт и содержательные тесты.
-Google (`google-ai-search`) следует полному [контракту](platform-skills/google-ai-search/SKILL.md):
-instruction-only browser tool, обычная выдача и AI Mode в собственных скрытых
-вкладках без изменения host launch policy. Агент выбирает режим по задаче,
-сохраняет явный выбор пользователя и контекст AI-беседы; обычные запросы самостоятельны.
-Общий controller обоих режимов ждёт только остаток интервала 2–15 секунд от
-готового результата с учётом размышлений и чтения источников. В Google, Яндексе, Perplexity, DeepSeek и GigaChat controller отделяет non-submitting `prepare`
-от `sendOnce`: отказ ввода сохраняет clock, начатая отправка сохраняет unknown fence.
-Доступные совместимые альтернативы выбираются по общему recovery contract;
-явный сервис, закрытый recipient и mutation authority не расширяются.
-Неизвестная отправка блокирует оба режима. Live smoke проверяет выдачу, фильтр Web, уточнение, источники,
-два хода AI Mode и возврат к выдаче. Account/history/session-параметры непубличны.
+Google (`google-ai-search`) использует [контракт навыка](platform-skills/google-ai-search/SKILL.md).
+Обычная выдача и AI Mode идут через подписанный Chromium Trelio. Первый запрос
+выдачи и уточнения AI используют один `submit` общего worker. Неизвестная
+отправка блокирует оба режима до наблюдения точного результата.
+Обычный гостевой поиск не требует личного аккаунта. Рабочий текст передавай
+через typed input, AI Mode после `g.ai` подтверждай по наблюдаемому UI.
+Live smoke проверяет выдачу, Web, источники и два хода в одной AI-беседе.
+Account/history/session-параметры непубличны.
+Ozon (`ozon-buyer-search`) использует [контракт покупателя](platform-skills/ozon-buyer-search/SKILL.md).
+Гость читает публичную витрину, адреса и заказы используют выбранный личный
+профиль. Ссылку на заказ и рабочий текст передавай через typed input. Ручная
+проверка сохраняет профиль и lease. Не распространяй buyer команды на Seller.
+Проверяй карточку, отзывы, выбранное место доставки и личное чтение. Отдельная
+mutation требует прямого поручения и проверки исхода перед повтором.
 Google Календарь (`google-calendar-web`) использует [свой контракт](platform-skills/google-calendar-web/SKILL.md):
 signed visual runtime Trelio со скрытой работой и видимым human setup; Browser Codex
 и retired API skill не подставляются. Recipes используют semantic labels и

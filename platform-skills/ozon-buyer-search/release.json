@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "ozon-buyer-search",
+    "version": "1.1.0",
+    "summary": "Покупательские сценарии Ozon работают в управляемом браузере Trelio.",
+    "routingSummary": "Compare Ozon products, check delivery, and work with personal buyer orders in the managed browser."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Публичные карточки открываются в гостевом браузере Trelio. Для личных заказов и сохранённых адресов войдите в аккаунт Ozon."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.36.9",
+    "entrypoint": {
+      "path": "trelio-ozon-buyer-search.mjs",
+      "interpreter": "node"
+    },
+    "capabilities": [
+      "browser",
+      "local-session",
+      "network",
+      "local-accounts-v1"
+    ],
+    "browserSession": {
+      "apiVersion": 1,
+      "sessionClass": "protected-snapshot",
+      "manualAssist": true
+    },
+    "files": [
+      {
+        "source": "scripts/trelio-ozon-buyer-search.mjs",
+        "path": "trelio-ozon-buyer-search.mjs",
+        "mode": 493
+      },
+      {
+        "source": "trelio-visual-guest-profile.json",
+        "path": "trelio-visual-guest-profile.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-browser-text-input.json",
+        "path": "trelio-browser-text-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
+        "mode": 420
+      }
+    ]
+  }
+}

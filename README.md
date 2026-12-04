@@ -87,15 +87,14 @@ targets: macOS Apple Silicon (Whisper с macOS 14), Windows x64, Linux x64 (glib
 в отдельном видимом окне, а host хранит защищённый снимок выбранного аккаунта.
 Кандидат требует host 3.35.11+ и живой проверки до публикации.
 
-[Google: поиск и ИИ](platform-skills/google-ai-search/SKILL.md) (`google-ai-search`)
-объединяет обычную выдачу Google и AI Mode на `g.ai` в собственных скрытых вкладках.
-Агент выбирает режим по задаче, сохраняет явный выбор пользователя и уточняет
-вопросы в той же AI-беседе. Обычные запросы содержат тему и ограничения целиком;
-органические ссылки, реклама и ИИ-обзоры различаются, первоисточники проверяются.
-Общий минимальный интервал 2–15 секунд учитывает размышления и чтение источников,
-ожидается только остаток. Это instruction-only навык без API/runtime; скрытая
-вкладка не обещает headless process. Source не означает публикацию или назначение
-в live каталоге Trelio. [Браузерная проверка](platform-skills/google-ai-search/development/browser-smoke.md).
+[Google: поиск и ИИ](platform-skills/google-ai-search/SKILL.md) объединяет обычную
+выдачу и AI Mode в управляемом Chromium Trelio. Уточнения остаются в текущей
+AI-беседе. Общая пауза между отправками учитывает время проверки источников.
+[Браузерная проверка](platform-skills/google-ai-search/development/browser-smoke.md).
+
+[Ozon для покупателя](platform-skills/ozon-buyer-search/SKILL.md) использует
+покупательский интерфейс Ozon в управляемом Chromium Trelio. Гость может
+сравнивать товары. Личный аккаунт нужен для заказов и сохранённых адресов.
 
 [Google Календарь](platform-skills/google-calendar-web/SKILL.md)
 (`google-calendar-web`) использует отдельный управляемый браузер Trelio без

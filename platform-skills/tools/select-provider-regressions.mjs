@@ -16,9 +16,6 @@ const PROVIDERS = Object.freeze({
   "1c-edo": { owner: "general", matrix: { language: "python" } },
   "document-facsimile": { owner: "general", matrix: { language: "python" } },
   "dodostats-drinkitstats": { owner: "general", matrix: null },
-  // Browser-tool instructions ship no executable package. Keep their source
-  // guards without inventing Node preparation or browser installation jobs.
-  "google-ai-search": { owner: "general", matrix: null },
   // Concierge composes already signed messenger skills and ships no executable.
   // Its source still needs the shared instruction gate; a fake Node runtime or
   // provider preparation job would misrepresent the dependency and its readiness.
