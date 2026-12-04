@@ -987,6 +987,8 @@ Instagram использует общий переход Chromium по HTTP(S), 
 Контракт, recovery и границы общего кода – [git-coordination](docs/git-coordination.md).
 Временный отказ GitHub GET и точный TCP dial timeout до HTTP-ответа обрабатывает
 общий hosted verifier в том же тикете. Новый проход заново проверяет весь attempt.
+При HTTP 502 на странице заданий verifier дочитывает с того же места
+меньшими страницами и проверяет полный набор заданий.
 Ожидание hosted CI в agent-skills имеет общий бюджет три часа после начала
 проверки. Время в FIFO до захвата тикета учитывается отдельно.
 В macOS Codex обычная задача использует `git:integrate -- --finish-worktree`.
