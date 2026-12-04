@@ -58,7 +58,7 @@ const assertDocumentAvailable = (page) => {
   if (failure) throw new MaxRuntimeError("MAX_SERVICE_HTTP_ERROR", "MAX returned an HTTP error.", failure);
 };
 const POLICY_MODES = new Set(["confirm", "read-only"]);
-const ADAPTER_VERSION = "55";
+const ADAPTER_VERSION = "56";
 const PHOTO_DOWNLOAD_REF_PATTERN = /^max-photo\/v[12]\.[a-f0-9]{64}$/u;
 const MEMBER_REMOVE_ACTION = /(?:удалить|исключить|убрать)\s+(?:участника|из\s+(?:чата|группы|беседы))|(?:remove|kick)\s+(?:participant|member|from\s+(?:chat|group))/iu;
 const MAX_UI_READY_TIMEOUT_MS = 10_000;
@@ -5988,10 +5988,20 @@ const openSelectedPhoto = async (page, options, target) => {
 
 const prepareAssistPhotoViewer = async (page, options) => {
   await loadHistoryPages(page, options.pages, options.timeoutMs);
-  const target = await findPhotoDownloadTarget(page, options, async () => {
-    await openChat(page, options);
-    await loadHistoryPages(page, options.pages, options.timeoutMs);
-  });
+  let target;
+  try {
+    target = await findPhotoDownloadTarget(page, options, async () => {
+      await openChat(page, options);
+      await loadHistoryPages(page, options.pages, options.timeoutMs);
+    });
+  } catch (error) {
+    if (!(error instanceof MaxRuntimeError) || error.code !== "MAX_PHOTO_REFERENCE_INVALID") throw error;
+    // MAX can render different thumbnails in the background and in a visible
+    // window. Read in the same mode as the assisted viewer so the fresh ref
+    // can identify the photo before opening it.
+    throw new MaxRuntimeError(error.code,
+      "The photo reference did not match in the assisted window. Use read --headed in the same chat and use its fresh downloadRef.");
+  }
   try {
     const viewer = await openSelectedPhoto(page, options, target);
     await viewer.waitFor({ state: "visible", timeout: options.timeoutMs });

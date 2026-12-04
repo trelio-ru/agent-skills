@@ -192,6 +192,17 @@ test('MAX photo assist shows the selected viewer when automatic source matching 
   await assert.rejects(inspectAssistDownloadSurface(page), { code: 'MAX_ASSIST_DOWNLOAD_TARGET_CHANGED' });
 });
 
+test('MAX photo assist suggests reading the visible chat when the background thumbnail differs', async () => {
+  const background = fixture(bubble('small-thumbnail'));
+  const headed = fixture(bubble('large-thumbnail'));
+  const { candidates } = await read(background.page);
+  const target = { ...options(), attachmentRef: candidates[0].downloadRef };
+  await assert.rejects(prepareAssistPhotoViewer(headed.page, target), {
+    code: 'MAX_PHOTO_REFERENCE_INVALID', message: /read --headed/u,
+  });
+  assert.deepEqual(headed.log, []);
+});
+
 test('MAX photo budget cannot turn an unexamined duplicate into a unique selector',async()=>{
  const {page}=fixture(Array.from({length:21},(_,i)=>bubble(`photo-${i}`)).join(''));
  const {messages,candidates}=await read(page);
