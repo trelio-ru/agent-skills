@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "yandex-wordstat",
+    "version": "1.0.0",
+    "summary": "Статистика запросов Яндекса в управляемом браузере с личным входом.",
+    "routingSummary": "Read Yandex Wordstat keyword frequencies, related searches, trends, and regional statistics, and download CSV reports."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Войдите в Яндекс ID в отдельном видимом Chromium Трелио. После входа откроется Вордстат.",
+      "Когда откроется Вордстат, закройте окно или сообщите «готово». Сессия сохранится локально. Запросы будут выполняться без окна."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.36.7",
+    "entrypoint": { "path": "trelio-yandex-wordstat.mjs", "interpreter": "node" },
+    "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
+    "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },
+    "files": [
+      { "source": "scripts/trelio-yandex-wordstat.mjs", "path": "trelio-yandex-wordstat.mjs", "mode": 493 },
+      { "source": "trelio-browser-text-input.json", "path": "trelio-browser-text-input.json", "mode": 420 }
+    ]
+  }
+}
