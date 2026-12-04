@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { directDocumentReads, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
-export const SKILL_VERSION = '1.3.2';
+export const SKILL_VERSION = '1.3.3';
 // The signed host must be able to select a guest even when a personal account
 // is already bound. The provider never rewrites the host's session identity.
 export const MINIMUM_HOST_VERSION = '3.39.5';
@@ -76,11 +76,8 @@ export function parseCommand(argv) {
   if (Object.entries(allowed).some(([key, type]) => !type.endsWith('?') && !Object.hasOwn(args, key))) {
     throw new EditorFailure('EDITORS_COMMAND_INVALID');
   }
-  if (operation === 'read-text' && (['query', 'controlQuery'].some(key => args[key]?.length > 120)
-      || args.offset !== undefined && (args.offset < 0 || args.offset > 100_000)
-      || args.controlOffset !== undefined && (args.controlOffset < 0 || args.controlOffset > 1200))) {
-    throw new EditorFailure('EDITORS_COMMAND_INVALID');
-  }
+  // The host validates its own observation and control limits. Keeping a
+  // second set here preempted the native diagnostic when those limits differ.
   if (operation === 'open-home') {
     if (!Object.hasOwn(startPages, args.editor)) throw new EditorFailure('EDITORS_COMMAND_INVALID');
     return { operation, browserOperation: 'navigate', args: { url: startPages[args.editor] } };

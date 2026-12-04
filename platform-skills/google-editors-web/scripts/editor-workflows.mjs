@@ -48,12 +48,13 @@ export class EditorFailure extends Error {
   }
 }
 
-// Admit editor navigation, never download URLs, sign-in callbacks supplied by
-// the model, Drive sharing links or invented private Google service endpoints.
+// Normalize Google's editor/viewer links to the reference the browser can
+// attest. The selected browser profile owns identity, so /u/N is presentation
+// syntax and never overrides the selected account.
 export function editorLink(value, requiredKind) {
   let url;
   try { url = new URL(value); } catch { throw new EditorFailure('EDITORS_TARGET_INVALID'); }
-  const match = /^\/(document|spreadsheets)\/d\/([A-Za-z0-9_-]{12,180})\/edit\/?$/u.exec(url.pathname);
+  const match = /^\/(document|spreadsheets)(?:\/u\/\d+)?\/d\/([A-Za-z0-9_-]{12,180})(?:\/(?:edit|view|preview))?\/?$/u.exec(url.pathname);
   if (url.origin !== EDITORS || url.username || url.password || !match || requiredKind && match[1] !== requiredKind) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
@@ -115,12 +116,7 @@ const fields = {
 };
 const createKind = { 'create-document': 'document', 'create-spreadsheet': 'spreadsheets' };
 const titleLabels = { document: ['Google Docs', 'Google Документы'], spreadsheets: ['Google Sheets', 'Google Таблицы'] };
-const newTitles = { document: ['Untitled document', 'Новый документ'], spreadsheets: ['Untitled spreadsheet', 'Новая таблица'] };
 export const directDocumentReads = ['read-document', 'read-document-section'];
-
-function regularText(value, limit, allowEmpty = false) {
-  return literalText(value, limit, allowEmpty) && value === value.trim();
-}
 
 function literalText(value, limit, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -132,51 +128,64 @@ export function parseWorkflow(name, raw) {
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(createKind, name)) {
-    if (Object.keys(spec).length !== 1 || !regularText(spec.title, 180)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    if (Object.keys(spec).length !== 1 || !validNewTitle(spec.title, createKind[name])) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { kind: createKind[name], newTitle: spec.title };
   }
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  // A direct document read can discover its visible title in the same visit.
-  // Writes still require a separately observed title before using controls.
-  const discoverTitle = (name === 'inspect-file' || directDocumentReads.includes(name)) && !Object.hasOwn(spec, 'title');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
-  const required = ['url', ...(discoverTitle ? [] : ['title']), ...(visiblePage ? ['view'] : fields[name])];
-  if (Object.keys(spec).length !== required.length || required.some(key => !Object.hasOwn(spec, key))
-      || (!discoverTitle && !regularText(spec.title, 240)) || typeof spec.url !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (required.includes('sheet') && !literalText(spec.sheet, 100)
-      || required.includes('value') && typeof spec.value !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const optional = ['title'];
+  if (name === 'copy-document') optional.push('destination');
+  if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
+  const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
+  if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
+      || required.some(key => !Object.hasOwn(spec, key))
+      || (Object.hasOwn(spec, 'title') && typeof spec.title !== 'string')
+      || typeof spec.url !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (required.includes('value') && typeof spec.value !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
   // Signed host field checks support single-line values up to 512 code
   // units. Preserve literal spaces and let a blank replacement delete text.
   if (required.includes('search') && !literalText(spec.search, 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (['rename-file', 'copy-document'].includes(name) && !regularText(spec.newTitle, 180))
+  if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'copy-document' && Object.hasOwn(spec, 'destination') && spec.destination !== 'my_drive') {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (name === 'copy-document' && spec.destination !== 'my_drive') throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (visiblePage && !['current', 'next', 'previous'].includes(spec.view)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (name === 'read-document-section' && !visiblePage && (!Number.isSafeInteger(spec.offset) || spec.offset < 0 || spec.offset > 2 * 1024 * 1024
-      || !Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 2000)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'read-document-section' && !visiblePage && (!Number.isSafeInteger(spec.offset) || spec.offset < 0
+      || !Number.isSafeInteger(spec.limit) || spec.limit < 1)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const link = editorLink(spec.url, name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined);
+  if (link.kind === 'spreadsheets' && link.navigationUrl) {
+    // Workflows get their range from the spec. Keep the gid on its own so
+    // Chromium can attest it even if the share link also points at a cell.
+    const navigation = new URL(link.navigationUrl);
+    navigation.hash = new URL(link.url).hash;
+    link.navigationUrl = navigation.href;
+  }
+  if (Object.hasOwn(spec, 'newTitle') && !validNewTitle(spec.newTitle, link.kind)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'export-file' && (!Object.hasOwn(downloadFormats, spec.format) || downloadFormats[spec.format].kind !== link.kind)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  if (['add-sheet', 'select-sheet', 'open-sheet-import'].includes(name) && !new URL(link.url).hash) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
   if (required.includes('range')) {
-    // The name is for the human reader. The URL's gid identifies the sheet
-    // even when another tab has a similar name or the toolbar is repainted.
-    if (!new URL(link.url).hash) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
     const bounds = parseRange(spec.range);
     if (Object.hasOwn(spec, 'column') && (!Number.isSafeInteger(spec.column) || spec.column < bounds.startColumn || spec.column > bounds.endColumn)) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
   }
-  return { ...spec, ...link, ...(discoverTitle ? { discoverTitle: true } : {}) };
+  return { ...spec, ...link };
+}
+
+// Chromium collapses spaces and caps the displayed title at 240 characters.
+// Validate new names against the actual field-check and read-back contracts.
+const displayText = value => value.replace(/\s+/gu, ' ').trim();
+function validNewTitle(value, kind) {
+  return literalText(value, 512) && displayText(value).length > 0
+    && displayText(value).length + 3 + Math.max(...titleLabels[kind].map(label => label.length)) <= 240;
 }
 
 // The native frame supplies both the title and the canonical document link.
 function visibleEditorTitle(value, kind) {
   const suffix = titleLabels[kind].map(label => ' - ' + label).find(label => typeof value === 'string' && value.endsWith(label));
-  const title = suffix && value.slice(0, -suffix.length);
-  return title || null;
+  return suffix ? value.slice(0, -suffix.length) : value ?? '';
 }
 
 const findMenu = /^(?:Find and replace|Найти и заменить)(?: [⌘Ctrl].*)?$/u;
@@ -193,7 +202,7 @@ function documentAccessRequired(frame) {
   // A public editor can offer Sign in in its toolbar. Require the dedicated
   // Google sign-in page or the access page's own message, not that control.
   return /^(?:Sign in\s*[-–]\s*Google Accounts|Google Docs:\s*Sign[ -]in|Вход\s*[-–]\s*Аккаунты Google|Google Документы:\s*вход в систему)$/iu.test(frame.title ?? '')
-    || !visibleEditorTitle(frame.title, 'document')
+    || !frame.documentReference
       && /^(?:You need access|Вам нужен доступ|У вас нет доступа|Войдите, чтобы продолжить)\s*$/imu.test(frame.text ?? '');
 }
 
@@ -205,6 +214,8 @@ class Editor {
   constructor(perform, spec, platform, directRead) {
     this.perform = perform;
     this.spec = spec;
+    this.url = spec.url;
+    this.navigationUrl = spec.navigationUrl;
     this.platform = platform;
     this.directRead = directRead;
     this.sessionId = null;
@@ -248,47 +259,60 @@ class Editor {
     return second;
   }
 
-  async observe(args = {}, { allowedTitles = [this.spec.title], allowNewSheet = false } = {}) {
+  async observe(args = {}, { allowNewSheet = false } = {}) {
     const frame = this.acceptReady(await this.readFrame(args));
-    return this.verifyTarget(frame, allowedTitles, allowNewSheet);
+    return this.verifyTarget(frame, allowNewSheet);
   }
 
-  verifyTarget(frame, allowedTitles = [this.spec.title], allowNewSheet = false) {
-    if (frame.kind !== 'trelio.browser-text/v1') throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
-    const title = visibleEditorTitle(frame.title, this.spec.kind);
-    if (!title || (!this.spec.discoverTitle && !allowedTitles.includes(title))) {
-      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
-    }
+  verifyTarget(frame, allowNewSheet = false) {
     let observed;
     try { observed = editorLink(frame.documentReference, this.spec.kind); }
-    catch { throw new EditorFailure('EDITORS_TARGET_UNVERIFIED'); }
-    const target = new URL(this.spec.url);
+    catch { throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage); }
+    const target = new URL(this.url);
     const address = new URL(observed.url);
-    if (observed.id !== this.spec.id || target.pathname !== address.pathname
+    if (target.pathname !== address.pathname
       || (!allowNewSheet && target.hash && target.hash !== address.hash) || (target.search && target.search !== address.search)) {
-      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
+    }
+    // A link without a selector opens the active tab. Use the tab the
+    // browser actually reports for all following controls and read-back.
+    if (!allowNewSheet) this.url = observed.url;
+    return frame;
+  }
+
+  verifyTitle(frame, expected = this.spec.title) {
+    // A title supplied by the caller is an extra check on the initial file.
+    // A rename during later observations does not change the file identity.
+    if (expected !== undefined && visibleEditorTitle(frame.title, this.spec.kind) !== displayText(expected)) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
     }
     return frame;
   }
 
+  requireActiveSheet() {
+    // Only operations on the active tab need a gid. Check at the point of
+    // use, after a whole-book URL has had a chance to resolve it.
+    if (!new URL(this.url).hash) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
+  }
+
   async reopen() {
-    return this.navigate(this.spec.navigationUrl ?? this.spec.url, { knownEditor: true });
+    return this.navigate(this.navigationUrl ?? this.url, { knownEditor: true });
   }
 
   async prepareReplacement() {
     this.stage = 'document_observation';
     const frame = await this.readFrame();
     // The exact live file/tab can go straight to the baseline export. Reloading
-    // it adds a navigation before the one reviewed write and can discard the
-    // editor. Reuse requires fresh host evidence, including the full selector.
+    // it discards the editor. Reuse only the requested URL with its selector;
+    // a bare file link may need navigation to Google's default tab.
     // A protected refusal must never turn into a navigation or an input.
     if (frame?.state !== 'preparing' && !(frame?.state === 'error' && frame.reason === 'session_closed' && !this.sessionId)) {
       const ready = this.acceptReady(frame);
       if (ready.kind !== 'trelio.browser-text/v1') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
-      if (ready.documentReference === this.spec.url) return this.verifyTarget(ready);
+      if (ready.documentReference === this.url) return this.verifyTitle(this.verifyTarget(ready));
     }
     this.stage = 'document_navigation';
-    return this.reopen();
+    return this.verifyTitle(await this.reopen());
   }
 
   async navigate(url, { knownEditor = false } = {}) {
@@ -330,14 +354,22 @@ class Editor {
     return { frame, item: controls[0] ?? null };
   }
 
-  async localized(labels, role) {
-    for (const label of labels) {
-      try { return await this.control([label], role, label); }
-      catch (error) {
-        if (!(error instanceof EditorFailure) || error.code !== 'EDITORS_UI_UNSUPPORTED') throw error;
-      }
+  async localized(labels, role, allowMissing = false) {
+    // Both translations describe the same control. Prefer the visible match
+    // in the actual frame, irrespective of the file's title or UI language.
+    const frame = await this.observe();
+    const matches = frame.controls.filter(item => role === item.role && labels.includes(item.label));
+    if (!frame.scanLimited && frame.nextControlsOffset === null) {
+      if (matches.length === 1 || allowMissing && !matches.length) return { frame, item: matches[0] ?? null };
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
     }
-    throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+    // On large pages filter before Chromium paginates controls.
+    for (const label of labels) {
+      const found = await this.control(labels, role, label, undefined, true);
+      if (found.item) return found;
+    }
+    if (allowMissing) return { frame, item: null };
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
   }
 
   async click({ frame, item }) {
@@ -356,8 +388,9 @@ class Editor {
   }
 
   async openFindDialog() {
-    await this.click(await this.localized(UI.edit, 'menuitem'));
-    const primary = (await this.observe()).title.endsWith('Google Документы') ? UI.findReplace[1] : UI.findReplace[0];
+    const edit = await this.localized(UI.edit, 'menuitem');
+    await this.click(edit);
+    const primary = UI.findReplace[Number(edit.item.label === UI.edit[1])];
     await this.click(await this.control(findMenu, 'menuitem', primary));
     // These toggles are potentially remembered by Google, including the
     // live default to ignore accents. Read them again on the final frame.
@@ -397,10 +430,9 @@ class Editor {
     return result.count;
   }
 
-  async waitForSave() {
-    const russian = /Google (Таблицы|Документы)$/u.test((await this.observe()).title);
-    const query = russian ? 'статус документа' : 'document status';
-    const saved = russian ? /^Статус документа: Сохранено на Диске[.! ]*$/u : /^Document status: Saved to Drive[.! ]*$/u;
+  async waitForSave(frame) {
+    const saved = /^(?:Статус документа: Сохранено на Диске|Document status: Saved to Drive)[.! ]*$/u;
+    const query = /Google (Таблицы|Документы)$/u.test(frame.title) ? 'статус документа' : 'document status';
     const until = performance.now() + 12_000;
     do {
       const status = await this.observe({ controlQuery: query });
@@ -412,9 +444,6 @@ class Editor {
 }
 
 async function renameFile(editor, newTitle) {
-  // The caller already opened and verified this file. No blur or Save is
-  // needed when Google already displays the requested title.
-  if (newTitle === editor.spec.title) return { outcome: 'verified', title: newTitle, url: editor.spec.url };
   const rename = await editor.localized(UI.rename, 'textbox');
   await editor.click(rename);
   const previous = await editor.observe();
@@ -425,48 +454,36 @@ async function renameFile(editor, newTitle) {
     // Title fields can save on blur; treat the first typing as the possible
     // mutation. No retry can follow an ambiguous native reply.
     await editor.call('type-text', { frameId: frame.frameId, text: newTitle });
-    const interim = await editor.observe({ checks: [check] }, { allowedTitles: [editor.spec.title, newTitle] });
+    const interim = await editor.observe({ checks: [check] });
     if (!interim.fieldChecks?.some(value => value.id === check.id && value.state === 'matches')) throw Error('unverified title input');
     await editor.call('key', { frameId: interim.frameId, key: 'Enter' });
-    editor.spec = { ...editor.spec, title: newTitle };
-    await editor.waitForSave();
-    const checked = await editor.reopen();
-    return { outcome: 'verified', title: newTitle, url: checked.documentReference };
+    await editor.waitForSave(interim);
+    editor.verifyTitle(await editor.reopen(), newTitle);
+    return { outcome: 'verified', title: newTitle, url: editor.url };
   } catch {
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
   }
 }
 
 async function addSheet(editor) {
-  const { spec } = editor;
-  const russian = (await editor.observe()).title.endsWith('Google Таблицы');
-  const query = russian ? 'Лист' : 'Sheet';
-  const defaultName = russian ? /^Лист\s*\d+$/u : /^Sheet\s*\d+$/u;
-  const before = await editor.observe({ controlQuery: query });
-  if (before.scanLimited || before.nextControlsOffset !== null) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
-  const original = new Set(before.controls.filter(item => item.role === 'button' && defaultName.test(item.label)).map(item => item.label));
+  editor.requireActiveSheet();
+  const original = editor.url;
   const add = await editor.localized(UI.addSheet, 'button');
   try {
-    // Google's control creates and selects one sheet. Verify both the new
-    // tab identity and its rendered name while keeping the original file ID.
+    // Google's control creates and selects one tab. Its new gid in the same
+    // book is the identity. The localized default name may not be visible.
     try { await editor.click(add); } catch { /* Only read-back is allowed. */ }
-    const originalGid = new URL(spec.url).hash;
     const until = performance.now() + 8_000;
     do {
-      const after = await editor.observe({ controlQuery: query }, { allowNewSheet: true });
-      const target = new URL(after.documentReference);
-      const names = after.controls.filter(item => item.role === 'button' && defaultName.test(item.label) && !original.has(item.label));
-      if (after.scanLimited || after.nextControlsOffset !== null || names.length > 1) {
-        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
-      }
-      // The tab and URL can render separately after the one click. Keep
-      // sampling this file until both identify the same new tab.
-      if (target.hash && target.hash !== originalGid && names.length === 1) {
-        editor.spec = { ...spec, url: target.href };
-        await editor.waitForSave();
+      const after = await editor.observe({}, { allowNewSheet: true });
+      const target = editorLink(after.documentReference, 'spreadsheets').url;
+      if (new URL(target).hash && target !== original) {
+        editor.url = target;
+        editor.navigationUrl = undefined;
+        await editor.waitForSave(after);
         const verified = await editor.reopen();
-        await editor.control([names[0].label], 'button', names[0].label);
-        return { outcome: 'verified', sheet: names[0].label, url: verified.documentReference };
+        const selected = verified.controls.filter(item => item.role === 'option' && item.selected === true);
+        return { outcome: 'verified', sheet: selected.length === 1 ? selected[0].label : null, url: editor.url };
       }
       await delay(250);
     } while (performance.now() < until);
@@ -477,10 +494,14 @@ async function addSheet(editor) {
 }
 
 async function selectSheet(editor, sheet) {
+  editor.requireActiveSheet();
   // Google exposes menu items across the whole page. Select only an item that
   // appeared when All sheets opened, never an already-visible editor action
   // with the same label as the requested sheet.
   const before = await editor.observe({ controlQuery: sheet });
+  if (before.controls.some(item => item.role === 'option' && item.label === sheet && item.selected === true)) {
+    return { sheet, url: editor.url };
+  }
   if (before.scanLimited || before.nextControlsOffset !== null
       || before.controls.some(item => item.role === 'menuitem' && item.label === sheet)) {
     throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
@@ -502,7 +523,7 @@ async function selectSheet(editor, sheet) {
   const tabs = selected.controls.filter(item => ['button', 'option'].includes(item.role) && item.label === sheet);
   // An already-active tab has no gid transition. Accept that case only if
   // Google exposes its selected state; an arbitrary visible tab is insufficient.
-  const sameSheet = opened.hash === new URL(editor.spec.url).hash;
+  const sameSheet = opened.hash === new URL(editor.url).hash;
   if (!opened.hash || selected.scanLimited || selected.nextControlsOffset !== null || tabs.length !== 1
       || sameSheet && tabs[0].selected !== true) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
@@ -518,21 +539,17 @@ async function showDocumentTabs(editor) {
   catch (error) { if (error.code !== 'EDITORS_UI_UNSUPPORTED') throw error; }
   if (show) await editor.click(show);
   await editor.localized(UI.hideDocumentTabs, 'button');
-  return { outcome: 'tabs_visible', url: editor.spec.url };
+  return { outcome: 'tabs_visible', url: editor.url };
 }
 
 async function createFile(editor, spec) {
   try {
     // This is Google's ordinary browser creation page. Navigation itself
     // creates the file, hence all subsequent failures keep an unknown fence.
-    await editor.navigate(EDITORS + '/' + spec.kind + '/create');
-    const frame = await editor.call('read-text', { includeControls: true });
+    const started = await editor.navigate(EDITORS + '/' + spec.kind + '/create');
+    const frame = started.documentReference ? started : await editor.call('read-text', { includeControls: true });
     const created = editorLink(frame.documentReference, spec.kind);
-    const title = newTitles[spec.kind].find(candidate =>
-      titleLabels[spec.kind].some(label => frame.title === candidate + ' - ' + label));
-    if (!title) throw Error('unexpected creation page');
-    editor.spec = { ...created, title };
-    if (title === spec.newTitle) return { outcome: 'verified', title, url: created.url };
+    editor.url = created.url;
     return await renameFile(editor, spec.newTitle);
   } catch {
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
@@ -540,7 +557,6 @@ async function createFile(editor, spec) {
 }
 
 async function copyDocument(editor, spec) {
-  if (new URL(spec.url).search) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
   const russian = (await editor.observe()).title.endsWith('Google Документы');
   const folder = russian ? 'Кнопка для выбора папки. Сейчас выбрана папка "Мой диск".' : 'Folder picker. Currently selected folder is "My Drive".';
   await editor.click(await editor.localized(UI.file, 'menuitem'));
@@ -563,7 +579,7 @@ async function copyDocument(editor, spec) {
     do {
       const frame = await editor.call('read-text', { includeControls: true });
       if (frame.kind === 'trelio.browser-text/v1' && frame.documentReference
-          && titleLabels.document.some(label => frame.title === spec.newTitle + ' - ' + label)) {
+          && visibleEditorTitle(frame.title, 'document') === displayText(spec.newTitle)) {
         const copied = editorLink(frame.documentReference, 'document');
         if (copied.id !== spec.id) return { outcome: 'verified', title: spec.newTitle, url: copied.url };
       }
@@ -602,14 +618,16 @@ async function replaceDocument(editor, spec) {
     try { await editor.click({ frame: result.frame, item: buttons[0] }); }
     catch { /* The only operation left is the read-back. */ }
     await editor.closeFindDialog();
-    await editor.waitForSave();
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // The TXT is read from Google without reloading the editor. Its exact
+    // contents prove the result without a separate localized Save badge.
+    const waits = [250, 750, 1500];
+    for (let attempt = 0; attempt <= waits.length; attempt++) {
       const after = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
       if (after === expected) return { outcome: 'verified', replacementCount: 1, originalCount: after.split(spec.search).length - 1, verification: 'fresh_text_export' };
       // An exact copy of the baseline can be a lagging export. A third
       // version is evidence of a different edit and must never be ignored.
-      if (after !== before || attempt === 2) break;
-      await delay(250 * (attempt + 1));
+      if (after !== before || attempt === waits.length) break;
+      await delay(waits[attempt]);
     }
     throw new EditorFailure('EDITORS_READBACK_MISMATCH');
   } catch {
@@ -618,9 +636,10 @@ async function replaceDocument(editor, spec) {
 }
 
 async function download(editor, format, { inlineCsv = false } = {}) {
-  const before = await editor.observe();
-  await editor.click(await editor.localized(UI.file, 'menuitem'));
-  const russian = /Google (Таблицы|Документы)$/u.test(before.title);
+  const file = await editor.localized(UI.file, 'menuitem', true);
+  if (!file.item) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
+  await editor.click(file);
+  const russian = file.item.label === UI.file[1];
   const downloadLabel = UI.download[Number(russian)];
   const menu = await editor.control(downloadMenu, 'menuitem', downloadLabel, undefined, true);
   if (!menu.item) {
@@ -635,15 +654,24 @@ async function download(editor, format, { inlineCsv = false } = {}) {
   // (`Формат C SV` / `Текст в формате T XT`). Join whitespace only for the
   // type label, and still require one exact visible menu destination.
   const rule = downloadFormats[format];
-  const { frame, item } = await editor.control(label => rule.label.test(label.replace(/\s+/gu, '')), 'menuitem', rule.query[Number(russian)]);
+  const { frame, item } = await editor.control(label => rule.label.test(label.replace(/\s+/gu, '')), 'menuitem', rule.query[Number(russian)], undefined, true);
+  if (!item) {
+    // Escape closes the submenu first and then its parent File menu. The
+    // reader can still show the document when only this format is missing.
+    await editor.call('key', { frameId: frame.frameId, key: 'Escape' });
+    const parent = await editor.control(downloadMenu, 'menuitem', downloadLabel, undefined, true);
+    if (parent.item) await editor.call('key', { frameId: parent.frame.frameId, key: 'Escape' });
+    throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
+  }
+  const source = editor.url;
   const receipt = await editor.call('download-attachment', {
     frameId: frame.frameId, x: item.x, y: item.y, ...(inlineCsv ? { inlineMimeType: 'text/csv' } : {}),
   });
-  const after = await editor.observe();
-  // Both native observations must refer to the same editor and gid. A passive
-  // operation never opens a file receipt, even if an incompatible worker sent one.
+  await editor.observe();
+  // Compare canonical identities from the control and the read-back.
+  // If a selector was previously absent, it cannot silently change here.
   const expectedKind = inlineCsv ? 'trelio.browser-inline-text/v1' : 'trelio.browser-file/v1';
-  if (receipt.kind !== expectedKind || receipt.mimeType !== rule.mime || before.documentReference !== after.documentReference
+  if (editor.url !== source || receipt.kind !== expectedKind || receipt.mimeType !== rule.mime
       || inlineCsv && (receipt.reason !== 'none' || typeof receipt.text !== 'string' || !receipt.text.isWellFormed())) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED');
   }
@@ -660,10 +688,16 @@ async function officeExport(editor, format) {
   return readExportBytes(receipt, downloadFormats[format].mime, editor.sessionId, 20 * 1024 * 1024);
 }
 
-async function readDocumentSection(editor, { offset, limit }) {
-  const document = Array.from(await exportDocumentText(editor));
-  if (offset > document.length) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  const next = Math.min(offset + limit, document.length);
+function documentSection(text, offset, limit) {
+  const document = Array.from(text);
+  const end = Math.min(offset + limit, document.length);
+  let next = offset, bytes = 2;
+  for (; next < end; next++) {
+    // Count JSON bytes, including escapes, so the caller can continue in
+    // character offsets without exceeding the signed result transport.
+    bytes += Buffer.byteLength(JSON.stringify(document[next])) - 2;
+    if (bytes > 14_000) break;
+  }
   return { text: document.slice(offset, next).join(''), offset, nextOffset: next < document.length ? next : null,
     representation: 'plain_text_export' };
 }
@@ -679,9 +713,8 @@ async function visibleDocumentPage(editor, view) {
       deltaY: Math.floor(frame.height * .65) * (view === 'next' ? 1 : -1) });
     if (result?.state === 'error' && result.reason === 'stale_frame') editor.pinSession(result);
     else editor.acceptReady(result);
-    // A stale gesture may already have moved the viewport. Observe where it
-    // ended instead of scrolling twice or returning an old image.
-    await editor.observe();
+    // A stale gesture may already have moved the viewport. Capture its
+    // current position and verify the target below without scrolling twice.
   }
   const capture = await editor.call('screenshot', {});
   if (capture.kind !== 'trelio.visual-browser/v1' || !capture.image) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
@@ -694,10 +727,11 @@ async function visibleDocumentPage(editor, view) {
 async function readDirectDocument(name, editor, spec) {
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   try {
-    if (name === 'read-document-section') return await readDocumentSection(editor, spec);
     const document = await exportDocumentText(editor);
-    if (Buffer.byteLength(JSON.stringify(document)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
-    return { text: document, representation: 'plain_text_export' };
+    if (name === 'read-document' && Buffer.byteLength(JSON.stringify(document)) <= 14_000) {
+      return { text: document, representation: 'plain_text_export' };
+    }
+    return documentSection(document, spec.offset ?? 0, spec.limit ?? Infinity);
   } catch (error) {
     // This is a viewport, never a substitute for an arbitrary character
     // offset, an original file, or an explicit access/browser refusal.
@@ -717,18 +751,13 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   }
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
-  const opened = await editor.reopen();
-  if (directRead && spec.discoverTitle) {
-    // Pin the observed title before using a download control. Rechecks use
-    // both this title and the exact original file and tab.
-    editor.spec = { ...spec, title: visibleEditorTitle(opened.title, spec.kind), discoverTitle: false };
-  }
+  const opened = editor.verifyTitle(await editor.reopen());
   if (directRead) {
     editor.stage = 'document_read';
     return readDirectDocument(name, editor, spec);
   }
   if (name === 'inspect-file') return {
-    kind: spec.kind, title: visibleEditorTitle(opened.title, spec.kind), url: editorLink(opened.documentReference, spec.kind).url,
+    kind: spec.kind, title: visibleEditorTitle(opened.title, spec.kind), url: editor.url,
   };
   if (name === 'rename-file') return renameFile(editor, spec.newTitle);
   if (name === 'add-sheet') return addSheet(editor);
@@ -736,9 +765,10 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'show-document-tabs') return showDocumentTabs(editor);
   if (name === 'copy-document') return copyDocument(editor, spec);
   if (name === 'open-sheet-import') {
+    editor.requireActiveSheet();
     await editor.click(await editor.localized(UI.file, 'menuitem'));
     await editor.click(await editor.localized(UI.importSheet, 'menuitem'));
-    return { title: spec.title, url: spec.url, outcome: 'import_menu_selected' };
+    return { title: visibleEditorTitle(opened.title, spec.kind), url: editor.url, outcome: 'import_menu_selected' };
   }
   if (name === 'export-file') return download(editor, spec.format);
   if (name === 'read-document-outline') {
@@ -753,6 +783,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
     await editor.closeFindDialog();
     return { count };
   }
+  editor.requireActiveSheet();
   const csv = await download(editor, 'csv', { inlineCsv: true });
   const values = sliceCsv(csv.text, spec.range);
   const { startColumn, startRow } = parseRange(spec.range);

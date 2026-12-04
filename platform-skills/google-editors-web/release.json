@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-editors-web",
-    "version": "1.3.2",
-    "summary": "Просмотр страниц Google Документов, для которых Google отключил TXT-выгрузку. Обычные ссылки и буквальные замены с пробелами и пустым текстом.",
+    "version": "1.3.3",
+    "summary": "Операции по ссылке без обязательного заголовка и вручную указанного gid. Длинный текст возвращается по частям. Убраны лишние проверки при чтении, копировании и замене текста.",
     "routingSummary": "Read Google Docs as a guest or with an account, view pages when export is unavailable, inspect Sheets ranges, and edit text."
   },
   "connection": {
@@ -17,7 +17,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.3.2",
+    "version": "1.3.3",
     "minimumHostVersion": "3.39.5",
     "entrypoint": { "path": "trelio-google-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

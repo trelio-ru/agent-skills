@@ -75,6 +75,17 @@ test('typed same-session CSV is bounded and verified against the exact editor be
   })), file.perform)).kind, 'trelio.browser-file/v1');
 });
 
+test('a bare spreadsheet link binds the active gid and does not require the displayed name', async () => {
+  const command = 'read-sheet-range';
+  const input = parseWorkflow(command, JSON.stringify({ url: url.split('#')[0], range: 'A2:B2' }));
+  const current = sheetBrowser(normal);
+  assert.deepEqual((await executeWorkflow(command, input, current.perform)).values, [['001','12,4']]);
+  const changed = sheetBrowser({ ...normal, changedAfter: url.replace('gid=12','gid=13') });
+  await assert.rejects(executeWorkflow(command, input, changed.perform), /EDITORS_TARGET_UNVERIFIED/);
+  const position = parseWorkflow(command, JSON.stringify({ url: url + '&range=Z9', range: 'A2:B2' }));
+  assert.equal(position.navigationUrl, url);
+});
+
 test('the packaged CLI exposes only declared passive commands and never returns the inline transfer or its other rows', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'trelio-editors-passive-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

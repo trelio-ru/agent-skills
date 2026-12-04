@@ -23,6 +23,7 @@ test('validate the exact editor URL and command before touching the host', async
   })).url, docUrl + '?tab=t.0');
   assert.equal(parseCommand(['navigate', '--url', docUrl + '?resourcekey=0-synthetic&authuser=1#heading=h.fixture']).args.url,
     docUrl + '?resourcekey=0-synthetic#heading=h.fixture');
+  assert.equal(parseCommand(['navigate', '--url', docUrl.replace('/document/d/', '/document/u/1/d/').replace('/edit', '/preview')]).args.url, docUrl);
   assert.equal(parseCommand(['navigate', '--url', sheetUrl.replace('#gid', '?gid') + '&usp=sharing']).args.url, sheetUrl);
   const reference = 'https://external.example.test/reference';
   assert.equal(parseCommand(['navigate', '--url', reference]).args.url, reference);
@@ -40,7 +41,7 @@ test('validate the exact editor URL and command before touching the host', async
 
 async function docsFixture(t, { errorAfterClick = false, persistWrite = true, initial = 'first marker', title = 'Fixture', fieldMismatch = false,
   unexpectedEdit = '', createPage = false, copyWithSharing = false, openedReference = null, targetReference = docUrl,
-  blockedExport = false, staleFirstReadback = false, withoutDownload = false } = {}) {
+  blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'fixture.txt');
@@ -70,14 +71,14 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       control('menuitem', 'Edit', () => { page = 'edit-menu'; });
       control('menuitem', 'File', () => { page = 'file-menu'; });
       control('textbox', 'Rename', () => { field = 'Rename'; fields.Rename = title; });
-      control('button', 'Document status: Saved to Drive');
+      if (!withoutSaveBadge) control('button', 'Document status: Saved to Drive');
     }
     if (page === 'edit-menu') control('menuitem', 'Find and replace Ctrl+H', () => { page = 'dialog'; });
     if (page === 'file-menu') {
       if (!withoutDownload) control('menuitem', 'Download ►', () => { page = 'download'; });
       control('menuitem', 'Make a copy', () => { page = 'copy'; });
     }
-    if (page === 'download') control('menuitem', 'Plain Text (.txt)');
+    if (page === 'download' && !withoutTextFormat) control('menuitem', 'Plain Text (.txt)');
     if (page === 'copy') {
       control('textbox', 'Name', () => { field = 'Name'; });
       control('button', 'Folder picker. Currently selected folder is "My Drive".');
@@ -153,8 +154,8 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
     }
     if (op === 'key') {
       if (args.key === 'Escape') {
-        assert.equal(page, 'file-menu');
-        page = 'editor';
+        assert.ok(['download', 'file-menu'].includes(page));
+        page = page === 'download' ? 'file-menu' : 'editor';
         return result;
       }
       if (args.key === 'Backspace') {
@@ -184,8 +185,9 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
 }
 
 test('one literal replacement verifies the whole document via two exports without navigating during autosave', async (t) => {
-  const fake = await docsFixture(t);
-  const output = await executeWorkflow('replace-document-text', parseWorkflow('replace-document-text', JSON.stringify(docSpec)), fake.perform);
+  const fake = await docsFixture(t, { withoutSaveBadge: true });
+  const { title, ...target } = docSpec;
+  const output = await executeWorkflow('replace-document-text', parseWorkflow('replace-document-text', JSON.stringify(target)), fake.perform);
   assert.deepEqual(fake.state(), { document: 'second marker', writes: 1, navigations: 1, exports: 2 });
   assert.equal(output.outcome, 'verified');
   assert.equal(output.originalCount, 0);
@@ -224,6 +226,23 @@ test('viewer without Download returns the visible page and can scroll the same d
   assert.equal(fake.views.length, 5);
 });
 
+test('a document that lacks TXT still opens visually and a long TXT returns a continuation', async t => {
+  const read = (command, input, fake) => executeWorkflow(command,
+    parseWorkflow(command, JSON.stringify({ url: docUrl, ...input })), fake.perform);
+  const viewer = await docsFixture(t, { withoutTextFormat: true });
+  assert.equal((await read('read-document', {}, viewer)).kind, 'trelio.visual-browser/v1');
+  assert.equal(viewer.state().exports, 0);
+
+  const initial = '📄"'.repeat(4000);
+  const full = await docsFixture(t, { initial });
+  const first = await read('read-document', {}, full);
+  const last = await read('read-document-section', { offset: first.nextOffset, limit: 9000 }, full);
+  assert.ok(first.nextOffset > 2000);
+  assert.equal(last.nextOffset, null);
+  assert.equal(first.text + last.text, initial);
+  assert.equal((await read('read-document-section', { offset: 9000, limit: 3 }, full)).text, '');
+});
+
 test('a Drive resource key survives navigation without becoming part of the editor identity', async t => {
   const decorated = docUrl + '?resourcekey=0-synthetic#heading=h.fixture';
   const fake = await docsFixture(t, { targetReference: decorated, title: 'a'.repeat(200) });
@@ -245,8 +264,6 @@ test('a direct read discovers the title and reads only the requested document', 
   assert.deepEqual(await executeWorkflow('read-document', read, fake.perform),
     { text: 'first marker', representation: 'plain_text_export' });
   assert.deepEqual(fake.state(), { document: 'first marker', writes: 0, navigations: 1, exports: 1 });
-  assert.throws(() => parseWorkflow('replace-document-text', JSON.stringify({ url: docUrl, search: 'a', replacement: 'b' })),
-    /EDITORS_SPEC_INVALID/u);
 });
 
 test('direct reads distinguish Google access denial from a browser failure without taking action', async () => {
@@ -327,7 +344,7 @@ test('a lost Replace response can be verified but cannot trigger another Replace
     else await assert.rejects(attempt, error => error.code === 'EDITORS_ACTION_UNKNOWN' && error.outcome === 'unknown');
     assert.equal(fake.state().writes, 1);
     assert.equal(fake.state().navigations, 1);
-    assert.equal(fake.state().exports, persistWrite ? 2 : 4);
+    assert.equal(fake.state().exports, persistWrite ? 2 : 5);
   }
 });
 
@@ -447,7 +464,7 @@ test('a preparing browser acknowledges a single navigation before the first insp
 
 test('rename and create use the protected title field, verify saved state and reopen the exact result', async (t) => {
   for (const [name, input] of [
-    ['rename-file', { url: docUrl, title: 'Fixture', newTitle: 'New title' }],
+    ['rename-file', { url: docUrl, newTitle: 'New title' }],
     ['create-document', { title: 'New title' }],
   ]) {
     const fake = await docsFixture(t, { createPage: name === 'create-document' });
@@ -460,9 +477,10 @@ test('rename and create use the protected title field, verify saved state and re
 
 test('copy verifies the My Drive destination and refuses inherited sharing without committing', async (t) => {
   const command = 'copy-document';
-  const spec = parseWorkflow(command, JSON.stringify({ url: docUrl, title: 'Fixture', newTitle: 'My copy', destination: 'my_drive' }));
-  const allowed = await docsFixture(t);
-  const refused = await docsFixture(t, { copyWithSharing: true });
+  const url = docUrl + '?tab=t.0';
+  const spec = parseWorkflow(command, JSON.stringify({ url, newTitle: 'My copy' }));
+  const allowed = await docsFixture(t, { targetReference: url });
+  const refused = await docsFixture(t, { targetReference: url, copyWithSharing: true });
   assert.deepEqual(await executeWorkflow(command, spec, allowed.perform), {
     outcome: 'verified', title: 'My copy', url: docUrl.replace('document_1234', 'document_9876'),
   });
@@ -499,7 +517,9 @@ test('adding a sheet verifies its new gid and never repeats the creation click',
         !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
   };
   const spec = parseWorkflow('add-sheet', JSON.stringify({ url: sheetUrl, title: 'Fixture' }));
+  // The new tab is verified by gid even when Google only exposes a generic
+  // button with no selected state for the newly added label.
   assert.deepEqual(await executeWorkflow('add-sheet', spec, perform),
-    { outcome: 'verified', sheet: 'Sheet2', url: newUrl });
+    { outcome: 'verified', sheet: null, url: newUrl });
   assert.deepEqual(calls, ['open old', 'add', 'open new']);
 });
