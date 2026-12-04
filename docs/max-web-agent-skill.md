@@ -180,7 +180,7 @@ query и fragment в ссылках запрещены. История берё�
 с тем же company/member/connection/account binding, exact чатом, полной
 метаинформацией сообщения и SHA-256 проверенных thumbnail bytes. Ref не является
 provider ID, credential или mutation authority; другие message selectors,
-`--attachment-index` кроме default и assist с ним запрещены. URL CDN меняются
+`--attachment-index` кроме default запрещены. URL CDN меняются
 при повторной навигации, поэтому сам URL и DOM-позиция не задают identity.
 Обычный ref остаётся действительным при добавлении предыдущего сообщения.
 Если в одном альбоме несколько плиток указывают на тот же источник, ref v2
@@ -216,9 +216,11 @@ Bytes, подписи и CDN URL не входят в handle/result/error или
 Оригинал сохраняет прежний attachment transfer с size/SHA-256 и exclusive
 owner-only output. `MAX_PHOTO_REFERENCE_INVALID` требует свежего exact read;
 `MAX_PHOTO_VIEWER_UNVERIFIED` сохраняет неизвестность результата и не разрешает
-blind retry. `assist-start --fallback-for download` работает с обычными файлами
-по точному сообщению. Он не принимает `--attachment-ref` и не подменяет
-скачивание оригинала через просмотрщик.
+blind retry. `assist-start --fallback-for download --chat EXACT_URL
+--attachment-ref REF --output PATH` открывает ту же плитку в просмотрщике
+для визуальной сверки без повторения проверки URL оригинала. Смена фотографии
+между снимком окна и кликом требует свежего снимка. Оператор или агент нажимает
+«Скачать» в открытом просмотрщике, а тот же файловый обработчик сохраняет оригинал.
 Source monitors/ACK и мутации не получают новых selectors или прав.
 
 Голосовое в обычном `read` проецируется как `kind=audio`. Для `download`

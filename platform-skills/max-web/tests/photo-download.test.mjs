@@ -6,7 +6,8 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { parseHTML } from 'linkedom';
 import { addPhotoDownloadReferences, visibleMessages, findPhotoDownloadTarget,
-  downloadPhotoAttachment, photoSourceDigest, readPhotoReferences, parseArguments, validateCommandOptions } from '../scripts/trelio-max.mjs';
+  downloadPhotoAttachment, photoSourceDigest, readPhotoReferences, parseArguments, validateCommandOptions,
+  prepareAssistAuthorization, assistTargetContext, prepareAssistPhotoViewer, inspectAssistDownloadSurface } from '../scripts/trelio-max.mjs';
 
 const identity = { TRELIO_SKILL_ID:'max-web', TRELIO_SKILL_RUNTIME_VERSION:'2.13.1',
   TRELIO_SKILL_COMPANY_ID:'11111111-1111-4111-8111-111111111111',
@@ -158,13 +159,38 @@ test('MAX photo identity rejects redirects, non-images, oversized/incomplete bod
  }
 });
 
-test('MAX photo selector belongs only to exact read-only download and never message mutations/assist',()=>{
+test('MAX photo assist carries the exact attachment ref into its worker and authorizes no message mutation', () => {
  validateCommandOptions(options());
- for(const patch of [{command:'reply',message:'test',confirm:true},{command:'assist-start',fallbackFor:'download'},
+ const assist = { ...options(), command: 'assist-start', fallbackFor: 'download' };
+ const authorization = prepareAssistAuthorization(assist);
+ assert.equal(authorization.mutationAuthorized, false);
+ assert.deepEqual(assistTargetContext(authorization.operation).targetMessage, { attachmentRef: assist.attachmentRef });
+ assert.notEqual(authorization.authorizationHash,
+   prepareAssistAuthorization({ ...assist, attachmentRef: assist.attachmentRef.replace(/a$/u, 'b') }).authorizationHash);
+ assert.throws(() => prepareAssistAuthorization({ ...assist, fallbackFor: 'reply' }));
+ for(const patch of [{command:'reply',message:'test',confirm:true},
   {targetText:'10:15'},{attachmentIndex:2},{attachmentRef:'invalid'},{chat:'Display name'}])
   assert.throws(()=>validateCommandOptions({...options(),...patch}));
 });
 
+test('MAX photo assist shows the selected viewer when automatic source matching fails', async () => {
+  const { page, log } = fixture(bubble('one') + bubble('two'), {
+    viewerSource: original => original.replace('expires=123', 'expires=789'),
+  });
+  const { candidates } = await read(page);
+  const target = { ...options(), attachmentRef: candidates[1].downloadRef };
+  await prepareAssistPhotoViewer(page, target);
+  assert.deepEqual(log, ['open-photo']);
+  const viewer = page.document.querySelector('dialog[open]');
+  assert.equal(viewer.querySelector('img').getAttribute('src'), source('two').replace('expires=123', 'expires=789'));
+  const snapshot = await inspectAssistDownloadSurface(page, { assignRefs: true });
+  assert.deepEqual(snapshot.controls.map(control => control.label), ['Скачать']);
+  assert.doesNotMatch(JSON.stringify(snapshot), /synthetic-|expires|i\.oneme/);
+  viewer.querySelector('img').setAttribute('src', source('one'));
+  assert.notEqual((await inspectAssistDownloadSurface(page)).fingerprint, snapshot.fingerprint);
+  viewer.removeAttribute('open');
+  await assert.rejects(inspectAssistDownloadSurface(page), { code: 'MAX_ASSIST_DOWNLOAD_TARGET_CHANGED' });
+});
 
 test('MAX photo budget cannot turn an unexamined duplicate into a unique selector',async()=>{
  const {page}=fixture(Array.from({length:21},(_,i)=>bubble(`photo-${i}`)).join(''));

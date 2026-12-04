@@ -58,7 +58,8 @@ const assertDocumentAvailable = (page) => {
   if (failure) throw new MaxRuntimeError("MAX_SERVICE_HTTP_ERROR", "MAX returned an HTTP error.", failure);
 };
 const POLICY_MODES = new Set(["confirm", "read-only"]);
-const ADAPTER_VERSION = "54";
+const ADAPTER_VERSION = "55";
+const PHOTO_DOWNLOAD_REF_PATTERN = /^max-photo\/v[12]\.[a-f0-9]{64}$/u;
 const MEMBER_REMOVE_ACTION = /(?:удалить|исключить|убрать)\s+(?:участника|из\s+(?:чата|группы|беседы))|(?:remove|kick)\s+(?:participant|member|from\s+(?:chat|group))/iu;
 const MAX_UI_READY_TIMEOUT_MS = 10_000;
 // A cold worker must launch Chrome, hydrate home and then resolve the exact
@@ -1445,10 +1446,10 @@ const validateCommandOptions = (options) => {
   if (options.description !== null && options.command !== "chat-update") {
     throw new Error(`${options.command} does not accept --description.`);
   }
-  // Photo references are read-only selectors, never provider IDs or mutation
-  // authority. Do not silently ignore one on another command (including assist).
+  // assist-start validates the requested operation as "download" through
+  // prepareAssistAuthorization. The same selector never authorizes a mutation.
   if (options.attachmentRef && (options.command !== "download"
-    || !/^max-photo\/v[12]\.[a-f0-9]{64}$/u.test(options.attachmentRef)
+    || !PHOTO_DOWNLOAD_REF_PATTERN.test(options.attachmentRef)
     || options.messageId || options.targetText || options.targetAuthor || options.attachmentIndex !== 1
     || !options.chat || normalizeChatUrl(options.chat) !== options.chat)) {
     throw new MaxRuntimeError("MAX_PHOTO_REFERENCE_INVALID", "Use one fresh photo downloadRef with download, an exact chat and no other message selectors.");
@@ -1612,6 +1613,7 @@ const prepareAssistAuthorization = (options) => {
     reaction: operation.reaction || null,
     toChat: operation.toChat || null,
     attachmentIndex: operation.attachmentIndex,
+    ...(operation.attachmentRef ? { attachmentRef: operation.attachmentRef } : {}),
     limit: operation.limit,
     pages: operation.pages,
     iterations: operation.iterations,
@@ -1633,7 +1635,9 @@ const prepareAssistAuthorization = (options) => {
 
 const assistTargetContext = (operation) => ({
   targetChat: operation.chat || null,
-  targetMessage: ASSIST_MESSAGE_TARGET_COMMANDS.has(operation.command)
+  targetMessage: operation.attachmentRef
+    ? { attachmentRef: operation.attachmentRef }
+    : ASSIST_MESSAGE_TARGET_COMMANDS.has(operation.command)
     ? {
       messageId: operation.messageId || null,
       targetText: operation.targetText || null,
@@ -4091,12 +4095,17 @@ const readAssistWorkerConfig = () => {
   const targetChatValid = value?.targetChat === null
     || (typeof value?.targetChat === "string" && value.targetChat.length > 0
       && value.targetChat.length <= 512);
-  const targetMessageValid = ASSIST_MESSAGE_TARGET_COMMANDS.has(value?.fallbackFor)
-    ? value?.targetMessage && ["messageId", "targetText", "targetAuthor"].every((key) => (
-      value.targetMessage[key] === null || (typeof value.targetMessage[key] === "string"
-        && value.targetMessage[key].length <= 8_192)))
-      && Object.values(value.targetMessage).some(Boolean)
-    : value?.targetMessage === null;
+  const targetMessage = value?.targetMessage;
+  let targetMessageValid = targetMessage === null;
+  if (targetMessage?.attachmentRef) {
+    targetMessageValid = value.fallbackFor === "download"
+      && typeof targetMessage.attachmentRef === "string"
+      && PHOTO_DOWNLOAD_REF_PATTERN.test(targetMessage.attachmentRef);
+  } else if (ASSIST_MESSAGE_TARGET_COMMANDS.has(value?.fallbackFor)) {
+    targetMessageValid = targetMessage && ["messageId", "targetText", "targetAuthor"].every((key) => (
+      targetMessage[key] === null || (typeof targetMessage[key] === "string"
+        && targetMessage[key].length <= 8_192))) && Object.values(targetMessage).some(Boolean);
+  }
   if (value?.schemaVersion !== 1
     || !UUID_PATTERN.test(value.sessionId || "")
     || !ASSIST_COMMANDS.has(value.fallbackFor)
@@ -4184,15 +4193,18 @@ const markAssistMemberSurface = (page) => page.evaluate(() => {
 
 const inspectAssistDownloadSurface = async (page, { assignRefs = false, point = null } = {}) => {
   const surface = await page.evaluate(({ assignRefs, point }) => {
-    const marked = document.querySelectorAll('[data-trelio-max-assist-download-surface="true"]');
+    const marked = document.querySelectorAll('[data-trelio-max-assist-download-surface="true"], dialog[open][data-trelio-max-assist-download-surface="photo"]');
     if (marked.length !== 1) return null;
     const message = marked[0];
+    const photoViewer = message.getAttribute('data-trelio-max-assist-download-surface') === 'photo';
+    const mediaSurface = photoViewer && (message.querySelector('.mover > .content') ?? message);
     const box = message.getBoundingClientRect();
     if (box.width < 8 || box.height < 8) return null;
     const label = (node) => String(node.getAttribute('aria-label') || node.getAttribute('title')
       || node.innerText || node.textContent || '').replace(/\s+/gu, ' ').trim();
     const candidates = Array.from(message.querySelectorAll('a[download], button, [role="button"]'))
-      .filter((node) => node.matches('a[download]') || /скач|download/iu.test(label(node)));
+      .filter((node) => node.matches('a[download]') || /скач|download/iu.test(label(node))
+        || (photoViewer && /^(?:увеличить|уменьшить|zoom in|zoom out)$/iu.test(label(node))));
     const controls = [];
     let pointAllowed = false;
     if (assignRefs) document.querySelectorAll('[data-trelio-max-assist-ref]').forEach((node) =>
@@ -4218,13 +4230,16 @@ const inspectAssistDownloadSurface = async (page, { assignRefs = false, point = 
       }
       if (controls.length >= 100) break;
     }
-    if (!controls.length) return null;
+    if (!controls.length && !photoViewer) return null;
     // Bind the exact selected message and file controls, not changing presence,
     // story animations or unrelated sidebar previews. The complete screenshot
     // is still visual evidence; its other controls gain no refs or point access.
     return { state: JSON.stringify({ url: window.location.href,
       viewport: [window.innerWidth, window.innerHeight],
       text: String(message.innerText || message.textContent || '').replace(/\s+/gu, ' ').trim(),
+      // Capture the image the operator saw. Its URL does not have to match
+      // the thumbnail, but changing slides after the screenshot invalidates it.
+      ...(mediaSurface ? { media: Array.from(mediaSurface.querySelectorAll('img, video'), node => node.getAttribute('src')) } : {}),
       box: [box.x, box.y, box.width, box.height], controls: binding }), controls, pointAllowed };
   }, { assignRefs, point });
   if (!surface) {
@@ -4777,7 +4792,9 @@ const runAssistWorker = async () => {
           ...config.targetMessage };
         await openChat(page, target);
         boundChatPath = new URL(page.url()).pathname;
-        if (config.targetMessage) {
+        if (target.attachmentRef) {
+          await prepareAssistPhotoViewer(page, target);
+        } else if (config.targetMessage) {
           await loadHistoryPages(page, target.pages, target.timeoutMs);
           const selected = await findMessageTarget(page, target);
           await selected.locator.scrollIntoViewIfNeeded({ timeout: target.timeoutMs });
@@ -5959,18 +5976,38 @@ const observePhotoViewer = ({ tileSource, expectedViewerSource = null }) => {
   return source;
 };
 
+const openSelectedPhoto = async (page, options, target) => {
+  const dialog = page.locator("dialog[open]");
+  if (await dialog.count() !== 0) throw new MaxRuntimeError(
+    "MAX_PHOTO_VIEWER_UNVERIFIED", "Close the existing MAX dialog before selecting a photo.");
+  // Open the tile already resolved by its account-bound ref. The manual path
+  // then shows MAX's viewer even if automatic source comparison cannot pass.
+  await target.image.locator("xpath=ancestor::button[contains(concat(' ', normalize-space(@class), ' '), ' tile ')][1]").click({ timeout: options.timeoutMs });
+  return dialog;
+};
+
+const prepareAssistPhotoViewer = async (page, options) => {
+  await loadHistoryPages(page, options.pages, options.timeoutMs);
+  const target = await findPhotoDownloadTarget(page, options, async () => {
+    await openChat(page, options);
+    await loadHistoryPages(page, options.pages, options.timeoutMs);
+  });
+  try {
+    const viewer = await openSelectedPhoto(page, options, target);
+    await viewer.waitFor({ state: "visible", timeout: options.timeoutMs });
+    await viewer.evaluate((dialog) => dialog.setAttribute("data-trelio-max-assist-download-surface", "photo"));
+  } catch {
+    throw new MaxRuntimeError("MAX_PHOTO_VIEWER_UNVERIFIED", "MAX did not open the selected photo in the assisted viewer.");
+  }
+};
+
 const downloadPhotoAttachment = async (page, options, refresh) => {
   const target = await findPhotoDownloadTarget(page, options, refresh);
   let transfer;
   let timer;
   let stage = "open-viewer";
   try {
-    if (await page.locator("dialog[open]").count() !== 0) throw new MaxRuntimeError(
-      "MAX_PHOTO_VIEWER_UNVERIFIED", "Close the existing MAX dialog before selecting a photo.");
-    // Only the tile proven by the fresh reference can open the viewer. Never
-    // use a message/album position, a page-global Download button or a guessed
-    // original-image URL. MAX itself chooses the original transfer.
-    await target.image.locator("xpath=ancestor::button[contains(concat(' ', normalize-space(@class), ' '), ' tile ')][1]").click({ timeout: options.timeoutMs });
+    await openSelectedPhoto(page, options, target);
     stage = "verify-viewer";
     const proof = await page.waitForFunction(observePhotoViewer, { tileSource: target.source }, { timeout: options.timeoutMs });
     let viewerSource;
@@ -7486,6 +7523,7 @@ export {
   readPhotoReferences,
   photoSourceDigest,
   findPhotoDownloadTarget,
+  prepareAssistPhotoViewer,
   downloadPhotoAttachment,
   downloadSelectedAttachment,
   downloadVoiceAttachment,
