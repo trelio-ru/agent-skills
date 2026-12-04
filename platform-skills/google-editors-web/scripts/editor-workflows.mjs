@@ -59,26 +59,34 @@ export function editorLink(value, requiredKind) {
   }
   const [kind, id] = match.slice(1);
   const uiKey = kind === 'document' ? 'tab' : 'gid';
-  const seen = new Set();
-  for (const [name, value] of url.searchParams) {
-    if (seen.has(name) || (name !== uiKey && !(name === 'usp' && ['sharing', 'drive_link'].includes(value)))) {
-      throw new EditorFailure('EDITORS_TARGET_INVALID');
-    }
-    seen.add(name);
-  }
-  const tab = url.searchParams.get(uiKey);
-  const gridFragment = /^#gid=(\d{1,14})$/u.exec(url.hash);
+  // Only the file and its tab identify our target. Ignore account and
+  // tracking fields, and reject conflicting selectors for the same file.
+  const resourceKey = url.searchParams.get('resourcekey');
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  const selectors = new Set([...url.searchParams.getAll(uiKey), ...fragment.getAll(uiKey)]);
+  if (selectors.size > 1) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const [tab] = selectors;
+  url.pathname = `/${kind}/d/${id}/edit`;
+  url.search = '';
+  url.hash = '';
   if (kind === 'document') {
-    if (url.hash || (tab !== null && !/^t\.[A-Za-z0-9_-]{1,80}$/u.test(tab))) throw new EditorFailure('EDITORS_TARGET_INVALID');
-    url.search = tab === null ? '' : '?tab=' + tab;
-  } else {
-    if (url.hash && !gridFragment || tab !== null && !/^\d{1,14}$/u.test(tab) || tab !== null && gridFragment && tab !== gridFragment[1]) {
-      throw new EditorFailure('EDITORS_TARGET_INVALID');
-    }
-    url.search = '';
-    url.hash = tab !== null ? '#gid=' + tab : url.hash;
+    if (tab !== undefined && !/^t\.[A-Za-z0-9_-]{1,80}$/u.test(tab)) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    if (tab !== undefined) url.searchParams.set('tab', tab);
+  } else if (tab !== undefined) {
+    if (!/^\d{1,14}$/u.test(tab)) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    url.hash = 'gid=' + tab;
   }
-  return { kind, id, url: url.href };
+  // A Drive resource key can enable the original shared link. Keep it and
+  // in-file positions for navigation only, outside the identity/read-back.
+  const navigation = new URL(url);
+  if (resourceKey) navigation.searchParams.set('resourcekey', resourceKey);
+  const location = kind === 'document' ? ['heading', 'bookmark'] : ['range'];
+  const position = new URLSearchParams(navigation.hash.slice(1));
+  for (const key of location) {
+    if (fragment.has(key)) position.set(key, fragment.get(key));
+  }
+  navigation.hash = position.toString();
+  return { kind, id, url: url.href, ...(navigation.href !== url.href ? { navigationUrl: navigation.href } : {}) };
 }
 
 export const workflowCommands = Object.freeze([
@@ -111,8 +119,12 @@ const newTitles = { document: ['Untitled document', 'Новый документ
 export const directDocumentReads = ['read-document', 'read-document-section'];
 
 function regularText(value, limit, allowEmpty = false) {
-  return typeof value === 'string' && value.length <= limit && (allowEmpty || value.length > 0)
-    && !/[\u0000-\u001f\u007f]/u.test(value) && value === value.trim();
+  return literalText(value, limit, allowEmpty) && value === value.trim();
+}
+
+function literalText(value, limit, allowEmpty = false) {
+  return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
+    && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 
 export function parseWorkflow(name, raw) {
@@ -127,19 +139,21 @@ export function parseWorkflow(name, raw) {
   // A direct document read can discover its visible title in the same visit.
   // Writes still require a separately observed title before using controls.
   const discoverTitle = (name === 'inspect-file' || directDocumentReads.includes(name)) && !Object.hasOwn(spec, 'title');
-  const required = ['url', ...(discoverTitle ? [] : ['title']), ...fields[name]];
+  const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
+  const required = ['url', ...(discoverTitle ? [] : ['title']), ...(visiblePage ? ['view'] : fields[name])];
   if (Object.keys(spec).length !== required.length || required.some(key => !Object.hasOwn(spec, key))
-      || (!discoverTitle && !regularText(spec.title, 180)) || !regularText(spec.url, 480)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  for (const field of ['search', 'replacement', 'sheet', 'value'].filter(key => required.includes(key))) {
-    if (!regularText(spec[field], field === 'sheet' ? 100 : 240, field === 'value')) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  }
-  if (name === 'replace-document-text' && (spec.search.includes(spec.replacement) || spec.replacement.includes(spec.search))) {
-    throw new EditorFailure('EDITORS_SPEC_INVALID');
-  }
-  if (['rename-file', 'copy-document'].includes(name) && (!regularText(spec.newTitle, 180) || spec.newTitle === spec.title))
+      || (!discoverTitle && !regularText(spec.title, 240)) || typeof spec.url !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (required.includes('sheet') && !literalText(spec.sheet, 100)
+      || required.includes('value') && typeof spec.value !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+  // Signed host field checks support single-line values up to 512 code
+  // units. Preserve literal spaces and let a blank replacement delete text.
+  if (required.includes('search') && !literalText(spec.search, 512)
+      || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (['rename-file', 'copy-document'].includes(name) && !regularText(spec.newTitle, 180))
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'copy-document' && spec.destination !== 'my_drive') throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (name === 'read-document-section' && (!Number.isSafeInteger(spec.offset) || spec.offset < 0 || spec.offset > 2 * 1024 * 1024
+  if (visiblePage && !['current', 'next', 'previous'].includes(spec.view)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'read-document-section' && !visiblePage && (!Number.isSafeInteger(spec.offset) || spec.offset < 0 || spec.offset > 2 * 1024 * 1024
       || !Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 2000)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const link = editorLink(spec.url, name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined);
   if (name === 'export-file' && (!Object.hasOwn(downloadFormats, spec.format) || downloadFormats[spec.format].kind !== link.kind)) {
@@ -162,7 +176,7 @@ export function parseWorkflow(name, raw) {
 function visibleEditorTitle(value, kind) {
   const suffix = titleLabels[kind].map(label => ' - ' + label).find(label => typeof value === 'string' && value.endsWith(label));
   const title = suffix && value.slice(0, -suffix.length);
-  return regularText(title, 180) ? title : null;
+  return title || null;
 }
 
 const findMenu = /^(?:Find and replace|Найти и заменить)(?: [⌘Ctrl].*)?$/u;
@@ -258,7 +272,7 @@ class Editor {
   }
 
   async reopen() {
-    return this.navigate(this.spec.url, { knownEditor: true });
+    return this.navigate(this.spec.navigationUrl ?? this.spec.url, { knownEditor: true });
   }
 
   async prepareReplacement() {
@@ -306,12 +320,14 @@ class Editor {
     return knownEditor ? this.observe() : started;
   }
 
-  async control(labels, role, query = undefined, predicate = () => true) {
+  async control(labels, role, query = undefined, predicate = () => true, allowMissing = false) {
     const frame = await this.observe(query ? { controlQuery: query } : {});
     const controls = frame.controls.filter(item => item.role === role && (typeof labels === 'function'
       ? labels(item.label) : labels instanceof RegExp ? labels.test(item.label) : labels.includes(item.label)) && predicate(item));
-    if (controls.length !== 1 || frame.nextControlsOffset !== null || frame.scanLimited) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
-    return { frame, item: controls[0] };
+    if (frame.nextControlsOffset !== null || frame.scanLimited || controls.length > 1 || !allowMissing && controls.length === 0) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
+    }
+    return { frame, item: controls[0] ?? null };
   }
 
   async localized(labels, role) {
@@ -334,7 +350,8 @@ class Editor {
     const frame = await this.observe();
     await this.call('key', { frameId: frame.frameId, key: this.platform === 'darwin' ? 'Meta+A' : 'Control+A' });
     const entry = await this.observe();
-    await this.call('type-text', { frameId: entry.frameId, text: value });
+    if (value === '') await this.call('key', { frameId: entry.frameId, key: 'Backspace' });
+    else await this.call('type-text', { frameId: entry.frameId, text: value });
     return { id, label: control.item.label, match: 'equals', values: [value] };
   }
 
@@ -395,6 +412,9 @@ class Editor {
 }
 
 async function renameFile(editor, newTitle) {
+  // The caller already opened and verified this file. No blur or Save is
+  // needed when Google already displays the requested title.
+  if (newTitle === editor.spec.title) return { outcome: 'verified', title: newTitle, url: editor.spec.url };
   const rename = await editor.localized(UI.rename, 'textbox');
   await editor.click(rename);
   const previous = await editor.observe();
@@ -560,7 +580,9 @@ async function replaceDocument(editor, spec) {
   const before = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
   const at = before.indexOf(spec.search);
   if (at < 0 || before.indexOf(spec.search, at + 1) !== -1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
-  if (before.includes(spec.replacement)) throw new EditorFailure('EDITORS_REPLACEMENT_ALREADY_PRESENT');
+  // Exact full-text read-back identifies this edit even when the replacement
+  // already exists elsewhere or contains the original text.
+  if (spec.search === spec.replacement) return { outcome: 'verified', replacementCount: 0, originalCount: 1, verification: 'fresh_text_export' };
   const expected = before.slice(0, at) + spec.replacement + before.slice(at + spec.search.length);
   editor.stage = 'replace_dialog';
   await editor.openFindDialog();
@@ -583,7 +605,7 @@ async function replaceDocument(editor, spec) {
     await editor.waitForSave();
     for (let attempt = 0; attempt < 3; attempt++) {
       const after = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
-      if (after === expected) return { outcome: 'verified', replacementCount: 1, originalCount: 0, verification: 'fresh_text_export' };
+      if (after === expected) return { outcome: 'verified', replacementCount: 1, originalCount: after.split(spec.search).length - 1, verification: 'fresh_text_export' };
       // An exact copy of the baseline can be a lagging export. A third
       // version is evidence of a different edit and must never be ignored.
       if (after !== before || attempt === 2) break;
@@ -600,7 +622,15 @@ async function download(editor, format, { inlineCsv = false } = {}) {
   await editor.click(await editor.localized(UI.file, 'menuitem'));
   const russian = /Google (Таблицы|Документы)$/u.test(before.title);
   const downloadLabel = UI.download[Number(russian)];
-  await editor.click(await editor.control(downloadMenu, 'menuitem', downloadLabel));
+  const menu = await editor.control(downloadMenu, 'menuitem', downloadLabel, undefined, true);
+  if (!menu.item) {
+    // Viewer policies can hide Download completely. Dismiss File before the
+    // caller falls back to the real, still-visible page. Never invent a URL
+    // or issue a download through a control Google did not offer.
+    await editor.call('key', { frameId: menu.frame.frameId, key: 'Escape' });
+    throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
+  }
+  await editor.click(menu);
   // Google wraps the marked shortcut letter in a separate rendered element
   // (`Формат C SV` / `Текст в формате T XT`). Join whitespace only for the
   // type label, and still require one exact visible menu destination.
@@ -638,6 +668,44 @@ async function readDocumentSection(editor, { offset, limit }) {
     representation: 'plain_text_export' };
 }
 
+async function visibleDocumentPage(editor, view) {
+  editor.stage = 'document_view';
+  const frame = await editor.observe();
+  if (view === 'next' || view === 'previous') {
+    // Scroll inside the rendered page, with overlap. A text offset cannot
+    // locate a point in a viewer, and the original frame must still be live.
+    const result = await editor.perform('scroll', { frameId: frame.frameId,
+      x: Math.floor(frame.width / 2), y: Math.floor(frame.height * .65),
+      deltaY: Math.floor(frame.height * .65) * (view === 'next' ? 1 : -1) });
+    if (result?.state === 'error' && result.reason === 'stale_frame') editor.pinSession(result);
+    else editor.acceptReady(result);
+    // A stale gesture may already have moved the viewport. Observe where it
+    // ended instead of scrolling twice or returning an old image.
+    await editor.observe();
+  }
+  const capture = await editor.call('screenshot', {});
+  if (capture.kind !== 'trelio.visual-browser/v1' || !capture.image) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  // The image protocol has no document URL. Check the same viewer and
+  // session after capture before returning the host's unchanged raster.
+  await editor.observe();
+  return capture;
+}
+
+async function readDirectDocument(name, editor, spec) {
+  if (spec.view) return visibleDocumentPage(editor, spec.view);
+  try {
+    if (name === 'read-document-section') return await readDocumentSection(editor, spec);
+    const document = await exportDocumentText(editor);
+    if (Buffer.byteLength(JSON.stringify(document)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+    return { text: document, representation: 'plain_text_export' };
+  } catch (error) {
+    // This is a viewport, never a substitute for an arbitrary character
+    // offset, an original file, or an explicit access/browser refusal.
+    if (error.code !== 'EDITORS_EXPORT_UNAVAILABLE' || spec.offset > 0) throw error;
+    return visibleDocumentPage(editor, 'current');
+  }
+}
+
 export async function executeWorkflow(name, spec, perform, { platform = process.platform } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -648,13 +716,17 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
     return replaceDocument(editor, spec);
   }
   if (directRead) editor.stage = 'document_navigation';
+  if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   const opened = await editor.reopen();
   if (directRead && spec.discoverTitle) {
     // Pin the observed title before using a download control. Rechecks use
     // both this title and the exact original file and tab.
     editor.spec = { ...spec, title: visibleEditorTitle(opened.title, spec.kind), discoverTitle: false };
   }
-  if (directRead) editor.stage = 'document_read';
+  if (directRead) {
+    editor.stage = 'document_read';
+    return readDirectDocument(name, editor, spec);
+  }
   if (name === 'inspect-file') return {
     kind: spec.kind, title: visibleEditorTitle(opened.title, spec.kind), url: editorLink(opened.documentReference, spec.kind).url,
   };
@@ -669,17 +741,11 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
     return { title: spec.title, url: spec.url, outcome: 'import_menu_selected' };
   }
   if (name === 'export-file') return download(editor, spec.format);
-  if (name === 'read-document-section') return readDocumentSection(editor, spec);
   if (name === 'read-document-outline') {
     return selectExportedHeadings(await officeExport(editor, 'docx'));
   }
   if (name === 'read-sheet-formulas') {
     return { sheet: spec.sheet, range: spec.range, ...selectExportedFormulas(await officeExport(editor, 'xlsx'), spec.sheet, spec.range) };
-  }
-  if (name === 'read-document') {
-    const document = await exportDocumentText(editor);
-    if (Buffer.byteLength(JSON.stringify(document)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
-    return { text: document, representation: 'plain_text_export' };
   }
   if (name === 'find-document-text') {
     await editor.openFindDialog();

@@ -18,15 +18,19 @@ test('validate the exact editor URL and command before touching the host', async
   assert.equal(parseCommand(['navigate', '--url', sheetUrl]).args.url, sheetUrl);
   assert.equal(parseCommand(['navigate', '--url', docUrl + '?usp=sharing']).args.url, docUrl);
   assert.equal(parseCommand(['navigate', '--url', docUrl + '?usp=drive_link&tab=t.0']).args.url, docUrl + '?tab=t.0');
+  assert.equal(parseWorkflow('inspect-file', JSON.stringify({
+    url: docUrl + '/?ouid=123&authuser=1&usp=custom&tab=t.0&tab=t.0#heading=h.fixture', title: 'Fixture',
+  })).url, docUrl + '?tab=t.0');
+  assert.equal(parseCommand(['navigate', '--url', docUrl + '?resourcekey=0-synthetic&authuser=1#heading=h.fixture']).args.url,
+    docUrl + '?resourcekey=0-synthetic#heading=h.fixture');
   assert.equal(parseCommand(['navigate', '--url', sheetUrl.replace('#gid', '?gid') + '&usp=sharing']).args.url, sheetUrl);
   const reference = 'https://external.example.test/reference';
   assert.equal(parseCommand(['navigate', '--url', reference]).args.url, reference);
   for (const url of [reference, sheetUrl.replace('#gid', '?gid') + '#gid=3',
     docUrl.replace('/edit', '/export?format=txt'), docUrl.replace('.com/', '.com.evil.test/'),
-    docUrl + '?token=abcdef', docUrl + '?tab=other']) {
+    docUrl + '?tab=t.0&tab=t.1', docUrl + '?tab=other']) {
     assert.throws(() => parseWorkflow('inspect-file', JSON.stringify({ url, title: 'Fixture' })), /EDITORS_TARGET_INVALID/u);
   }
-  assert.throws(() => parseWorkflow('replace-document-text', JSON.stringify({ ...docSpec, replacement: 'first marker twice' })), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parseWorkflow('copy-document', JSON.stringify({ url: docUrl, title: 'Fixture', newTitle: 'Copy', destination: 'shared_drive' })), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parseCommand(['upload-file', '--frameId', 'frame', '--x', '1', '--y', '2', '--file', 'relative.csv']), /EDITORS_COMMAND_INVALID/u);
   assert.throws(() => parseWorkflow('find-sheet-rows', JSON.stringify({
@@ -36,7 +40,7 @@ test('validate the exact editor URL and command before touching the host', async
 
 async function docsFixture(t, { errorAfterClick = false, persistWrite = true, initial = 'first marker', title = 'Fixture', fieldMismatch = false,
   unexpectedEdit = '', createPage = false, copyWithSharing = false, openedReference = null, targetReference = docUrl,
-  blockedExport = false, staleFirstReadback = false } = {}) {
+  blockedExport = false, staleFirstReadback = false, withoutDownload = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'fixture.txt');
@@ -52,6 +56,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
   let navigations = 0;
   let exports = 0;
   let copies = 0;
+  const views = [];
   let lastFrame;
   const result = { state: 'ready', kind: 'trelio.browser-text/v1', documentReference: openedReference, sessionId: 'fixture-session' };
   function frame(args) {
@@ -69,7 +74,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
     }
     if (page === 'edit-menu') control('menuitem', 'Find and replace Ctrl+H', () => { page = 'dialog'; });
     if (page === 'file-menu') {
-      control('menuitem', 'Download ►', () => { page = 'download'; });
+      if (!withoutDownload) control('menuitem', 'Download ►', () => { page = 'download'; });
       control('menuitem', 'Make a copy', () => { page = 'copy'; });
     }
     if (page === 'download') control('menuitem', 'Plain Text (.txt)');
@@ -95,7 +100,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
         if (count) {
           control('button', 'Replace', () => {
             writes += 1;
-            if (persistWrite) document = document.replace(fields.Find, fields['Replace with']) + unexpectedEdit;
+            if (persistWrite) document = document.replace(fields.Find, () => fields['Replace with']) + unexpectedEdit;
             if (errorAfterClick) return { state: 'error', reason: 'browser_process_lost' };
           });
           control('button', 'Replace all', () => { throw Error('bulk replace is forbidden'); });
@@ -104,7 +109,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       control('button', 'Done', () => { page = 'editor'; });
     }
     lastFrame = 'frame-' + ++serial;
-    return { ...result, title: title + ' - Google Docs', frameId: lastFrame, text, nextOffset: null, scanLimited: false, nextControlsOffset: null,
+    return { ...result, title: title + ' - Google Docs', frameId: lastFrame, width: 1200, height: 800, text, nextOffset: null, scanLimited: false, nextControlsOffset: null,
       controls: controls.filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())),
       ...(args.checks ? { fieldChecks: args.checks.map(({ id, label, values }) => ({
         id, state: !fieldMismatch && values.includes(fields[label]) ? 'matches' : 'different',
@@ -122,9 +127,19 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       return result;
     }
     if (op === 'read-text') return result.documentReference ? frame(args) : { state: 'error', reason: 'session_closed' };
+    if (op === 'screenshot') {
+      assert.equal(page, 'editor');
+      views.push('screenshot');
+      return { ...result, kind: 'trelio.visual-browser/v1', image: { mediaType: 'image/png', data: 'fixture' } };
+    }
     assert.equal(args.frameId, lastFrame);
     lastFrame = undefined;
     if (op === 'click') return clickHandlers[args.x]() || result;
+    if (op === 'scroll') {
+      assert.equal(page, 'editor');
+      views.push(args.deltaY);
+      return result;
+    }
     if (op === 'download-attachment') {
       assert.equal(page, 'download');
       assert.equal(args.x, 0);
@@ -137,6 +152,17 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
         sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
     }
     if (op === 'key') {
+      if (args.key === 'Escape') {
+        assert.equal(page, 'file-menu');
+        page = 'editor';
+        return result;
+      }
+      if (args.key === 'Backspace') {
+        assert.ok(selectAll && field);
+        fields[field] = '';
+        selectAll = false;
+        return result;
+      }
       if (args.key === 'Enter') {
         assert.equal(field, 'Rename');
         title = fields.Rename;
@@ -154,7 +180,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
     }
     assert.fail(op);
   };
-  return { perform, state: () => ({ document, writes, navigations, exports }), currentTitle: () => title, copyCount: () => copies };
+  return { perform, state: () => ({ document, writes, navigations, exports }), views, currentTitle: () => title, copyCount: () => copies };
 }
 
 test('one literal replacement verifies the whole document via two exports without navigating during autosave', async (t) => {
@@ -164,6 +190,46 @@ test('one literal replacement verifies the whole document via two exports withou
   assert.equal(output.outcome, 'verified');
   assert.equal(output.originalCount, 0);
   assert.equal(output.replacementCount, 1);
+});
+
+test('a literal replacement can delete text, preserve whitespace, or contain existing text', async t => {
+  for (const [initial, search, replacement, expected, writes] of [
+    ['first marker second marker', 'first marker', 'second marker', 'second marker second marker', 1],
+    ['first marker', 'first marker', 'first marker twice', 'first marker twice', 1],
+    [' keep extra text', ' extra', '', ' keep text', 1],
+    ['a word b', ' word ', ' new ', 'a new b', 1],
+    ['a'.repeat(310), 'a'.repeat(310), 'b', 'b', 1],
+    ['first marker', 'first marker', 'first marker', 'first marker', 0],
+  ]) {
+    const fake = await docsFixture(t, { initial });
+    const spec = parseWorkflow('replace-document-text', JSON.stringify({ ...docSpec, search, replacement }));
+    const output = await executeWorkflow('replace-document-text', spec, fake.perform);
+    assert.equal(output.replacementCount, writes);
+    assert.equal(fake.state().document, expected);
+    assert.equal(fake.state().writes, writes);
+  }
+});
+
+test('viewer without Download returns the visible page and can scroll the same document', async t => {
+  const fake = await docsFixture(t, { withoutDownload: true });
+  const read = input => executeWorkflow('read-document-section',
+    parseWorkflow('read-document-section', JSON.stringify({ url: docUrl, ...input })), fake.perform);
+  assert.equal((await read({ offset: 0, limit: 100 })).kind, 'trelio.visual-browser/v1');
+  await read({ view: 'next' });
+  await read({ view: 'previous' });
+  assert.deepEqual(fake.views, ['screenshot', 520, 'screenshot', -520, 'screenshot']);
+  assert.equal(fake.state().navigations, 1);
+  assert.equal(fake.state().exports, 0);
+  await assert.rejects(read({ offset: 100, limit: 100 }), { code: 'EDITORS_EXPORT_UNAVAILABLE' });
+  assert.equal(fake.views.length, 5);
+});
+
+test('a Drive resource key survives navigation without becoming part of the editor identity', async t => {
+  const decorated = docUrl + '?resourcekey=0-synthetic#heading=h.fixture';
+  const fake = await docsFixture(t, { targetReference: decorated, title: 'a'.repeat(200) });
+  const result = await executeWorkflow('read-document',
+    parseWorkflow('read-document', JSON.stringify({ url: decorated })), fake.perform);
+  assert.equal(result.text, 'first marker');
 });
 
 test('a stale baseline export is read again in the same editor without replacing twice', async t => {
@@ -276,7 +342,6 @@ test('a concurrent unrelated edit does not verify merely because the replacement
 test('ambiguous matches, wrong document and an unchecked input are read-only refusals', async (t) => {
   for (const [options, code] of [
     [{ initial: 'first marker first marker' }, 'EDITORS_TARGET_AMBIGUOUS'],
-    [{ initial: 'first marker second marker' }, 'EDITORS_REPLACEMENT_ALREADY_PRESENT'],
     [{ title: 'Another file' }, 'EDITORS_TARGET_UNVERIFIED'],
     [{ fieldMismatch: true }, 'EDITORS_FIND_UNVERIFIED'],
   ]) {

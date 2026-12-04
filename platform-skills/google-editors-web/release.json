@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-editors-web",
-    "version": "1.3.1",
-    "summary": "Чтение Google Документов по открытой ссылке без входа. Для закрытого документа агент может проверить уже привязанные аккаунты.",
-    "routingSummary": "Read public Google Docs links without an account, inspect Google Sheets ranges, and find or replace text through the managed browser."
+    "version": "1.3.2",
+    "summary": "Просмотр страниц Google Документов, для которых Google отключил TXT-выгрузку. Обычные ссылки и буквальные замены с пробелами и пустым текстом.",
+    "routingSummary": "Read Google Docs as a guest or with an account, view pages when export is unavailable, inspect Sheets ranges, and edit text."
   },
   "connection": {
     "schemaVersion": 1,
@@ -17,7 +17,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.3.1",
+    "version": "1.3.2",
     "minimumHostVersion": "3.39.5",
     "entrypoint": { "path": "trelio-google-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

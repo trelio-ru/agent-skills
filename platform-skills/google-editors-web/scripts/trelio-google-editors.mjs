@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { directDocumentReads, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
-export const SKILL_VERSION = '1.3.1';
+export const SKILL_VERSION = '1.3.2';
 // The signed host must be able to select a guest even when a personal account
 // is already bound. The provider never rewrites the host's session identity.
 export const MINIMUM_HOST_VERSION = '3.39.5';
@@ -48,7 +48,7 @@ const fixedErrors = new Set([
   'EDITORS_SPEC_INVALID', 'EDITORS_RANGE_INVALID', 'EDITORS_CSV_INVALID', 'EDITORS_EXPORT_UNVERIFIED',
   'EDITORS_HOST_REQUIRED', 'EDITORS_HOST_UPGRADE_REQUIRED', 'EDITORS_RUNTIME_FAILED', 'EDITORS_DOCUMENT_BLOCKED',
   'EDITORS_BROWSER_UNAVAILABLE', 'EDITORS_SESSION_CHANGED', 'EDITORS_UI_UNSUPPORTED', 'EDITORS_FIND_UNVERIFIED',
-  'EDITORS_FIND_MODE_UNVERIFIED', 'EDITORS_REPLACEMENT_ALREADY_PRESENT', 'EDITORS_ACTION_UNKNOWN', 'EDITORS_RESULT_TOO_LARGE',
+  'EDITORS_FIND_MODE_UNVERIFIED', 'EDITORS_ACTION_UNKNOWN', 'EDITORS_RESULT_TOO_LARGE', 'EDITORS_EXPORT_UNAVAILABLE',
   'EDITORS_OFFICE_EXPORT_INVALID',
   'EDITORS_MANUAL_INPUT_REQUIRED',
   'EDITORS_DOCUMENT_ACCESS_REQUIRED', 'EDITORS_GUEST_READ_ONLY',
@@ -89,7 +89,10 @@ export function parseCommand(argv) {
     // Keep canonical links for supported Docs and Sheets, and pass other
     // page URLs to Chromium. Editor workflows still resolve exact files.
     let url = args.url;
-    try { url = editorLink(url).url; }
+    try {
+      const link = editorLink(url);
+      url = link.navigationUrl ?? link.url;
+    }
     catch (error) {
       if (!(error instanceof EditorFailure) || error.code !== 'EDITORS_TARGET_INVALID') throw error;
     }
@@ -151,7 +154,7 @@ export async function runEditors(argv, env = process.env) {
     dispatched = true;
     if (parsed.spec) {
       const result = await executeWorkflow(operation, parsed.spec, perform);
-      if (result.kind === 'trelio.browser-file/v1') return result;
+      if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };
     }
     const result = await perform(parsed.browserOperation, parsed.args);
