@@ -675,7 +675,9 @@ IMAP `read-reference` сверяет scoped identity до/после PEEK и exa
 IMAP exact ACK uses the same native guardian/account engine: identity/full-byte hash,
 one additive Seen write, native FLAGS read-back and readonly reconciliation. Host
 committed processing/ACK lease remain separate authority; see email-monitoring.
-Generic browser OTP delivery follows [the protected mail contract](docs/email-browser-authentication.md).
+Коды входа и восстановления доступа следуют [защищённому почтовому контракту](docs/email-browser-authentication.md).
+Для кода подтверждения контактного адреса в рабочей форме используй
+[штатное чтение письма](platform-skills/email-imap-smtp/scripts/instruction-guides/part-07.md).
 Чтение письма включает относящиеся к вопросу вложения. `read-attachment` сверяет
 хеш исходного письма и кладёт файл в приватный временный каталог. После разбора
 `release-attachment` удаляет копию по ID в том же контексте. Постоянное сохранение

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "originalSha256": "eeb0e2a0a5a671739a12ca97c4035adea79683978d472688b9540fad2d48c010",
+  "originalSha256": "4e40c4c4d58a5e30bd8fe6cc06e2e673fc0d3167a1051d8897454ea52ab298d5",
   "sections": [
     {
       "file": "part-01.md",
@@ -63,8 +63,8 @@
     },
     {
       "file": "part-07.md",
-      "bytes": 5058,
-      "sha256": "ec3edd0de57751bbf1999000d3ebcf7b101966c00fe2f0e03fee2e53426c4278",
+      "bytes": 6336,
+      "sha256": "7c31965cd784062876aa225ff8cdd6655149f4024696bbc29f4b642631f81cf1",
       "relocatedLinks": []
     },
     {
