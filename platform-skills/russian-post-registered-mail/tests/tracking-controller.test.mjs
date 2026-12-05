@@ -57,8 +57,9 @@ test('tracking command executes against a browser with no provider writes', {
   });
   t.after(() => browser.close());
 
-  async function fixture(t, { storedTitle = 'Старое название', signedOut, wrongTrack, save } = {}) {
-    const context = await browser.newContext();
+  async function fixture(t, { storedTitle = 'Старое название', signedOut, wrongTrack, save, storageState,
+    expectRestoredSession = false } = {}) {
+    const context = await browser.newContext({ storageState });
     t.after(() => context.close());
     const writes = [];
     let trackingLoads = 0;
@@ -69,8 +70,12 @@ test('tracking command executes against a browser with no provider writes', {
       if (url.origin === 'https://zakaznoe.pochta.ru' && url.pathname === '/') {
         return route.fulfill({
           contentType: 'text/html; charset=utf-8',
-          body: `<button>Выйти</button><a href="https://www.pochta.ru/tracking#${track}">${track}</a>` +
-            '<a href="/receipt">Чек об оплате</a>',
+          body: (expectRestoredSession ? '<button hidden>Выйти</button>' : '<button>Выйти</button>') +
+            `<a href="https://www.pochta.ru/tracking#${track}">${track}</a>` +
+            '<a href="/receipt">Чек об оплате</a>' +
+            (expectRestoredSession
+              ? `<script>document.querySelector('button').hidden = !(document.cookie.includes('postSession=canary') &&
+                sessionStorage.getItem('tabSession') === 'canary');</script>` : ''),
         });
       }
       if (url.origin !== 'https://www.pochta.ru') return route.abort();
@@ -136,11 +141,20 @@ test('tracking command executes against a browser with no provider writes', {
   });
 
   await t.test('one outgoing-card command verifies the name and leaves the receipt page open', async t => {
-    const { page, context, writes, loads } = await fixture(t);
+    const login = await fixture(t);
+    await login.page.goto('https://zakaznoe.pochta.ru/');
+    await login.context.addCookies([{ name: 'postSession', value: 'canary', url: login.page.url() }]);
+    // Both the session-only cookie and the tab storage are required by the
+    // working page. A callback or a fresh unauthenticated page cannot pass.
+    await login.page.evaluate(() => sessionStorage.setItem('tabSession', 'canary'));
+    let working;
     const controller = await startPostBrowser({
-      chromium: { launch: async () => ({
-        newContext: async () => ({ newPage: async () => page }),
-        close: async () => {},
+      chromium: { launch: async ({ headless }) => ({
+        async newContext({ storageState }) {
+          if (headless) working = await fixture(t, { storageState, expectRestoredSession: true });
+          return { newPage: async () => (headless ? working : login).page };
+        },
+        close: () => (headless ? working : login).context.close(),
       }) },
       client: {
         ownership: 'caller', browserAccess: 'full_playwright_context',
@@ -152,7 +166,11 @@ test('tracking command executes against a browser with no provider writes', {
     });
     t.after(() => controller.onClose());
     const command = { action: 'complete-sent-letter', track, title };
-    assert.equal((await controller.handle({ action: 'cabinet-open' })).state, 'cabinet_ready');
+    assert.deepEqual(await controller.handle({ action: 'cabinet-open' }), {
+      state: 'cabinet_ready', origin: 'https://zakaznoe.pochta.ru', presentation: 'headless',
+    });
+    assert.equal(login.page.isClosed(), true);
+    const { page, context, writes, loads } = working;
     assert.equal((await controller.handle({ ...command, track: 'RB123456785RU' })).state, 'sent_card_unverified');
     assert.deepEqual(writes, []);
     assert.deepEqual(await controller.handle(command), {

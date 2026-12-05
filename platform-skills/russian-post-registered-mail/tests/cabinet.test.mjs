@@ -11,7 +11,7 @@ const passport = 'https://passport.pochta.ru';
 const client = { options: { company: 'selected', member: 'selected', accountId: 'chosen' } };
 
 function fixture({
-  target = 'letters', helperFailure, href, clickUncertain, signedIn, latePassport, httpStatus = 200,
+  target = 'letters', helperFailure, href, clickUncertain, signedIn, inboxOnly, latePassport, httpStatus = 200,
 } = {}) {
   const events = [];
   const context = {};
@@ -42,13 +42,16 @@ function fixture({
   const controls = {
     'link:Войти': { present: () => !signedIn && new URL(currentUrl).origin === origin },
     'button:Госуслуги': { present: () => new URL(currentUrl).origin === passport },
-    'button:Выйти': { present: () => signedIn && new URL(currentUrl).origin === origin },
+    'button:Выйти': { present: () => !inboxOnly && signedIn && new URL(currentUrl).origin === origin },
+    'link:Входящие': { present: () => inboxOnly && signedIn && new URL(currentUrl).origin === origin },
+    'inboxPath': { present: () => inboxOnly && signedIn && new URL(currentUrl).origin === origin },
   };
   function locator(keys) {
-    const present = () => keys.filter(key => controls[key]?.present());
+    const present = () => keys.filter(key => key.split('&').every(part => controls[part]?.present()));
     const api = {
       keys, filter: () => api, first: () => api,
       or: other => locator([...keys, ...other.keys]),
+      and: other => locator(keys.flatMap(key => other.keys.map(part => key + '&' + part))),
       waitFor: async () => { assert.ok(present().length); },
       count: async () => present().length,
       getAttribute: async name => {
@@ -73,6 +76,10 @@ function fixture({
   }
   const fakePage = {
     url: () => currentUrl, context: () => context,
+    locator(selector) {
+      assert.equal(selector, 'a[href^="/inbox/"]');
+      return locator(['inboxPath']);
+    },
     getByRole(role, { name, exact }) {
       assert.equal(exact, true);
       return locator([role + ':' + name]);
@@ -80,12 +87,13 @@ function fixture({
     async goto(url) {
       events.push('open:' + url);
       currentUrl = url;
-      return { status: () => httpStatus };
+      return { status: () => httpStatus, ok: () => httpStatus < 400 };
     },
   };
   return {
     events, fakePage, context, esia, authenticated,
     moveToPassport() { currentUrl = passport + '/'; },
+    showPostIdError() { currentUrl = passport + '/return/error'; },
     showCabinet() { currentUrl = origin + '/account'; signedIn = true; },
     cabinet: createPostCabinet(fakePage, { target, confirm: true, client, esia }),
   };
@@ -167,14 +175,45 @@ test('ready requires exact visible cabinet evidence and callback identity', asyn
     /post_sign_in_not_authorized/);
 });
 
+test('a verified ESIA return can still fail on Post ID before any headless launch', async () => {
+  const f = fixture();
+  await f.cabinet.open();
+  f.showPostIdError();
+  const serviceResponse = { httpStatus: 200, httpOrigin: passport };
+  f.authenticated.resolve({ page: f.fakePage, context: f.context, serviceResponse });
+  await f.authenticated.promise;
+  assert.deepEqual(await f.cabinet.status(), {
+    state: 'post_unavailable', code: 'post_id_return_error', serviceResponse,
+  });
+  assert.equal(f.events.filter(event => event === 'link:Войти').length, 1);
+});
+
 test('only working cabinet commands observe the Page, with a compatible legacy handler', async () => {
   const f = fixture({ signedIn: true });
+  const working = fixture({ signedIn: true, inboxOnly: true });
   const observed = [];
+  const lifecycle = [];
+  f.context.storageState = async options => {
+    assert.deepEqual(options, { indexedDB: true });
+    return {
+      cookies: [{ domain: '.pochta.ru' }, { domain: 'esia.gosuslugi.ru' }],
+      origins: [{ origin: letters }, { origin: 'https://esia.gosuslugi.ru' }],
+    };
+  };
+  f.fakePage.evaluate = async () => [];
   const controller = await startPostBrowser({
-    chromium: { launch: async () => ({
-      newContext: async () => ({ newPage: async () => f.fakePage }),
-      close: async () => {},
-    }) },
+    chromium: { async launch({ headless }) {
+      lifecycle.push(['launch', headless]);
+      return {
+        async newContext({ storageState }) {
+          assert.deepEqual(storageState, headless ? {
+            cookies: [{ domain: '.pochta.ru' }], origins: [{ origin: letters }],
+          } : undefined);
+          return { newPage: async () => headless ? working.fakePage : f.fakePage };
+        },
+        async close() { lifecycle.push(['close', headless]); },
+      };
+    } },
     client: {
       ...client,
       ownership: 'caller',
@@ -187,13 +226,16 @@ test('only working cabinet commands observe the Page, with a compatible legacy h
     async handleSiteCommand() { observed.push('action'); return { state: 'clicked' }; },
   });
   const browser = { observeBrowserPage(page) {
-    assert.equal(page, f.fakePage);
+    assert.equal(page, working.fakePage);
     observed.push('observe');
   } };
   const command = { action: 'open_receipt' };
   try {
     assert.equal((await controller.handle(command, browser)).state, 'post_cabinet_unavailable');
-    assert.equal((await controller.handle({ action: 'cabinet-open' }, browser)).state, 'cabinet_ready');
+    assert.deepEqual(await controller.handle({ action: 'cabinet-open' }, browser), {
+      state: 'cabinet_ready', origin: letters, presentation: 'headless',
+    });
+    assert.deepEqual(lifecycle, [['launch', false], ['launch', true], ['close', false]]);
     assert.equal((await controller.handle({ action: 'cabinet-status' }, browser)).state, 'cabinet_ready');
     // An absent tracking link must fail in the signed handler before it opens
     // another tab. It must never fall through to a caller-provided handler.
@@ -207,6 +249,40 @@ test('only working cabinet commands observe the Page, with a compatible legacy h
   } finally {
     await controller.onClose();
   }
+  assert.deepEqual(lifecycle.at(-1), ['close', true]);
+});
+
+test('a failed headless read-back leaves the original login open without dispatching again', async () => {
+  const f = fixture({ signedIn: true });
+  const missing = fixture();
+  const closed = [];
+  f.context.storageState = async () => ({ cookies: [], origins: [] });
+  f.fakePage.evaluate = async () => [];
+  const controller = await startPostBrowser({
+    chromium: { launch: async ({ headless }) => ({
+      newContext: async () => ({ newPage: async () => headless ? missing.fakePage : f.fakePage }),
+      close: async () => { closed.push(headless); },
+    }) },
+    client: {
+      ...client,
+      ownership: 'caller', browserAccess: 'full_playwright_context',
+      modulePath: fileURLToPath(new URL('../../gosuslugi/scripts/playwright-client.mjs', import.meta.url)),
+      controller: { moduleUrl: 'data:text/javascript,export const openBrowserController=(_, options)=>options' },
+    },
+    target: 'letters', confirm: true,
+  });
+  try {
+    const unavailable = { state: 'cabinet_headless_unavailable', presentation: 'windowed' };
+    assert.deepEqual(await controller.handle({ action: 'cabinet-open' }), unavailable);
+    assert.deepEqual(await controller.handle({ action: 'cabinet-status' }), unavailable);
+    assert.deepEqual(await controller.handle({ action: 'complete-sent-letter' }), { state: 'post_cabinet_unavailable' });
+    assert.deepEqual(closed, [true]);
+    assert.deepEqual(f.events, ['open:' + letters + '/']);
+    assert.deepEqual(missing.events, ['open:' + letters + '/']);
+  } finally {
+    await controller.onClose();
+  }
+  assert.deepEqual(closed, [true, false]);
 });
 
 test('the packaged CLI returns its exact caller module and one cabinet action', () => {

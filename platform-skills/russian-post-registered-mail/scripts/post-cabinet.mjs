@@ -18,6 +18,23 @@ function visible(page, role, name) {
   return page.getByRole(role, { name, exact: true }).filter({ visible: true });
 }
 
+const signIn = page => visible(page, 'link', 'Войти');
+function signedIn(page, destination) {
+  const signOut = visible(page, 'button', 'Выйти').or(visible(page, 'link', 'Выйти'));
+  if (destination.origin !== registered) return signOut;
+  // The letter cabinet hides «Выйти» in the account menu. The rendered
+  // account inbox link proves access without opening that menu or misreading
+  // the public help page's mentions of «Входящие» as a live cabinet.
+  return signOut.or(visible(page, 'link', 'Входящие').and(page.locator('a[href^="/inbox/"]')));
+}
+
+// The public site advertises the cabinet and letter composer too. Require
+// positive evidence of sign-in before handing off to another Chromium process.
+async function cabinetVerified(page, destination) {
+  return pageOrigin(page) === destination.origin &&
+    await signedIn(page, destination).count() > 0 && await signIn(page).count() === 0;
+}
+
 export function createPostCabinet(page, { target, confirm, client, esia }) {
   if (!Object.hasOwn(targets, target) || confirm !== true) throw new Error('post_sign_in_not_authorized');
   const destination = targets[target];
@@ -26,9 +43,6 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
   let helper;
   let observer;
   let callback;
-
-  const signIn = () => visible(page, 'link', 'Войти');
-  const signedIn = () => visible(page, 'button', 'Выйти').or(visible(page, 'link', 'Выйти'));
 
   async function hasExpectedSignIn(link) {
     if (pageOrigin(page) !== destination.origin || await link.count() !== 1) return false;
@@ -40,13 +54,6 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
     } catch { return false; }
   }
 
-  // Public pages also advertise the cabinet and letter composer. These links
-  // do not establish sign-in. An exact visible sign-out action can do so.
-  async function cabinetVerified() {
-    return pageOrigin(page) === destination.origin &&
-      await signedIn().count() === 1 && await signIn().count() === 0;
-  }
-
   function stop(state, code, evidence) {
     problem = { state, code, stage, ...evidence };
     return { ...problem };
@@ -54,7 +61,7 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
 
   async function status() {
     if (problem) return { ...problem };
-    if (stage === 'existing_cabinet') return await cabinetVerified()
+    if (stage === 'existing_cabinet') return await cabinetVerified(page, destination)
       ? { state: 'cabinet_ready', origin: destination.origin }
       : { state: 'post_cabinet_unavailable' };
     if (!observer) return { state: stage };
@@ -64,7 +71,13 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
       if (callback?.page !== page || callback?.context !== page.context()) {
         return { state: 'sign_in_unresolved', stage, code: 'post_callback_context_changed' };
       }
-      return await cabinetVerified()
+      // ESIA can commit a successful callback document while Post ID ends
+      // its own redirect flow on an error page. Do not start a working browser
+      // or keep polling for a cabinet when that error is already visible.
+      if (pageOrigin(page) === passport && new URL(page.url()).pathname.split('/').filter(Boolean).at(-1) === 'error') {
+        return { state: 'post_unavailable', code: 'post_id_return_error', serviceResponse: observed.serviceResponse };
+      }
+      return await cabinetVerified(page, destination)
         ? { state: 'cabinet_ready', origin: destination.origin }
         : { state: 'cabinet_verification_required', serviceResponse: observed.serviceResponse };
     }
@@ -108,13 +121,13 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
       // A service error on the initial page is not a sign-in challenge.
       return stop('post_unavailable', 'post_page_http_error', { httpStatus });
     }
-    try { await signIn().or(signedIn()).first().waitFor(controlWait); }
+    try { await signIn(page).or(signedIn(page, destination)).first().waitFor(controlWait); }
     catch { return stop('manual_fallback_available', 'post_sign_in_control_unavailable'); }
-    if (await cabinetVerified()) {
+    if (await cabinetVerified(page, destination)) {
       stage = 'existing_cabinet';
       return { state: 'cabinet_ready', origin: destination.origin };
     }
-    const link = signIn();
+    const link = signIn(page);
     if (!await hasExpectedSignIn(link)) {
       return stop('manual_fallback_available', 'post_sign_in_control_unavailable');
     }
@@ -140,6 +153,54 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
   }
 
   return { open, advance, status, async close() { await helper?.close(); } };
+}
+
+const launchOptions = headless => ({
+  channel: process.platform === 'win32' ? 'msedge' : 'chrome', headless, timeout: 15000,
+});
+
+const postStorageHost = hostname => hostname === 'pochta.ru' || hostname.endsWith('.pochta.ru');
+
+async function openHeadlessCabinet(chromium, sourcePage, destination) {
+  // The freshly authenticated Post session moves only inside this caller.
+  // Retain session-only cookies and IndexedDB, and keep the ESIA browsing state
+  // in the original window. Nothing from the snapshot goes to disk or MCP.
+  const { cookies, origins } = await sourcePage.context().storageState({ indexedDB: true });
+  const storageState = {
+    cookies: cookies.filter(cookie => postStorageHost(cookie.domain.replace(/^\./u, ''))),
+    origins: origins.filter(({ origin }) => postStorageHost(new URL(origin).hostname)),
+  };
+  const session = await sourcePage.evaluate(origin => {
+    // The Post page can still redirect while Playwright collects its context.
+    // Never seed storage from a different origin into the working cabinet.
+    if (location.origin !== origin) throw new Error('post_cabinet_origin_changed');
+    return Object.entries(sessionStorage);
+  }, destination.origin);
+  const browser = await chromium.launch(launchOptions(true));
+  try {
+    const context = await browser.newContext({ acceptDownloads: true, storageState });
+    const page = await context.newPage();
+    const load = { waitUntil: 'domcontentloaded', timeout: 15000 };
+    if (session.length) {
+      // Playwright does not include per-tab sessionStorage. Seed it on an
+      // inert, same-origin document before the first real cabinet request.
+      await page.route(destination.url, route => route.fulfill({ contentType: 'text/html', body: '' }), { times: 1 });
+      await page.goto(destination.url, load);
+      await page.evaluate(entries => {
+        for (const [key, value] of entries) sessionStorage.setItem(key, value);
+      }, session);
+    }
+    const response = await page.goto(destination.url, load);
+    if (response?.ok() && pageOrigin(page) === destination.origin) {
+      await signedIn(page, destination).first().waitFor(controlWait);
+      if (await cabinetVerified(page, destination)) return { browser, page };
+    }
+  } catch {
+    // Transport errors can contain private browser state. Use the same fixed
+    // refusal as a failed read-back, and leave the original window available.
+  }
+  await browser.close().catch(() => {});
+  return null;
 }
 
 function normalizeTrackingTitle({ track, title, verifyOnly = false }) {
@@ -267,8 +328,12 @@ export async function startPostBrowser({
       typeof client.modulePath !== 'string' || !client.controller?.moduleUrl) {
     throw new Error('post_gosuslugi_client_unavailable');
   }
+  const destination = targets[target];
   let browser;
   let cabinet;
+  let activePage;
+  let headless = false;
+  let handoffFailed = false;
   let closed = false;
   async function close() {
     if (closed) return;
@@ -276,46 +341,68 @@ export async function startPostBrowser({
     try { await cabinet?.close(); }
     finally { await browser?.close(); }
   }
+
+  async function nextPresentation(result) {
+    if (result.state !== 'cabinet_ready') return result;
+    if (handoffFailed) return { state: 'cabinet_headless_unavailable', presentation: 'windowed' };
+    const working = await openHeadlessCabinet(chromium, activePage, destination).catch(() => null);
+    if (!working) {
+      // Do not start a second sign-in or abandon the authenticated window
+      // merely because the new process could not restore the cabinet.
+      handoffFailed = true;
+      return { state: 'cabinet_headless_unavailable', presentation: 'windowed' };
+    }
+    const loginBrowser = browser;
+    browser = working.browser;
+    activePage = working.page;
+    headless = true;
+    try { await cabinet.close(); }
+    finally { await loginBrowser.close(); }
+    cabinet = null;
+    return { ...result, presentation: 'headless' };
+  }
+
   let prepareCode = 'post_gosuslugi_client_unavailable';
   try {
     const esia = await import(pathToFileURL(client.modulePath).href);
     const { openBrowserController } = await import(client.controller.moduleUrl);
     prepareCode = 'post_playwright_unavailable';
-    browser = await chromium.launch({
-      channel: process.platform === 'win32' ? 'msedge' : 'chrome', headless: false, timeout: 15000,
-    });
+    browser = await chromium.launch(launchOptions(false));
     const context = await browser.newContext({ acceptDownloads: true });
-    const page = await context.newPage();
-    cabinet = createPostCabinet(page, { target, confirm, client, esia });
+    activePage = await context.newPage();
+    cabinet = createPostCabinet(activePage, { target, confirm, client, esia });
     prepareCode = 'post_controller_unavailable';
     return await openBrowserController(client.controller, {
       onClose: close,
-      async handle(command, browser) {
-        switch (command?.action) {
-          case 'cabinet-open': return cabinet.open();
-          case 'cabinet-advance': return cabinet.advance();
-          case 'cabinet-status': return cabinet.status();
-          default: {
-            const result = await cabinet.status();
-            if (!['cabinet_ready', 'cabinet_verification_required'].includes(result.state) ||
-                pageOrigin(page) !== targets[target].origin) {
-              return { state: 'post_cabinet_unavailable' };
-            }
-            if (command?.action === 'complete-sent-letter') {
-              return completeSentLetter(page, command);
-            }
-            if (command?.action === 'rename_tracking_card') {
-              return target === 'tracking'
-                ? renameTrackingCard(page, command)
-                : { state: 'tracking_session_required' };
-            }
-            if (typeof handleSiteCommand !== 'function') return { state: 'post_cabinet_unavailable' };
-            // Subscribe before a working UI action, after ESIA verification
-            // and the Post origin check. Older hosts keep the same caller API.
-            browser?.observeBrowserPage(page);
-            return handleSiteCommand(page, command);
+      async handle(command, events) {
+        const action = command?.action;
+        if (!headless) {
+          switch (action) {
+            case 'cabinet-open': return nextPresentation(await cabinet.open());
+            case 'cabinet-advance': return nextPresentation(await cabinet.advance());
+            case 'cabinet-status': return nextPresentation(await cabinet.status());
+            default: return { state: 'post_cabinet_unavailable' };
           }
         }
+        if (pageOrigin(activePage) !== destination.origin || await signIn(activePage).count()) {
+          return { state: 'post_cabinet_unavailable' };
+        }
+        if (action === 'cabinet-open' || action === 'cabinet-advance' || action === 'cabinet-status') {
+          return await cabinetVerified(activePage, destination)
+            ? { state: 'cabinet_ready', origin: destination.origin, presentation: 'headless' }
+            : { state: 'cabinet_verification_required', presentation: 'headless' };
+        }
+        if (action === 'complete-sent-letter') return completeSentLetter(activePage, command);
+        if (action === 'rename_tracking_card') {
+          return target === 'tracking'
+            ? renameTrackingCard(activePage, command)
+            : { state: 'tracking_session_required' };
+        }
+        if (typeof handleSiteCommand !== 'function') return { state: 'post_cabinet_unavailable' };
+        // Observe the verified working Page before an action that can open a
+        // receipt tab or start a download. The caller never sees ESIA pages.
+        events?.observeBrowserPage(activePage);
+        return handleSiteCommand(activePage, command);
       },
     });
   } catch {

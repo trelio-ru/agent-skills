@@ -45,10 +45,9 @@ Gosuslugi handles ESIA only. Do not use its `start`/`page` for Post.
 1. Reuse this conversation's verified signed-in tab or the one the user chose.
    Check access from visible UI. Never search personal browser profiles or
    relogin merely to rename.
-2. For a new authorized sign-in, start **Post's cabinet command with Gosuslugi
-   in full Playwright**. A missing/failed Codex in-app browser, generic visual
-   wrapper or missing rename CLI is not a reason to ask the person to sign in.
-   Skip the generic browser when starting a new automatic session.
+2. For a new authorized sign-in, start **Post's cabinet command with the
+   connected Gosuslugi skill in visible Chromium**. It switches to headless
+   work after verifying the Post cabinet. Use full Playwright for this route.
 3. Offer manual sign-in only on explicit choice or established unavailability
    of the automatic route. Name the exact reason. If ESIA asks for Touch ID,
    SMS/push, CAPTCHA or another human action, request only that step in the
@@ -95,13 +94,16 @@ await startPostBrowser({
    `cabinet-advance` once at that observed stage. `cabinet-status` is read-only.
 4. For `esia_authorization_required`, pass `request.arguments` once to the same
    verified Gosuslugi `authorize`. Read that session's status for human actions;
-   after completion read `cabinet-status` in Post's controller. Only
-   `cabinet_ready` or verified cabinet UI proves access.
+   after completion read `cabinet-status` in Post's controller.
    `cabinet_verification_required` means the callback returned in the same Page
-   and needs visible cabinet read-back. Never treat public links or the callback
-   alone as readiness. No unconditional root reload after callback; use visible
-   navigation. For a known number go straight to tracking in the same Page,
-   including after a return to `/account`.
+   and the cabinet is still unverified. Keep the same attempt and read status.
+   `post_id_return_error` is an error page from Post ID after the return.
+   After Post confirms access, the command opens the working cabinet in headless
+   Chromium and checks access again before closing the original window. Start
+   work on `cabinet_ready` with `presentation=headless`, using the Page passed to
+   `handleSiteCommand`. `cabinet_headless_unavailable` leaves the verified login
+   window open and requires reporting the blocker, with no second sign-in.
+   For a known number go straight to tracking after the working cabinet is ready.
 
 Never expose auth DOM/screenshots, passwords, OTP, OAuth code/state or network
 bodies. Return bounded working data (<8 KiB UTF-8) and reason/stage only for
@@ -116,8 +118,9 @@ a fresh helper in the same context still needs the existing auth contract.
 Manual is available when chosen, when a required skill/account/Playwright is
 confirmed unavailable, or on `manual_fallback_available` before dispatch.
 Name the code/reason and step. For the generic Trelio browser use
-`setup`/`show-login`, then `ready` on return and verify the cabinet in that
-window. In Codex use native takeover where available. Never pass a visual
+`setup`/`show-login`, then `ready` on return. Reopen the cabinet without a window
+in the same browser profile and verify access. In Codex use native takeover
+where available. Never pass a visual
 browser wrapper as a full Playwright Page. An authorization refusal, uncertain
 click/callback or provider timeout does not authorize a second attempt.
 
@@ -127,10 +130,9 @@ Read `poll` and check late events with `status --after-sequence` using the last
 cursor or 0. Inspect new tabs in the same context. After `download_finished`,
 save and verify the file before reporting success or closing the browser.
 
-Keep the caller and helper alive across intermediate reads and human checks,
-within their original deadlines. Repair UI in the same admitted Page. Do not
-reconstruct old Post ID state or attach a new channel to a denied terminal.
-Login stays in caller memory. Use `browser-controller close ID` after evidence
+Keep the caller and helper alive during sign-in and human checks within their
+original deadlines. After the verified switch use the same controller for the
+working Page. Login state stays in browser memory. Use `browser-controller close ID` after evidence
 and card checks, cancellation or terminal blocker. Cleanup closes only the
 helper and caller-owned browser.
 
