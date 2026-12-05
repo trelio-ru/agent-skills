@@ -16,6 +16,7 @@ function fixture({
   const events = [];
   const context = {};
   const origin = target === 'letters' ? letters : tracking;
+  const accountChoice = origin + '/login/choose-account';
   let currentUrl = 'about:blank';
   const request = Promise.withResolvers();
   const authenticated = Promise.withResolvers();
@@ -42,6 +43,7 @@ function fixture({
   const controls = {
     'link:Войти': { present: () => !signedIn && new URL(currentUrl).origin === origin },
     'button:Госуслуги': { present: () => new URL(currentUrl).origin === passport },
+    'button:Тестовый личный аккаунт': { present: () => currentUrl === accountChoice },
     'button:Выйти': { present: () => !inboxOnly && signedIn && new URL(currentUrl).origin === origin },
     'link:Входящие': { present: () => inboxOnly && signedIn && new URL(currentUrl).origin === origin },
     'inboxPath': { present: () => inboxOnly && signedIn && new URL(currentUrl).origin === origin },
@@ -66,7 +68,7 @@ function fixture({
         if (clickUncertain) throw new Error('uncertain');
         if (key === 'link:Войти' && target === 'tracking') {
           if (!latePassport) currentUrl = passport + '/';
-        } else {
+        } else if (key !== 'button:Тестовый личный аккаунт') {
           currentUrl = 'https://esia.gosuslugi.ru/';
           request.resolve(authorization);
         }
@@ -94,6 +96,7 @@ function fixture({
     events, fakePage, context, esia, authenticated,
     moveToPassport() { currentUrl = passport + '/'; },
     showPostIdError() { currentUrl = passport + '/return/error'; },
+    showAccountChoice() { currentUrl = accountChoice; },
     showCabinet() { currentUrl = origin + '/account'; signedIn = true; },
     cabinet: createPostCabinet(fakePage, { target, confirm: true, client, esia }),
   };
@@ -186,6 +189,23 @@ test('a verified ESIA return can still fail on Post ID before any headless launc
     state: 'post_unavailable', code: 'post_id_return_error', serviceResponse,
   });
   assert.equal(f.events.filter(event => event === 'link:Войти').length, 1);
+});
+
+test('the verified letters callback can choose one exact Post account before opening the cabinet', async () => {
+  const f = fixture();
+  const label = 'Тестовый личный аккаунт';
+  await f.cabinet.open();
+  f.showAccountChoice();
+  assert.equal((await f.cabinet.advance(label)).state, 'esia_authorization_required');
+  f.authenticated.resolve({ page: f.fakePage, context: f.context });
+  await f.authenticated.promise;
+  assert.equal((await f.cabinet.status()).state, 'post_account_selection_required');
+  assert.equal((await f.cabinet.advance('Другой аккаунт')).code, 'post_account_choice_unavailable');
+  assert.equal((await f.cabinet.advance(label)).state, 'post_account_selection_pending');
+  assert.equal((await f.cabinet.advance(label)).state, 'post_account_selection_pending');
+  assert.equal(f.events.filter(event => event === 'button:' + label).length, 1);
+  f.showCabinet();
+  assert.equal((await f.cabinet.status()).state, 'cabinet_ready');
 });
 
 test('only working cabinet commands observe the Page, with a compatible legacy handler', async () => {

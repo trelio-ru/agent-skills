@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 const registered = 'https://zakaznoe.pochta.ru';
 const tracking = 'https://www.pochta.ru';
 const passport = 'https://passport.pochta.ru';
+const letterAccountPath = '/login/choose-account';
 const targets = {
   letters: { origin: registered, url: registered + '/', signInPath: '/api/v1/oauth' },
   tracking: { origin: tracking, url: tracking + '/tracking', signInPath: '/api/auth/login' },
@@ -19,13 +20,14 @@ function visible(page, role, name) {
 }
 
 const signIn = page => visible(page, 'link', 'Войти');
+const letterInbox = page => visible(page, 'link', 'Входящие').and(page.locator('a[href^="/inbox/"]'));
 function signedIn(page, destination) {
   const signOut = visible(page, 'button', 'Выйти').or(visible(page, 'link', 'Выйти'));
   if (destination.origin !== registered) return signOut;
   // The letter cabinet hides «Выйти» in the account menu. The rendered
   // account inbox link proves access without opening that menu or misreading
   // the public help page's mentions of «Входящие» as a live cabinet.
-  return signOut.or(visible(page, 'link', 'Входящие').and(page.locator('a[href^="/inbox/"]')));
+  return signOut.or(letterInbox(page));
 }
 
 // The public site advertises the cabinet and letter composer too. Require
@@ -43,6 +45,12 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
   let helper;
   let observer;
   let callback;
+  let accountClickUnknown = false;
+
+  function onLetterAccountPage() {
+    const url = new URL(page.url());
+    return target === 'letters' && url.origin === registered && url.pathname === letterAccountPath;
+  }
 
   async function hasExpectedSignIn(link) {
     if (pageOrigin(page) !== destination.origin || await link.count() !== 1) return false;
@@ -77,6 +85,11 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
       if (pageOrigin(page) === passport && new URL(page.url()).pathname.split('/').filter(Boolean).at(-1) === 'error') {
         return { state: 'post_unavailable', code: 'post_id_return_error', serviceResponse: observed.serviceResponse };
       }
+      // Some accounts reach a Post chooser after ESIA succeeds. An ESIA role
+      // or account binding is not evidence that Post has activated its own role.
+      if (onLetterAccountPage()) return stage === 'post_account_dispatched'
+        ? { state: 'post_account_selection_pending', ...(accountClickUnknown && { code: 'post_account_click_outcome_unknown' }) }
+        : { state: 'post_account_selection_required' };
       return await cabinetVerified(page, destination)
         ? { state: 'cabinet_ready', origin: destination.origin }
         : { state: 'cabinet_verification_required', serviceResponse: observed.serviceResponse };
@@ -89,7 +102,21 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
     };
   }
 
-  async function advance() {
+  async function advance(accountLabel) {
+    if (target === 'letters') {
+      const current = await status();
+      if (current.state !== 'post_account_selection_required' || typeof accountLabel !== 'string' || !accountLabel.trim()) return current;
+      const option = visible(page, 'button', accountLabel.trim());
+      if (await option.count() !== 1 || !onLetterAccountPage()) {
+        return { ...current, code: 'post_account_choice_unavailable' };
+      }
+      // An uncertain click is reconciled on the same page. Repeated advance
+      // calls cannot choose another role or click the same account twice.
+      stage = 'post_account_dispatched';
+      try { await option.click({ timeout: controlWait.timeout, noWaitAfter: true }); }
+      catch { accountClickUnknown = true; }
+      return status();
+    }
     // Tracking has an additional, visible provider choice. Only the same Page
     // at Post ID may dispatch it. Repeated status reads must never click it.
     if (target !== 'tracking' || stage !== 'login_dispatched' ||
@@ -111,7 +138,9 @@ export function createPostCabinet(page, { target, confirm, client, esia }) {
     if (stage !== 'initial' || problem) return status();
     stage = 'public_page';
     let response;
-    try { response = await page.goto(destination.url, { waitUntil: 'domcontentloaded', timeout: 15000 }); }
+    // The visible login or cabinet control below already proves readiness.
+    // A slow page script must not turn a committed Post page into a network failure.
+    try { response = await page.goto(destination.url, { waitUntil: 'commit', timeout: 15000 }); }
     catch { return stop('post_unavailable', 'post_page_navigation_failed'); }
     if (pageOrigin(page) !== destination.origin) {
       return stop('post_unavailable', 'post_page_origin_changed');
@@ -162,6 +191,21 @@ const launchOptions = headless => ({
 const postStorageHost = hostname => hostname === 'pochta.ru' || hostname.endsWith('.pochta.ru');
 
 async function openHeadlessCabinet(chromium, sourcePage, destination) {
+  let workingUrl = destination.url;
+  if (destination.origin === registered) {
+    // The public root can stay on the landing page after session restore.
+    // Open the account's own Inbox route, as rendered in the verified cabinet.
+    const inbox = letterInbox(sourcePage).first();
+    if (await inbox.count()) {
+      const href = await inbox.getAttribute('href', { timeout: controlWait.timeout });
+      if (href) {
+        const url = new URL(href, destination.url);
+        if (url.origin === registered && url.pathname.startsWith('/inbox/')) {
+          workingUrl = url.origin + url.pathname;
+        }
+      }
+    }
+  }
   // The freshly authenticated Post session moves only inside this caller.
   // Retain session-only cookies and IndexedDB, and keep the ESIA browsing state
   // in the original window. Nothing from the snapshot goes to disk or MCP.
@@ -184,13 +228,13 @@ async function openHeadlessCabinet(chromium, sourcePage, destination) {
     if (session.length) {
       // Playwright does not include per-tab sessionStorage. Seed it on an
       // inert, same-origin document before the first real cabinet request.
-      await page.route(destination.url, route => route.fulfill({ contentType: 'text/html', body: '' }), { times: 1 });
-      await page.goto(destination.url, load);
+      await page.route(workingUrl, route => route.fulfill({ contentType: 'text/html', body: '' }), { times: 1 });
+      await page.goto(workingUrl, load);
       await page.evaluate(entries => {
         for (const [key, value] of entries) sessionStorage.setItem(key, value);
       }, session);
     }
-    const response = await page.goto(destination.url, load);
+    const response = await page.goto(workingUrl, { ...load, waitUntil: 'commit' });
     if (response?.ok() && pageOrigin(page) === destination.origin) {
       await signedIn(page, destination).first().waitFor(controlWait);
       if (await cabinetVerified(page, destination)) return { browser, page };
@@ -379,7 +423,7 @@ export async function startPostBrowser({
         if (!headless) {
           switch (action) {
             case 'cabinet-open': return nextPresentation(await cabinet.open());
-            case 'cabinet-advance': return nextPresentation(await cabinet.advance());
+            case 'cabinet-advance': return nextPresentation(await cabinet.advance(command.accountLabel));
             case 'cabinet-status': return nextPresentation(await cabinet.status());
             default: return { state: 'post_cabinet_unavailable' };
           }

@@ -67,14 +67,15 @@ test('tracking command executes against a browser with no provider writes', {
     await context.route('**/*', async route => {
       const request = route.request();
       const url = new URL(request.url());
-      if (url.origin === 'https://zakaznoe.pochta.ru' && url.pathname === '/') {
+      if (url.origin === 'https://zakaznoe.pochta.ru' &&
+          url.pathname === (expectRestoredSession ? '/inbox/personal' : '/')) {
         return route.fulfill({
           contentType: 'text/html; charset=utf-8',
-          body: (expectRestoredSession ? '<button hidden>Выйти</button>' : '<button>Выйти</button>') +
+          body: '<a href="/inbox/personal"' + (expectRestoredSession ? ' hidden' : '') + '>Входящие</a>' +
             `<a href="https://www.pochta.ru/tracking#${track}">${track}</a>` +
             '<a href="/receipt">Чек об оплате</a>' +
             (expectRestoredSession
-              ? `<script>document.querySelector('button').hidden = !(document.cookie.includes('postSession=canary') &&
+              ? `<script>document.querySelector('a').hidden = !(document.cookie.includes('postSession=canary') &&
                 sessionStorage.getItem('tabSession') === 'canary');</script>` : ''),
         });
       }
@@ -144,8 +145,8 @@ test('tracking command executes against a browser with no provider writes', {
     const login = await fixture(t);
     await login.page.goto('https://zakaznoe.pochta.ru/');
     await login.context.addCookies([{ name: 'postSession', value: 'canary', url: login.page.url() }]);
-    // Both the session-only cookie and the tab storage are required by the
-    // working page. A callback or a fresh unauthenticated page cannot pass.
+    // The working inbox requires its own address, a session-only cookie and
+    // tab storage. The public home page cannot show the account inbox.
     await login.page.evaluate(() => sessionStorage.setItem('tabSession', 'canary'));
     let working;
     const controller = await startPostBrowser({
@@ -171,6 +172,7 @@ test('tracking command executes against a browser with no provider writes', {
     });
     assert.equal(login.page.isClosed(), true);
     const { page, context, writes, loads } = working;
+    assert.equal(new URL(page.url()).pathname, '/inbox/personal');
     assert.equal((await controller.handle({ ...command, track: 'RB123456785RU' })).state, 'sent_card_unverified');
     assert.deepEqual(writes, []);
     assert.deepEqual(await controller.handle(command), {

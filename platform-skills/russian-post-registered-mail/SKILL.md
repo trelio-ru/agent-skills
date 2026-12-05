@@ -100,8 +100,14 @@ await startPostBrowser({
    and the cabinet is still unverified. Keep the same attempt and read status.
    No unconditional root reload after callback.
    `post_id_return_error` is an error page from Post ID after the return.
+   For `post_account_selection_required`, use `cabinet-advance` with
+   `accountLabel` equal to the exact known Post account name. Use the user's
+   confirmed personal name for personal work. If it does not identify a unique
+   visible choice, resolve the identity first. After `post_account_selection_pending`,
+   read status in the same session and do not click again.
    After Post confirms access, the command opens the working cabinet in headless
-   Chromium and checks access again before closing the original window. Start
+   Chromium and checks access again before closing the original window. If the
+   letter cabinet shows «Входящие», use that inbox address for the switch. Start
    work on `cabinet_ready` with `presentation=headless`, using the Page passed to
    `handleSiteCommand`. `cabinet_headless_unavailable` leaves the verified login
    window open and requires reporting the blocker, with no second sign-in.
