@@ -45,9 +45,10 @@ Gosuslugi handles ESIA only. Do not use its `start`/`page` for Post.
 1. Reuse this conversation's verified signed-in tab or the one the user chose.
    Check access from visible UI. Never search personal browser profiles or
    relogin merely to rename.
-2. For a new authorized sign-in, start **Post's cabinet command with the
-   connected Gosuslugi skill in visible Chromium**. It switches to headless
-   work after verifying the Post cabinet. Use full Playwright for this route.
+2. For a new authorized sign-in, start **Post's cabinet command with Gosuslugi
+   in full Playwright**. Use the connected Gosuslugi skill in visible Chromium.
+   A missing generic visual wrapper or missing rename CLI is not a reason to
+   ask for manual sign-in.
 3. Offer manual sign-in only on explicit choice or established unavailability
    of the automatic route. Name the exact reason. If ESIA asks for Touch ID,
    SMS/push, CAPTCHA or another human action, request only that step in the
@@ -97,6 +98,7 @@ await startPostBrowser({
    after completion read `cabinet-status` in Post's controller.
    `cabinet_verification_required` means the callback returned in the same Page
    and the cabinet is still unverified. Keep the same attempt and read status.
+   No unconditional root reload after callback.
    `post_id_return_error` is an error page from Post ID after the return.
    After Post confirms access, the command opens the working cabinet in headless
    Chromium and checks access again before closing the original window. Start
@@ -130,9 +132,10 @@ Read `poll` and check late events with `status --after-sequence` using the last
 cursor or 0. Inspect new tabs in the same context. After `download_finished`,
 save and verify the file before reporting success or closing the browser.
 
-Keep the caller and helper alive during sign-in and human checks within their
-original deadlines. After the verified switch use the same controller for the
-working Page. Login state stays in browser memory. Use `browser-controller close ID` after evidence
+Keep the caller and helper alive across intermediate reads and human checks,
+within their original deadlines. After the verified switch use the same
+controller for the working Page. Login state stays in browser memory.
+Use `browser-controller close ID` after evidence
 and card checks, cancellation or terminal blocker. Cleanup closes only the
 helper and caller-owned browser.
 
