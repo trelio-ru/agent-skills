@@ -17,11 +17,11 @@ Browser-level Chromium sign-in/Chrome Sync отключены в managed про�
 
 ## Обязательные инструкции
 
-До первой рабочей команды вызови `guides` и полностью прочитай все части
-в возвращённом порядке по их exact local paths. Они входят в signed package:
-размеры/SHA-256 возвращаются до account/browser/credential I/O.
+До первой рабочей команды вызови `guides` без выбора аккаунта и полностью прочитай все части.
+Хост возвращает текст одной страницы из подписанного пакета. В обычном сеансе
+передай `nextGuidePart` в `guides --part N`. Если рантайм вернул `nextCall`,
+вызови его для следующей страницы. Повторяй до последней части.
 Если часть недоступна, обрезана или hash не совпадает, работа блокируется.
-Не заменяй guides этим кратким входом и не угадывай пропущенные правила.
 
 Первая часть содержит полный контракт UI, login, календарей/timezone,
 recurring scope, гостей/уведомлений, verified read-back и diagnostics.
@@ -57,7 +57,7 @@ coverage и переход к agent control после UI failures.
 password/OTP, dialog или незавершённая загрузка оставляют окно человеку.
 `show-login` показывает открытый setup; `ready` либо закрытие человеком также
 сохраняют snapshot. Затем обычный `navigate`
-проверяет кабинет в скрытом режиме. Host >=3.32.0 и markers
+проверяет кабинет в скрытом режиме. Host >=3.35.0 и markers
 `trelio.visual-presentation/v1`, `trelio.visual-semantic-controls/v1`,
 `trelio.visual-form-checks/v1`, `trelio.visual-manual-completion/v1` обязательны.
 Не продлевай lease и не импортируй аккаунт из IAB/Chrome/другого навыка.

@@ -181,6 +181,12 @@ test('the deterministic materialized package starts without browser access and k
     await fs.writeFile(target, Buffer.from(file.contentBase64, 'base64'));
   }
   const loadPolicy=async name=>JSON.parse(await fs.readFile(path.join(directory,name),'utf8'));
+  // The host can serve both materialized package pages without a provider
+  // process or a selected account only when the package declares them.
+  assert.deepEqual(await loadPolicy('trelio-instruction-guides.json'), {
+    schemaVersion: 1,
+    files: ['instruction-guides/part-01.md', 'instruction-guides/part-02.md'],
+  });
   const task=await loadPolicy('trelio-assistant-execution.json'),setup=await loadPolicy('trelio-secret-setup.json');
   const {commands}=await runCalendar(['commands']);
   assert.equal(task.schemaVersion,1);
@@ -211,5 +217,6 @@ test('the deterministic materialized package starts without browser access and k
   assert.equal(failed.stderr, '');
   assert.ok(!failed.stdout.includes('PRIVATE_CANARY'));
   assert.deepEqual((await fs.readdir(directory)).sort(), ['calendar-workflows.mjs', 'instruction-guides',
-    'trelio-assistant-execution.json','trelio-google-calendar.mjs','trelio-secret-setup.json']);
+    'trelio-assistant-execution.json','trelio-google-calendar.mjs',
+    'trelio-instruction-guides.json','trelio-secret-setup.json']);
 });

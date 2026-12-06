@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { executeWorkflow, parseWorkflowSpec, workflowCommands, workflowWrites, WorkflowError, fieldCheckPolicy } from './calendar-workflows.mjs';
 
-export const SKILL_VERSION = '1.1.5';
-export const MINIMUM_HOST_VERSION = '3.32.0';
+export const SKILL_VERSION = '1.1.6';
+export const MINIMUM_HOST_VERSION = '3.35.0';
 // Use Google's Calendar sign-in entry directly in the already guarded tab.
 // The public landing page's Sign in opens a new, initially unguarded tab; its
 // headerless redirect is deliberately rejected by the host's file/MIME fence.
@@ -124,9 +124,12 @@ export async function runCalendar(argv, env = process.env) {
     const parsed = parseCalendarCommand(argv); operation = parsed.operation;
     if (operation === 'commands') return { schemaVersion: 1, commands };
     if (operation === 'guides') {
+      // The direct CLI retains its file inventory for existing callers. The
+      // host reads pages from the same signed manifest before account lookup.
+      const { files } = JSON.parse(await fs.readFile(new URL('./trelio-instruction-guides.json', import.meta.url), 'utf8'));
       const guides = [];
-      for (const name of ['part-01.md', 'part-02.md']) {
-        const path = await fs.realpath(fileURLToPath(new URL(`instruction-guides/${name}`, import.meta.url)));
+      for (const file of files) {
+        const path = await fs.realpath(fileURLToPath(new URL(file, import.meta.url)));
         const bytes = await fs.readFile(path);
         guides.push({ path, sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
       }

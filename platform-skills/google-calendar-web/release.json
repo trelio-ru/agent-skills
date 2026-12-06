@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-calendar-web",
-    "version": "1.1.5",
-    "summary": "Переход на единую нумерацию версий навыков Trelio",
+    "version": "1.1.6",
+    "summary": "Чтение справки Google Календаря до выбора аккаунта",
     "routingSummary": "Read Google Calendar schedules and manage events through the managed browser without the Google Calendar API."
   },
   "connection": {
@@ -16,8 +16,8 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.5",
-    "minimumHostVersion": "3.32.0",
+    "version": "1.1.6",
+    "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-google-calendar.mjs",
       "interpreter": "node"
@@ -52,6 +52,11 @@
       {
         "source": "scripts/trelio-secret-setup.json",
         "path": "trelio-secret-setup.json",
+        "mode": 420
+      },
+      {
+        "source": "scripts/trelio-instruction-guides.json",
+        "path": "trelio-instruction-guides.json",
         "mode": 420
       },
       {

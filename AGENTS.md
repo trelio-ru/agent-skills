@@ -545,7 +545,9 @@ Google Календарь (`google-calendar-web`) использует [свой
 signed visual runtime Trelio со скрытой работой и видимым human setup; Browser Codex
 и retired API skill не подставляются. Recipes используют semantic labels и
 private fieldCheckPolicy comparisons, не значения полей/DOM/saved coordinates.
-Минимальный host 3.32.0 содержит presentation/semantic/form-checks/manual-completion API.
+Пакет требует host 3.35.0 для чтения двух частей `guides` из подписанного
+манифеста до выбора аккаунта. Рабочие команды используют прежние
+presentation/semantic/form-checks/manual-completion API.
 Автозакрытие использует signed exact-origin UI evidence и общий stopped-profile save;
 не читает поля входа и не снимает gate при неизвестной странице или challenge.
 Shared host отключает browser-level sign-in. Общий browser recovery и unknown-write
