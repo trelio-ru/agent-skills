@@ -20,6 +20,7 @@ async function fixture(t) {
     export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
     export const VISUAL_EXTERNAL_NAVIGATION_API = 'trelio.visual-external-navigation/v1';
     export const VISUAL_SEMANTIC_CONTROLS_API = 'trelio.visual-semantic-controls/v1';
+    export const VISUAL_PUBLIC_SEARCH_RECOVERY_API = 'trelio.visual-public-search-recovery/v1';
     export function runVisualSession({env,...input}) { return input; }
   `);
   await fs.writeFile(path.join(dir, 'trelio-workspace.mjs'), `
@@ -51,7 +52,8 @@ test('published CAPTCHA policy keeps three reviewed attempts in the original ses
   assert.match(policy, /только после\s+явного отказа и нового видимого задания/u);
   assert.match(policy, /При неизвестном исходе проверь ту же\s+страницу без повторной отправки/u);
   assert.match(policy, /трёх отказах[\s\S]+setup --target search[^.]+parameters\.skillInput/u);
-  assert.match(instructions.slice(instructions.indexOf('## Ручной шаг')), /ручной CAPTCHA по правилам выше/u);
+  assert.match(policy, /Проси пройти CAPTCHA только при свежем\s+`reason=captcha_visible`/u);
+  assert.match(policy, /При `ready` прочитай текущую вкладку/u);
 });
 
 test('signed provider preserves shared headless, pacing, manual handoff and references', async t => {
@@ -89,6 +91,9 @@ test('signed provider preserves shared headless, pacing, manual handoff and refe
   assert.equal(resume.operation,'navigate');
   assert.equal(setup.args.url,searched.args.url);
   assert.equal(resume.args.url,searched.args.url);
+  assert.equal(setup.manualCompletion.publicSearch.parameter, 'text');
+  assert.ok(setup.manualCompletion.success.every(route => route.pathPrefix.startsWith('/search')));
+  assert.deepEqual(setup.manualCompletion, opened.manualCompletion);
 });
 
 test('typed query retains pacing, handoff and the same URL without staging a file', async t => {

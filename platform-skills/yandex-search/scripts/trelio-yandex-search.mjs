@@ -4,10 +4,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'yandex-search';
-const MINIMUM_HOST_VERSION = '3.36.9';
+const MINIMUM_HOST_VERSION = '3.40.20';
 const targets = {"search": "https://yandex.ru/search/", "chat": "https://alice.yandex.ru/"};
 const origins = ["https://yandex.ru", "https://alice.yandex.ru", "https://ya.ru"];
 const referenceRoutes = [{ origin: 'https://alice.yandex.ru', prefix: '/chat/', suffix: '', selector: 'none' }];
+// Only the public search page can hand itself back. Alice, sign-in and
+// search setup without an exact term keep the normal manual boundary.
+const searchOrigins = ['https://yandex.ru', 'https://ya.ru'];
+const captchaSelector = '#checkbox-captcha-form, .CheckboxCaptcha, .AdvancedCaptcha, form[action*="/checkcaptcha"]';
+const searchPaths = ['/search/', '/search'];
+const manualCompletion = {
+  success: searchOrigins.flatMap(origin => searchPaths.map(pathPrefix => ({
+    origin, pathPrefix, selectors: ['#search-result, [aria-label="Результаты поиска"]'], blocked: [captchaSelector],
+  }))),
+  publicSearch: {
+    parameter: 'text', field: 'input[name="text"], textarea[name="text"]',
+    captcha: searchOrigins.flatMap(origin => ['/showcaptcha', '/showcaptcha/'].map(pathPrefix => ({
+      origin, pathPrefix, selector: captchaSelector,
+    }))),
+  },
+};
 
 // Lifecycle and paced submissions belong to the host. This adapter pins the
 // site and presentation, and exposes only the arguments needed by this skill.
@@ -79,6 +95,7 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
   if (host.VISUAL_PRESENTATION_API !== 'trelio.visual-presentation/v1'
     || host.VISUAL_EXTERNAL_NAVIGATION_API !== 'trelio.visual-external-navigation/v1'
     || host.VISUAL_SEMANTIC_CONTROLS_API !== 'trelio.visual-semantic-controls/v1'
+    || host.VISUAL_PUBLIC_SEARCH_RECOVERY_API !== 'trelio.visual-public-search-recovery/v1'
     || typeof host.runVisualSession !== 'function') throw new Error('MANAGED_SEARCH_HOST_UPGRADE_REQUIRED');
   const browserInput = () => import(new URL('trelio-browser-session.mjs', hostUrl));
   const query = async () => queryText(typed
@@ -115,7 +132,7 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
   }
   // The signed opt-in projects actual visible source links and allows the
   // provider's redirects. Cookies still belong to the listed site origins.
-  return host.runVisualSession({ origins, externalNavigation: true, observationMode: 'text',
+  return host.runVisualSession({ origins, externalNavigation: true, observationMode: 'text', manualCompletion,
     presentation: 'hidden', semanticControls: true, referenceRoutes, operation, args, env });
 }
 

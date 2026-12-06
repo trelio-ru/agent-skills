@@ -21,6 +21,7 @@ async function packaged(t) {
   await fs.writeFile(visual, `
     export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
     export const VISUAL_SEMANTIC_CONTROLS_API = 'trelio.visual-semantic-controls/v1';
+    export const VISUAL_PUBLIC_SEARCH_RECOVERY_API = 'trelio.visual-public-search-recovery/v1';
     export function runVisualSession({ env, ...call }) { return call; }
   `);
   await fs.writeFile(path.join(directory, 'trelio-browser-session.mjs'), `
@@ -29,6 +30,7 @@ async function packaged(t) {
       for await (const part of stream) parts.push(part);
       return Buffer.concat(parts).toString('utf8');
     }
+    export const readSkillInput = async stream => JSON.parse(await readSkillBrowserText(stream));
   `);
   const exec = (arguments_, input) => {
     const result = spawnSync(process.execPath, [path.join(directory, 'trelio-google-ai-search.mjs'), ...arguments_], {
@@ -46,6 +48,7 @@ test('published files admit guest and typed input; the actual entrypoint delegat
   const read = async file => JSON.parse(await fs.readFile(path.join(directory, file), 'utf8'));
   assert.equal((await read('trelio-visual-guest-profile.json')).schemaVersion, 1);
   assert.equal((await read('trelio-browser-text-input.json')).schemaVersion, 1);
+  assert.deepEqual((await read('trelio-skill-input.json')).commands, [{ prefix: ['setup', '--target', 'search'], kind: 'json' }]);
   assert.deepEqual(exec(['__trelio_accounts_import']).accounts, []);
   assert.equal(exec(['doctor']).runtimeVersion, pkg.skill.runtimeVersion);
   const home = exec(['open', '--target', 'search']);
@@ -60,6 +63,13 @@ test('published files admit guest and typed input; the actual entrypoint delegat
   assert.deepEqual(exec(['setup', '--target', 'ai']), { ...ai, operation: 'setup' });
 
   const text = 'Кэширование RFC & примеры';
+  const recovery = exec(['setup', '--target', 'search', '--input-stdin'], JSON.stringify({ text }));
+  const url = new URL(recovery.args.url);
+  assert.equal(recovery.operation, 'setup');
+  assert.equal(url.origin + url.pathname, 'https://www.google.com/search');
+  assert.equal(url.searchParams.get('q'), text);
+  assert.equal(recovery.manualCompletion.publicSearch.parameter, 'q');
+  assert.deepEqual(recovery.manualCompletion, home.manualCompletion);
   assert.deepEqual(exec(['type-text', '--frameId', 'frame'], text).args, { frameId: 'frame', text });
   assert.deepEqual(exec(['submit', '--frameId', 'fresh']).args, { action: 'key', key: 'Enter', frameId: 'fresh' });
   assert.deepEqual(exec(['submit', '--frameId', 'fresh', '--x', '21', '--y', '5']).args,
@@ -74,7 +84,7 @@ test('refuses argv query text and unpaced Enter; bad input has no echoed private
   for (const args of [
     ['search'], ['search', '--query', 'private'], ['type-text', '--frameId', 'frame', '--text', 'private'],
     ['key', '--frameId', 'frame', '--key', 'Enter'], ['submit', '--frameId', 'frame', '--x', '1'],
-    ['setup', '--target', 'outside'], ['open', '--input-stdin'],
+    ['setup', '--target', 'outside'], ['open', '--input-stdin'], ['setup', '--target', 'ai', '--input-stdin'],
   ]) {
     assert.deepEqual(exec(args), { exit: 1, schemaVersion: 1, state: 'error', code: 'GOOGLE_SEARCH_INVALID_INPUT' });
   }

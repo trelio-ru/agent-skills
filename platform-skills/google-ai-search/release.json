@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-ai-search",
-    "version": "2.1.0",
-    "summary": "Google Поиск и AI Mode работают в управляемом браузере Trelio.",
+    "version": "2.1.1",
+    "summary": "Обычный поиск продолжается автоматически, когда в открытом окне появилась нужная выдача.",
     "routingSummary": "Search Google and ask follow-up questions in Google AI Mode using the managed browser."
   },
   "connection": {
@@ -15,8 +15,8 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
-    "minimumHostVersion": "3.36.9",
+    "version": "1.0.1",
+    "minimumHostVersion": "3.40.20",
     "entrypoint": {
       "path": "trelio-google-ai-search.mjs",
       "interpreter": "node"
@@ -46,6 +46,11 @@
       {
         "source": "trelio-browser-text-input.json",
         "path": "trelio-browser-text-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
         "mode": 420
       }
     ]
