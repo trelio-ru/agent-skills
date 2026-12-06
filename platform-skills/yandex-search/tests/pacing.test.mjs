@@ -53,7 +53,7 @@ test('published CAPTCHA policy keeps three reviewed attempts in the original ses
   assert.match(policy, /При неизвестном исходе проверь ту же\s+страницу без повторной отправки/u);
   assert.match(policy, /трёх отказах[\s\S]+setup --target search[^.]+parameters\.skillInput/u);
   assert.match(policy, /Проси пройти CAPTCHA только при свежем\s+`reason=captcha_visible`/u);
-  assert.match(policy, /При `ready` прочитай текущую вкладку/u);
+  assert.match(policy, /При `ready` прочитай\s+текущую вкладку/u);
 });
 
 test('signed provider preserves shared headless, pacing, manual handoff and references', async t => {
