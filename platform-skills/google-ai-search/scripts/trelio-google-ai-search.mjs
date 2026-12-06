@@ -3,8 +3,8 @@ import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'google-ai-search';
-const RUNTIME_VERSION = '1.0.1';
-const MINIMUM_HOST_VERSION = '3.40.20';
+const RUNTIME_VERSION = '1.0.2';
+const MINIMUM_HOST_VERSION = '3.40.22';
 const targets = { search: 'https://www.google.com/', ai: 'https://g.ai/' };
 const origins = ['https://www.google.com', 'https://g.ai', 'https://accounts.google.com', 'https://consent.google.com'];
 const captchaSelector = '#captcha-form, form[action="/sorry/index"] .g-recaptcha';

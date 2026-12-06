@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "yandex-search",
-    "version": "1.2.5",
+    "version": "1.2.6",
     "summary": "Поиск продолжается автоматически, когда в открытом окне появилась выдача по нужному запросу.",
     "routingSummary": "Search Yandex and discuss follow-up questions with Alice AI in the managed browser."
   },
@@ -15,8 +15,8 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.2.5",
-    "minimumHostVersion": "3.40.20",
+    "version": "1.2.6",
+    "minimumHostVersion": "3.40.22",
     "entrypoint": {
       "path": "trelio-yandex-search.mjs",
       "interpreter": "node"
