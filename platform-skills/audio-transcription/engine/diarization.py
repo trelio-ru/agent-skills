@@ -17,6 +17,9 @@ import zipfile
 
 
 RATE = 16000
+# One 40 ms frame on the GigaAM timing grid. A shorter trace is too weak
+# to rescue a word whose timestamp extends well into a pause.
+EDGE_EVIDENCE_SAMPLES = RATE * 40 // 1000
 SPEAKER_COUNT = 8
 FAILED = "AUDIO_DIARIZATION_FAILED"
 
@@ -187,7 +190,7 @@ def speaker_turns(segments, activity):
         duration = end - start
         if duration <= 0:
             return None
-        candidates = []
+        overlaps = []
         for voice, (track, endpoints) in enumerate(zip(tracks, ends), 1):
             overlap = 0
             for index in range(bisect_right(endpoints, start), len(track)):
@@ -195,12 +198,20 @@ def speaker_turns(segments, activity):
                 if left >= end:
                     break
                 overlap += min(end, right) - max(start, left)
-            if 5 * overlap >= duration:
-                candidates.append((overlap, voice))
-        # A substantial second voice or silence makes the assignment
-        # ambiguous. Preserve the word and show it without a speaker number.
+            if overlap:
+                overlaps.append((overlap, voice))
+        # Keep the existing confidence rule when multiple voices touch the
+        # word. A competing voice is not evidence that the short match should
+        # win just because the other voice covers less than one fifth.
+        candidates = [(overlap, voice) for overlap, voice in overlaps if 5 * overlap >= duration]
         if len(candidates) == 1 and 2 * candidates[0][0] >= duration:
             return candidates[0][1]
+        # At a pause boundary an ASR word may span more silence than speech.
+        # Let the sole overlapping voice supply the label if it has enough
+        # actual coverage. Other voices elsewhere in the recording do not
+        # compete for this word, and silence by itself still yields no label.
+        if len(overlaps) == 1 and overlaps[0][0] >= EDGE_EVIDENCE_SAMPLES:
+            return overlaps[0][1]
         return None
 
     turns = []

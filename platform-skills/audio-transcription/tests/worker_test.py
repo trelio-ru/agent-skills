@@ -38,6 +38,32 @@ class WorkerTests(unittest.TestCase):
             (1, "Есть"), (None, "42"), (2, "ответа."), (None, "спасибо"),
         ])
 
+    def test_speaker_at_pause_edge_uses_only_uncontested_voice(self):
+        def samples(milliseconds):
+            return milliseconds * worker.RATE // 1000
+
+        segments = [{
+            "startSample": 0, "endSample": samples(2000), "text": "Реплика.",
+            "words": [{"text": "Реплика.", "startSample": samples(300), "endSample": samples(1100)}],
+        }]
+        first = {"startSample": samples(100), "endSample": samples(620), "speaker": 1}
+        later = {"startSample": samples(1400), "endSample": samples(1800), "speaker": 2}
+        crossing = {**later, "startSample": samples(1000)}
+        brief = {**first, "endSample": samples(330)}
+        silence = {**first, "endSample": samples(290)}
+        for activity, expected in (
+            ([first], 1),
+            ([later, first], 1),
+            ([crossing, first], None),
+            ([brief, later], None),
+            ([silence, later], None),
+        ):
+            with self.subTest(activity=activity):
+                self.assertEqual(speaker_turns(segments, activity), [{
+                    "startSample": samples(300), "endSample": samples(1100),
+                    "speaker": expected, "text": "Реплика.",
+                }])
+
     def test_inference_keeps_small_assistant_computers_responsive(self):
         with mock.patch.object(worker.os, "sched_getaffinity", create=True, side_effect=OSError):
             for cpus, expected in [(None, 1), (1, 1), (2, 1), (3, 2), (32, 4)]:
