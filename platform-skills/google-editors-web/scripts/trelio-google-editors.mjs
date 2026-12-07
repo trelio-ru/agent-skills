@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserFailure, directDocumentReads, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
+import { browserFailure, directDocumentReads, driveCollectionCommands, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
 export const SKILL_VERSION = '1.4.1';
@@ -21,6 +21,8 @@ const referenceRoutes = [
   { origin: 'https://docs.google.com', prefix: '/presentation/d/', suffix: '/edit', selector: 'none' },
   { origin: 'https://drive.google.com', prefix: '/drive/folders/', suffix: '', selector: 'none' },
   { origin: 'https://drive.google.com', prefix: '/drive/u/0/folders/', suffix: '', selector: 'none' },
+  { origin: 'https://drive.google.com', prefix: '/file/d/', suffix: '/view', selector: 'none' },
+  { origin: 'https://drive.google.com', prefix: '/file/u/0/d/', suffix: '/view', selector: 'none' },
 ];
 const startPages = {
   document: 'https://docs.google.com/document/u/0/',
@@ -32,6 +34,8 @@ const signIn = new URL('https://accounts.google.com/ServiceLogin');
 signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
+const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
+const privateInputCommands = [...clipboardCommands, 'upload-drive-file'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
@@ -41,19 +45,21 @@ const commands = Object.freeze({
   'download-attachment': { frameId: 'string', x: 'integer', y: 'integer' },
   'upload-file': { frameId: 'string', x: 'integer', y: 'integer', file: 'string' },
   ...Object.fromEntries(workflowCommands.map(name => [name, { spec: 'string' }])),
+  ...Object.fromEntries(privateInputCommands.map(name => [name, { inputStdin: 'json' }])),
 });
 
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
-  'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder']);
+  'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
+  'download-drive-original', 'read-file-comments', 'read-drive-metadata', ...driveRowCommands, ...driveCollectionCommands]);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
   'EDITORS_SPEC_INVALID', 'EDITORS_RANGE_INVALID', 'EDITORS_CSV_INVALID', 'EDITORS_EXPORT_UNVERIFIED',
   'EDITORS_HOST_REQUIRED', 'EDITORS_HOST_UPGRADE_REQUIRED', 'EDITORS_RUNTIME_FAILED', 'EDITORS_DOCUMENT_BLOCKED',
   'EDITORS_BROWSER_UNAVAILABLE', 'EDITORS_SESSION_CHANGED', 'EDITORS_UI_UNSUPPORTED', 'EDITORS_FIND_UNVERIFIED',
   'EDITORS_FIND_MODE_UNVERIFIED', 'EDITORS_ACTION_UNKNOWN', 'EDITORS_RESULT_TOO_LARGE', 'EDITORS_EXPORT_UNAVAILABLE',
-  'EDITORS_OFFICE_EXPORT_INVALID',
+  'EDITORS_OFFICE_EXPORT_INVALID', 'EDITORS_RANGE_MERGED',
   'EDITORS_MANUAL_INPUT_REQUIRED',
   'EDITORS_DOCUMENT_ACCESS_REQUIRED', 'EDITORS_GUEST_READ_ONLY',
 ]);
@@ -63,6 +69,10 @@ const failure = (code, outcome = 'not_dispatched', stage = 'preflight') => ({
 
 export function parseCommand(argv) {
   const [operation, ...tokens] = argv;
+  if (privateInputCommands.includes(operation)) {
+    if (tokens.length !== 1 || tokens[0] !== '--input-stdin') throw new EditorFailure('EDITORS_COMMAND_INVALID');
+    return { operation, inputStdin: true };
+  }
   if (!Object.hasOwn(commands, operation) || tokens.length % 2) throw new EditorFailure('EDITORS_COMMAND_INVALID');
   const allowed = commands[operation];
   const args = {};
@@ -119,7 +129,7 @@ export function parseCommand(argv) {
   return { operation, browserOperation: operation, args };
 }
 
-export async function runEditors(argv, env = process.env) {
+export async function runEditors(argv, env = process.env, stdin = process.stdin) {
   // New skill / new namespace: never search other providers' profiles.
   if (argv.length === 1 && argv[0] === '__trelio_accounts_import') return { schemaVersion: 1, accounts: [] };
   let operation, dispatched = false;
@@ -130,11 +140,12 @@ export async function runEditors(argv, env = process.env) {
     if (operation === 'doctor') return { schemaVersion: 1, skillVersion: SKILL_VERSION,
       minimumHostVersion: MINIMUM_HOST_VERSION, connection: 'not_checked', browser: 'not_checked' };
     if (operation === 'guides') {
-      const file = await realpath(fileURLToPath(new URL('./instruction-guides/workflow.md', import.meta.url)));
-      const source = await readFile(file);
-      return { schemaVersion: 1, requiredBeforeWork: 'all_in_order', guides: [
-        { path: file, sizeBytes: source.length, sha256: createHash('sha256').update(source).digest('hex') },
-      ] };
+      const guides = await Promise.all(['workflow.md', 'visual-editing.md'].map(async name => {
+        const path = await realpath(fileURLToPath(new URL(`./instruction-guides/${name}`, import.meta.url)));
+        const source = await readFile(path);
+        return { path, sizeBytes: source.length, sha256: createHash('sha256').update(source).digest('hex') };
+      }));
+      return { schemaVersion: 1, requiredBeforeWork: 'all_in_order', guides };
     }
     const guest = env.TRELIO_SKILL_VISUAL_GUEST_PROFILE === '1';
     // A guest only follows verified read workflows and can close its own
@@ -155,14 +166,70 @@ export async function runEditors(argv, env = process.env) {
         || host.VISUAL_DOCUMENT_REFERENCE_API !== 'trelio.visual-document-reference/v1' || typeof host.runVisualSession !== 'function') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (['read-sheet-range', 'find-sheet-rows'].includes(operation)
+    const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
+    if (operation === 'export-slide-thumbnail' && !slideReference) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (['read-sheet-range', 'find-sheet-rows', ...clipboardCommands].includes(operation)
         && host.VISUAL_INLINE_TEXT_API !== 'trelio.browser-inline-text/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
+    if (parsed.inputStdin) {
+      if (clipboardCommands.includes(operation) && host.VISUAL_TABLE_PASTE_API !== 'trelio.visual-table-paste/v1') {
+        throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+      }
+      let input;
+      try {
+        const sessionModule = new URL(env.TRELIO_BROWSER_SESSION_MODULE_URL);
+        if (sessionModule.protocol !== 'file:') throw new EditorFailure('EDITORS_HOST_REQUIRED');
+        input = await (await import(sessionModule.href)).readSkillInput(stdin);
+      } catch {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      parsed.spec = parseWorkflow(operation, JSON.stringify(input));
+    }
+    const businessFields = host.VISUAL_TABLE_PASTE_API === 'trelio.visual-table-paste/v1' ? fieldCheckPolicy
+      : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
+    const embeddedText = !guest && host.VISUAL_EMBEDDED_TEXT_API === 'trelio.visual-embedded-text/v1';
+    if (operation === 'read-drive-metadata' && !embeddedText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    // The policy stays the same for every command in one signed owner session.
+    // Drive shares the properties frame across the two supported viewer routes.
+    const sessionReferences = referenceRoutes.map(route => {
+      if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: 'slide' };
+      if (embeddedText && route.origin === 'https://drive.google.com' && route.suffix === '/view') {
+        return { ...route, readPanelPaths: [drivePropertiesPath] };
+      }
+      return route;
+    });
+    const rowControls = host.VISUAL_ROW_CONTROLS_API === 'trelio.visual-row-controls/v1';
+    if (operation === 'read-file-comments' && (host.VISUAL_LIST_ITEMS_API !== 'trelio.visual-list-items/v1'
+      || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
+    if (operation === 'rename-file' && parsed.spec.kind === 'drive-file'
+      && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    const captureCopyLink = !guest && host.VISUAL_COPIED_REFERENCE_API === 'trelio.visual-copied-reference/v1';
+    if (driveCollectionCommands.includes(operation) && (!rowControls || !captureCopyLink
+      || host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1'
+      || host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
+    const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
+    if (driveRowCommands.includes(operation) && (!rowControls || operation === 'resolve-drive-folder-item' && !captureCopyLink)) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
+    if (operation === 'list-drive-folder-page' && host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1') {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
+    if (operation === 'download-drive-original' && !originalAttachment) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'upload-drive-file' && (!rowControls || !captureCopyLink || !originalAttachment
+      || host.VISUAL_FILE_UPLOAD_RECEIPT_API !== 'trelio.visual-file-upload-receipt/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     const perform = (op, args) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
-      semanticControls: true, fieldCheckPolicy, referenceRoutes, attachmentDownloads: true,
+      semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes: sessionReferences, attachmentDownloads: true,
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
-      ...(guest ? { externalNavigation: false } : {}), operation: op, args, env });
+      ...(captureCopyLink ? { captureCopyLink } : {}),
+      ...(originalAttachment ? { attachmentFilePolicy: { origins: [] } } : {}),
+      ...(guest ? { externalNavigation: false } : businessFields === fieldCheckPolicy ? { tablePaste: true } : {}), operation: op, args, env });
     dispatched = true;
     if (parsed.spec) {
       const result = await executeWorkflow(operation, parsed.spec, perform);
@@ -180,6 +247,7 @@ export async function runEditors(argv, env = process.env) {
     // Workflow failures keep their explicit dispatch boundary. Unexpected
     // errors never expose a URL, cell contents, file paths or provider stack.
     if (error instanceof EditorFailure) return { ...failure(code, error.outcome, error.stage),
+      ...(error.range ? { range: error.range } : {}), ...(error.reference ? { reference: error.reference } : {}),
       ...(error.browser ? { browser: error.browser } : {}) };
     return failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight');
   }

@@ -1,9 +1,13 @@
 import { parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
-import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
+import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
+import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { basename, isAbsolute } from 'node:path';
+import { createHash } from 'node:crypto';
 
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
+export const drivePropertiesPath = '/odp/embed';
 const UI = Object.freeze({
   edit: ['Edit', 'Правка'],
   findReplace: ['Find and replace', 'Найти и заменить'],
@@ -17,20 +21,37 @@ const UI = Object.freeze({
   file: ['File', 'Файл'],
   download: ['Download', 'Скачать'],
   rename: ['Rename', 'Переименовать'],
+  confirmRename: ['OK', 'ОК'],
+  cancelRename: ['Cancel', 'Отмена'],
   addSheet: ['Add sheet', 'Добавить лист'],
   allSheets: ['All sheets', 'Все листы'],
+  sheetNameBox: ['Sheet address'],
   importSheet: ['Import', 'Импортировать'],
   showDocumentTabs: ['Show tabs and outlines', 'Показать вкладки и их структуру'],
   hideDocumentTabs: ['Hide tabs and outlines', 'Скрыть вкладки и их структуру'],
+  driveNew: ['New', 'Создать'],
+  driveCreateFolder: ['Create', 'Создать'],
+  driveFolderName: ['New folder', 'Новая папка'],
+  driveList: ['List', 'Список'],
+  driveCopyLink: ['Copy link', 'Копировать ссылку'],
+  driveProperties: ['File details', 'Details', 'Свойства'],
+  driveUploadFile: ['File upload', 'Загрузить файл'],
+  driveKeepBoth: ['Keep both files', 'Keep both', 'Сохранить оба файла'],
+  driveUploadConfirm: ['Upload', 'Загрузить'],
   copy: ['Make a copy', 'Создать копию'],
+  copyPresentation: ['Entire presentation', 'Вся презентация'],
   copyName: ['Name', 'Название'],
   copyShares: ['Share it with the same people', 'Скопировать настройки доступа'],
-  copyComments: ['Copy comments and suggestions', 'Скопировать комментарии и предложенные исправления'],
+  copyComments: ['Copy comments and suggestions', 'Copy comments', 'Скопировать комментарии и предложенные исправления', 'Скопировать комментарии'],
 });
 
 export const fieldCheckPolicy = {
-  origins: [EDITORS],
-  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName],
+  origins: [EDITORS, DRIVE],
+  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox, ...UI.driveFolderName],
+  adjacentTextboxes: [{ origin: EDITORS, label: UI.sheetNameBox[0], buttonLabels: [
+    'Name box menu button. Choose a menu item to navigate to its named range.',
+    'Кнопка меню для поля названия. Выберите один из пунктов меню, чтобы перейти к соответствующему именованному диапазону.',
+  ] }],
 };
 const downloadFormats = {
   csv: { kind: 'spreadsheets', mime: 'text/csv', label: /(?:CSV|запятыми)/iu, query: ['Comma', 'Формат'] },
@@ -38,6 +59,7 @@ const downloadFormats = {
   txt: { kind: 'document', mime: 'text/plain', label: /(?:TXT|plaintext)/iu, query: ['Plain', 'Текст в формате'] },
   pptx: { kind: 'presentation', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     label: /PPTX/iu, query: ['Microsoft', 'Microsoft'] },
+  slide_png: { kind: 'presentation', mime: 'image/png', label: /PNG/iu, query: ['current slide', 'текущий слайд'] },
   docx: { kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', label: /DOCX/iu, query: ['Microsoft', 'Microsoft'] },
   pdf: { kinds: ['document', 'presentation'], mime: 'application/pdf', label: /PDF/iu, query: ['Document', 'Документ'] },
 };
@@ -80,7 +102,9 @@ export function editorLink(value, requiredKind) {
   // protocol. Account-index segments never choose a profile.
   const folder = /^\/drive(?:\/u\/\d+)?\/folders\/([A-Za-z0-9_-]{12,180})\/?$/u.exec(url.pathname);
   const editor = /^\/(document|spreadsheets|presentation)(?:\/u\/\d+)?\/d\/([A-Za-z0-9_-]{12,180})(?:\/(?:edit|view|preview))?\/?$/u.exec(url.pathname);
+  const file = /^\/file(?:\/u\/\d+)?\/d\/([A-Za-z0-9_-]{12,180})(?:\/(?:view|preview|edit))?\/?$/u.exec(url.pathname);
   const match = url.origin === DRIVE && folder ? [folder[0], 'drive-folder', folder[1]]
+    : url.origin === DRIVE && file ? [file[0], 'drive-file', file[1]]
     : url.origin === EDITORS ? editor : null;
   if (url.username || url.password || !match || requiredKind && match[1] !== requiredKind) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -94,7 +118,8 @@ export function editorLink(value, requiredKind) {
   const selectors = new Set(uiKey ? [...url.searchParams.getAll(uiKey), ...fragment.getAll(uiKey)] : []);
   if (selectors.size > 1) throw new EditorFailure('EDITORS_TARGET_INVALID');
   const [tab] = selectors;
-  url.pathname = kind === 'drive-folder' ? `/drive/folders/${id}` : `/${kind}/d/${id}/edit`;
+  url.pathname = kind === 'drive-folder' ? `/drive/folders/${id}`
+    : kind === 'drive-file' ? `/file/d/${id}/view` : `/${kind}/d/${id}/edit`;
   url.search = '';
   url.hash = '';
   if (kind === 'document') {
@@ -122,14 +147,34 @@ export function editorLink(value, requiredKind) {
 export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
-  'read-sheet-formulas', 'open-sheet-import', 'show-document-tabs', 'copy-document',
+  'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'show-document-tabs', 'copy-document',
+  'copy-file', 'create-presentation-from-template',
   'read-drive-folder', 'read-presentation', 'create-presentation',
+  'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
+  'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
+  'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
+  'download-drive-original', 'upload-drive-file', 'read-file-comments', 'read-drive-metadata',
+  'search-drive', 'recent-drive-files',
 ]);
 
 const fields = {
   'inspect-file': [],
   'read-drive-folder': [],
+  'list-drive-folder-items': ['offset'],
+  'list-drive-folder-page': ['limit', 'cursor'],
+  'resolve-drive-folder-item': ['rowIndex', 'name'],
+  'download-drive-original': [],
+  'read-drive-metadata': [],
+  'upload-drive-file': ['file'],
+  'read-file-comments': ['cursor', 'limit'],
+  'export-slide-thumbnail': [],
   'read-presentation': [],
+  'read-document-structure': ['view', 'offset', 'paragraph'],
+  'find-exported-document-range': ['search', 'offset'],
+  'read-presentation-structure': ['view', 'offset', 'slide'],
+  'read-workbook-structure': ['offset'],
+  'read-sheet-cells': ['sheet', 'range', 'offset'],
+  'create-drive-folder': ['newTitle'],
   'find-document-text': ['search'],
   'replace-document-text': ['search', 'replacement'],
   'read-document': [],
@@ -143,15 +188,30 @@ const fields = {
   'add-sheet': [],
   'select-sheet': ['sheet'],
   'open-sheet-import': [],
+  'append-sheet-rows': ['sheet', 'rows', 'column'],
+  'write-sheet-range': ['sheet', 'range', 'rows'],
   'show-document-tabs': [],
   'copy-document': ['newTitle', 'destination'],
+  'copy-file': ['newTitle', 'destination'],
+  'create-presentation-from-template': ['newTitle', 'destination'],
 };
 const createKind = { 'create-document': 'document', 'create-spreadsheet': 'spreadsheets', 'create-presentation': 'presentation' };
 const titleLabels = {
   document: ['Google Docs', 'Google Документы'], spreadsheets: ['Google Sheets', 'Google Таблицы'],
   presentation: ['Google Slides', 'Google Презентации'], 'drive-folder': ['Google Drive', 'Google Диск'],
+  'drive-file': ['Google Drive', 'Google Диск'],
 };
-export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder'];
+const officeStructuralReads = [
+  'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
+  'read-workbook-structure', 'read-sheet-cells',
+];
+const editorCopyCommands = ['copy-document', 'copy-file', 'create-presentation-from-template'];
+export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
+  'download-drive-original',
+  ...officeStructuralReads];
+export const driveRowCommands = ['list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item'];
+export const driveCollectionCommands = ['search-drive', 'recent-drive-files'];
+const pageCursorPattern = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
 
 function literalText(value, limit, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -162,6 +222,20 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (driveCollectionCommands.includes(name)) {
+    const search = name === 'search-drive';
+    const fields = search ? ['query', 'limit', 'cursor'] : ['limit', 'cursor'];
+    if (Object.keys(spec).some(key => !fields.includes(key))
+      || search && (!literalText(spec.query, 300) || !spec.query.trim())
+      || Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
+      || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const page = new URL(search ? '/drive/search' : '/drive/recent', DRIVE);
+    if (search) page.searchParams.set('q', spec.query);
+    if (page.href.length > 1536) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return { ...spec, kind: search ? 'drive-search' : 'drive-recent', url: page.href, collection: true };
+  }
   if (Object.hasOwn(createKind, name)) {
     if (Object.keys(spec).length !== 1 || !validNewTitle(spec.title, createKind[name])) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { kind: createKind[name], newTitle: spec.title };
@@ -169,9 +243,16 @@ export function parseWorkflow(name, raw) {
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const optional = ['title'];
-  if (name === 'copy-document') optional.push('destination');
+  const structural = officeStructuralReads.includes(name);
+  if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
+  if (editorCopyCommands.includes(name)) {
+    optional.push('destination');
+    if (name !== 'copy-document') optional.push('newTitle');
+  }
+  if (name === 'append-sheet-rows') optional.push('column');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
-  if (name === 'read-drive-folder') optional.push('offset');
+  if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
+  if (name === 'list-drive-folder-page' || name === 'read-file-comments') optional.push('limit', 'cursor');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -184,7 +265,7 @@ export function parseWorkflow(name, raw) {
   if (required.includes('search') && !literalText(spec.search, 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (name === 'copy-document' && Object.hasOwn(spec, 'destination') && spec.destination !== 'my_drive') {
+  if (editorCopyCommands.includes(name) && Object.hasOwn(spec, 'destination') && spec.destination !== 'my_drive') {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (visiblePage && !['current', 'next', 'previous'].includes(spec.view)) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -198,8 +279,65 @@ export function parseWorkflow(name, raw) {
   if (Object.hasOwn(spec, 'offset') && (!Number.isSafeInteger(spec.offset) || spec.offset < 0)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const exactKind = { 'read-drive-folder': 'drive-folder', 'read-presentation': 'presentation' }[name];
-  const link = editorLink(spec.url, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
+  if (name === 'list-drive-folder-items' && spec.offset > 1200
+    || name === 'resolve-drive-folder-item' && (!Number.isSafeInteger(spec.rowIndex) || spec.rowIndex < 1
+      || spec.rowIndex > 99_999_999 || !literalText(spec.name, 120))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (name === 'list-drive-folder-page' && (Object.hasOwn(spec, 'limit')
+    && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 100)
+    || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor)))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (structural) {
+    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables'] : ['slides', 'outline', 'tables'];
+    if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
+      || ['slide', 'paragraph'].some(key => Object.hasOwn(spec, key) && (!Number.isSafeInteger(spec[key]) || spec[key] < 1))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+  }
+  const exactKind = { 'read-drive-folder': 'drive-folder', 'list-drive-folder-items': 'drive-folder', 'list-drive-folder-page': 'drive-folder',
+    'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'upload-drive-file': 'drive-folder',
+    'read-presentation': 'presentation',
+    'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
+    'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
+  // A template ID already identifies a presentation by the command's type.
+  // The host still opens and verifies the canonical native editor route.
+  const source = name === 'create-presentation-from-template' && /^[A-Za-z0-9_-]{12,180}$/u.test(spec.url)
+    ? EDITORS + '/presentation/d/' + spec.url + '/edit' : spec.url;
+  const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
+  if (name === 'copy-file' || name === 'create-presentation-from-template') {
+    // Both operations copy the entire file. Strip the presentation position
+    // and tab selectors, while keeping any resource key in the navigation URL.
+    const root = new URL(link.url);
+    root.search = '';
+    root.hash = '';
+    link.url = root.href;
+    if (link.navigationUrl) {
+      const navigation = new URL(link.navigationUrl);
+      navigation.searchParams.delete('tab');
+      navigation.searchParams.delete('gid');
+      navigation.hash = '';
+      link.navigationUrl = navigation.href;
+    }
+  }
+  if (editorCopyCommands.includes(name) && !['document', 'spreadsheets', 'presentation'].includes(link.kind)) {
+    throw new EditorFailure('EDITORS_TARGET_INVALID');
+  }
+  if (name === 'upload-drive-file' && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
+    || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (name === 'read-drive-metadata' && link.kind !== 'drive-file') {
+    throw new EditorFailure('EDITORS_TARGET_INVALID');
+  }
+  if (name === 'read-file-comments') {
+    if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    if (Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
+      || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+  }
   if (link.kind === 'spreadsheets' && link.navigationUrl) {
     // Workflows get their range from the spec. Keep the gid on its own so
     // Chromium can attest it even if the share link also points at a cell.
@@ -207,10 +345,42 @@ export function parseWorkflow(name, raw) {
     navigation.hash = new URL(link.url).hash;
     link.navigationUrl = navigation.href;
   }
-  if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' || !validNewTitle(spec.newTitle, link.kind))) {
+  if (name === 'export-slide-thumbnail') {
+    const fragments = new URLSearchParams(new URL(spec.url).hash.slice(1)).getAll('slide');
+    if (fragments.length !== 1 || !/^id\.[A-Za-z0-9_-]{1,120}$/u.test(fragments[0])) {
+      throw new EditorFailure('EDITORS_TARGET_INVALID');
+    }
+    return { ...spec, ...link, slideReference: `${link.url}#slide=${fragments[0]}` };
+  }
+  if (name === 'append-sheet-rows' || name === 'write-sheet-range') {
+    // A rectangular block of literal strings has an exact write extent.
+    const { rows, column = 'A' } = spec;
+    if (!Array.isArray(rows) || !rows.length || !Array.isArray(rows[0]) || !rows[0].length
+        || !rows.every(row => Array.isArray(row) && row.length === rows[0].length
+          && row.every(value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0')))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    if (name === 'write-sheet-range') {
+      // Large writes are verified in the same bounded windows as append.
+      const bounds = parseRange(spec.range, { maximumCells: Infinity });
+      if (rows.length !== bounds.endRow - bounds.startRow + 1
+          || rows[0].length !== bounds.endColumn - bounds.startColumn + 1) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      return { ...spec, ...link, bounds };
+    }
+    if (rows.at(-1).every(value => value === '') || typeof column !== 'string' || !/^[A-Z]{1,3}$/u.test(column)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const { startColumn } = parseRange(column + '1');
+    parseRange(lettersForColumn(startColumn + rows[0].length - 1) + '1');
+    return { ...spec, ...link, column, startColumn };
+  }
+  if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' && name === 'rename-file'
+      || !validNewTitle(spec.newTitle, link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  if (name === 'export-file' && (!Object.hasOwn(downloadFormats, spec.format)
+  if (name === 'export-file' && (spec.format === 'slide_png' || !Object.hasOwn(downloadFormats, spec.format)
       || !(downloadFormats[spec.format].kinds ?? [downloadFormats[spec.format].kind]).includes(link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
@@ -239,6 +409,7 @@ function visibleEditorTitle(value, kind) {
 }
 
 const findMenu = /^(?:Find and replace|Найти и заменить)(?: [⌘Ctrl].*)?$/u;
+const driveFolderMenu = /^(?:New folder|Новая папка)(?: .*)?$/u;
 const downloadMenu = /^(?:Download|Скачать)(?: [►▸])?$/u;
 const findOptions = [[UI.regex, false], [UI.accents, false], [UI.matchCase, true]];
 
@@ -298,7 +469,7 @@ class Editor {
   }
 
   async readFrame(args = {}) {
-    const params = { includeControls: true, ...args };
+    const params = { includeControls: true, ...args, ...(this.spec.collection ? { expectedPageUrl: this.url } : {}) };
     const first = await this.perform('read-text', params);
     if (first?.state !== 'error' || first.reason !== 'stale_frame') return first;
     // Chromium retired only this observation. Sample the same session once
@@ -315,12 +486,17 @@ class Editor {
   }
 
   verifyTarget(frame, allowNewSheet = false) {
+    if (this.spec.collection) {
+      if (frame.pageVerified !== true) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
+      return frame;
+    }
     let observed;
     try { observed = editorLink(frame.documentReference, this.spec.kind); }
     catch { throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage); }
     const target = new URL(this.url);
     const address = new URL(observed.url);
     if (target.pathname !== address.pathname
+      || this.spec.slideReference && frame.documentReference !== this.spec.slideReference
       || (!allowNewSheet && target.hash && target.hash !== address.hash) || (target.search && target.search !== address.search)) {
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
     }
@@ -349,17 +525,19 @@ class Editor {
     return this.navigate(this.navigationUrl ?? this.url, { knownEditor: true });
   }
 
-  async prepareReplacement() {
+  async openExactEditor(wholeFile = false) {
     this.stage = 'document_observation';
     const frame = await this.readFrame();
-    // The exact live file/tab can go straight to the baseline export. Reloading
-    // it discards the editor. Reuse only the requested URL with its selector;
+    // Keep an exact live editor instead of interrupting its autosave with a
+    // page reload. Reuse only the requested URL with its selector;
     // a bare file link may need navigation to Google's default tab.
     // A protected refusal must never turn into a navigation or an input.
     if (frame?.state !== 'preparing' && !(frame?.state === 'error' && frame.reason === 'session_closed' && !this.sessionId)) {
       const ready = this.acceptReady('read-text', frame);
       if (ready.kind !== 'trelio.browser-text/v1') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
-      if (ready.documentReference === this.url) return this.verifyTitle(this.verifyTarget(ready));
+      const sameFile = ready.documentReference && wholeFile
+        && new URL(ready.documentReference).pathname === new URL(this.url).pathname;
+      if (ready.documentReference === this.url || sameFile) return this.verifyTitle(this.verifyTarget(ready));
     }
     this.stage = 'document_navigation';
     return this.verifyTitle(await this.reopen());
@@ -518,6 +696,145 @@ async function renameFile(editor, newTitle) {
   }
 }
 
+function originalRenameDialog(frame) {
+  const [heading] = frame.text.split('\n');
+  if (!UI.rename.includes(heading) || frame.scanLimited || frame.nextControlsOffset !== null) return null;
+  const buttons = frame.controls.filter(item => item.role === 'button');
+  const confirm = buttons.filter(item => UI.confirmRename.includes(item.label));
+  const cancel = buttons.filter(item => UI.cancelRename.includes(item.label));
+  // The viewed binary has no editable body. Google opens its own modal and
+  // focuses the only field; the modal's two actions fence input to the name.
+  return confirm.length === 1 && cancel.length === 1 ? confirm[0] : null;
+}
+
+async function waitForDriveObservation(editor, frame, matches) {
+  const until = performance.now() + 6_000;
+  while (!matches(frame) && performance.now() < until) {
+    // The viewer publishes the file title before it mounts the chrome.
+    // Observe the exact same file until its native controls are present.
+    await delay(180);
+    frame = await editor.observe();
+  }
+  if (!matches(frame)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  return frame;
+}
+
+async function renameDriveOriginal(editor, opened, newTitle) {
+  const oldTitle = visibleEditorTitle(opened.title, 'drive-file');
+  const verified = () => ({ outcome: 'verified', id: editor.spec.id, title: newTitle, url: editor.url });
+  if (oldTitle === displayText(newTitle)) return verified();
+  editor.stage = 'drive_rename_open';
+  const names = [`Rename file ${oldTitle}`, `Переименовать файл ${oldTitle}`];
+  await waitForDriveObservation(editor, opened, frame => frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)
+    || item.role === 'button' && names.includes(item.label)));
+  const toolbar = names.every(name => name.length <= 120) ? await editor.localized(names, 'button', true) : null;
+  if (toolbar?.item) {
+    await editor.call('click', { frameId: toolbar.frame.frameId, x: toolbar.item.x, y: toolbar.item.y,
+      expectedButtonLabel: toolbar.item.label });
+  } else {
+    // The accessible title button has a bounded label. The native File
+    // menu presents the same action without requiring the full filename.
+    await editor.click(await editor.localized(UI.file, 'menuitem'));
+    await editor.click(await editor.localized(UI.rename, 'menuitem'));
+  }
+  let frame = await waitForDriveObservation(editor, await editor.observe(), originalRenameDialog);
+  await editor.call('key', { frameId: frame.frameId, key: editor.platform === 'darwin' ? 'Meta+A' : 'Control+A' });
+  frame = await editor.observe();
+  if (!originalRenameDialog(frame)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  try {
+    await editor.call('type-text', { frameId: frame.frameId, text: newTitle });
+    frame = await editor.observe();
+    const confirm = originalRenameDialog(frame);
+    if (!confirm) throw Error('unverified rename dialog');
+    await editor.call('click', { frameId: frame.frameId, x: confirm.x, y: confirm.y, expectedButtonLabel: confirm.label });
+  } catch {
+    // After typing or clicking, only read-back can establish the outcome.
+    // A native acknowledgement can be lost after Drive has saved the title.
+  }
+  editor.stage = 'readback';
+  try {
+    const until = performance.now() + 8_000;
+    do {
+      frame = await editor.observe();
+      if (!originalRenameDialog(frame) && visibleEditorTitle(frame.title, 'drive-file') === displayText(newTitle)) {
+        editor.verifyTitle(await editor.reopen(), newTitle);
+        return verified();
+      }
+      await delay(250);
+    } while (performance.now() < until);
+  } catch { /* The same file could not be confirmed after the original input. */ }
+  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+}
+
+const drivePropertyNames = {
+  'Тип': 'typeDisplay', 'Type': 'typeDisplay',
+  'Размер': 'sizeDisplay', 'Size': 'sizeDisplay',
+  'Занимает': 'storageDisplay', 'Storage used': 'storageDisplay',
+  'Местоположение': 'location', 'Location': 'location',
+  'Владелец': 'ownerDisplay', 'Owner': 'ownerDisplay',
+  'Изменено': 'modifiedDisplay', 'Modified': 'modifiedDisplay',
+  'Создано': 'createdDisplay', 'Создан': 'createdDisplay', 'Created': 'createdDisplay',
+  'Открыто': 'openedDisplay', 'Opened': 'openedDisplay',
+};
+
+function visibleDriveProperties(text) {
+  const lines = text.split('\n');
+  const heading = lines.findIndex(label => ['Сведения о файле', 'File details'].includes(label));
+  if (heading < 0) return null;
+  const properties = {};
+  for (let index = heading + 1; index + 1 < lines.length; index++) {
+    const label = lines[index], value = lines[index + 1];
+    if (!Object.hasOwn(drivePropertyNames, label) || !value || Object.hasOwn(drivePropertyNames, value)) continue;
+    // Drive resolves Location after the type and size are already painted.
+    // A visible loading placeholder is not a value from the file record.
+    if (/^(?:Загрузка|Loading)(?:…|\.{3})?$/u.test(value)) return null;
+    const key = drivePropertyNames[label];
+    if (Object.hasOwn(properties, key)) return null;
+    properties[key] = value;
+  }
+  // The viewer may round sizes or display a localized file type. Keep those
+  // native strings, and represent bytes only when the UI prints them exactly.
+  const bytes = /^(\d+) (?:байт(?:а|ов)?|bytes?)$/u.exec(properties.sizeDisplay ?? '');
+  if (bytes && Number.isSafeInteger(Number(bytes[1]))) properties.sizeBytes = Number(bytes[1]);
+  return properties.typeDisplay ? properties : null;
+}
+
+async function readDriveMetadata(editor, opened) {
+  editor.stage = 'drive_properties';
+  const readPanel = async () => {
+    const frame = await editor.perform('read-text', { embeddedTextPath: drivePropertiesPath, includeControls: false });
+    if (frame?.state === 'error' && frame.reason === 'stale_frame') {
+      editor.pinSession(frame);
+      return null;
+    }
+    return editor.verifyTarget(editor.acceptReady('read-text', frame));
+  };
+  let panel = await readPanel();
+  if (!panel && !/^(?:Панель свойств развернута\.|Details panel expanded\.?)$/mu.test(opened.text)) {
+    await waitForDriveObservation(editor, opened, frame => frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)));
+    await editor.click(await editor.localized(UI.file, 'menuitem'));
+    let action;
+    for (const label of UI.driveProperties) {
+      action = await editor.control(name => name === label || name === label + ' D', 'menuitem', label, undefined, true);
+      if (action.item) break;
+    }
+    if (!action?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    await editor.click(action);
+  }
+  const until = performance.now() + 6_000;
+  do {
+    if (!panel) panel = await readPanel();
+    if (panel?.embeddedTextPath === drivePropertiesPath && !panel.scanLimited && panel.nextOffset === null) {
+      const properties = visibleDriveProperties(panel.text);
+      if (properties) return { kind: 'drive-file', id: editor.spec.id, url: editor.url,
+        name: visibleEditorTitle(panel.title, 'drive-file'), properties };
+    }
+    panel = null;
+    await delay(180);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
 async function addSheet(editor) {
   editor.requireActiveSheet();
   const original = editor.url;
@@ -584,6 +901,153 @@ async function selectSheet(editor, sheet) {
   return { sheet, url: opened.href };
 }
 
+// The clipboard representation is Google Sheets' HTML table format. Escaping
+// both the visible cell and its literal string metadata avoids interpreting
+// source text as HTML or a formula, and preserves leading zeroes.
+const escapeClipboardHtml = value => value.replace(/[&<>"']/gu, character =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+
+function sheetClipboardTable(rows) {
+  return '<google-sheets-html-origin><table data-sheets-root="1"><tbody>' + rows.map(row => '<tr>' + row.map(value => {
+    const data = JSON.stringify({ 1: 2, 2: value }).replace(/[&<>']/gu, escapeClipboardHtml);
+    const visible = escapeClipboardHtml(value).replace(/\r\n|\r|\n/gu, '<br>');
+    return `<td data-sheets-value='${data}'>${visible}</td>`;
+  }).join('') + '</tr>').join('') + '</tbody></table></google-sheets-html-origin>';
+}
+
+function lettersForColumn(column) {
+  let letters = '';
+  for (let current = column; current > 0; current = Math.floor((current - 1) / 26)) {
+    letters = String.fromCharCode(65 + (current - 1) % 26) + letters;
+  }
+  return letters;
+}
+
+async function selectWriteSheet(editor, spec) {
+  // The rendered tab can be an ordinary button. The post-click document
+  // reference confirms its gid, which must also match any caller-supplied gid.
+  const tab = await editor.control([spec.sheet], 'button', spec.sheet, undefined, true);
+  let url;
+  if (tab.item) {
+    await editor.click(tab);
+    url = (await editor.observe({ controlQuery: spec.sheet }, { allowNewSheet: true })).documentReference;
+  } else {
+    ({ url } = await selectSheet(editor, spec.sheet));
+  }
+  if (new URL(spec.url).hash && url !== spec.url) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  editor.url = url;
+  editor.requireActiveSheet();
+  editor.navigationUrl = undefined;
+}
+
+async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle) {
+  const startColumn = lettersForColumn(bounds.startColumn);
+  const endColumn = lettersForColumn(bounds.endColumn);
+  const start = startColumn + bounds.startRow;
+  const end = endColumn + bounds.endRow;
+  const range = `${start}:${end}`;
+  const address = selectRectangle && start !== end ? range : start;
+  const table = sheetClipboardTable(spec.rows);
+
+  editor.stage = `${stage}_selection`;
+  const nameBox = await editor.setField(UI.sheetNameBox, address, 'sheet_write_address');
+  const filled = await editor.observe({ checks: [nameBox] });
+  const matches = frame => frame.fieldChecks?.some(check => check.id === nameBox.id && check.state === 'matches');
+  if (!matches(filled)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  await editor.call('key', { frameId: filled.frameId, key: 'Enter' });
+  const destination = await editor.observe({ checks: [nameBox] });
+  if (!matches(destination)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+
+  // Selecting an A1 address only moves the cursor. Paste is the first
+  // possible write. Read the resulting rectangle even if its reply was lost.
+  editor.stage = `${stage}_readback`;
+  try {
+    try { await editor.call('paste-table', { frameId: destination.frameId, html: table }); }
+    catch { /* Reconcile without replay. */ }
+    if (selectRectangle) {
+      await verifyLiteralRectangle(editor, spec, range, bounds);
+    } else {
+      const { text } = await download(editor, 'csv', { inlineCsv: true });
+      const columnWindow = Math.min(2500, spec.rows[0].length);
+      const rowWindow = Math.floor(2500 / columnWindow);
+      for (let rowOffset = 0; rowOffset < spec.rows.length; rowOffset += rowWindow) {
+        const expected = spec.rows.slice(rowOffset, rowOffset + rowWindow);
+        const row = bounds.startRow + rowOffset;
+        for (let colOffset = 0; colOffset < spec.rows[0].length; colOffset += columnWindow) {
+          const firstColumn = lettersForColumn(bounds.startColumn + colOffset);
+          const lastColumn = lettersForColumn(Math.min(bounds.startColumn + colOffset + columnWindow - 1, bounds.endColumn));
+          const values = sliceCsv(text, `${firstColumn}${row}:${lastColumn}${row + expected.length - 1}`);
+          if (expected.some((record, i) => values[i].some((value, j) => value !== record[colOffset + j]))) {
+            throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+          }
+        }
+      }
+    }
+    return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range };
+  } catch {
+    const error = new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+    error.range = range;
+    throw error;
+  }
+}
+
+async function verifyLiteralRectangle(editor, spec, range, bounds) {
+  // Rendered values can hide a formula or a typed number already present in
+  // the target. For overwrites compare the actual exported cell kind too.
+  const snapshot = await officeExport(editor, 'xlsx');
+  const cells = new Map();
+  for (const cell of exportedSheetCells(snapshot, spec.sheet, range, { maximumCells: Infinity })) {
+    cells.set(cell.cell, cell);
+  }
+  for (const [rowOffset, row] of spec.rows.entries()) {
+    for (const [columnOffset, value] of row.entries()) {
+      const address = lettersForColumn(bounds.startColumn + columnOffset) + (bounds.startRow + rowOffset);
+      const cell = cells.get(address);
+      if (cell?.error || cell && Object.hasOwn(cell, 'formula') || (cell?.value ?? '') !== value) {
+        throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+      }
+    }
+  }
+}
+
+async function appendSheetRows(editor, spec) {
+  editor.stage = 'append_target';
+  await selectWriteSheet(editor, spec);
+  editor.stage = 'append_baseline';
+  const last = lastExportedSheetRow(await officeExport(editor, 'xlsx'), spec.sheet);
+  const bounds = {
+    startColumn: spec.startColumn, endColumn: spec.startColumn + spec.rows[0].length - 1,
+    startRow: last + 1, endRow: last + spec.rows.length,
+  };
+  parseRange(lettersForColumn(bounds.endColumn) + bounds.endRow);
+  const result = await pasteSheetRows(editor, spec, bounds, 'append', false);
+  return { ...result, rowsAdded: spec.rows.length };
+}
+
+async function writeSheetRange(editor, spec) {
+  editor.stage = 'range_target';
+  await selectWriteSheet(editor, spec);
+  editor.stage = 'range_baseline';
+  // Google can expand a selection over merged cells. Exported merge bounds
+  // let us reject this case before the paste can modify adjacent cells.
+  const workbook = exportedWorkbookMetadata(await officeExport(editor, 'xlsx'));
+  let target;
+  for (const sheet of workbook) {
+    if (sheet.name === spec.sheet) { target = sheet; break; }
+  }
+  if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const { bounds } = spec;
+  for (const range of target.mergedRanges) {
+    const merged = parseRange(range, { maximumCells: Infinity });
+    if (bounds.startRow <= merged.endRow && merged.startRow <= bounds.endRow
+        && bounds.startColumn <= merged.endColumn && merged.startColumn <= bounds.endColumn) {
+      throw new EditorFailure('EDITORS_RANGE_MERGED', editor.stage);
+    }
+  }
+  const result = await pasteSheetRows(editor, spec, bounds, 'range', true);
+  return { ...result, rowsWritten: spec.rows.length };
+}
+
 async function showDocumentTabs(editor) {
   // The sidebar toggle changes only presentation. If the tabs are already
   // visible, preserve the current pane and the selected document tab.
@@ -609,12 +1073,79 @@ async function createFile(editor, spec) {
   }
 }
 
-async function copyDocument(editor, spec) {
-  const russian = (await editor.observe()).title.endsWith('Google Документы');
-  const folder = russian ? 'Кнопка для выбора папки. Сейчас выбрана папка "Мой диск".' : 'Folder picker. Currently selected folder is "My Drive".';
+function confirmedDriveFolder(frame, name) {
+  // The announcement and selected item come from the SAME parent page after
+  // Save. A title in a pre-existing row could belong to an older duplicate.
+  const text = frame.text.split('\n');
+  const announcement = [
+    `Создана папка ${name}.`, `Folder ${name} created.`, `Folder "${name}" created.`,
+    `Created folder ${name}.`, `Created folder "${name}".`,
+  ].some(line => text.includes(line));
+  return announcement && frame.controls.some(item => item.role === 'button' && item.label === name);
+}
+
+async function createDriveFolder(editor, spec) {
+  editor.stage = 'drive_create_folder';
+  const displayName = displayText(spec.newTitle);
+  const parentUrl = editor.url;
+  await editor.click(await editor.localized(UI.driveNew, 'button'));
+  await editor.click(await editor.control(driveFolderMenu, 'menuitem', undefined));
+  const field = await editor.setField(UI.driveFolderName, spec.newTitle, 'folder_title');
+  const dialog = await editor.observe({ checks: [field] });
+  const button = dialog.controls.filter(item => item.role === 'button' && UI.driveCreateFolder.includes(item.label));
+  if (button.length !== 1 || dialog.nextControlsOffset !== null || dialog.scanLimited
+      || !dialog.fieldChecks?.some(check => check.id === field.id && check.state === 'matches')) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  editor.stage = 'drive_folder_readback';
+  try {
+    let result;
+    try { result = await editor.click({ frame: dialog, item: button[0] }); } catch { /* Observe the same creation. */ }
+    const until = performance.now() + 16_000;
+    do {
+      if (result?.kind === 'trelio.browser-text/v1') editor.verifyTarget(result);
+      if (result?.kind === 'trelio.browser-text/v1' && confirmedDriveFolder(result, displayName)) {
+        // Drive selects the just-created row. Enter only opens that row;
+        // it does not repeat the creation. Read the resulting folder identity.
+        await editor.call('key', { frameId: result.frameId, key: 'Enter' });
+        do {
+          const opened = await editor.call('read-text', { includeControls: true });
+          if (opened.documentReference && opened.documentReference !== parentUrl) {
+            const created = editorLink(opened.documentReference, 'drive-folder');
+            editor.verifyTitle(opened, spec.newTitle);
+            return { outcome: 'verified', kind: 'drive-folder', title: spec.newTitle, url: created.url, parentUrl };
+          }
+          await delay(350);
+        } while (performance.now() < until);
+        break;
+      }
+      await delay(350);
+      result = await editor.observe({ controlQuery: displayName });
+    } while (performance.now() < until);
+  } catch { /* A possible Save has already occurred. */ }
+  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+}
+
+const myDriveCopyLabels = [
+  'Кнопка для выбора папки. Сейчас выбрана папка "Мой диск".',
+  'Folder picker. Currently selected folder is "My Drive".',
+];
+
+async function copyEditorFile(editor, spec, opened, command) {
+  editor.stage = 'copy_dialog';
   await editor.click(await editor.localized(UI.file, 'menuitem'));
-  await editor.click(await editor.localized(UI.copy, 'menuitem'));
-  const name = await editor.setField(UI.copyName, spec.newTitle, 'copy_title');
+  if (spec.kind === 'presentation') {
+    // Slides defaults its copy menu to a choice between the whole presentation
+    // and selected slides. Copy the whole deck even from a URL with a slide.
+    const submenus = UI.copy.flatMap(label => [label + ' ►', label + ' ▸']);
+    await editor.click(await editor.localized(submenus, 'menuitem'));
+    await editor.click(await editor.localized(UI.copyPresentation, 'menuitem'));
+  } else await editor.click(await editor.localized(UI.copy, 'menuitem'));
+  const russian = opened.title.endsWith(titleLabels[spec.kind][1]);
+  const newTitle = spec.newTitle ?? (russian ? 'Копия ' : 'Copy of ')
+    + visibleEditorTitle(opened.title, spec.kind);
+  if (!validNewTitle(newTitle, spec.kind)) throw new EditorFailure('EDITORS_SPEC_INVALID', editor.stage);
+  const name = await editor.setField(UI.copyName, newTitle, 'copy_title');
   // Tying all checks to the same observation avoids copying inherited
   // sharing or comments when Google restores earlier dialog preferences.
   const dialog = await editor.observe({ checks: [name] });
@@ -622,7 +1153,7 @@ async function copyDocument(editor, spec) {
     const options = dialog.controls.filter(item => item.role === 'checkbox' && labels.includes(item.label));
     return options.length === 1 && options[0].checked === false;
   });
-  const destination = dialog.controls.filter(item => item.role === 'button' && item.label === folder);
+  const destination = dialog.controls.filter(item => item.role === 'button' && myDriveCopyLabels.includes(item.label));
   const confirm = dialog.controls.filter(item => item.role === 'button' && UI.copy.includes(item.label));
   if (!checks || destination.length !== 1 || confirm.length !== 1 || dialog.scanLimited || dialog.nextControlsOffset !== null
       || !dialog.fieldChecks?.some(result => result.id === name.id && result.state === 'matches')) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
@@ -630,11 +1161,12 @@ async function copyDocument(editor, spec) {
     try { await editor.click({ frame: dialog, item: confirm[0] }); } catch { /* Verify the original copy only. */ }
     const until = performance.now() + 15_000;
     do {
-      const frame = await editor.call('read-text', { includeControls: true });
+      const frame = editor.acceptReady('read-text', await editor.readFrame({ includeControls: false }));
       if (frame.kind === 'trelio.browser-text/v1' && frame.documentReference
-          && visibleEditorTitle(frame.title, 'document') === displayText(spec.newTitle)) {
-        const copied = editorLink(frame.documentReference, 'document');
-        if (copied.id !== spec.id) return { outcome: 'verified', title: spec.newTitle, url: copied.url };
+          && visibleEditorTitle(frame.title, spec.kind) === displayText(newTitle)) {
+        const copied = editorLink(frame.documentReference, spec.kind);
+        if (copied.id !== spec.id) return { outcome: 'verified', title: newTitle, url: copied.url,
+          ...(command === 'copy-document' ? {} : { id: copied.id, kind: spec.kind }) };
       }
       await delay(250);
     } while (performance.now() < until);
@@ -784,22 +1316,515 @@ async function visibleDocumentPage(editor, view) {
   return capture;
 }
 
-async function readDriveFolder(editor, opened, offset = 0) {
+async function dismissDriveWelcome(editor, opened) {
   // Public folders can show a welcome banner that hides the file rows from
   // the accessibility tree. Dismiss just that banner in the verified folder.
   const welcome = /^(?:About Google Drive|О Google Диске)\s*$/imu.test(opened.text)
     && /^(?:Try Drive for free|Попробуйте Диск бесплатно)\s*$/imu.test(opened.text);
-  if (welcome) {
-    await editor.click(await editor.localized(['Close', 'Закрыть'], 'button'));
-    opened = await editor.observe();
-  }
+  if (!welcome) return opened;
+  await editor.click(await editor.localized(['Close', 'Закрыть'], 'button'));
+  return editor.observe();
+}
+
+async function readDriveFolder(editor, opened, offset = 0) {
+  opened = await dismissDriveWelcome(editor, opened);
   const page = offset === 0 ? opened : await editor.observe({ offset });
   return { kind: 'drive-folder', title: visibleEditorTitle(page.title, 'drive-folder'), url: editor.url,
     text: page.text, offset, nextOffset: page.nextOffset, scanLimited: page.scanLimited,
     representation: 'visible_folder_page' };
 }
 
+const discussionToolbar = /^(?:Show all comments(?:\s.*)?|Показать все комментарии(?: Новых комментариев: \d+)?)$/u;
+const discussionLabels = ['Статус комментария:', 'Comment status:'];
+const discussionScopes = {
+  document: ['Все вкладки', 'All tabs'],
+  spreadsheets: ['Все листы', 'All sheets'],
+  presentation: ['Все слайды', 'All slides'],
+};
+
+function discussionPanel(frame, kind) {
+  const lines = frame.text.split('\n');
+  // The pane shares common headers across editors. A whole-file query also
+  // needs its exact scope, independently of the visible tab/cell/slide.
+  return ['Все комментарии', 'All comments'].some(label => lines.includes(label))
+    && ['Комментарии для вас', 'For you', 'Comments for you'].some(label => lines.includes(label))
+    && ['Все типы', 'All types'].some(label => lines.includes(label))
+    && discussionScopes[kind].some(label => lines.includes(label));
+}
+
+function discussionCard({ label, itemText, itemTextLimited }) {
+  const native = /(?:Статус комментария|Comment status): ([^.]+)\.\s*(?:Автор|Author): (.*?)\.\s*(?:(?:Ответов|Replies): (\d+)|(\d+) (?:ответ(?:а|ов)?|repl(?:y|ies)))\./iu.exec(label);
+  const state = native?.[1], author = native?.[2], replyCount = native ? Number(native[3] ?? native[4]) : undefined;
+  const result = { accessibleLabel: label, displayText: itemText,
+    ...(native && Number.isSafeInteger(replyCount) ? { state, author, replyCount } : {}),
+    ...(itemTextLimited ? { textLimited: true } : {}) };
+  if (!native || itemTextLimited || !Number.isSafeInteger(replyCount)) return result;
+  const lines = itemText.split('\n');
+  // The visible timestamp is locale-sensitive. Keep the native spelling
+  // and never invent a UTC date from labels such as "Today".
+  const stamp = /^\d{1,2}:\d{2}(?:\s+(?:AM|PM))?(?:\s+\S.*)?$/iu;
+  const root = lines.findIndex((value, index) => value === author && stamp.test(lines[index + 1] ?? ''));
+  if (root < 0) return result;
+  const entries = [root];
+  for (let i = root + 3; i + 2 < lines.length; i++) {
+    if (stamp.test(lines[i + 1])) entries.push(i);
+  }
+  // A dated line can also belong to a comment body. Keep the original card
+  // intact when the rendered sequence and the site's reply count disagree.
+  if (entries.length !== replyCount + 1) return result;
+  const messages = entries.map((start, index) => ({
+    author: lines[start], displayedTime: lines[start + 1],
+    text: lines.slice(start + 2, entries[index + 1]).join('\n'),
+  }));
+  if (messages.some(message => !message.text)) return result;
+  return { ...result, anchorText: lines.slice(0, root).join('\n'), comment: messages[0], replies: messages.slice(1) };
+}
+
+async function readFileComments(editor, opened, spec) {
+  editor.stage = 'file_comments';
+  let pane = opened;
+  if (!discussionPanel(pane, spec.kind)) {
+    let toolbar;
+    for (const prefix of ['Show all comments', 'Показать все комментарии']) {
+      toolbar = await editor.control(discussionToolbar, 'button', prefix, undefined, true);
+      if (toolbar.item) break;
+    }
+    if (!toolbar?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    await editor.call('click', { frameId: toolbar.frame.frameId, x: toolbar.item.x, y: toolbar.item.y,
+      expectedButtonLabel: toolbar.item.label });
+    pane = await editor.observe();
+  }
+  if (pane.scanLimited || !discussionPanel(pane, spec.kind)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
+  const after = cursor ? Number(cursor[1]) : 0;
+  const target = after + (spec.limit ?? 10);
+  const controlQuery = pane.text.split('\n').includes('Все комментарии') ? discussionLabels[0] : discussionLabels[1];
+  const observeCards = controlOffset => editor.observe({ controlView: 'list-items', controlQuery,
+    ...(controlOffset === undefined ? {} : { controlOffset }) });
+  const scrollCards = async (frame, deltaY) => {
+    const item = frame.controls[Math.floor(frame.controls.length / 2)];
+    if (!item) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    await editor.call('scroll', { frameId: frame.frameId, x: item.x, y: item.y, deltaY });
+    const until = performance.now() + 2_000;
+    do {
+      const observed = await observeCards();
+      if (observed.listViewport && observed.listViewport.top !== frame.listViewport.top) return observed;
+      await delay(80);
+    } while (performance.now() < until);
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  };
+  let frame = await observeCards();
+  if (!frame.controls.length && !frame.scanLimited && !cursor
+    && /^(?:Start a discussion|Начните обсуждение)$/mu.test(pane.text)) {
+    return { kind: spec.kind, url: editor.url, items: [], nextCursor: null };
+  }
+  while (frame.listViewport?.top > 0) frame = await scrollCards(frame, -Math.min(1600, frame.listViewport.top));
+  const cards = new Map();
+  let moreInPanel = false;
+  while (true) {
+    const viewport = frame.listViewport;
+    const visible = new Map();
+    do {
+      if (!viewport || frame.scanLimited || frame.listViewport?.top !== viewport.top || frame.listViewport?.remaining !== viewport.remaining
+        || !frame.controls.length) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      for (const item of frame.controls) {
+        const { itemTop } = item;
+        if (!Number.isInteger(itemTop) || visible.has(itemTop)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+        visible.set(itemTop, item);
+      }
+      if (frame.nextControlsOffset === null) break;
+      frame = await observeCards(frame.nextControlsOffset);
+    } while (true);
+    // Positions refer to the underlying scrollport, even when the cards have
+    // the same author and text. Overlap ties each observation to the one before.
+    if (cards.size && ![...visible.keys()].some(top => cards.has(top))) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    for (const [top, item] of visible) {
+      const prior = cards.get(top);
+      if (prior && (prior.label !== item.label || prior.itemText !== item.itemText)) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      cards.set(top, item);
+    }
+    moreInPanel = viewport.remaining > 0;
+    if (!moreInPanel || cards.size > target) break;
+    frame = await scrollCards(frame, Math.min(1600, viewport.remaining, Math.max(1, Math.floor(viewport.height / 2))));
+  }
+  const ordered = [...cards.values()].sort((a, b) => a.itemTop - b.itemTop);
+  const prefixHash = count => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url,
+    ordered.slice(0, count).map(({ label, itemText }) => [label, itemText])])).digest('base64url');
+  if (cursor && (after >= ordered.length || prefixHash(after) !== cursor[2])) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const end = Math.min(target, ordered.length);
+  return { kind: spec.kind, url: editor.url, items: ordered.slice(after, end).map(discussionCard),
+    nextCursor: moreInPanel || end < ordered.length ? `${end}.${prefixHash(end)}` : null };
+}
+
+async function openDriveList(editor, opened) {
+  await dismissDriveWelcome(editor, opened);
+  const list = await editor.localized(UI.driveList, 'radio');
+  if (list.item.checked !== true) await editor.click(list);
+}
+
+async function scrollDriveRows(editor, frame, deltaY) {
+  const { controls, rowViewport } = frame;
+  const row = controls[Math.floor(controls.length / 2)];
+  if (!row) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  await editor.call('scroll', { frameId: frame.frameId, x: row.x, y: row.y, deltaY });
+  // A native wheel result acknowledges input. Wait for the list itself to
+  // move before consuming its new rows, since Chromium can apply scrolling
+  // after the input promise settles.
+  const until = performance.now() + 2_000;
+  do {
+    const next = await editor.observe({ controlView: 'rows' });
+    if (next.rowViewport && !next.rowViewport.busy && next.rowViewport.top !== rowViewport.top) return next;
+    await delay(80);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
+async function driveOrderedPage(editor, opened, spec) {
+  editor.stage = 'drive_rows';
+  if (!spec.collection) await openDriveList(editor, opened);
+  const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
+  const after = cursor ? Number(cursor[1]) : 0;
+  let frame = await editor.observe({ controlView: 'rows' });
+  const pendingRows = value => value.rowViewport?.rowCount === undefined || value.rowViewport.busy;
+  if (spec.collection && pendingRows(frame)) {
+    // Search results mount after the URL changes. A page witness alone
+    // identifies the query, not readiness or an empty result.
+    const until = performance.now() + 6_000;
+    while (pendingRows(frame) && performance.now() < until) {
+      const state = await editor.observe();
+      if (!cursor && !state.scanLimited && /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu.test(state.text)) {
+        return { kind: spec.kind, items: [], rowCount: 0, nextCursor: null };
+      }
+      const list = state.controls.filter(item => item.role === 'radio' && UI.driveList.includes(item.label));
+      if (list.length === 1 && list[0].checked === false) await editor.click({ frame: state, item: list[0] });
+      await delay(180);
+      frame = await editor.observe({ controlView: 'rows' });
+    }
+  }
+  const count = frame.rowViewport?.rowCount;
+  if (count === undefined || frame.rowViewport.busy || after && after >= count) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  // Resume from the top and recheck the ordered prefix. Virtualized lists
+  // can keep their previous scroll position and item names are not unique.
+  while (frame.rowViewport.top > 0) frame = await scrollDriveRows(editor, frame, -Math.min(1600, frame.rowViewport.top));
+  const prefix = createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, count]));
+  const target = Math.min(count, after + (spec.limit ?? 20));
+  let nextIndex = 1;
+  const items = [];
+  const consumed = [];
+  while (nextIndex <= target) {
+    if (frame.scanLimited || frame.rowViewport?.rowCount !== count || frame.rowViewport.busy) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    // Drive can expose an unindexed column header as a row. The sequence
+    // and declared row count below still detect missing indexed records.
+    const indexed = controls => spec.collection ? controls.filter(row => row.rowIndex !== undefined) : controls;
+    const visible = [...indexed(frame.controls)];
+    // The host can return several control pages for one unusually tall viewport.
+    // All of them must still describe the same scroll position and list size.
+    const top = frame.rowViewport.top;
+    while (frame.nextControlsOffset !== null) {
+      frame = await editor.observe({ controlView: 'rows', controlOffset: frame.nextControlsOffset });
+      if (frame.scanLimited || frame.rowViewport?.top !== top || frame.rowViewport.rowCount !== count || frame.rowViewport.busy) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      visible.push(...indexed(frame.controls));
+    }
+    visible.sort((a, b) => a.rowIndex - b.rowIndex);
+    let previous = 0;
+    for (const { rowIndex, label } of visible) {
+      if (!Number.isInteger(rowIndex) || rowIndex <= previous || rowIndex > count || rowIndex > nextIndex) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      previous = rowIndex;
+      if (rowIndex < nextIndex) {
+        if (consumed[rowIndex - 1] !== label) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+        continue;
+      }
+      consumed.push(label);
+      prefix.update(JSON.stringify([rowIndex, label]));
+      if (rowIndex === after && cursor[2] !== prefix.copy().digest('base64url')) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      if (rowIndex > after) items.push({ name: label, rowIndex });
+      nextIndex++;
+      if (rowIndex === target) break;
+    }
+    if (nextIndex <= target) {
+      // Half a viewport keeps overlapping rows for continuity even when
+      // Google drops the offscreen DOM. Its declared count is the end fence.
+      const { remaining, height } = frame.rowViewport;
+      if (!remaining) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      frame = await scrollDriveRows(editor, frame, Math.max(1, Math.min(1600, remaining, Math.floor(height / 2))));
+    }
+  }
+  const nextCursor = target < count ? `${target}.${prefix.digest('base64url')}` : null;
+  if (spec.collection) {
+    const linked = [];
+    for (const { name, rowIndex } of items) {
+      linked.push(await driveRowReference(editor, name, rowIndex, count));
+    }
+    return { kind: spec.kind, items: linked, rowCount: count, nextCursor };
+  }
+  return { kind: 'drive-folder', url: editor.url, items, rowCount: count,
+    representation: 'drive_folder_page',
+    nextCursor };
+}
+
+async function driveFolderRows(editor, opened, spec, resolveLink) {
+  editor.stage = 'drive_rows';
+  await openDriveList(editor, opened);
+  if (!resolveLink) {
+    const frame = await editor.observe({ controlView: 'rows', controlOffset: spec.offset ?? 0 });
+    // This is the native viewport, which Google may virtualize. Positions
+    // belong to this folder's current order. Duplicate names stay separate.
+    const items = frame.controls.filter(item => item.role === 'row' && item.rowIndex !== undefined)
+      .map(({ label, rowIndex }) => ({ name: label, rowIndex }));
+    return { kind: 'drive-folder', url: editor.url, items, nextViewportOffset: frame.nextControlsOffset,
+      representation: 'visible_folder_rows', scanLimited: frame.scanLimited };
+  }
+  return driveRowReference(editor, spec.name, spec.rowIndex);
+}
+
+async function driveRowReference(editor, name, rowIndex, expectedCount) {
+  const match = rows => rows.filter(item => item.role === 'row' && item.rowIndex === rowIndex && item.label === name);
+  let rowFrame = await editor.observe({ controlView: 'rows', controlQuery: name });
+  let rows = match(rowFrame.controls);
+  if (!rows.length && !rowFrame.scanLimited && rowFrame.nextControlsOffset === null
+    && rowFrame.rowViewport?.rowCount >= rowIndex) {
+    // A name filter only sees the current viewport. Use unfiltered rows as
+    // wheel targets and stop when the exact position is in view. A different
+    // name at that position must still fail before selecting anything.
+    const count = rowFrame.rowViewport.rowCount;
+    rowFrame = await editor.observe({ controlView: 'rows' });
+    while (!rowFrame.scanLimited && rowFrame.nextControlsOffset === null
+      && rowFrame.rowViewport?.rowCount === count && !rowFrame.rowViewport.busy) {
+      const positions = rowFrame.controls.filter(row => !editor.spec.collection || row.rowIndex !== undefined).map(row => row.rowIndex);
+      if (!positions.length || positions.some(index => index === undefined)) break;
+      const direction = rowIndex > Math.max(...positions) ? 1 : rowIndex < Math.min(...positions) ? -1 : 0;
+      const { top, remaining, height } = rowFrame.rowViewport;
+      const distance = Math.min(1600, Math.max(1, Math.floor(height / 2)), direction < 0 ? top : remaining);
+      if (!direction || !distance) break;
+      rowFrame = await scrollDriveRows(editor, rowFrame, direction * distance);
+    }
+    if (rowFrame.rowViewport?.rowCount !== count || rowFrame.rowViewport.busy) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    rows = match(rowFrame.controls);
+  }
+  if (rows.length !== 1 || rowFrame.nextControlsOffset !== null || rowFrame.scanLimited
+    || expectedCount !== undefined && (rowFrame.rowViewport?.rowCount !== expectedCount || rowFrame.rowViewport.busy)) {
+    throw new EditorFailure(rows.length > 1 ? 'EDITORS_TARGET_AMBIGUOUS' : 'EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  await editor.click({ frame: rowFrame, item: rows[0] });
+  const verifySelected = async () => {
+    const frame = await editor.observe({ controlView: 'rows' });
+    const selected = match(frame.controls);
+    if (frame.nextControlsOffset !== null || frame.scanLimited || selected.length !== 1 || selected[0].selected !== true
+      || expectedCount !== undefined && (frame.rowViewport?.rowCount !== expectedCount || frame.rowViewport.busy)
+      || frame.controls.filter(item => item.selected).length !== 1) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+  };
+  await verifySelected();
+  const { frame, item } = await editor.localized(UI.driveCopyLink, 'button');
+  // The host binds the intercepted Copy Link result to the exact visible
+  // list and fresh click. No new tabs, Drive mutations or clipboard read.
+  editor.stage = 'drive_copy_link';
+  const receipt = await editor.call('capture-copy-link', { frameId: frame.frameId, x: item.x, y: item.y });
+  if (receipt.kind !== 'trelio.browser-copied-reference/v1') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const target = editorLink(receipt.url);
+  await verifySelected();
+  return { kind: target.kind, name, rowIndex, id: target.id, url: target.url };
+}
+
+async function downloadDriveOriginal(editor) {
+  editor.stage = 'drive_original_download';
+  const downloadFromCurrentFrame = async () => {
+    const until = performance.now() + 6_000;
+    do {
+      for (const label of UI.download) {
+        const frame = await editor.observe({ controlQuery: label });
+        // Files that Google cannot preview have a second Download button in
+        // the body. Prefer the standard top toolbar control on the exact file.
+        const buttons = frame.controls.filter(item => item.role === 'button' && item.label === label).sort((a, b) => a.y - b.y);
+        if (frame.nextControlsOffset !== null || frame.scanLimited || buttons[0]?.y === buttons[1]?.y && buttons.length > 1) {
+          throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+        }
+        if (buttons.length) return editor.perform('download-attachment', { frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y });
+      }
+      // On a cold viewer the file title precedes the Download control.
+      // Keep observing the same document. No download has been dispatched.
+      await delay(180);
+    } while (performance.now() < until);
+    throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
+  };
+  let result = await downloadFromCurrentFrame();
+  if (result?.state === 'error' && result.reason === 'stale_frame') {
+    // Drive can replace the preview document as it loads. Read the same
+    // file again before using its replacement control. Other errors retain
+    // their original disposition instead of opening a new download route.
+    editor.pinSession(result);
+    result = await downloadFromCurrentFrame();
+  }
+  editor.acceptReady('download-attachment', result);
+  if (result.kind !== 'trelio.browser-file/v1') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  // A file receipt contains bytes from the same browser session. Its source
+  // page must still identify the exact Drive file after the native transfer.
+  await editor.observe();
+  return result;
+}
+
+async function uploadDriveFile(editor, opened, spec) {
+  editor.stage = 'drive_upload_prepare';
+  await openDriveList(editor, opened);
+  const name = displayText(basename(spec.file));
+  const base = name.replace(/\.[^.]+$/u, '') || name;
+  const extension = name.slice(base.length);
+  const copiesOfName = label => label === name || label.startsWith(base + ' (') && label.endsWith(')' + extension)
+    && /^[1-9]\d*$/u.test(label.slice(base.length + 2, label.length - extension.length - 1));
+  const visibleCandidates = async () => {
+    const frame = await editor.observe({ controlView: 'rows', controlQuery: base.slice(0, 120) });
+    if (frame.nextControlsOffset !== null) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    return frame.controls.filter(item => item.role === 'row' && item.rowIndex !== undefined && copiesOfName(item.label));
+  };
+  const before = new Set((await visibleCandidates()).map(item => item.label));
+  const create = await editor.localized(UI.driveNew, 'button');
+  await editor.click(create);
+  const uploadLabel = UI.driveUploadFile[Number(create.item.label === UI.driveNew[1])];
+  // Drive shows the keyboard shortcut in the item's accessible name. Filter
+  // by the native menu label before unrelated folder controls fill the page.
+  const { frame, item } = await editor.control(label => label === uploadLabel || label.startsWith(uploadLabel + ' '), 'menuitem', uploadLabel);
+  editor.stage = 'drive_upload_input';
+  let uploaded;
+  try {
+    uploaded = await editor.perform('upload-files-with-receipt', { frameId: frame.frameId, x: item.x, y: item.y, files: [spec.file] });
+  } catch {
+    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+  }
+  if (uploaded?.state === 'error' && ['upload_file_invalid', 'upload_file_changed', 'upload_too_large', 'upload_limit_reached',
+    'upload_timed_out', 'stale_frame'].includes(uploaded.reason)) editor.acceptReady('upload-files-with-receipt', uploaded);
+  if (uploaded?.kind !== 'trelio.browser-upload-receipt/v1' || uploaded.state !== 'ready' || uploaded.files?.length !== 1) {
+    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+  }
+  editor.pinSession(uploaded);
+  const expected = uploaded.files[0];
+  let until = performance.now() + 22_000;
+  let reference, confirmedConflict = false;
+  try {
+    do {
+      editor.stage = 'drive_upload_readback';
+      const current = await editor.observe();
+      const keep = current.controls.filter(control => control.role === 'radio' && UI.driveKeepBoth.includes(control.label));
+      if (keep.length) {
+        // Drive can default to replacing the previous version of a file at
+        // this step. Create only a separate file and verify the chosen option
+        // on the same live dialog before the only confirmation input.
+        const sameFile = frame => [`"${name}"`, `“${name}”`, `«${name}»`].some(quoted => frame.text.includes(quoted));
+        if (keep.length !== 1 || !sameFile(current)) throw Error('unchecked upload conflict');
+        if (confirmedConflict) {
+          // A disabled or closing dialog can remain visible after the
+          // acknowledgement. Wait for Drive without a second click.
+          await delay(350);
+          continue;
+        }
+        if (keep[0].checked !== true) await editor.click({ frame: current, item: keep[0] });
+        const selected = await editor.observe();
+        const actions = selected.controls.filter(control => control.role === 'button' && UI.driveUploadConfirm.includes(control.label));
+        if (!sameFile(selected) || !selected.controls.some(control => control.role === 'radio'
+          && UI.driveKeepBoth.includes(control.label) && control.checked === true) || actions.length !== 1) throw Error('unchecked upload confirmation');
+        confirmedConflict = true;
+        try { await editor.click({ frame: selected, item: actions[0] }); } catch { /* Read back the original confirmation. */ }
+        // The native chooser paused the transfer for the human decision.
+        // Start observing transfer completion after its single confirmation.
+        until = performance.now() + 22_000;
+      } else {
+        const candidates = (await visibleCandidates()).filter(row => !before.has(row.label));
+        if (candidates.length > 1) throw Error('ambiguous new file');
+        if (candidates.length === 1) {
+          reference = await driveRowReference(editor, candidates[0].label, candidates[0].rowIndex);
+          if (reference.kind !== 'drive-file') throw Error('original not available for verification');
+          const target = new Editor(editor.perform, editorLink(reference.url, 'drive-file'), editor.platform, true);
+          target.sessionId = editor.sessionId;
+          target.verifyTitle(await target.reopen(), reference.name);
+          const saved = await downloadDriveOriginal(target);
+          if (saved.sha256 !== expected.sha256 || saved.sizeBytes !== expected.sizeBytes) throw Error('outgoing bytes differ');
+          return { ...reference, parentUrl: editor.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256, outcome: 'verified' };
+        }
+      }
+      await delay(350);
+    } while (performance.now() < until);
+  } catch { /* Preserve any exact reference without retrying the selection. */ }
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_upload_readback', 'unknown'), { reference });
+}
+
+function pageExport(items, offset = 0) {
+  const result = [];
+  let index = 0, bytes = 2;
+  for (const item of items) {
+    if (index++ < offset) continue;
+    // Leave room for the tool envelope and double serialization. Export
+    // formats can hold much more than the model-visible response.
+    const size = Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (bytes + size > 14_000) {
+      if (!result.length) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
+      return { items: result, nextOffset: index - 1 };
+    }
+    result.push(item);
+    bytes += size;
+  }
+  return { items: result, nextOffset: null };
+}
+
+function* documentMatches(paragraphs, search) {
+  for (const { paragraph, text, offset } of paragraphs) {
+    let index = text.indexOf(search);
+    while (index >= 0) {
+      yield { paragraph, startOffset: offset + index, endOffset: offset + index + search.length };
+      index = text.indexOf(search, index + search.length);
+    }
+  }
+}
+
+async function readOfficeStructure(name, editor, spec) {
+  if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
+    const archive = await officeExport(editor, 'xlsx');
+    const items = name === 'read-workbook-structure' ? exportedWorkbookMetadata(archive)
+      : exportedSheetCells(archive, spec.sheet, spec.range);
+    return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),
+      ...pageExport(items, spec.offset) };
+  }
+  if (name === 'read-presentation-structure') {
+    const archive = await officeExport(editor, 'pptx');
+    return { representation: 'pptx_export',
+      ...pageExport(exportedPresentationStructure(archive, spec.slide, spec.view), spec.offset) };
+  }
+  const paragraphs = [];
+  const archive = await officeExport(editor, 'docx');
+  const blocks = exportedDocumentStructure(archive).map(block => {
+    if (block.kind !== 'paragraph') return block;
+    const item = { ...block, paragraph: paragraphs.length + 1 };
+    paragraphs.push(item);
+    return item;
+  });
+  const result = name === 'find-exported-document-range' ? documentMatches(paragraphs, spec.search)
+    : spec.paragraph !== undefined ? paragraphs.filter(item => item.paragraph === spec.paragraph)
+    : spec.view === 'tables' ? blocks.filter(block => block.kind === 'table')
+    : spec.view === 'text' ? paragraphs : blocks;
+  if (spec.paragraph !== undefined && !result.length) throw new EditorFailure('EDITORS_RANGE_INVALID');
+  return { representation: 'docx_export', offsetUnit: 'utf16_paragraph_text',
+    ...pageExport(result, spec.offset) };
+}
+
 async function readDirectDocument(name, editor, spec) {
+  if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   try {
     const presentation = name === 'read-presentation';
@@ -831,13 +1856,35 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   const editor = new Editor(perform, spec, platform, directRead);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
   if (name === 'replace-document-text') {
-    await editor.prepareReplacement();
+    await editor.openExactEditor();
     return replaceDocument(editor, spec);
   }
+  if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
+  if (name === 'download-drive-original') {
+    const current = await editor.readFrame();
+    if (current?.state === 'ready' && current.documentReference === editor.url) {
+      editor.verifyTitle(editor.verifyTarget(editor.acceptReady('read-text', current)));
+    } else {
+      if (current?.state !== 'ready' && current?.state !== 'preparing' && current?.reason !== 'session_closed') {
+        editor.acceptReady('read-text', current);
+      }
+      editor.verifyTitle(await editor.reopen());
+    }
+    return downloadDriveOriginal(editor);
+  }
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
+  if (name === 'read-drive-metadata') return readDriveMetadata(editor, opened);
+  if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
+  if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
+  if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
+  if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
+  if (name === 'export-slide-thumbnail') {
+    editor.stage = 'slide_export';
+    return download(editor, 'slide_png');
+  }
   if (directRead) {
     editor.stage = 'document_read';
     return readDirectDocument(name, editor, spec);
@@ -845,11 +1892,13 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'inspect-file') return {
     kind: spec.kind, title: visibleEditorTitle(opened.title, spec.kind), url: editor.url,
   };
-  if (name === 'rename-file') return renameFile(editor, spec.newTitle);
+  if (name === 'rename-file') return spec.kind === 'drive-file' ? renameDriveOriginal(editor, opened, spec.newTitle) : renameFile(editor, spec.newTitle);
   if (name === 'add-sheet') return addSheet(editor);
   if (name === 'select-sheet') return selectSheet(editor, spec.sheet);
   if (name === 'show-document-tabs') return showDocumentTabs(editor);
-  if (name === 'copy-document') return copyDocument(editor, spec);
+  if (name === 'append-sheet-rows') return appendSheetRows(editor, spec);
+  if (name === 'write-sheet-range') return writeSheetRange(editor, spec);
+  if (name === 'create-drive-folder') return createDriveFolder(editor, spec);
   if (name === 'open-sheet-import') {
     editor.requireActiveSheet();
     await editor.click(await editor.localized(UI.file, 'menuitem'));

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
@@ -43,7 +43,8 @@ test('validate the exact editor URL and command before touching the host', async
 
 async function docsFixture(t, { errorAfterClick = false, persistWrite = true, initial = 'first marker', title = 'Fixture', fieldMismatch = false,
   unexpectedEdit = '', createPage = false, copyWithSharing = false, openedReference = null, targetReference = docUrl,
-  blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false } = {}) {
+  blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false,
+  copyFolder = 'My Drive' } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'fixture.txt');
@@ -83,7 +84,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
     if (page === 'download' && !withoutTextFormat) control('menuitem', 'Plain Text (.txt)');
     if (page === 'copy') {
       control('textbox', 'Name', () => { field = 'Name'; });
-      control('button', 'Folder picker. Currently selected folder is "My Drive".');
+      control('button', `Folder picker. Currently selected folder is "${copyFolder}".`);
       control('checkbox', 'Share it with the same people', undefined, copyWithSharing);
       control('checkbox', 'Copy comments and suggestions', undefined, false);
       control('button', 'Make a copy', () => {
@@ -543,13 +544,17 @@ test('copy verifies the My Drive destination and refuses inherited sharing witho
   const spec = parseWorkflow(command, JSON.stringify({ url, newTitle: 'My copy' }));
   const allowed = await docsFixture(t, { targetReference: url });
   const refused = await docsFixture(t, { targetReference: url, copyWithSharing: true });
+  const nested = await docsFixture(t, { targetReference: url, copyFolder: 'Source folder' });
   assert.deepEqual(await executeWorkflow(command, spec, allowed.perform), {
     outcome: 'verified', title: 'My copy', url: docUrl.replace('document_1234', 'document_9876'),
   });
   await assert.rejects(executeWorkflow(command, spec, refused.perform), error =>
     error.code === 'EDITORS_UI_UNSUPPORTED' && error.outcome === 'not_dispatched');
+  await assert.rejects(executeWorkflow(command, spec, nested.perform), error =>
+    error.code === 'EDITORS_UI_UNSUPPORTED' && error.outcome === 'not_dispatched');
   assert.equal(allowed.copyCount(), 1);
   assert.equal(refused.copyCount(), 0);
+  assert.equal(nested.copyCount(), 0);
 });
 
 test('adding a sheet verifies its new gid and never repeats the creation click', async () => {
@@ -589,6 +594,72 @@ test('adding a sheet verifies its new gid and never repeats the creation click',
 const presentationUrl = 'https://docs.google.com/presentation/d/synthetic_deck_1234/edit';
 const folderUrl = 'https://drive.google.com/drive/folders/synthetic_folder_1234';
 const parser = (name, spec) => parseWorkflow(name, JSON.stringify(spec));
+
+test('whole-editor copies use the native menu for each type and return only the new ID', async t => {
+  for (const [command, kind, url, suffix] of [
+    ['copy-file', 'spreadsheets', sheetUrl, 'Google Sheets'],
+    ['create-presentation-from-template', 'presentation', presentationUrl, 'Google Slides'],
+  ]) await t.test(kind, async () => {
+    const newUrl = new URL(url);
+    newUrl.pathname = newUrl.pathname.replace(/(?<=\/d\/)[A-Za-z0-9_-]+/u, 'new_native_copy_01');
+    let activeUrl = url, page = 'source', value, submissions = 0, navigations = 0, wholePresentation = false;
+    let actions = new Map(), currentFrame = 0;
+    function frame(args = {}) {
+      actions = new Map();
+      const controls = [];
+      const control = (role, label, action, attrs) => {
+        const x = controls.length + 20;
+        if (action) actions.set(x, action);
+        controls.push({ x, y: 30, role, label, ...attrs });
+      };
+      if (page === 'source') control('menuitem', 'File', () => { page = 'file'; });
+      if (page === 'file') control('menuitem', kind === 'presentation' ? 'Make a copy ►' : 'Make a copy',
+        () => { page = kind === 'presentation' ? 'submenu' : 'copy'; });
+      if (page === 'submenu') {
+        control('menuitem', 'Entire presentation', () => { wholePresentation = true; page = 'copy'; });
+        control('menuitem', 'Selected slides', () => assert.fail('only the whole deck can be copied'));
+      }
+      if (page === 'copy') {
+        control('textbox', 'Name', () => {});
+        control('button', 'Folder picker. Currently selected folder is "My Drive".');
+        control('checkbox', 'Share it with the same people', undefined, { checked: false });
+        control('checkbox', 'Copy comments', undefined, { checked: false });
+        control('button', 'Make a copy', () => {
+          submissions++;
+          page = 'created';
+          activeUrl = newUrl.href;
+          // A lost click acknowledgement may follow creation of a new file.
+          return { state: 'error', reason: 'browser_process_lost' };
+        });
+      }
+      return { state: 'ready', kind: 'trelio.browser-text/v1', title: (page === 'created' ? value : 'Source fixture') + ' - ' + suffix,
+        documentReference: activeUrl, sessionId: 'native-account', frameId: String(++currentFrame),
+        scanLimited: false, nextControlsOffset: null, nextOffset: null, text: '',
+        controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+        ...(args.checks ? { fieldChecks: args.checks.map(check => ({
+          id: check.id, state: check.values[0] === value ? 'matches' : 'different',
+        })) } : {}) };
+    }
+    const perform = async (operation, args) => {
+      if (operation === 'navigate') navigations++;
+      if (operation === 'click') {
+        assert.equal(args.frameId, String(currentFrame));
+        const error = actions.get(args.x)();
+        if (error) return error;
+      }
+      if (operation === 'type-text') value = args.text;
+      return frame(args);
+    };
+    const spec = parser(command, { url: kind === 'presentation' ? new URL(url).pathname.split('/')[3] : url });
+    const result = await executeWorkflow(command, spec, perform);
+    assert.deepEqual(result, { outcome: 'verified', id: 'new_native_copy_01', kind, url: newUrl.href, title: 'Copy of Source fixture' });
+    assert.equal(submissions, 1);
+    assert.equal(navigations, 0, 'copy reuses the already open file even when the editor shows an active sheet');
+    assert.equal(wholePresentation, kind === 'presentation');
+  });
+  assert.throws(() => parser('create-presentation-from-template', { url: sheetUrl }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parser('copy-file', { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+});
 
 test('open Drive search without switching accounts or interpreting the query as a URL', () => {
   const title = 'type:presentation title:Отчёт &test=1';
@@ -650,4 +721,427 @@ test('guest releases allow the new direct reads, but never start a creation or a
     ['rename-file', { url: presentationUrl, newTitle: 'New title' }]]) {
     assert.equal((await runEditors(args(command, spec), guest)).code, 'EDITORS_GUEST_READ_ONLY');
   }
+});
+
+test('Drive collection pages bind the query and preserve separate links for equal names', async () => {
+  const command = 'search-drive';
+  const spec = parser(command, { query: 'title:"Same name"', limit: 1 });
+  assert.equal(new URL(spec.url).searchParams.get('q'), spec.query);
+  const ids = ['collection_doc_01', 'collection_doc_02'];
+  let active, selected = 0, clicks = 0, sessionId = 'private', verify = true;
+  const perform = async (op, args) => {
+    if (op === 'navigate') {
+      active = args.url;
+      selected = 0;
+    }
+    if (op === 'click') { selected = args.x; clicks++; }
+    if (op === 'capture-copy-link') return { state: 'ready', sessionId, kind: 'trelio.browser-copied-reference/v1',
+      url: `https://docs.google.com/document/d/${ids[selected - 1]}/edit` };
+    const data = ids.map((_, index) => ({ role: 'row', label: 'Same name', rowIndex: index + 1,
+      selected: selected === index + 1, x: index + 1, y: 30 + index }));
+    return { state: 'ready', sessionId, kind: 'trelio.browser-text/v1', frameId: 'native',
+      pageVerified: verify && args.expectedPageUrl === active, text: '', scanLimited: false, nextControlsOffset: null,
+      ...(args.controlView === 'rows' ? { rowViewport: { rowCount: data.length, top: 0, remaining: 0, height: 100 },
+        controls: args.controlQuery ? data : [{ role: 'row', label: 'Name Size', x: 1, y: 10 }, ...data] }
+        : { controls: [{ role: 'button', label: 'Copy link', x: 80, y: 10 }] }) };
+  };
+  const first = await executeWorkflow(command, spec, perform);
+  assert.deepEqual(first.items.map(item => [item.name, item.id]), [['Same name', ids[0]]]);
+  assert.ok(first.nextCursor);
+  const next = await executeWorkflow(command, { ...spec, cursor: first.nextCursor }, perform);
+  assert.deepEqual(next.items.map(item => [item.name, item.id]), [['Same name', ids[1]]]);
+  assert.equal(next.nextCursor, null);
+  await assert.rejects(executeWorkflow(command, parser(command, { query: 'different', cursor: first.nextCursor }), perform),
+    /EDITORS_TARGET_UNVERIFIED/u);
+  sessionId = 'new-session';
+  await assert.rejects(executeWorkflow(command, { ...spec, cursor: first.nextCursor }, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  verify = false;
+  await assert.rejects(executeWorkflow(command, spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(clicks, 2, 'a stale page or cursor never selects a row');
+});
+
+test('a Drive collection reports an empty result only after the expected page shows it', async () => {
+  const command = 'search-drive';
+  const spec = parser(command, { query: 'Missing QA name' });
+  await assert.rejects(executeWorkflow(command, spec, async (op) => ({
+    state: 'ready', sessionId: 'private', kind: 'trelio.browser-text/v1', frameId: 'native',
+    pageVerified: op === 'navigate', controls: [], text: 'По вашему запросу не найдено ни одного объекта', scanLimited: false, nextControlsOffset: null,
+  })), /EDITORS_TARGET_UNVERIFIED/u);
+  let navigated = false;
+  const result = await executeWorkflow(command, spec, async (op, args) => {
+    if (op === 'navigate') navigated = true;
+    else assert.equal(args.expectedPageUrl, spec.url);
+    return { state: 'ready', sessionId: 'private', kind: 'trelio.browser-text/v1', frameId: 'native',
+      pageVerified: navigated, controls: [], text: 'По вашему запросу не найдено ни одного объекта', scanLimited: false, nextControlsOffset: null };
+  });
+  assert.deepEqual(result, { kind: 'drive-search', items: [], rowCount: 0, nextCursor: null });
+});
+
+test('comments read the exact editor panel and group replies before issuing a bounded cursor', async () => {
+  const command = 'read-file-comments';
+  const headers = 'Комментарии\nВсе комментарии\nКомментарии для вас\nВсе типы\nВсе вкладки';
+  let opened = false, sessionId = 'synthetic-comment-session', scrollTop = 0;
+  const items = [
+    { role: 'listitem', itemTop: 16, x: 110, y: 120,
+      label: 'Комментарии. Статус комментария: Открытое. Автор: Reviewer. Ответов: 1. Новых ответов: 0.',
+      itemText: 'Вкладка 1\n·\nЦелевая фраза\nReviewer\n13:05 Сегодня\nFirst line\nSecond line\nOther Reviewer\n13:20 Сегодня\nReply text' },
+    { role: 'listitem', itemTop: 160, x: 110, y: 250,
+      label: 'Комментарии. Статус комментария: Решено. Автор: Reviewer. Ответов: 0. Новых ответов: 0.',
+      itemText: 'Reviewer\n14:05 Сегодня\nAnother comment' },
+    { role: 'listitem', itemTop: 300, x: 110, y: 360,
+      label: 'Комментарии. Статус комментария: Решено. Автор: Reviewer. 0 ответов.',
+      itemText: 'Reviewer\n14:05 Сегодня\nLast comment' },
+  ];
+  async function perform(operation, args) {
+    if (operation === 'navigate') { opened = false; scrollTop = 0; }
+    if (operation === 'click') {
+      assert.equal(args.x, 100);
+      assert.equal(args.expectedButtonLabel, 'Показать все комментарии Новых комментариев: 0');
+      opened = true;
+    }
+    if (operation === 'scroll') { assert.equal(args.x, 110); scrollTop = 100; }
+    const list = args.controlView === 'list-items';
+    if (list) assert.equal(args.controlQuery, 'Статус комментария:');
+    return { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Review – Google Docs', sessionId,
+      frameId: 'native', documentReference: docUrl, text: list ? '' : opened ? headers : 'Document contents',
+      scanLimited: false, nextControlsOffset: null,
+      ...(list ? { controls: scrollTop ? items.slice(1) : items.slice(0, 2),
+        listViewport: { top: scrollTop, remaining: 100 - scrollTop, height: 240 } } : {
+        controls: args.controlQuery === 'Показать все комментарии'
+          ? [{ role: 'button', label: 'Показать все комментарии Новых комментариев: 0', x: 100, y: 20 }] : [],
+      }),
+    };
+  }
+  const run = (input = {}) => executeWorkflow(command, parser(command, { url: docUrl, limit: 1, ...input }), perform);
+  const first = await run();
+  assert.deepEqual(first.items[0].comment, { author: 'Reviewer', displayedTime: '13:05 Сегодня', text: 'First line\nSecond line' });
+  assert.deepEqual(first.items[0].replies, [{ author: 'Other Reviewer', displayedTime: '13:20 Сегодня', text: 'Reply text' }]);
+  assert.equal(first.items[0].anchorText, 'Вкладка 1\n·\nЦелевая фраза');
+  assert.equal(first.items[0].state, 'Открытое');
+  const rest = await run({ limit: 2, cursor: first.nextCursor });
+  assert.deepEqual(rest.items.map(item => item.comment.text), ['Another comment', 'Last comment']);
+  assert.equal(rest.nextCursor, null);
+  sessionId = 'different-browser-session';
+  await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+});
+
+test('Drive rows keep duplicate names and resolve only the freshly selected position', async () => {
+  const title = 'Identical name';
+  const frameId = 'synthetic-drive-frame';
+  const row = rowIndex => ({ role: 'row', label: title, rowIndex, selected: selected === rowIndex, x: 10, y: rowIndex });
+  let selected = 0, captureCount = 0, moveAfterClick = false;
+  const frame = args => ({ state: 'ready', kind: 'trelio.browser-text/v1', title: 'Folder – Google Drive',
+    sessionId: 'private', frameId, documentReference: folderUrl, text: '', scanLimited: false, nextControlsOffset: null,
+    controls: args.controlView === 'rows' ? [row(1), row(2)] : [
+      { role: 'radio', label: 'List', checked: true, x: 2, y: 1 },
+      { role: 'button', label: 'Copy link', x: 3, y: 89 },
+    ] });
+  async function perform(operation, args) {
+    if (operation === 'navigate') assert.equal(args.url, folderUrl);
+    if (operation === 'click') {
+      assert.equal(args.frameId, frameId);
+      assert.equal(args.x, 10);
+      selected = moveAfterClick ? 1 : args.y;
+    }
+    if (operation === 'capture-copy-link') {
+      assert.deepEqual(args, { frameId, x: 3, y: 89 });
+      assert.equal(selected, 2);
+      captureCount++;
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: docUrl };
+    }
+    return frame(args);
+  }
+  const run = (name, spec = {}) => executeWorkflow(name, parser(name, { url: folderUrl, ...spec }), perform);
+  assert.deepEqual((await run('list-drive-folder-items')).items, [{ name: title, rowIndex: 1 }, { name: title, rowIndex: 2 }]);
+  assert.equal(captureCount, 0);
+  const item = await run('resolve-drive-folder-item', { name: title, rowIndex: 2 });
+  assert.deepEqual(item, { kind: 'document', name: title, rowIndex: 2, id: docUrl.split('/')[5], url: docUrl });
+  moveAfterClick = true;
+  await assert.rejects(run('resolve-drive-folder-item', { name: title, rowIndex: 2 }), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(captureCount, 1, 'a stale row must not copy a different object');
+});
+
+test('Drive pages cross overlapping viewports and reject a changed ordered prefix or a missing row', async () => {
+  const command = 'list-drive-folder-page';
+  let position = 0, selected = 0, sessionId = 'private', prefixName = 'Duplicate', omit = false;
+  const names = ['Duplicate', prefixName, 'Third', 'Fourth', 'Fifth', 'Sixth'];
+  const nextFrame = args => ({
+    state: 'ready', kind: 'trelio.browser-text/v1', title: 'Folder – Google Drive', sessionId,
+    frameId: 'viewport-' + position, documentReference: folderUrl, text: '', scanLimited: false, nextControlsOffset: null,
+    ...(args.controlView === 'rows' ? { rowViewport: { top: position * 40, remaining: (3 - position) * 40, height: 80, rowCount: 6 },
+      controls: names.map((label, index) => ({ rowIndex: index + 1, label: index === 1 ? prefixName : label, role: 'row',
+        x: 10, y: (index + 1) * 10, selected: selected === index + 1 }))
+        .slice(position, position + 3).filter(row => (!omit || row.rowIndex !== 4)
+          && (!args.controlQuery || row.label === args.controlQuery)) }
+      : { controls: [{ role: 'radio', label: 'List', checked: true, x: 2, y: 1 },
+        { role: 'button', label: 'Copy link', x: 3, y: 89 }] }),
+  });
+  async function perform(op, args) {
+    if (op === 'scroll') {
+      assert.equal(args.frameId, 'viewport-' + position);
+      assert.equal(args.x, 10);
+      position = Math.max(0, Math.min(3, position + Math.sign(args.deltaY)));
+    }
+    if (op === 'click') selected = args.y / 10;
+    if (op === 'capture-copy-link') {
+      assert.equal(selected, 6);
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: docUrl };
+    }
+    return nextFrame(args);
+  }
+  const run = (input = {}) => executeWorkflow(command, parser(command, { url: folderUrl, limit: 4, ...input }), perform);
+  const first = await run();
+  assert.deepEqual(first.items, ['Duplicate', 'Duplicate', 'Third', 'Fourth'].map((name, i) => ({ name, rowIndex: i + 1 })));
+  assert.equal(first.rowCount, 6);
+  assert.match(first.nextCursor, /^4\./u);
+  const last = await run({ cursor: first.nextCursor });
+  assert.deepEqual(last.items, [{ name: 'Fifth', rowIndex: 5 }, { name: 'Sixth', rowIndex: 6 }]);
+  assert.equal(last.nextCursor, null);
+  prefixName = 'Moved';
+  await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  prefixName = 'Duplicate';
+  sessionId = 'different-browser-session';
+  await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  omit = true;
+  await assert.rejects(run({ limit: 5 }), /EDITORS_TARGET_UNVERIFIED/u);
+  omit = false;
+  position = 0;
+  const spec = parser('resolve-drive-folder-item', { url: folderUrl, rowIndex: 6, name: 'Sixth' });
+  assert.equal((await executeWorkflow('resolve-drive-folder-item', spec, perform)).id, docUrl.split('/')[5]);
+  position = 0;
+  selected = 0;
+  await assert.rejects(executeWorkflow('resolve-drive-folder-item', { ...spec, name: 'Fifth' }, perform),
+    /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(selected, 0);
+});
+
+test('renaming an original Drive file pins its viewer and saves its own native dialog once', async () => {
+  const command = 'rename-file';
+  const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
+  const spec = parser(command, { url, title: 'source.bin', newTitle: 'new.bin' });
+  let title = 'source.bin', input, modal = false, navigations = 0, saveCount = 0;
+  const perform = async (op, args) => {
+    if (op === 'navigate') {
+      assert.equal(args.url, url);
+      navigations++;
+    }
+    if (op === 'key') {
+      assert.equal(args.key, 'Meta+A');
+      assert.equal(modal, true);
+    }
+    if (op === 'type-text') {
+      assert.equal(modal, true);
+      input = args.text;
+    }
+    if (op === 'click') {
+      if (modal) {
+        assert.equal(args.expectedButtonLabel, 'ОК');
+        saveCount++;
+        title = input;
+        modal = false;
+        // The native viewer may save even when the acknowledgement is lost.
+        return { state: 'error', reason: 'operation_failed' };
+      }
+      assert.equal(args.expectedButtonLabel, 'Переименовать файл source.bin');
+      modal = true;
+    }
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
+      title: title + ' - Google Диск', documentReference: url, nextControlsOffset: null, scanLimited: false,
+      text: modal ? 'Переименовать\nОтмена\nОК' : title,
+      controls: modal ? [
+        { role: 'button', label: 'Отмена', x: 90, y: 80 }, { role: 'button', label: 'ОК', x: 100, y: 80 },
+      ] : [{ role: 'button', label: 'Переименовать файл ' + title, x: 20, y: 10 }] };
+  };
+  const result = await executeWorkflow(command, spec, perform, { platform: 'darwin' });
+  assert.deepEqual(result, { outcome: 'verified', id: 'synthetic_original_1234', title: 'new.bin', url });
+  assert.equal(saveCount, 1);
+  assert.equal(navigations, 2);
+});
+
+test('ordinary Drive metadata is read from the exact visible properties pane only', async () => {
+  const command = 'read-drive-metadata';
+  const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
+  const spec = parser(command, { url });
+  assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+  let menu = false, panel = false, wrongViewer = false, opens = 0, panelReads = 0;
+  const perform = async (op, args) => {
+    const frame = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
+      title: 'source.bin - Google Диск', documentReference: url, nextControlsOffset: null,
+      nextOffset: null, scanLimited: false, text: '' };
+    if (args.embeddedTextPath) {
+      assert.equal(op, 'read-text');
+      assert.deepEqual(args, { embeddedTextPath: '/odp/embed', includeControls: false });
+      if (!panel) return { state: 'error', reason: 'stale_frame', sessionId: 'private' };
+      const location = panelReads++ ? 'Тестовая папка' : 'Загрузка…';
+      return { ...frame, embeddedTextPath: args.embeddedTextPath, controls: [],
+        documentReference: wrongViewer ? url.replace('1234', '4567') : url,
+        text: ['Сведения о файле', 'Тип', 'Неизвестно', 'Размер', '7 байт', 'Местоположение', location, 'Владелец', 'я'].join('\n') };
+    }
+    if (op === 'click') {
+      if (menu) { assert.equal(args.x, 70); panel = true; opens++; }
+      else { assert.equal(args.x, 60); menu = true; }
+    } else assert.ok(['navigate', 'read-text'].includes(op));
+    return { ...frame, controls: menu ? [{ role: 'menuitem', label: 'Свойства D', x: 70, y: 80 }]
+      : [{ role: 'menuitem', label: 'Файл', x: 60, y: 80 }] };
+  };
+  assert.deepEqual(await executeWorkflow(command, spec, perform), { kind: 'drive-file', id: 'synthetic_original_1234',
+    url, name: 'source.bin', properties: { typeDisplay: 'Неизвестно', sizeDisplay: '7 байт', sizeBytes: 7,
+      location: 'Тестовая папка', ownerDisplay: 'я' } });
+  assert.equal(opens, 1);
+  wrongViewer = true;
+  await assert.rejects(executeWorkflow(command, spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(opens, 1, 'a stale panel never substitutes another viewer');
+});
+
+test('original Drive files use the exact viewer and a fresh Download control after a stale frame', async () => {
+  const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
+  const spec = parser('download-drive-original', { url: url.replace('/file/', '/file/u/3/'), title: 'source.bin' });
+  assert.equal(spec.url, url);
+  assert.throws(() => parser('download-drive-original', { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+  const original = { state: 'ready', kind: 'trelio.browser-file/v1', sessionId: 'private' };
+  let downloads = 0, frames = 0, switchViewer = false;
+  const perform = async (op, args) => {
+    if (op === 'download-attachment') {
+      downloads++;
+      assert.equal(args.frameId, 'frame-' + frames);
+      assert.equal(args.x, frames);
+      return downloads === 1 ? { state: 'error', reason: 'stale_frame', sessionId: 'private' } : original;
+    }
+    assert.equal(op, 'read-text', 'an already verified viewer needs no navigation');
+    frames++;
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'frame-' + frames,
+      title: 'source.bin – Google Drive', documentReference: switchViewer && downloads ? url.replace('1234', '4567') : url,
+      controls: [{ role: 'button', label: 'Download', x: frames, y: 20 }], nextControlsOffset: null, scanLimited: false };
+  };
+  assert.equal(await executeWorkflow('download-drive-original', spec, perform), original);
+  assert.equal(downloads, 2);
+  downloads = 0;
+  switchViewer = true;
+  await assert.rejects(executeWorkflow('download-drive-original', spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(downloads, 1, 'a stale viewer does not authorize downloading a different ID');
+});
+
+test('upload keeps the original when Drive opens a conflict and checks the new ID against the frozen SHA-256', async () => {
+  const file = resolve('source.bin');
+  const source = { sizeBytes: 4, sha256: 'a'.repeat(64) };
+  const copyUrl = 'https://drive.google.com/file/d/new_attachment_1234/view';
+  const spec = parser('upload-drive-file', { url: folderUrl, file });
+  let page = 'folder', dialog = false, chosen = false, selected = false, saved = false, menuOpen = false;
+  let uploads = 0, keeps = 0, saves = 0, wrongBytes = false, discardKeep = false;
+  let completing = 0;
+  const reset = () => { page = 'folder'; dialog = chosen = selected = saved = menuOpen = false; uploads = keeps = saves = completing = 0; };
+  const frame = args => {
+    let controls;
+    if (page === 'file') controls = [{ label: 'Download', role: 'button', x: 7, y: 1 }];
+    else if (dialog) controls = [
+      { label: 'Keep both files', role: 'radio', x: 4, y: 1, checked: chosen && !discardKeep },
+      { label: 'Upload', role: 'button', x: 5, y: 1 },
+    ];
+    else if (args.controlView === 'rows') controls = [
+      { label: 'source.bin', role: 'row', rowIndex: 1, selected: false, x: 8, y: 1 },
+      ...(saved ? [{ label: 'source (1).bin', role: 'row', rowIndex: 2, selected, x: 6, y: 1 }] : []),
+    ];
+    else controls = [{ label: 'List', role: 'radio', checked: true, x: 1, y: 1 },
+      { label: 'New', role: 'button', x: 2, y: 1 }, { label: 'File upload', role: 'menuitem', x: 3, y: 1 },
+      ...(selected ? [{ label: 'Copy link', role: 'button', x: 9, y: 1 }] : [])];
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'frame',
+      title: (page === 'file' ? 'source (1).bin' : 'Folder') + ' – Google Drive',
+      documentReference: page === 'file' ? copyUrl : folderUrl, nextControlsOffset: menuOpen && !args.controlQuery ? 40 : null, scanLimited: false,
+      text: dialog ? 'A file named "source.bin" already exists.' : '', controls };
+  };
+  let readBacks = 0;
+  async function perform(op, args) {
+    if (op === 'navigate') page = args.url === copyUrl ? 'file' : 'folder';
+    if (op === 'upload-files-with-receipt') {
+      uploads++;
+      assert.deepEqual(args.files, [file]);
+      assert.equal(args.x, 3);
+      menuOpen = false;
+      dialog = true;
+      return { kind: 'trelio.browser-upload-receipt/v1', state: 'ready', sessionId: 'private', files: [source] };
+    }
+    if (op === 'click') {
+      if (args.x === 2) menuOpen = true;
+      if (args.x === 4) { chosen = true; keeps++; }
+      if (args.x === 5) { assert.ok(chosen); completing = 2; saves++; }
+      if (args.x === 6) selected = true;
+    }
+    if (op === 'capture-copy-link') return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: copyUrl };
+    if (op === 'download-attachment') {
+      readBacks++;
+      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', ...source, ...(wrongBytes ? { sha256: 'b'.repeat(64) } : {}) };
+    }
+    if (op === 'read-text' && completing && --completing === 0) { dialog = false; saved = true; }
+    return frame(args);
+  }
+  const run = () => executeWorkflow('upload-drive-file', spec, perform);
+  assert.deepEqual(await run(), { kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2,
+    name: 'source (1).bin', url: copyUrl, parentUrl: folderUrl, outcome: 'verified', ...source });
+  assert.deepEqual([uploads, keeps, saves, readBacks], [1, 1, 1, 1]);
+  reset();
+  discardKeep = true;
+  await assert.rejects(run(), error => error.outcome === 'unknown');
+  assert.deepEqual([uploads, keeps, saves], [1, 1, 0], 'the default replace action must never run');
+  reset();
+  discardKeep = false;
+  wrongBytes = true;
+  await assert.rejects(run(), error => error.outcome === 'unknown' && error.reference?.url === copyUrl);
+  assert.deepEqual([uploads, keeps, saves], [1, 1, 1], 'a failed hash check must not repeat upload');
+});
+
+
+test('Drive creates one folder and opens the returned exact child after the original save', async () => {
+  const parent = 'https://drive.google.com/drive/folders/synthetic_parent_1234';
+  const child = 'https://drive.google.com/drive/folders/synthetic_child_5678';
+  const spec = parseWorkflow('create-drive-folder', JSON.stringify({ url: parent, newTitle: 'Drafts' }));
+  let page = 'parent', value = 'Untitled', frameId, serial = 0, writes = 0;
+  let loseSaveReply = false, changeFolder = false;
+  const frame = args => {
+    frameId = 'drive-folder-' + ++serial;
+    const controls = [];
+    const control = (label, role, x) => controls.push({ label, role, x, y: 1 });
+    if (page === 'parent') control('New', 'button', 1);
+    if (page === 'new') control('New folder Ctrl+C then F', 'menuitem', 2);
+    if (page === 'dialog') { control('New folder', 'textbox', 3); control('Create', 'button', 4); }
+    if (page === 'saved') control('Drafts', 'button', 5);
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'drive-test', frameId,
+      title: (page === 'child' ? 'Drafts' : 'Parent') + ' - Google Drive',
+      documentReference: page === 'child' ? child : changeFolder && page === 'dialog' ? child : parent,
+      text: page === 'saved' ? 'Folder "Drafts" created.\n1 item selected' : '',
+      controls: controls.filter(item => !args?.controlQuery || item.label.includes(args.controlQuery)),
+      scanLimited: false, nextControlsOffset: null,
+      fieldChecks: (args?.checks ?? []).map(check => ({ id: check.id, state: check.values.includes(value) ? 'matches' : 'different' })),
+    };
+  };
+  async function perform(operation, args) {
+    if (operation === 'navigate') { assert.equal(args.url, parent); page = 'parent'; return frame(); }
+    if (operation === 'read-text') return frame(args);
+    assert.equal(args.frameId, frameId);
+    if (operation === 'click') {
+      if (args.x === 1) page = 'new';
+      if (args.x === 2) page = 'dialog';
+      if (args.x === 4) {
+        assert.equal(value, 'Drafts');
+        writes++;
+        page = 'saved';
+        if (loseSaveReply) return { state: 'error', reason: 'operation_failed' };
+      }
+    }
+    if (operation === 'type-text') value = args.text;
+    if (operation === 'key' && args.key === 'Enter') { assert.equal(page, 'saved'); page = 'child'; }
+    return frame();
+  }
+  loseSaveReply = true;
+  assert.deepEqual(await executeWorkflow('create-drive-folder', spec, perform), {
+    outcome: 'verified', kind: 'drive-folder', title: 'Drafts', parentUrl: parent, url: child,
+  });
+  assert.equal(writes, 1);
+  changeFolder = true;
+  await assert.rejects(executeWorkflow('create-drive-folder', spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(writes, 1, 'a changed parent must not receive the confirmation');
+});
+
+test('folder creation requires an exact parent folder link', () => {
+  assert.throws(() => parseWorkflow('create-drive-folder', JSON.stringify({ url: docUrl, newTitle: 'Drafts' })), /EDITORS_TARGET_INVALID/u);
 });
