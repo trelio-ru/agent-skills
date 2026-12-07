@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'yandex-search';
-const MINIMUM_HOST_VERSION = '3.40.22';
+const MINIMUM_HOST_VERSION = '3.40.26';
 const targets = {"search": "https://yandex.ru/search/", "chat": "https://alice.yandex.ru/"};
 const origins = ["https://yandex.ru", "https://alice.yandex.ru", "https://ya.ru"];
 const referenceRoutes = [{ origin: 'https://alice.yandex.ru', prefix: '/chat/', suffix: '', selector: 'none' }];
@@ -24,6 +24,18 @@ const manualCompletion = {
     }))),
   },
 };
+// Project only the main result link in each rendered card. Sponsored links
+// can be explicit Yandex redirects even if the promo mark is an image. Some
+// special blocks do not have a primary web-result title at all.
+const linkedItemPolicy = {
+  origin: new URL(targets.search).origin,
+  paths: searchPaths,
+  root: '#search-result',
+  item: ':scope > li.serp-item',
+  link: 'h2 a[href], h3 a[href], a[href]:has(h2), a[href]:has(h3)',
+  exclude: ':has(a[href^="https://yabs.yandex.ru/"],a[href^="https://yandex.ru/an/count/"],[aria-label="Промо"],[class*="AdvRsyaOrganic"])',
+  nextLink: 'a[aria-label="Следующая страница"], a[rel="next"]',
+};
 
 // Lifecycle and paced submissions belong to the host. This adapter pins the
 // site and presentation, and exposes only the arguments needed by this skill.
@@ -39,6 +51,7 @@ const commands = {
   submit: { frameId: 'string', x: 'number?', y: 'number?' },
   'answer-ready': { frameId: 'string' },
   search: { inputFile: 'string?' }, 'resume-search': { inputFile: 'string?' },
+  'read-search-page': { inputFile: 'string?' },
 };
 const fail = () => { throw new Error('MANAGED_SEARCH_INVALID_INPUT'); };
 
@@ -69,10 +82,65 @@ async function readLegacyQueryPacket(file, hostUrl) {
   return readPrivateJsonFile(file, { maximumBytes: 24_576, fatalUtf8: true }).catch(fail);
 }
 
-function queryText(input) {
-  if (!input || Object.keys(input).length !== 1 || typeof input.text !== 'string'
-    || !input.text.trim() || !input.text.isWellFormed() || input.text.includes('\0') || input.text.length > 4000) fail();
-  return input.text;
+function queryText(text) {
+  if (typeof text !== 'string' || !text.trim() || !text.isWellFormed()
+    || text.includes('\0') || text.length > 4000) fail();
+  return text;
+}
+
+function searchUrl(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+    || Object.keys(input).some(key => !['text', 'regionId', 'page'].includes(key))) fail();
+  const { text, regionId, page } = input;
+  for (const number of [regionId, page]) {
+    if (number !== undefined && (!Number.isSafeInteger(number) || number < 1)) fail();
+  }
+  // The regional location and pagination belong to the URL. The query stays
+  // literal even when it contains characters that could look like filters.
+  const url = new URL(targets.search);
+  url.searchParams.set('text', queryText(text));
+  if (regionId !== undefined) url.searchParams.set('lr', String(regionId));
+  // Yandex numbers subsequent pages from zero. The first page keeps the
+  // original address so an omitted page preserves existing callers' URLs.
+  if (page > 1) url.searchParams.set('p', String(page - 1));
+  return url.href;
+}
+
+function observedSearchPage(value, requested) {
+  if (!value) return null;
+  const url = new URL(value), expected = new URL(requested);
+  if (url.origin !== expected.origin || !searchPaths.includes(url.pathname) || url.hash
+    || url.searchParams.has('rstr') || url.searchParams.has('within')) return null;
+  const [text, ...otherTexts] = url.searchParams.getAll('text');
+  const [lr, ...otherRegions] = url.searchParams.getAll('lr');
+  const [p = '0', ...otherPages] = url.searchParams.getAll('p');
+  const regionId = lr === undefined ? null : Number(lr);
+  const page = Number(p) + 1, expectedRegion = expected.searchParams.get('lr');
+  if (otherTexts.length || otherRegions.length || otherPages.length || text !== expected.searchParams.get('text')
+    || expectedRegion !== null && lr !== expectedRegion || lr !== undefined && (!/^[1-9]\d*$/u.test(lr) || !Number.isSafeInteger(regionId))
+    || !/^(?:0|[1-9]\d*)$/u.test(p) || !Number.isSafeInteger(page) || p !== (expected.searchParams.get('p') ?? '0')) return null;
+  return { page, regionId };
+}
+
+function searchPageResult(result, requested) {
+  if (result.state !== 'ready') return result;
+  const { pageUrl, linkedItems, frameId, sessionId } = result;
+  const identity = { schemaVersion: 1, sessionId, frameId, ...(pageUrl ? { pageUrl } : {}) };
+  if (!pageUrl || !linkedItems || linkedItems.state === 'unavailable') {
+    return { ...identity, state: 'incomplete', reason: 'search_page_unavailable' };
+  }
+  const observed = observedSearchPage(pageUrl, requested);
+  if (!observed) return { ...identity, state: 'incomplete', reason: 'search_scope_mismatch' };
+  const evidence = { ...identity, page: observed.page, regionId: observed.regionId, device: 'desktop',
+    organicResults: linkedItems.items.map((item, index) => ({ positionOnPage: index + 1, ...item })) };
+  const next = new URL(requested);
+  next.searchParams.set('p', String(observed.page));
+  if (observed.regionId !== null) next.searchParams.set('lr', String(observed.regionId));
+  if (linkedItems.state !== 'complete' || linkedItems.nextUrl && !observedSearchPage(linkedItems.nextUrl, next.href)) {
+    return { ...evidence, state: 'incomplete', reason: 'search_page_incomplete' };
+  }
+  return { ...evidence, state: 'ready', reason: 'none',
+    ...(linkedItems.nextUrl ? { nextPage: observed.page + 1, nextPageUrl: linkedItems.nextUrl } : {}) };
 }
 
 export async function run(argv, env = process.env, stdin = process.stdin) {
@@ -83,10 +151,11 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
   // The host appends this flag only for signed commands with structured input.
   const typed = argv.at(-1) === '--input-stdin';
   let { operation, args } = parse(typed ? argv.slice(0, -1) : argv);
-  const acceptsTypedQuery = operation === 'search' || operation === 'resume-search'
+  const queryCommand = ['search', 'resume-search', 'read-search-page'].includes(operation);
+  const acceptsTypedQuery = queryCommand
     || operation === 'setup' && args.target === 'search';
   if (typed && (!acceptsTypedQuery || args.inputFile)) fail();
-  if (['search', 'resume-search'].includes(operation) && !typed && !args.inputFile) fail();
+  if (queryCommand && !typed && !args.inputFile) fail();
   if (operation === 'doctor') return { schemaVersion: 1,
     hostVisualAvailable: Boolean(env.TRELIO_VISUAL_SESSION_MODULE_URL), minimumHostVersion: MINIMUM_HOST_VERSION };
   const hostUrl = new URL(env.TRELIO_VISUAL_SESSION_MODULE_URL || 'about:blank');
@@ -96,19 +165,28 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
     || host.VISUAL_EXTERNAL_NAVIGATION_API !== 'trelio.visual-external-navigation/v1'
     || host.VISUAL_SEMANTIC_CONTROLS_API !== 'trelio.visual-semantic-controls/v1'
     || host.VISUAL_PUBLIC_SEARCH_RECOVERY_API !== 'trelio.visual-public-search-recovery/v1'
+    || host.VISUAL_LINKED_ITEMS_API !== 'trelio.visual-linked-items/v1'
     || typeof host.runVisualSession !== 'function') throw new Error('MANAGED_SEARCH_HOST_UPGRADE_REQUIRED');
   const browserInput = () => import(new URL('trelio-browser-session.mjs', hostUrl));
-  const query = async () => queryText(typed
+  const readInput = async () => typed
     ? await (await browserInput()).readSkillInput(stdin).catch(fail)
-    : await readLegacyQueryPacket(args.inputFile, hostUrl));
-  if (operation === 'open' || operation === 'setup') {
+    : await readLegacyQueryPacket(args.inputFile, hostUrl);
+  const runVisual = (operation, args) => host.runVisualSession({ origins, externalNavigation: true, observationMode: 'text',
+    manualCompletion, presentation: 'hidden', semanticControls: true, referenceRoutes, linkedItemPolicy, operation, args, env });
+  if (operation === 'read-search-page') {
+    const requested = searchUrl(await readInput());
+    // Read the current committed page without dispatching another query.
+    // A redirect, expanded filter, blocked page or missing results cannot
+    // attest ranks for the requested region and page.
+    return searchPageResult(await runVisual('read-text', { readLinkedItems: true }), requested);
+  } else if (operation === 'open' || operation === 'setup') {
     const target = args.target || 'chat';
-    const url = new URL(targets[target]);
+    let url = targets[target];
     if (args.inputFile || typed) {
       if (target !== 'search') fail();
-      url.searchParams.set('text', await query());
+      url = searchUrl(await readInput());
     }
-    args = { url: url.href };
+    args = { url };
     if (operation === 'open') operation = 'navigate';
   } else if (operation === 'open-source' || operation === 'return-to-chat') {
     const url = new URL(args.url);
@@ -117,23 +195,26 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
     operation = 'navigate';
     args = { url: url.href };
   } else if (operation === 'type-text') {
+    const readLegacyText = async () => {
+      const input = await readInput();
+      if (!input || Object.keys(input).length !== 1) fail();
+      return queryText(input.text);
+    };
     args = { frameId: args.frameId, text: args.inputFile
-      ? await query() : await (await browserInput()).readSkillBrowserText(stdin).catch(fail) };
+      ? await readLegacyText() : await (await browserInput()).readSkillBrowserText(stdin).catch(fail) };
   } else if (operation === 'submit') {
     args = Object.hasOwn(args, 'x') ? { action: 'click', ...args } : { action: 'key', key: 'Enter', ...args };
   } else if (operation === 'answer-ready') {
     operation = 'request-ready';
   } else if (operation === 'search' || operation === 'resume-search') {
-    const url = new URL(targets.search);
-    url.searchParams.set('text', await query());
+    const url = searchUrl(await readInput());
     const restore = operation === 'resume-search';
-    args = restore ? { url: url.href } : { action: 'navigate', url: url.href };
+    args = restore ? { url } : { action: 'navigate', url };
     operation = restore ? 'navigate' : 'submit';
   }
   // The signed opt-in projects actual visible source links and allows the
   // provider's redirects. Cookies still belong to the listed site origins.
-  return host.runVisualSession({ origins, externalNavigation: true, observationMode: 'text', manualCompletion,
-    presentation: 'hidden', semanticControls: true, referenceRoutes, operation, args, env });
+  return runVisual(operation, args);
 }
 
 if (process.argv[1] && await fs.realpath(process.argv[1]) === await fs.realpath(fileURLToPath(import.meta.url))) {

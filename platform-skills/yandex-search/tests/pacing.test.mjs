@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
 import { run } from '../scripts/trelio-yandex-search.mjs';
 
@@ -21,7 +22,13 @@ async function fixture(t) {
     export const VISUAL_EXTERNAL_NAVIGATION_API = 'trelio.visual-external-navigation/v1';
     export const VISUAL_SEMANTIC_CONTROLS_API = 'trelio.visual-semantic-controls/v1';
     export const VISUAL_PUBLIC_SEARCH_RECOVERY_API = 'trelio.visual-public-search-recovery/v1';
-    export function runVisualSession({env,...input}) { return input; }
+    export const VISUAL_LINKED_ITEMS_API = 'trelio.visual-linked-items/v1';
+    export function runVisualSession({env,...input}) {
+      if (input.operation === 'read-text' && input.args.readLinkedItems) {
+        return JSON.parse(env.TRELIO_TEST_SEARCH_PAGE);
+      }
+      return input;
+    }
   `);
   await fs.writeFile(path.join(dir, 'trelio-workspace.mjs'), `
     import fs from 'node:fs/promises';
@@ -117,6 +124,67 @@ test('typed query retains pacing, handoff and the same URL without staging a fil
     assert.equal(rejected.status, 1);
     assert.equal(JSON.parse(rejected.stdout).code, 'MANAGED_SEARCH_INVALID_INPUT');
   }
+});
+
+test('regional pages keep the same unfiltered URL in search, setup and resume', async t => {
+  const { env } = await fixture(t);
+  // Ampersands in a query are user text, never URL parameters.
+  const text = 'конвертер &rstr=-2';
+  const query = { text, regionId: 2, page: 2 };
+  const packet = input => Readable.from([Buffer.from(JSON.stringify(input))]);
+  const commands = [
+    { args: ['search'], operation: 'submit' },
+    { args: ['setup', '--target', 'search'], operation: 'setup' },
+    { args: ['resume-search'], operation: 'navigate' },
+  ];
+  for (const { args, operation } of commands) {
+    const result = await run([...args, '--input-stdin'], env, packet(query));
+    assert.equal(result.operation, operation);
+    const url = new URL(result.args.url);
+    assert.equal(url.origin, 'https://yandex.ru');
+    assert.equal(url.pathname, '/search/');
+    assert.deepEqual(Object.fromEntries(url.searchParams), { text, lr: '2', p: '1' });
+    assert.deepEqual(result.linkedItemPolicy.paths, ['/search/', '/search']);
+  }
+  const first = await run(['search', '--input-stdin'], env, packet({ text, regionId: 213, page: 1 }));
+  assert.deepEqual(Object.fromEntries(new URL(first.args.url).searchParams), { text, lr: '213' });
+  for (const patch of [{ regionId: '2' }, { regionId: -2 }, { page: 0 }, { rstr: -2 }, { within: 0 }]) {
+    await assert.rejects(run(['search', '--input-stdin'], env,
+      packet({ ...query, ...patch })), /MANAGED_SEARCH_INVALID_INPUT/);
+  }
+});
+
+test('ordered hits are returned only for the requested committed search page', async t => {
+  const { env } = await fixture(t);
+  const url = 'https://yandex.ru/search/?text=audio+test&lr=2&p=1';
+  const rows = [
+    { title: 'First', url: 'https://results.example/one' },
+    { title: 'Second', url: 'https://results.example/two' },
+  ];
+  const baseline = { state: 'ready', sessionId: 'session', frameId: 'frame', pageUrl: url,
+    linkedItems: { state: 'complete', items: rows, nextUrl: url.replace('p=1', 'p=2') } };
+  const read = observation => run(['read-search-page', '--input-stdin'],
+    { ...env, TRELIO_TEST_SEARCH_PAGE: JSON.stringify(observation) },
+    Readable.from([Buffer.from(JSON.stringify({ text: 'audio test', regionId: 2, page: 2 }))]));
+  const received = await read(baseline);
+  assert.equal(received.state, 'ready');
+  assert.equal(received.pageUrl, url);
+  assert.equal(received.page, 2);
+  assert.equal(received.regionId, 2);
+  assert.equal(received.nextPage, 3);
+  assert.equal(received.frameId, 'frame');
+  assert.deepEqual(received.organicResults, rows.map((row, i) => ({ positionOnPage: i + 1, ...row })));
+  for (const pageUrl of [url + '&rstr=-2', url + '&within=0', url.replace('lr=2', 'lr=98546'),
+    url.replace('&lr=2', ''), url.replace('audio+test', 'another+query'), url.replace('&p=1', ''),
+    url + '&p=1', url.replace('yandex.ru', 'other.example')]) {
+    const rejected = await read({ ...baseline, pageUrl });
+    assert.equal(rejected.reason, 'search_scope_mismatch');
+    assert.equal(rejected.organicResults, undefined);
+  }
+  assert.equal((await read({ ...baseline, pageUrl: undefined })).reason, 'search_page_unavailable');
+  assert.equal((await read({ ...baseline, linkedItems: { ...baseline.linkedItems, state: 'partial' } })).state, 'incomplete');
+  assert.equal((await read({ ...baseline, linkedItems: { ...baseline.linkedItems, nextUrl: url } })).state, 'incomplete');
+  assert.equal((await read({ state: 'error', reason: 'http_document_failure', httpStatus: 429 })).httpStatus, 429);
 });
 
 test('rejects client overrides and unpaced Enter, while the exact package can discover accounts', async () => {

@@ -1,1 +1,1 @@
-{"schemaVersion":1,"commands":[{"prefix":["search"],"kind":"json"},{"prefix":["resume-search"],"kind":"json"},{"prefix":["setup","--target","search"],"kind":"json"}]}
+{"schemaVersion":1,"commands":[{"prefix":["search"],"kind":"json"},{"prefix":["resume-search"],"kind":"json"},{"prefix":["read-search-page"],"kind":"json"},{"prefix":["setup","--target","search"],"kind":"json"}]}
