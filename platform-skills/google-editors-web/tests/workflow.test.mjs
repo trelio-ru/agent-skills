@@ -590,6 +590,42 @@ test('guest releases allow the new direct reads, but never start a creation or a
   }
 });
 
+test('Drive rows keep duplicate names and resolve only the freshly selected position', async () => {
+  const title = 'Identical name';
+  const frameId = 'synthetic-drive-frame';
+  const row = rowIndex => ({ role: 'row', label: title, rowIndex, selected: selected === rowIndex, x: 10, y: rowIndex });
+  let selected = 0, captureCount = 0, moveAfterClick = false;
+  const frame = args => ({ state: 'ready', kind: 'trelio.browser-text/v1', title: 'Folder – Google Drive',
+    sessionId: 'private', frameId, documentReference: folderUrl, text: '', scanLimited: false, nextControlsOffset: null,
+    controls: args.controlView === 'rows' ? [row(1), row(2)] : [
+      { role: 'radio', label: 'List', checked: true, x: 2, y: 1 },
+      { role: 'button', label: 'Copy link', x: 3, y: 89 },
+    ] });
+  async function perform(operation, args) {
+    if (operation === 'navigate') assert.equal(args.url, folderUrl);
+    if (operation === 'click') {
+      assert.equal(args.frameId, frameId);
+      assert.equal(args.x, 10);
+      selected = moveAfterClick ? 1 : args.y;
+    }
+    if (operation === 'capture-copy-link') {
+      assert.deepEqual(args, { frameId, x: 3, y: 89 });
+      assert.equal(selected, 2);
+      captureCount++;
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: docUrl };
+    }
+    return frame(args);
+  }
+  const run = (name, spec = {}) => executeWorkflow(name, parser(name, { url: folderUrl, ...spec }), perform);
+  assert.deepEqual((await run('list-drive-folder-items')).items, [{ name: title, rowIndex: 1 }, { name: title, rowIndex: 2 }]);
+  assert.equal(captureCount, 0);
+  const item = await run('resolve-drive-folder-item', { name: title, rowIndex: 2 });
+  assert.deepEqual(item, { kind: 'document', name: title, rowIndex: 2, id: docUrl.split('/')[5], url: docUrl });
+  moveAfterClick = true;
+  await assert.rejects(run('resolve-drive-folder-item', { name: title, rowIndex: 2 }), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(captureCount, 1, 'a stale row must not copy a different object');
+});
+
 
 test('Drive creates one folder and opens the returned exact child after the original save', async () => {
   const parent = 'https://drive.google.com/drive/folders/synthetic_parent_1234';

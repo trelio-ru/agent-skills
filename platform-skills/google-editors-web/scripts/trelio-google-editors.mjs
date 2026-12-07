@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { directDocumentReads, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
+import { directDocumentReads, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
 export const SKILL_VERSION = '1.4.0';
@@ -48,7 +48,7 @@ const commands = Object.freeze({
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
-  'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail']);
+  'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail', ...driveRowCommands]);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
   'EDITORS_SPEC_INVALID', 'EDITORS_RANGE_INVALID', 'EDITORS_CSV_INVALID', 'EDITORS_EXPORT_UNVERIFIED',
@@ -184,9 +184,15 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
     const sessionReferences = slideReference ? referenceRoutes.map(route => route.prefix === '/presentation/d/'
       ? { ...route, selector: 'slide' } : route) : referenceRoutes;
+    const rowControls = host.VISUAL_ROW_CONTROLS_API === 'trelio.visual-row-controls/v1';
+    const captureCopyLink = !guest && host.VISUAL_COPIED_REFERENCE_API === 'trelio.visual-copied-reference/v1';
+    if (driveRowCommands.includes(operation) && (!rowControls || operation === 'resolve-drive-folder-item' && !captureCopyLink)) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     const perform = (op, args) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
       semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes: sessionReferences, attachmentDownloads: true,
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
+      ...(captureCopyLink ? { captureCopyLink } : {}),
       ...(guest ? { externalNavigation: false } : businessFields === fieldCheckPolicy ? { tablePaste: true } : {}), operation: op, args, env });
     dispatched = true;
     if (parsed.spec) {

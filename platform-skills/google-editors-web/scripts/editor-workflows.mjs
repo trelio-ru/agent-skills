@@ -27,6 +27,8 @@ const UI = Object.freeze({
   driveNew: ['New', 'Создать'],
   driveCreateFolder: ['Create', 'Создать'],
   driveFolderName: ['New folder', 'Новая папка'],
+  driveList: ['List', 'Список'],
+  driveCopyLink: ['Copy link', 'Копировать ссылку'],
   copy: ['Make a copy', 'Создать копию'],
   copyName: ['Name', 'Название'],
   copyShares: ['Share it with the same people', 'Скопировать настройки доступа'],
@@ -117,11 +119,14 @@ export const workflowCommands = Object.freeze([
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
+  'list-drive-folder-items', 'resolve-drive-folder-item',
 ]);
 
 const fields = {
   'inspect-file': [],
   'read-drive-folder': [],
+  'list-drive-folder-items': ['offset'],
+  'resolve-drive-folder-item': ['rowIndex', 'name'],
   'export-slide-thumbnail': [],
   'read-presentation': [],
   'read-document-structure': ['view', 'offset', 'paragraph'],
@@ -159,6 +164,7 @@ const officeStructuralReads = [
 ];
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   ...officeStructuralReads];
+export const driveRowCommands = ['list-drive-folder-items', 'resolve-drive-folder-item'];
 
 function literalText(value, limit, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -181,7 +187,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'copy-document') optional.push('destination');
   if (name === 'append-sheet-rows') optional.push('column');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
-  if (name === 'read-drive-folder') optional.push('offset');
+  if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -208,6 +214,11 @@ export function parseWorkflow(name, raw) {
   if (Object.hasOwn(spec, 'offset') && (!Number.isSafeInteger(spec.offset) || spec.offset < 0)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  if (name === 'list-drive-folder-items' && spec.offset > 1200
+    || name === 'resolve-drive-folder-item' && (!Number.isSafeInteger(spec.rowIndex) || spec.rowIndex < 1
+      || spec.rowIndex > 99_999_999 || !literalText(spec.name, 120))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (structural) {
     const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables'] : ['slides', 'outline', 'tables'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
@@ -215,7 +226,8 @@ export function parseWorkflow(name, raw) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
   }
-  const exactKind = { 'read-drive-folder': 'drive-folder', 'read-presentation': 'presentation',
+  const exactKind = { 'read-drive-folder': 'drive-folder', 'list-drive-folder-items': 'drive-folder',
+    'resolve-drive-folder-item': 'drive-folder', 'read-presentation': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
     'create-drive-folder': 'drive-folder' }[name];
   const link = editorLink(spec.url, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
@@ -1035,19 +1047,63 @@ async function visibleDocumentPage(editor, view) {
   return capture;
 }
 
-async function readDriveFolder(editor, opened, offset = 0) {
+async function dismissDriveWelcome(editor, opened) {
   // Public folders can show a welcome banner that hides the file rows from
   // the accessibility tree. Dismiss just that banner in the verified folder.
   const welcome = /^(?:About Google Drive|О Google Диске)\s*$/imu.test(opened.text)
     && /^(?:Try Drive for free|Попробуйте Диск бесплатно)\s*$/imu.test(opened.text);
-  if (welcome) {
-    await editor.click(await editor.localized(['Close', 'Закрыть'], 'button'));
-    opened = await editor.observe();
-  }
+  if (!welcome) return opened;
+  await editor.click(await editor.localized(['Close', 'Закрыть'], 'button'));
+  return editor.observe();
+}
+
+async function readDriveFolder(editor, opened, offset = 0) {
+  opened = await dismissDriveWelcome(editor, opened);
   const page = offset === 0 ? opened : await editor.observe({ offset });
   return { kind: 'drive-folder', title: visibleEditorTitle(page.title, 'drive-folder'), url: editor.url,
     text: page.text, offset, nextOffset: page.nextOffset, scanLimited: page.scanLimited,
     representation: 'visible_folder_page' };
+}
+
+async function driveFolderRows(editor, opened, spec, resolveLink) {
+  editor.stage = 'drive_rows';
+  await dismissDriveWelcome(editor, opened);
+  const list = await editor.localized(UI.driveList, 'radio');
+  if (list.item.checked !== true) await editor.click(list);
+  if (!resolveLink) {
+    const frame = await editor.observe({ controlView: 'rows', controlOffset: spec.offset ?? 0 });
+    // This is the native viewport, which Google may virtualize. Positions
+    // belong to this folder's current order. Duplicate names stay separate.
+    const items = frame.controls.filter(item => item.role === 'row' && item.rowIndex !== undefined)
+      .map(({ label, rowIndex }) => ({ name: label, rowIndex }));
+    return { kind: 'drive-folder', url: editor.url, items, nextViewportOffset: frame.nextControlsOffset,
+      representation: 'visible_folder_rows', scanLimited: frame.scanLimited };
+  }
+  const match = rows => rows.filter(item => item.role === 'row' && item.rowIndex === spec.rowIndex && item.label === spec.name);
+  const rowFrame = await editor.observe({ controlView: 'rows', controlQuery: spec.name });
+  const rows = match(rowFrame.controls);
+  if (rows.length !== 1 || rowFrame.nextControlsOffset !== null || rowFrame.scanLimited) {
+    throw new EditorFailure(rows.length > 1 ? 'EDITORS_TARGET_AMBIGUOUS' : 'EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  await editor.click({ frame: rowFrame, item: rows[0] });
+  const verifySelected = async () => {
+    const frame = await editor.observe({ controlView: 'rows' });
+    const selected = match(frame.controls);
+    if (frame.nextControlsOffset !== null || frame.scanLimited || selected.length !== 1 || selected[0].selected !== true
+      || frame.controls.filter(item => item.selected).length !== 1) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+  };
+  await verifySelected();
+  const { frame, item } = await editor.localized(UI.driveCopyLink, 'button');
+  // The host binds the intercepted Copy Link result to this exact folder
+  // document and fresh click. No new tabs, Drive mutations or clipboard read.
+  editor.stage = 'drive_copy_link';
+  const receipt = await editor.call('capture-copy-link', { frameId: frame.frameId, x: item.x, y: item.y });
+  if (receipt.kind !== 'trelio.browser-copied-reference/v1') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const target = editorLink(receipt.url);
+  await verifySelected();
+  return { kind: target.kind, name: spec.name, rowIndex: spec.rowIndex, id: target.id, url: target.url };
 }
 
 function pageExport(items, offset = 0) {
@@ -1148,6 +1204,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
+  if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
   if (name === 'export-slide-thumbnail') {
     editor.stage = 'slide_export';
     return download(editor, 'slide_png');
