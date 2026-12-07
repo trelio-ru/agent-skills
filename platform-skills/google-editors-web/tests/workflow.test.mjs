@@ -1019,12 +1019,13 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
   });
 });
 
-test('an in-place sheet copy gets the new gid from All sheets when the tab button leaves the old sheet active', async () => {
+test('an in-place copy compares both menus from the source gid when another tab was active', async () => {
   const command = 'copy-sheet-to-spreadsheet';
-  const book = sheetUrl.split('#')[0], copied = book + '#gid=59';
+  const book = sheetUrl.split('#')[0], other = book + '#gid=41', copied = book + '#gid=59';
   const spec = parser(command, { url: sheetUrl, destinationUrl: book });
-  let url = sheetUrl, page = 'book', copies = 0, serial = 0, frameId, actions;
+  let url = other, page = 'book', copies = 0, serial = 0, frameId, actions;
   let reopenedAfterCopy = false;
+  const inventoryTabs = [];
   const observe = () => {
     actions = new Map();
     const controls = [];
@@ -1036,10 +1037,11 @@ test('an in-place sheet copy gets the new gid from All sheets when the tab butto
     if (page === 'sheetMenu') add('menuitem', 'Duplicate', () => { copies++; page = 'book'; });
     else {
       add('menuitem', 'File');
-      add('button', 'All sheets', () => { page = 'allSheets'; });
+      add('button', 'All sheets', () => { inventoryTabs.push(url); page = 'allSheets'; });
       if (copies) add('button', 'Copy of Source tab', () => {});
       if (page === 'allSheets') {
-        add('menuitem', 'Source tab');
+        // The visible portion can omit a different row on each active tab.
+        add('menuitem', url === other ? 'Source tab' : 'Other tab');
         if (copies) add('menuitem', 'Copy of Source tab', () => {
           if (reopenedAfterCopy) url = copied;
           page = 'book';
@@ -1052,7 +1054,7 @@ test('an in-place sheet copy gets the new gid from All sheets when the tab butto
   };
   const perform = async (operation, args) => {
     if (operation === 'navigate') {
-      assert.ok([book, sheetUrl].includes(args.url));
+      assert.equal(args.url, sheetUrl);
       if (copies) reopenedAfterCopy = true;
       url = sheetUrl;
       page = 'book';
@@ -1068,6 +1070,7 @@ test('an in-place sheet copy gets the new gid from All sheets when the tab butto
     id: 'synthetic_sheet_1234', sheet: 'Copy of Source tab' });
   assert.equal(copies, 1);
   assert.equal(reopenedAfterCopy, true);
+  assert.deepEqual(inventoryTabs, [sheetUrl, sheetUrl, sheetUrl]);
 });
 
 test('open Drive search without switching accounts or interpreting the query as a URL', () => {

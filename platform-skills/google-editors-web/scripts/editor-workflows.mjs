@@ -1216,15 +1216,19 @@ async function selectExistingWorkbook(editor, title, pickerUrl) {
 }
 
 async function copySheetToSpreadsheet(editor, spec) {
-  const target = new Editor(editor.perform, spec.destination, editor.platform, false);
-  target.stage = 'sheet_destination_baseline';
   const sameBook = spec.id === spec.destination.id;
-  const initial = await target.openExactEditor(true);
+  // The visible rows of All sheets can depend on the active tab. Compare
+  // both inventories from the source gid when copying inside its workbook.
+  const target = sameBook ? editor : new Editor(editor.perform, spec.destination, editor.platform, false);
+  target.stage = 'sheet_destination_baseline';
+  const initial = await target.openExactEditor(!sameBook);
   const title = visibleEditorTitle(initial.title, 'spreadsheets');
   const before = await listSheetMenuNames(target);
   const former = target.url;
-  editor.sessionId = target.sessionId;
-  await editor.openExactEditor();
+  if (!sameBook) {
+    editor.sessionId = target.sessionId;
+    await editor.openExactEditor();
+  }
   editor.stage = 'sheet_existing_destination';
 
   let submit;
@@ -1258,16 +1262,18 @@ async function copySheetToSpreadsheet(editor, spec) {
     }
   }
   try {
-    if (!sameBook) {
+    if (sameBook) {
+      await target.openExactEditor();
+    } else {
       try { await openSheetCopyResult(editor); } catch { /* The destination already has an exact ID. */ }
+      // Google may report the prior active gid in the Open link. Use the
+      // same destination reference and compare its tab inventory instead.
+      target.url = spec.pickerUrl;
+      const navigation = new URL(spec.destination.navigationUrl ?? target.url);
+      navigation.hash = '';
+      target.navigationUrl = navigation.href;
+      await target.openExactEditor(true);
     }
-    // Open only the original target reference. Google may report the prior
-    // active gid in the Open link, so use the change in its native tab list.
-    target.url = spec.pickerUrl;
-    const navigation = new URL(spec.destination.navigationUrl ?? target.url);
-    navigation.hash = '';
-    target.navigationUrl = navigation.href;
-    await target.openExactEditor(true);
     const after = await listSheetMenuNames(target);
     const added = after.filter(name => !before.includes(name));
     if (added.length !== 1 || before.some(name => !after.includes(name))) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', target.stage);
