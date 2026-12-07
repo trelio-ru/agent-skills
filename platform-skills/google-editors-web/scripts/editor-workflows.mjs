@@ -3,6 +3,7 @@ import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, s
 import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, isAbsolute } from 'node:path';
+import { createHash } from 'node:crypto';
 
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
@@ -126,7 +127,7 @@ export const workflowCommands = Object.freeze([
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
-  'list-drive-folder-items', 'resolve-drive-folder-item',
+  'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file',
 ]);
 
@@ -134,6 +135,7 @@ const fields = {
   'inspect-file': [],
   'read-drive-folder': [],
   'list-drive-folder-items': ['offset'],
+  'list-drive-folder-page': ['limit', 'cursor'],
   'resolve-drive-folder-item': ['rowIndex', 'name'],
   'download-drive-original': [],
   'upload-drive-file': ['file'],
@@ -176,7 +178,8 @@ const officeStructuralReads = [
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original',
   ...officeStructuralReads];
-export const driveRowCommands = ['list-drive-folder-items', 'resolve-drive-folder-item'];
+export const driveRowCommands = ['list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item'];
+const drivePageCursor = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
 
 function literalText(value, limit, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -200,6 +203,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'append-sheet-rows') optional.push('column');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
+  if (name === 'list-drive-folder-page') optional.push('limit', 'cursor');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -231,6 +235,11 @@ export function parseWorkflow(name, raw) {
       || spec.rowIndex > 99_999_999 || !literalText(spec.name, 120))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  if (name === 'list-drive-folder-page' && (Object.hasOwn(spec, 'limit')
+    && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 100)
+    || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !drivePageCursor.test(spec.cursor)))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (structural) {
     const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables'] : ['slides', 'outline', 'tables'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
@@ -238,7 +247,7 @@ export function parseWorkflow(name, raw) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
   }
-  const exactKind = { 'read-drive-folder': 'drive-folder', 'list-drive-folder-items': 'drive-folder',
+  const exactKind = { 'read-drive-folder': 'drive-folder', 'list-drive-folder-items': 'drive-folder', 'list-drive-folder-page': 'drive-folder',
     'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'upload-drive-file': 'drive-folder',
     'read-presentation': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
@@ -1088,6 +1097,89 @@ async function openDriveList(editor, opened) {
   if (list.item.checked !== true) await editor.click(list);
 }
 
+async function scrollDriveRows(editor, frame, deltaY) {
+  const { controls, rowViewport } = frame;
+  const row = controls[Math.floor(controls.length / 2)];
+  if (!row) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  await editor.call('scroll', { frameId: frame.frameId, x: row.x, y: row.y, deltaY });
+  // A native wheel result acknowledges input. Wait for the list itself to
+  // move before consuming its new rows, since Chromium can apply scrolling
+  // after the input promise settles.
+  const until = performance.now() + 2_000;
+  do {
+    const next = await editor.observe({ controlView: 'rows' });
+    if (next.rowViewport && !next.rowViewport.busy && next.rowViewport.top !== rowViewport.top) return next;
+    await delay(80);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
+async function driveFolderPage(editor, opened, spec) {
+  editor.stage = 'drive_rows';
+  await openDriveList(editor, opened);
+  const cursor = spec.cursor ? drivePageCursor.exec(spec.cursor) : null;
+  const after = cursor ? Number(cursor[1]) : 0;
+  let frame = await editor.observe({ controlView: 'rows' });
+  const count = frame.rowViewport?.rowCount;
+  if (count === undefined || frame.rowViewport.busy || after && after >= count) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  // Resume from the top and recheck the ordered prefix. Virtualized lists
+  // can keep their previous scroll position and item names are not unique.
+  while (frame.rowViewport.top > 0) frame = await scrollDriveRows(editor, frame, -Math.min(1600, frame.rowViewport.top));
+  const prefix = createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, count]));
+  const target = Math.min(count, after + (spec.limit ?? 20));
+  let nextIndex = 1;
+  const items = [];
+  const consumed = [];
+  while (nextIndex <= target) {
+    if (frame.scanLimited || frame.rowViewport?.rowCount !== count || frame.rowViewport.busy) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    const visible = [...frame.controls];
+    // The host can return several control pages for one unusually tall viewport.
+    // All of them must still describe the same scroll position and list size.
+    const top = frame.rowViewport.top;
+    while (frame.nextControlsOffset !== null) {
+      frame = await editor.observe({ controlView: 'rows', controlOffset: frame.nextControlsOffset });
+      if (frame.scanLimited || frame.rowViewport?.top !== top || frame.rowViewport.rowCount !== count || frame.rowViewport.busy) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      visible.push(...frame.controls);
+    }
+    visible.sort((a, b) => a.rowIndex - b.rowIndex);
+    let previous = 0;
+    for (const { rowIndex, label } of visible) {
+      if (!Number.isInteger(rowIndex) || rowIndex <= previous || rowIndex > count || rowIndex > nextIndex) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      previous = rowIndex;
+      if (rowIndex < nextIndex) {
+        if (consumed[rowIndex - 1] !== label) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+        continue;
+      }
+      consumed.push(label);
+      prefix.update(JSON.stringify([rowIndex, label]));
+      if (rowIndex === after && cursor[2] !== prefix.copy().digest('base64url')) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      if (rowIndex > after) items.push({ name: label, rowIndex });
+      nextIndex++;
+      if (rowIndex === target) break;
+    }
+    if (nextIndex <= target) {
+      // Half a viewport keeps overlapping rows for continuity even when
+      // Google drops the offscreen DOM. Its declared count is the end fence.
+      const { remaining, height } = frame.rowViewport;
+      if (!remaining) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      frame = await scrollDriveRows(editor, frame, Math.max(1, Math.min(1600, remaining, Math.floor(height / 2))));
+    }
+  }
+  return { kind: 'drive-folder', url: editor.url, items, rowCount: count,
+    representation: 'drive_folder_page',
+    nextCursor: target < count ? `${target}.${prefix.digest('base64url')}` : null };
+}
+
 async function driveFolderRows(editor, opened, spec, resolveLink) {
   editor.stage = 'drive_rows';
   await openDriveList(editor, opened);
@@ -1105,8 +1197,30 @@ async function driveFolderRows(editor, opened, spec, resolveLink) {
 
 async function driveRowReference(editor, name, rowIndex) {
   const match = rows => rows.filter(item => item.role === 'row' && item.rowIndex === rowIndex && item.label === name);
-  const rowFrame = await editor.observe({ controlView: 'rows', controlQuery: name });
-  const rows = match(rowFrame.controls);
+  let rowFrame = await editor.observe({ controlView: 'rows', controlQuery: name });
+  let rows = match(rowFrame.controls);
+  if (!rows.length && !rowFrame.scanLimited && rowFrame.nextControlsOffset === null
+    && rowFrame.rowViewport?.rowCount >= rowIndex) {
+    // A name filter only sees the current viewport. Use unfiltered rows as
+    // wheel targets and stop when the exact position is in view. A different
+    // name at that position must still fail before selecting anything.
+    const count = rowFrame.rowViewport.rowCount;
+    rowFrame = await editor.observe({ controlView: 'rows' });
+    while (!rowFrame.scanLimited && rowFrame.nextControlsOffset === null
+      && rowFrame.rowViewport?.rowCount === count && !rowFrame.rowViewport.busy) {
+      const positions = rowFrame.controls.map(row => row.rowIndex);
+      if (!positions.length || positions.some(index => index === undefined)) break;
+      const direction = rowIndex > Math.max(...positions) ? 1 : rowIndex < Math.min(...positions) ? -1 : 0;
+      const { top, remaining, height } = rowFrame.rowViewport;
+      const distance = Math.min(1600, Math.max(1, Math.floor(height / 2)), direction < 0 ? top : remaining);
+      if (!direction || !distance) break;
+      rowFrame = await scrollDriveRows(editor, rowFrame, direction * distance);
+    }
+    if (rowFrame.rowViewport?.rowCount !== count || rowFrame.rowViewport.busy) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    rows = match(rowFrame.controls);
+  }
   if (rows.length !== 1 || rowFrame.nextControlsOffset !== null || rowFrame.scanLimited) {
     throw new EditorFailure(rows.length > 1 ? 'EDITORS_TARGET_AMBIGUOUS' : 'EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
@@ -1355,6 +1469,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   }
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
+  if (name === 'list-drive-folder-page') return driveFolderPage(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
   if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
   if (name === 'export-slide-thumbnail') {

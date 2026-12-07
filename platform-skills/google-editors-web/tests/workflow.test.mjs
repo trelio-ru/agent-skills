@@ -626,6 +626,60 @@ test('Drive rows keep duplicate names and resolve only the freshly selected posi
   assert.equal(captureCount, 1, 'a stale row must not copy a different object');
 });
 
+test('Drive pages cross overlapping viewports and reject a changed ordered prefix or a missing row', async () => {
+  const command = 'list-drive-folder-page';
+  let position = 0, selected = 0, sessionId = 'private', prefixName = 'Duplicate', omit = false;
+  const names = ['Duplicate', prefixName, 'Third', 'Fourth', 'Fifth', 'Sixth'];
+  const nextFrame = args => ({
+    state: 'ready', kind: 'trelio.browser-text/v1', title: 'Folder – Google Drive', sessionId,
+    frameId: 'viewport-' + position, documentReference: folderUrl, text: '', scanLimited: false, nextControlsOffset: null,
+    ...(args.controlView === 'rows' ? { rowViewport: { top: position * 40, remaining: (3 - position) * 40, height: 80, rowCount: 6 },
+      controls: names.map((label, index) => ({ rowIndex: index + 1, label: index === 1 ? prefixName : label, role: 'row',
+        x: 10, y: (index + 1) * 10, selected: selected === index + 1 }))
+        .slice(position, position + 3).filter(row => (!omit || row.rowIndex !== 4)
+          && (!args.controlQuery || row.label === args.controlQuery)) }
+      : { controls: [{ role: 'radio', label: 'List', checked: true, x: 2, y: 1 },
+        { role: 'button', label: 'Copy link', x: 3, y: 89 }] }),
+  });
+  async function perform(op, args) {
+    if (op === 'scroll') {
+      assert.equal(args.frameId, 'viewport-' + position);
+      assert.equal(args.x, 10);
+      position = Math.max(0, Math.min(3, position + Math.sign(args.deltaY)));
+    }
+    if (op === 'click') selected = args.y / 10;
+    if (op === 'capture-copy-link') {
+      assert.equal(selected, 6);
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: docUrl };
+    }
+    return nextFrame(args);
+  }
+  const run = (input = {}) => executeWorkflow(command, parser(command, { url: folderUrl, limit: 4, ...input }), perform);
+  const first = await run();
+  assert.deepEqual(first.items, ['Duplicate', 'Duplicate', 'Third', 'Fourth'].map((name, i) => ({ name, rowIndex: i + 1 })));
+  assert.equal(first.rowCount, 6);
+  assert.match(first.nextCursor, /^4\./u);
+  const last = await run({ cursor: first.nextCursor });
+  assert.deepEqual(last.items, [{ name: 'Fifth', rowIndex: 5 }, { name: 'Sixth', rowIndex: 6 }]);
+  assert.equal(last.nextCursor, null);
+  prefixName = 'Moved';
+  await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  prefixName = 'Duplicate';
+  sessionId = 'different-browser-session';
+  await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  omit = true;
+  await assert.rejects(run({ limit: 5 }), /EDITORS_TARGET_UNVERIFIED/u);
+  omit = false;
+  position = 0;
+  const spec = parser('resolve-drive-folder-item', { url: folderUrl, rowIndex: 6, name: 'Sixth' });
+  assert.equal((await executeWorkflow('resolve-drive-folder-item', spec, perform)).id, docUrl.split('/')[5]);
+  position = 0;
+  selected = 0;
+  await assert.rejects(executeWorkflow('resolve-drive-folder-item', { ...spec, name: 'Fifth' }, perform),
+    /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(selected, 0);
+});
+
 test('original Drive files use the exact viewer and a fresh Download control after a stale frame', async () => {
   const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
   const spec = parser('download-drive-original', { url: url.replace('/file/', '/file/u/3/'), title: 'source.bin' });
