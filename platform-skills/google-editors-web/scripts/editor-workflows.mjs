@@ -1,5 +1,6 @@
 import { parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
+import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const EDITORS = 'https://docs.google.com';
@@ -23,6 +24,9 @@ const UI = Object.freeze({
   importSheet: ['Import', 'Импортировать'],
   showDocumentTabs: ['Show tabs and outlines', 'Показать вкладки и их структуру'],
   hideDocumentTabs: ['Hide tabs and outlines', 'Скрыть вкладки и их структуру'],
+  driveNew: ['New', 'Создать'],
+  driveCreateFolder: ['Create', 'Создать'],
+  driveFolderName: ['New folder', 'Новая папка'],
   copy: ['Make a copy', 'Создать копию'],
   copyName: ['Name', 'Название'],
   copyShares: ['Share it with the same people', 'Скопировать настройки доступа'],
@@ -30,8 +34,8 @@ const UI = Object.freeze({
 });
 
 export const fieldCheckPolicy = {
-  origins: [EDITORS],
-  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox],
+  origins: [EDITORS, DRIVE],
+  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox, ...UI.driveFolderName],
   adjacentTextboxes: [{ origin: EDITORS, label: UI.sheetNameBox[0], buttonLabels: [
     'Name box menu button. Choose a menu item to navigate to its named range.',
     'Кнопка меню для поля названия. Выберите один из пунктов меню, чтобы перейти к соответствующему именованному диапазону.',
@@ -110,12 +114,20 @@ export const workflowCommands = Object.freeze([
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'show-document-tabs', 'copy-document',
   'read-drive-folder', 'read-presentation', 'create-presentation',
+  'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
+  'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder',
 ]);
 
 const fields = {
   'inspect-file': [],
   'read-drive-folder': [],
   'read-presentation': [],
+  'read-document-structure': ['view', 'offset', 'paragraph'],
+  'find-exported-document-range': ['search', 'offset'],
+  'read-presentation-structure': ['view', 'offset', 'slide'],
+  'read-workbook-structure': ['offset'],
+  'read-sheet-cells': ['sheet', 'range', 'offset'],
+  'create-drive-folder': ['newTitle'],
   'find-document-text': ['search'],
   'replace-document-text': ['search', 'replacement'],
   'read-document': [],
@@ -138,7 +150,12 @@ const titleLabels = {
   document: ['Google Docs', 'Google Документы'], spreadsheets: ['Google Sheets', 'Google Таблицы'],
   presentation: ['Google Slides', 'Google Презентации'], 'drive-folder': ['Google Drive', 'Google Диск'],
 };
-export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder'];
+const officeStructuralReads = [
+  'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
+  'read-workbook-structure', 'read-sheet-cells',
+];
+export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder',
+  ...officeStructuralReads];
 
 function literalText(value, limit, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -156,6 +173,8 @@ export function parseWorkflow(name, raw) {
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const optional = ['title'];
+  const structural = officeStructuralReads.includes(name);
+  if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
   if (name === 'copy-document') optional.push('destination');
   if (name === 'append-sheet-rows') optional.push('column');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
@@ -186,7 +205,16 @@ export function parseWorkflow(name, raw) {
   if (Object.hasOwn(spec, 'offset') && (!Number.isSafeInteger(spec.offset) || spec.offset < 0)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const exactKind = { 'read-drive-folder': 'drive-folder', 'read-presentation': 'presentation' }[name];
+  if (structural) {
+    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables'] : ['slides', 'outline', 'tables'];
+    if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
+      || ['slide', 'paragraph'].some(key => Object.hasOwn(spec, key) && (!Number.isSafeInteger(spec[key]) || spec[key] < 1))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+  }
+  const exactKind = { 'read-drive-folder': 'drive-folder', 'read-presentation': 'presentation',
+    'read-presentation-structure': 'presentation', 'read-workbook-structure': 'spreadsheets',
+    'create-drive-folder': 'drive-folder' }[name];
   const link = editorLink(spec.url, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
   if (link.kind === 'spreadsheets' && link.navigationUrl) {
     // Workflows get their range from the spec. Keep the gid on its own so
@@ -209,7 +237,8 @@ export function parseWorkflow(name, raw) {
     parseRange(lettersForColumn(startColumn + rows[0].length - 1) + '1');
     return { ...spec, ...link, column, startColumn };
   }
-  if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' || !validNewTitle(spec.newTitle, link.kind))) {
+  if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' && name === 'rename-file'
+      || !validNewTitle(spec.newTitle, link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (name === 'export-file' && (!Object.hasOwn(downloadFormats, spec.format)
@@ -241,6 +270,7 @@ function visibleEditorTitle(value, kind) {
 }
 
 const findMenu = /^(?:Find and replace|Найти и заменить)(?: [⌘Ctrl].*)?$/u;
+const driveFolderMenu = /^(?:New folder|Новая папка)(?: .*)?$/u;
 const downloadMenu = /^(?:Download|Скачать)(?: [►▸])?$/u;
 const findOptions = [[UI.regex, false], [UI.accents, false], [UI.matchCase, true]];
 
@@ -693,6 +723,59 @@ async function createFile(editor, spec) {
   }
 }
 
+function confirmedDriveFolder(frame, name) {
+  // The announcement and selected item come from the SAME parent page after
+  // Save. A title in a pre-existing row could belong to an older duplicate.
+  const text = frame.text.split('\n');
+  const announcement = [
+    `Создана папка ${name}.`, `Folder ${name} created.`, `Folder "${name}" created.`,
+    `Created folder ${name}.`, `Created folder "${name}".`,
+  ].some(line => text.includes(line));
+  return announcement && frame.controls.some(item => item.role === 'button' && item.label === name);
+}
+
+async function createDriveFolder(editor, spec) {
+  editor.stage = 'drive_create_folder';
+  const displayName = displayText(spec.newTitle);
+  const parentUrl = editor.url;
+  await editor.click(await editor.localized(UI.driveNew, 'button'));
+  await editor.click(await editor.control(driveFolderMenu, 'menuitem', undefined));
+  const field = await editor.setField(UI.driveFolderName, spec.newTitle, 'folder_title');
+  const dialog = await editor.observe({ checks: [field] });
+  const button = dialog.controls.filter(item => item.role === 'button' && UI.driveCreateFolder.includes(item.label));
+  if (button.length !== 1 || dialog.nextControlsOffset !== null || dialog.scanLimited
+      || !dialog.fieldChecks?.some(check => check.id === field.id && check.state === 'matches')) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  editor.stage = 'drive_folder_readback';
+  try {
+    let result;
+    try { result = await editor.click({ frame: dialog, item: button[0] }); } catch { /* Observe the same creation. */ }
+    const until = performance.now() + 16_000;
+    do {
+      if (result?.kind === 'trelio.browser-text/v1') editor.verifyTarget(result);
+      if (result?.kind === 'trelio.browser-text/v1' && confirmedDriveFolder(result, displayName)) {
+        // Drive selects the just-created row. Enter only opens that row;
+        // it does not repeat the creation. Read the resulting folder identity.
+        await editor.call('key', { frameId: result.frameId, key: 'Enter' });
+        do {
+          const opened = await editor.call('read-text', { includeControls: true });
+          if (opened.documentReference && opened.documentReference !== parentUrl) {
+            const created = editorLink(opened.documentReference, 'drive-folder');
+            editor.verifyTitle(opened, spec.newTitle);
+            return { outcome: 'verified', kind: 'drive-folder', title: spec.newTitle, url: created.url, parentUrl };
+          }
+          await delay(350);
+        } while (performance.now() < until);
+        break;
+      }
+      await delay(350);
+      result = await editor.observe({ controlQuery: displayName });
+    } while (performance.now() < until);
+  } catch { /* A possible Save has already occurred. */ }
+  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+}
+
 async function copyDocument(editor, spec) {
   const russian = (await editor.observe()).title.endsWith('Google Документы');
   const folder = russian ? 'Кнопка для выбора папки. Сейчас выбрана папка "Мой диск".' : 'Folder picker. Currently selected folder is "My Drive".';
@@ -883,7 +966,66 @@ async function readDriveFolder(editor, opened, offset = 0) {
     representation: 'visible_folder_page' };
 }
 
+function pageExport(items, offset = 0) {
+  const result = [];
+  let index = 0, bytes = 2;
+  for (const item of items) {
+    if (index++ < offset) continue;
+    // Leave room for the tool envelope and double serialization. Export
+    // formats can hold much more than the model-visible response.
+    const size = Buffer.byteLength(JSON.stringify(item)) + 1;
+    if (bytes + size > 14_000) {
+      if (!result.length) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
+      return { items: result, nextOffset: index - 1 };
+    }
+    result.push(item);
+    bytes += size;
+  }
+  return { items: result, nextOffset: null };
+}
+
+function* documentMatches(paragraphs, search) {
+  for (const { paragraph, text, offset } of paragraphs) {
+    let index = text.indexOf(search);
+    while (index >= 0) {
+      yield { paragraph, startOffset: offset + index, endOffset: offset + index + search.length };
+      index = text.indexOf(search, index + search.length);
+    }
+  }
+}
+
+async function readOfficeStructure(name, editor, spec) {
+  if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
+    const archive = await officeExport(editor, 'xlsx');
+    const items = name === 'read-workbook-structure' ? exportedWorkbookMetadata(archive)
+      : exportedSheetCells(archive, spec.sheet, spec.range);
+    return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),
+      ...pageExport(items, spec.offset) };
+  }
+  if (name === 'read-presentation-structure') {
+    const archive = await officeExport(editor, 'pptx');
+    return { representation: 'pptx_export',
+      ...pageExport(exportedPresentationStructure(archive, spec.slide, spec.view), spec.offset) };
+  }
+  const paragraphs = [];
+  const archive = await officeExport(editor, 'docx');
+  const blocks = exportedDocumentStructure(archive).map(block => {
+    if (block.kind !== 'paragraph') return block;
+    const item = { ...block, paragraph: paragraphs.length + 1 };
+    paragraphs.push(item);
+    return item;
+  });
+  const result = name === 'find-exported-document-range' ? documentMatches(paragraphs, spec.search)
+    : spec.paragraph !== undefined ? paragraphs.filter(item => item.paragraph === spec.paragraph)
+    : spec.view === 'tables' ? blocks.filter(block => block.kind === 'table')
+    : spec.view === 'text' ? paragraphs : blocks;
+  if (spec.paragraph !== undefined && !result.length) throw new EditorFailure('EDITORS_RANGE_INVALID');
+  return { representation: 'docx_export', offsetUnit: 'utf16_paragraph_text',
+    ...pageExport(result, spec.offset) };
+}
+
 async function readDirectDocument(name, editor, spec) {
+  if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   try {
     const presentation = name === 'read-presentation';
@@ -935,6 +1077,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'show-document-tabs') return showDocumentTabs(editor);
   if (name === 'copy-document') return copyDocument(editor, spec);
   if (name === 'append-sheet-rows') return appendSheetRows(editor, spec);
+  if (name === 'create-drive-folder') return createDriveFolder(editor, spec);
   if (name === 'open-sheet-import') {
     editor.requireActiveSheet();
     await editor.click(await editor.localized(UI.file, 'menuitem'));

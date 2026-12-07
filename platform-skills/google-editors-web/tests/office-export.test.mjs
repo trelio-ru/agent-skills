@@ -7,6 +7,7 @@ import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
+import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from '../scripts/office-structures.mjs';
 
 // Assemble minimal synthetic directory/local records with real raw Deflate.
 // They contain only supplied XML and no identifiers, accounts or archive files.
@@ -227,4 +228,61 @@ test('PPTX text follows presentation order and never resolves external parts', (
   files['ppt/_rels/presentation.xml.rels'] = files['ppt/_rels/presentation.xml.rels'].replace(
     'Target="/ppt/slides/slide2.xml"', 'Target="https://example.test/slide2.xml" TargetMode="External"');
   assert.throws(() => selectExportedSlideText(fixtureArchive(files)), /EDITORS_OFFICE_EXPORT_INVALID/u);
+});
+
+
+test('structured XLSX reads preserve physical positions, merged cells and native value types', () => {
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Types" r:id="main"/><sheet name="Hidden" r:id="other" state="hidden"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/sharedStrings.xml': '<sst><si><r><t>00</t></r><r><t>1</t></r></si></sst>',
+    'xl/styles.xml': '<styleSheet><numFmts><numFmt numFmtId="165" formatCode="0.000"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="165"/></cellXfs></styleSheet>',
+    'xl/worksheets/sheet2.xml': '<worksheet><dimension ref="A1:E3"/><sheetViews><sheetView><pane state="frozen" xSplit="2" ySplit="1"/></sheetView></sheetViews>'
+      + '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="1"><v>2.5</v></c><c r="C1" t="b"><v>1</v></c>'
+      + '<c r="D1" t="str"><f>&quot;&quot;</f><v></v></c><c r="E1" t="inlineStr"><is><t>=literal</t></is></c></row></sheetData>'
+      + '<mergeCells><mergeCell ref="B3:C3"/></mergeCells></worksheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetViews><sheetView><pane state="split" xSplit="2.25"/></sheetView></sheetViews></worksheet>',
+  });
+  assert.deepEqual([...exportedWorkbookMetadata(archive)], [
+    { name: 'Types', index: 0, state: 'visible', usedRange: 'A1:E3', frozenRows: 1, frozenColumns: 2, mergedRanges: ['B3:C3'] },
+    { name: 'Hidden', index: 1, state: 'hidden', usedRange: null, frozenRows: 0, frozenColumns: 0, mergedRanges: [] },
+  ]);
+  assert.deepEqual([...exportedSheetCells(archive, 'Types', 'A1:E3')], [
+    { cell: 'A1', value: '001' }, { cell: 'B1', value: 2.5, numberFormatId: 165, numberFormat: '0.000' },
+    { cell: 'C1', value: true }, { cell: 'D1', formula: '=""', value: '' }, { cell: 'E1', value: '=literal' },
+  ]);
+});
+
+test('DOCX structure keeps UTF-16 paragraph locations and nested merged tables separate', () => {
+  const archive = fixtureArchive({ 'word/document.xml': '<w:document><w:body>'
+    + '<w:p><w:r><w:t>Start 🧪</w:t></w:r></w:p>'
+    + '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Outer</w:t></w:r></w:p>'
+    + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc>'
+    + '<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>Tail</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+    + '<w:p><w:r><w:t>Finish</w:t></w:r></w:p></w:body></w:document>' });
+  assert.deepEqual(exportedDocumentStructure(archive), [
+    { kind: 'paragraph', text: 'Start 🧪', offset: 0, endOffset: 8 },
+    { kind: 'table', rows: [[{ column: 1, columnSpan: 2, text: 'Outer', tables: [[[{
+      column: 1, columnSpan: 1, text: 'Inner',
+    }]]] }, { column: 3, columnSpan: 1, text: 'Tail', verticalMerge: 'continue' }]] },
+    { kind: 'paragraph', text: 'Finish', offset: 9, endOffset: 15 },
+  ]);
+});
+
+test('PPTX table reading follows presentation order and keeps merge coordinates', () => {
+  const archive = fixtureArchive({
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="second"/><p:sldId r:id="first"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="second" Type="ooxml/slide" Target="slides/slide2.xml"/>'
+      + '<Relationship Id="first" Type="ooxml/slide" Target="/ppt/slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide1.xml': '<p:sld><a:p><a:t>First</a:t></a:p></p:sld>',
+    'ppt/slides/slide2.xml': '<p:sld><a:tbl><a:tr><a:tc gridSpan="2"><a:txBody><a:p><a:t>Table</a:t></a:p></a:txBody></a:tc>'
+      + '<a:tc hMerge="1"><a:txBody/></a:tc></a:tr></a:tbl></p:sld>',
+  });
+  assert.deepEqual([...exportedPresentationStructure(archive, undefined, 'outline')], [
+    { slide: 1, title: 'Table' }, { slide: 2, title: 'First' },
+  ]);
+  assert.deepEqual([...exportedPresentationStructure(archive, 1, 'tables')], [{
+    slide: 1, title: 'Table', tables: [{ rows: [[{ column: 1, columnSpan: 2, rowSpan: 1, text: 'Table' },
+      { column: 2, columnSpan: 1, rowSpan: 1, text: '', horizontalContinuation: true }]] }],
+  }]);
 });

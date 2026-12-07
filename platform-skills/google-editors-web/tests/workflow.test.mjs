@@ -589,3 +589,59 @@ test('guest releases allow the new direct reads, but never start a creation or a
     assert.equal((await runEditors(args(command, spec), guest)).code, 'EDITORS_GUEST_READ_ONLY');
   }
 });
+
+
+test('Drive creates one folder and opens the returned exact child after the original save', async () => {
+  const parent = 'https://drive.google.com/drive/folders/synthetic_parent_1234';
+  const child = 'https://drive.google.com/drive/folders/synthetic_child_5678';
+  const spec = parseWorkflow('create-drive-folder', JSON.stringify({ url: parent, newTitle: 'Drafts' }));
+  let page = 'parent', value = 'Untitled', frameId, serial = 0, writes = 0;
+  let loseSaveReply = false, changeFolder = false;
+  const frame = args => {
+    frameId = 'drive-folder-' + ++serial;
+    const controls = [];
+    const control = (label, role, x) => controls.push({ label, role, x, y: 1 });
+    if (page === 'parent') control('New', 'button', 1);
+    if (page === 'new') control('New folder Ctrl+C then F', 'menuitem', 2);
+    if (page === 'dialog') { control('New folder', 'textbox', 3); control('Create', 'button', 4); }
+    if (page === 'saved') control('Drafts', 'button', 5);
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'drive-test', frameId,
+      title: (page === 'child' ? 'Drafts' : 'Parent') + ' - Google Drive',
+      documentReference: page === 'child' ? child : changeFolder && page === 'dialog' ? child : parent,
+      text: page === 'saved' ? 'Folder "Drafts" created.\n1 item selected' : '',
+      controls: controls.filter(item => !args?.controlQuery || item.label.includes(args.controlQuery)),
+      scanLimited: false, nextControlsOffset: null,
+      fieldChecks: (args?.checks ?? []).map(check => ({ id: check.id, state: check.values.includes(value) ? 'matches' : 'different' })),
+    };
+  };
+  async function perform(operation, args) {
+    if (operation === 'navigate') { assert.equal(args.url, parent); page = 'parent'; return frame(); }
+    if (operation === 'read-text') return frame(args);
+    assert.equal(args.frameId, frameId);
+    if (operation === 'click') {
+      if (args.x === 1) page = 'new';
+      if (args.x === 2) page = 'dialog';
+      if (args.x === 4) {
+        assert.equal(value, 'Drafts');
+        writes++;
+        page = 'saved';
+        if (loseSaveReply) return { state: 'error', reason: 'operation_failed' };
+      }
+    }
+    if (operation === 'type-text') value = args.text;
+    if (operation === 'key' && args.key === 'Enter') { assert.equal(page, 'saved'); page = 'child'; }
+    return frame();
+  }
+  loseSaveReply = true;
+  assert.deepEqual(await executeWorkflow('create-drive-folder', spec, perform), {
+    outcome: 'verified', kind: 'drive-folder', title: 'Drafts', parentUrl: parent, url: child,
+  });
+  assert.equal(writes, 1);
+  changeFolder = true;
+  await assert.rejects(executeWorkflow('create-drive-folder', spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(writes, 1, 'a changed parent must not receive the confirmation');
+});
+
+test('folder creation requires an exact parent folder link', () => {
+  assert.throws(() => parseWorkflow('create-drive-folder', JSON.stringify({ url: docUrl, newTitle: 'Drafts' })), /EDITORS_TARGET_INVALID/u);
+});

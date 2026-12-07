@@ -37,7 +37,7 @@ function parts(archive) {
     cursor = next;
   }
   if (cursor !== end) fail();
-  return function read(name) {
+  function read(name) {
     const entry = entries.get(name);
     if (!entry || (entry.flags & 1) || ![0, 8].includes(entry.method) || entry.bytes > MAX_PART_BYTES
         || entry.at + 30 > start || archive.readUInt32LE(entry.at) !== 0x04034b50) fail();
@@ -51,7 +51,9 @@ function parts(archive) {
     const xml = utf8.decode(bytes);
     if (/<!DOCTYPE|<!ENTITY/u.test(xml) || xml.includes('\0')) fail();
     return xml;
-  };
+  }
+  read.has = name => entries.has(name);
+  return read;
 }
 
 function decodeXml(text) {
@@ -178,3 +180,6 @@ export function selectExportedSlideText(archive) {
   if (!slides.length && links.size) fail();
   return slides.join('\n\n');
 }
+
+// The structured readers share the same bounded archive and XML helpers.
+export { parts as openOfficeParts, attributes as xmlAttributes, decodeXml };
