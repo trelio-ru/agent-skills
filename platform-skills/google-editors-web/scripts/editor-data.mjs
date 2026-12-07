@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { lstat, open, unlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute } from 'node:path';
 
 const MAX_WORKSHEET_ROWS = 10_000_000;
 const MAX_WORKSHEET_COLUMNS = 18_278;
@@ -29,6 +29,19 @@ export function parseRange(value, { maximumCells = MAX_RETURNED_CELLS } = {}) {
   return { startColumn, startRow, endColumn, endRow };
 }
 
+async function releaseInternalExport(path, opened) {
+  // The host gives every download its own UUID in a private attachment
+  // directory. Discard only that generated receipt after reading it. A
+  // changed path or a failed cleanup leaves the host's normal TTL in charge.
+  const cache = basename(dirname(path));
+  if (!['attachments', 'attachments-by-extension'].includes(cache)
+      || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.[a-z0-9]+$/iu.test(basename(path))) return;
+  try {
+    const current = await lstat(path);
+    if (current.isFile() && current.nlink === 1 && current.dev === opened.dev && current.ino === opened.ino) await unlink(path);
+  } catch { /* Cleanup does not invalidate already verified contents. */ }
+}
+
 /** Consume only a fresh file receipt from the current host call. A local path
  * from a command argument never becomes an export. Check length and digest on
  * the same open regular file before interpreting any bytes. */
@@ -41,6 +54,7 @@ export async function readExportBytes(receipt, mimeType, sessionId, maximumBytes
     throw new Error('EDITORS_EXPORT_UNVERIFIED');
   }
   const file = await open(receipt.filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  let verified;
   try {
     const stat = await file.stat();
     if (!stat.isFile() || stat.nlink !== 1 || stat.size !== receipt.sizeBytes) throw new Error('EDITORS_EXPORT_UNVERIFIED');
@@ -55,9 +69,13 @@ export async function readExportBytes(receipt, mimeType, sessionId, maximumBytes
     if (offset !== receipt.sizeBytes || createHash('sha256').update(original).digest('hex') !== receipt.sha256) {
       throw new Error('EDITORS_EXPORT_UNVERIFIED');
     }
+    // Only the internal readers call this helper. Explicit exports return
+    // the original receipt to their caller and retain the whole file.
+    verified = stat;
     return original;
   } finally {
     await file.close();
+    if (verified) await releaseInternalExport(receipt.filePath, verified);
   }
 }
 

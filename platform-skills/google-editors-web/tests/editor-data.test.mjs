@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -45,4 +45,27 @@ test('the original receipt is bound to the session, media and exact bytes', asyn
   await assert.rejects(readTextExport({ ...receipt, expiresAt: Date.now() - 1 }, 'text/csv', 'fixture'), /EDITORS_EXPORT_UNVERIFIED/u);
   await writeFile(path, Buffer.alloc(bytes.length, 0x61));
   await assert.rejects(readTextExport(receipt, 'text/csv', 'fixture'), /EDITORS_EXPORT_UNVERIFIED/u);
+});
+
+test('reading an internal receipt releases only its verified host copy', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'editors-artifact-cleanup-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const cache = join(directory, 'attachments-by-extension');
+  await mkdir(cache);
+  const filePath = join(cache, '40f0fe0a-5a25-4b28-a1cb-d24788299216.txt');
+  const sibling = join(cache, 'cd661475-9bb4-49e3-8db6-b111bcda8c5a.txt');
+  const text = 'fixture text';
+  const current = {
+    kind: 'trelio.browser-file/v1', state: 'ready', mimeType: 'text/plain', sessionId: 'fixture',
+    filePath, expiresAt: Date.now() + 60_000, sizeBytes: Buffer.byteLength(text),
+    sha256: createHash('sha256').update(text).digest('hex'),
+  };
+  await writeFile(filePath, text);
+  await writeFile(sibling, text);
+  await assert.rejects(readTextExport({ ...current, sha256: '0'.repeat(64) }, 'text/plain', 'fixture'),
+    /EDITORS_EXPORT_UNVERIFIED/u);
+  assert.equal(await readFile(filePath, 'utf8'), text);
+  assert.equal(await readTextExport(current, 'text/plain', 'fixture'), text);
+  await assert.rejects(readFile(filePath), { code: 'ENOENT' });
+  assert.equal(await readFile(sibling, 'utf8'), text);
 });
