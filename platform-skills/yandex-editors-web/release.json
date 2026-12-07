@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "yandex-editors-web",
+    "version": "1.0.0",
+    "summary": "Открытые файлы и папки Яндекс Диска, поиск в личном Диске и работа с текстами, таблицами и презентациями через управляемый браузер Трелио.",
+    "routingSummary": "Browse Yandex Disk, read shared files and folders, and create, edit, upload, and download documents, spreadsheets, and presentations."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Для просмотра открытой ссылки можно использовать гостевой режим.",
+      "Для личного Диска и редактирования войдите через Яндекс ID в отдельном окне Трелио. После входа закройте окно или сообщите «готово».",
+      "Сессия сохраняется локально в защищённом снимке выбранного аккаунта."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.39.5",
+    "entrypoint": { "path": "trelio-yandex-editors.mjs", "interpreter": "node" },
+    "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
+    "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },
+    "files": [
+      { "source": "scripts/trelio-yandex-editors.mjs", "path": "trelio-yandex-editors.mjs", "mode": 493 },
+      { "source": "scripts/trelio-visual-guest-profile.json", "path": "trelio-visual-guest-profile.json", "mode": 420 },
+      { "source": "scripts/trelio-browser-text-input.json", "path": "trelio-browser-text-input.json", "mode": 420 }
+    ]
+  }
+}

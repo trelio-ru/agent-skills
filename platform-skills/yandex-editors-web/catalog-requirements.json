@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "companySetup": false,
+  "personalAccount": "optional",
+  "authorization": "browser",
+  "connectionLabel": "Аккаунт Яндекса для поиска на личном Диске и редактирования файлов"
+}
