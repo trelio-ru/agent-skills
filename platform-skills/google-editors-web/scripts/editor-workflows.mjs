@@ -128,7 +128,7 @@ export const workflowCommands = Object.freeze([
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
-  'download-drive-original', 'upload-drive-file',
+  'download-drive-original', 'upload-drive-file', 'read-file-comments',
 ]);
 
 const fields = {
@@ -139,6 +139,7 @@ const fields = {
   'resolve-drive-folder-item': ['rowIndex', 'name'],
   'download-drive-original': [],
   'upload-drive-file': ['file'],
+  'read-file-comments': ['cursor', 'limit'],
   'export-slide-thumbnail': [],
   'read-presentation': [],
   'read-document-structure': ['view', 'offset', 'paragraph'],
@@ -179,7 +180,7 @@ export const directDocumentReads = ['read-document', 'read-document-section', 'r
   'download-drive-original',
   ...officeStructuralReads];
 export const driveRowCommands = ['list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item'];
-const drivePageCursor = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
+const pageCursorPattern = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
 
 function literalText(value, limit, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -203,7 +204,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'append-sheet-rows') optional.push('column');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
-  if (name === 'list-drive-folder-page') optional.push('limit', 'cursor');
+  if (name === 'list-drive-folder-page' || name === 'read-file-comments') optional.push('limit', 'cursor');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -237,7 +238,7 @@ export function parseWorkflow(name, raw) {
   }
   if (name === 'list-drive-folder-page' && (Object.hasOwn(spec, 'limit')
     && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 100)
-    || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !drivePageCursor.test(spec.cursor)))) {
+    || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (structural) {
@@ -256,6 +257,13 @@ export function parseWorkflow(name, raw) {
   if (name === 'upload-drive-file' && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
     || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (name === 'read-file-comments') {
+    if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    if (Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
+      || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
   }
   if (link.kind === 'spreadsheets' && link.navigationUrl) {
     // Workflows get their range from the spec. Keep the gid on its own so
@@ -1091,6 +1099,134 @@ async function readDriveFolder(editor, opened, offset = 0) {
     representation: 'visible_folder_page' };
 }
 
+const discussionToolbar = /^(?:Show all comments(?:\s.*)?|Показать все комментарии(?: Новых комментариев: \d+)?)$/u;
+const discussionLabels = ['Статус комментария:', 'Comment status:'];
+const discussionScopes = {
+  document: ['Все вкладки', 'All tabs'],
+  spreadsheets: ['Все листы', 'All sheets'],
+  presentation: ['Все слайды', 'All slides'],
+};
+
+function discussionPanel(frame, kind) {
+  const lines = frame.text.split('\n');
+  // The pane shares common headers across editors. A whole-file query also
+  // needs its exact scope, independently of the visible tab/cell/slide.
+  return ['Все комментарии', 'All comments'].some(label => lines.includes(label))
+    && ['Комментарии для вас', 'For you', 'Comments for you'].some(label => lines.includes(label))
+    && ['Все типы', 'All types'].some(label => lines.includes(label))
+    && discussionScopes[kind].some(label => lines.includes(label));
+}
+
+function discussionCard({ label, itemText, itemTextLimited }) {
+  const native = /(?:Статус комментария|Comment status): ([^.]+)\.\s*(?:Автор|Author): (.*?)\.\s*(?:(?:Ответов|Replies): (\d+)|(\d+) (?:ответ(?:а|ов)?|repl(?:y|ies)))\./iu.exec(label);
+  const state = native?.[1], author = native?.[2], replyCount = native ? Number(native[3] ?? native[4]) : undefined;
+  const result = { accessibleLabel: label, displayText: itemText,
+    ...(native && Number.isSafeInteger(replyCount) ? { state, author, replyCount } : {}),
+    ...(itemTextLimited ? { textLimited: true } : {}) };
+  if (!native || itemTextLimited || !Number.isSafeInteger(replyCount)) return result;
+  const lines = itemText.split('\n');
+  // The visible timestamp is locale-sensitive. Keep the native spelling
+  // and never invent a UTC date from labels such as "Today".
+  const stamp = /^\d{1,2}:\d{2}(?:\s+(?:AM|PM))?(?:\s+\S.*)?$/iu;
+  const root = lines.findIndex((value, index) => value === author && stamp.test(lines[index + 1] ?? ''));
+  if (root < 0) return result;
+  const entries = [root];
+  for (let i = root + 3; i + 2 < lines.length; i++) {
+    if (stamp.test(lines[i + 1])) entries.push(i);
+  }
+  // A dated line can also belong to a comment body. Keep the original card
+  // intact when the rendered sequence and the site's reply count disagree.
+  if (entries.length !== replyCount + 1) return result;
+  const messages = entries.map((start, index) => ({
+    author: lines[start], displayedTime: lines[start + 1],
+    text: lines.slice(start + 2, entries[index + 1]).join('\n'),
+  }));
+  if (messages.some(message => !message.text)) return result;
+  return { ...result, anchorText: lines.slice(0, root).join('\n'), comment: messages[0], replies: messages.slice(1) };
+}
+
+async function readFileComments(editor, opened, spec) {
+  editor.stage = 'file_comments';
+  let pane = opened;
+  if (!discussionPanel(pane, spec.kind)) {
+    let toolbar;
+    for (const prefix of ['Show all comments', 'Показать все комментарии']) {
+      toolbar = await editor.control(discussionToolbar, 'button', prefix, undefined, true);
+      if (toolbar.item) break;
+    }
+    if (!toolbar?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    await editor.call('click', { frameId: toolbar.frame.frameId, x: toolbar.item.x, y: toolbar.item.y,
+      expectedButtonLabel: toolbar.item.label });
+    pane = await editor.observe();
+  }
+  if (pane.scanLimited || !discussionPanel(pane, spec.kind)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
+  const after = cursor ? Number(cursor[1]) : 0;
+  const target = after + (spec.limit ?? 10);
+  const controlQuery = pane.text.split('\n').includes('Все комментарии') ? discussionLabels[0] : discussionLabels[1];
+  const observeCards = controlOffset => editor.observe({ controlView: 'list-items', controlQuery,
+    ...(controlOffset === undefined ? {} : { controlOffset }) });
+  const scrollCards = async (frame, deltaY) => {
+    const item = frame.controls[Math.floor(frame.controls.length / 2)];
+    if (!item) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    await editor.call('scroll', { frameId: frame.frameId, x: item.x, y: item.y, deltaY });
+    const until = performance.now() + 2_000;
+    do {
+      const observed = await observeCards();
+      if (observed.listViewport && observed.listViewport.top !== frame.listViewport.top) return observed;
+      await delay(80);
+    } while (performance.now() < until);
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  };
+  let frame = await observeCards();
+  if (!frame.controls.length && !frame.scanLimited && !cursor
+    && /^(?:Start a discussion|Начните обсуждение)$/mu.test(pane.text)) {
+    return { kind: spec.kind, url: editor.url, items: [], nextCursor: null };
+  }
+  while (frame.listViewport?.top > 0) frame = await scrollCards(frame, -Math.min(1600, frame.listViewport.top));
+  const cards = new Map();
+  let moreInPanel = false;
+  while (true) {
+    const viewport = frame.listViewport;
+    const visible = new Map();
+    do {
+      if (!viewport || frame.scanLimited || frame.listViewport?.top !== viewport.top || frame.listViewport?.remaining !== viewport.remaining
+        || !frame.controls.length) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      for (const item of frame.controls) {
+        const { itemTop } = item;
+        if (!Number.isInteger(itemTop) || visible.has(itemTop)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+        visible.set(itemTop, item);
+      }
+      if (frame.nextControlsOffset === null) break;
+      frame = await observeCards(frame.nextControlsOffset);
+    } while (true);
+    // Positions refer to the underlying scrollport, even when the cards have
+    // the same author and text. Overlap ties each observation to the one before.
+    if (cards.size && ![...visible.keys()].some(top => cards.has(top))) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    for (const [top, item] of visible) {
+      const prior = cards.get(top);
+      if (prior && (prior.label !== item.label || prior.itemText !== item.itemText)) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      cards.set(top, item);
+    }
+    moreInPanel = viewport.remaining > 0;
+    if (!moreInPanel || cards.size > target) break;
+    frame = await scrollCards(frame, Math.min(1600, viewport.remaining, Math.max(1, Math.floor(viewport.height / 2))));
+  }
+  const ordered = [...cards.values()].sort((a, b) => a.itemTop - b.itemTop);
+  const prefixHash = count => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url,
+    ordered.slice(0, count).map(({ label, itemText }) => [label, itemText])])).digest('base64url');
+  if (cursor && (after >= ordered.length || prefixHash(after) !== cursor[2])) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const end = Math.min(target, ordered.length);
+  return { kind: spec.kind, url: editor.url, items: ordered.slice(after, end).map(discussionCard),
+    nextCursor: moreInPanel || end < ordered.length ? `${end}.${prefixHash(end)}` : null };
+}
+
 async function openDriveList(editor, opened) {
   await dismissDriveWelcome(editor, opened);
   const list = await editor.localized(UI.driveList, 'radio');
@@ -1117,7 +1253,7 @@ async function scrollDriveRows(editor, frame, deltaY) {
 async function driveFolderPage(editor, opened, spec) {
   editor.stage = 'drive_rows';
   await openDriveList(editor, opened);
-  const cursor = spec.cursor ? drivePageCursor.exec(spec.cursor) : null;
+  const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
   const after = cursor ? Number(cursor[1]) : 0;
   let frame = await editor.observe({ controlView: 'rows' });
   const count = frame.rowViewport?.rowCount;
@@ -1470,6 +1606,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (name === 'list-drive-folder-page') return driveFolderPage(editor, opened, spec);
+  if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
   if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
   if (name === 'export-slide-thumbnail') {

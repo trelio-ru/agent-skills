@@ -590,6 +590,55 @@ test('guest releases allow the new direct reads, but never start a creation or a
   }
 });
 
+test('comments read the exact editor panel and group replies before issuing a bounded cursor', async () => {
+  const command = 'read-file-comments';
+  const headers = 'Комментарии\nВсе комментарии\nКомментарии для вас\nВсе типы\nВсе вкладки';
+  let opened = false, sessionId = 'synthetic-comment-session', scrollTop = 0;
+  const items = [
+    { role: 'listitem', itemTop: 16, x: 110, y: 120,
+      label: 'Комментарии. Статус комментария: Открытое. Автор: Reviewer. Ответов: 1. Новых ответов: 0.',
+      itemText: 'Вкладка 1\n·\nЦелевая фраза\nReviewer\n13:05 Сегодня\nFirst line\nSecond line\nOther Reviewer\n13:20 Сегодня\nReply text' },
+    { role: 'listitem', itemTop: 160, x: 110, y: 250,
+      label: 'Комментарии. Статус комментария: Решено. Автор: Reviewer. Ответов: 0. Новых ответов: 0.',
+      itemText: 'Reviewer\n14:05 Сегодня\nAnother comment' },
+    { role: 'listitem', itemTop: 300, x: 110, y: 360,
+      label: 'Комментарии. Статус комментария: Решено. Автор: Reviewer. 0 ответов.',
+      itemText: 'Reviewer\n14:05 Сегодня\nLast comment' },
+  ];
+  async function perform(operation, args) {
+    if (operation === 'navigate') { opened = false; scrollTop = 0; }
+    if (operation === 'click') {
+      assert.equal(args.x, 100);
+      assert.equal(args.expectedButtonLabel, 'Показать все комментарии Новых комментариев: 0');
+      opened = true;
+    }
+    if (operation === 'scroll') { assert.equal(args.x, 110); scrollTop = 100; }
+    const list = args.controlView === 'list-items';
+    if (list) assert.equal(args.controlQuery, 'Статус комментария:');
+    return { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Review – Google Docs', sessionId,
+      frameId: 'native', documentReference: docUrl, text: list ? '' : opened ? headers : 'Document contents',
+      scanLimited: false, nextControlsOffset: null,
+      ...(list ? { controls: scrollTop ? items.slice(1) : items.slice(0, 2),
+        listViewport: { top: scrollTop, remaining: 100 - scrollTop, height: 240 } } : {
+        controls: args.controlQuery === 'Показать все комментарии'
+          ? [{ role: 'button', label: 'Показать все комментарии Новых комментариев: 0', x: 100, y: 20 }] : [],
+      }),
+    };
+  }
+  const run = (input = {}) => executeWorkflow(command, parser(command, { url: docUrl, limit: 1, ...input }), perform);
+  const first = await run();
+  assert.deepEqual(first.items[0].comment, { author: 'Reviewer', displayedTime: '13:05 Сегодня', text: 'First line\nSecond line' });
+  assert.deepEqual(first.items[0].replies, [{ author: 'Other Reviewer', displayedTime: '13:20 Сегодня', text: 'Reply text' }]);
+  assert.equal(first.items[0].anchorText, 'Вкладка 1\n·\nЦелевая фраза');
+  assert.equal(first.items[0].state, 'Открытое');
+  const rest = await run({ limit: 2, cursor: first.nextCursor });
+  assert.deepEqual(rest.items.map(item => item.comment.text), ['Another comment', 'Last comment']);
+  assert.equal(rest.nextCursor, null);
+  sessionId = 'different-browser-session';
+  await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+});
+
 test('Drive rows keep duplicate names and resolve only the freshly selected position', async () => {
   const title = 'Identical name';
   const frameId = 'synthetic-drive-frame';
