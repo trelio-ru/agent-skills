@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.19.3",
-    "summary": "Исправлена отправка с квитанцией в обычные группы и личные чаты, восстановлена установка зависимостей из подписанного пакета, уточнена диагностика отправки.",
+    "version": "2.19.4",
+    "summary": "Отправка с квитанцией использует выбранный личный аккаунт без запроса списка альтернативных авторов. Квитанция подтверждает фактического отправителя.",
     "routingSummary": "Read, search, send, and manage Telegram messages, files, and chats, and read individual profiles, linked channels, and visible contact details on request."
   },
   "connection": {
@@ -19,7 +19,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.20.3",
+    "version": "2.20.4",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",

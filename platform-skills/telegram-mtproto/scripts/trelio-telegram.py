@@ -6618,8 +6618,7 @@ async def send_text_with_receipt(client, entity, args, identity: Identity, text:
     runtime = sys.modules[__name__]
     stage, delivery_state = "prepare_message", "not_started"
     try:
-        interaction = import_interaction_tools()
-        functions, types, utils, markdown = interaction.api(runtime)
+        functions, types, utils, markdown = import_interaction_tools().api(runtime)
         account = await client.get_me()
         if type(account).__name__ != "User" or type(account.id) is not int or account.id <= 0:
             raise TelegramRuntimeError("Telegram did not confirm the actual personal account.")
@@ -6682,10 +6681,15 @@ async def send_text_with_receipt(client, entity, args, identity: Identity, text:
             if not confirmed:
                 if message_id is None:
                     stage = "prepare_request"
-                    sender, selected = await interaction.select_sender(client, entity, account, "self", runtime)
+                    # The receipt binds the authenticated account, so the
+                    # alternate-author catalogue has no decision to make.
+                    # Use native self where a saved channel author could
+                    # otherwise take precedence. DMs and basic groups already
+                    # use the authenticated account without that field.
+                    sender = types.InputPeerSelf() if isinstance(entity, types.Channel) else None
                     sent = await conversation.send_native(
                         client, entity, body, entities, None, sender, args, runtime, functions, types, utils,
-                        sender_peer_id=selected["peerId"], before_send=reserve, record_message_id=record_message_id,
+                        sender_peer_id=account.id, before_send=reserve, record_message_id=record_message_id,
                     )
                     message_id = sent.id
                 else:

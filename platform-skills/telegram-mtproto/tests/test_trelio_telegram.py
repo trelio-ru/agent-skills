@@ -306,8 +306,6 @@ class TrelioTelegramTests(unittest.TestCase):
             "TRELIO_CONFIG_HOME": directory,
         }), mock.patch.object(MODULE, "build_client", return_value=client), mock.patch.object(
             MODULE, "ensure_authorized", new=mock.AsyncMock()
-        ), mock.patch.object(
-            MODULE.import_interaction_tools(), "select_sender", new=mock.AsyncMock(return_value=(sender, {"peerId": 12}))
         ):
             with self.assertRaisesRegex(MODULE.TelegramRuntimeError, "before dispatch"):
                 send(ok_id)
@@ -346,8 +344,8 @@ class TrelioTelegramTests(unittest.TestCase):
                 self.assertEqual(request.send_as, sender)
                 self.assertEqual(request.peer, input_peer)
 
-    def test_receipted_text_uses_native_personal_authorship_in_basic_and_private_chats(self):
-        from telethon import TelegramClient, types, utils
+    def test_receipted_text_uses_native_personal_authorship_without_a_sender_catalog(self):
+        from telethon import TelegramClient, types, utils, functions
         from telethon.sessions import MemorySession
 
         owner = types.User(id=12, is_self=True, access_hash=1212)
@@ -355,16 +353,22 @@ class TrelioTelegramTests(unittest.TestCase):
         cases = [
             (types.Chat(id=77, title="Example chat", photo=types.ChatPhotoEmpty(),
                         participants_count=2, date=None, version=1),
-             types.PeerChat(77), types.PeerUser(owner.id)),
-            (types.User(id=78, access_hash=7878), types.PeerUser(78), None),
+             types.PeerChat(77), types.PeerUser(owner.id), None),
+            (types.User(id=78, access_hash=7878), types.PeerUser(78), None, None),
+            (types.Channel(id=79, title="Example supergroup", photo=types.ChatPhotoEmpty(),
+                           date=None, access_hash=7979, megagroup=True),
+             types.PeerChannel(79), types.PeerUser(owner.id), types.InputPeerSelf()),
         ]
-        for chat, destination, from_id in cases:
+        for chat, destination, from_id, expected_sender in cases:
             with self.subTest(chat=type(chat).__name__), tempfile.TemporaryDirectory() as directory:
-                # Exercise the real TL serializer and peer conversion. A
-                # brokered test reply models the basic/private API rejecting
-                # an optional author override it does not support.
+                # Use real TL serialization and peer conversion. This
+                # destination permits sending but cannot list alternate
+                # authors. A basic group or DM needs no send-as field.
                 async def dispatch(request):
-                    self.assertIsNone(request.send_as)
+                    if isinstance(request, functions.channels.GetSendAsRequest):
+                        raise PermissionError("The sender catalogue is unavailable.")
+                    self.assertIsInstance(request, functions.messages.SendMessageRequest)
+                    self.assertEqual(request.send_as, expected_sender)
                     self.assertEqual(utils.get_peer_id(request.peer), utils.get_peer_id(destination))
                     self.assertTrue(bytes(request))
                     return types.UpdateShortSentMessage(301, 1, 1, None, out=True)
