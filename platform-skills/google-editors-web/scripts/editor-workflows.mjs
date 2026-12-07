@@ -65,12 +65,31 @@ const downloadFormats = {
 };
 
 export class EditorFailure extends Error {
-  constructor(code, stage = 'preflight', outcome = 'not_dispatched') {
+  constructor(code, stage = 'preflight', outcome = 'not_dispatched', browser) {
     super(code);
     this.code = code;
     this.stage = stage;
     this.outcome = outcome;
+    this.browser = browser;
   }
+}
+
+export function browserFailure(operation, result) {
+  // The host validates visual statuses and diagnostic enums before returning
+  // them. Project only those structural fields: browser results can also carry
+  // account/session identifiers, URLs, file paths and rendered content.
+  const source = result?.attachmentDiagnostic ?? result?.documentDiagnostic ?? result?.diagnostic;
+  const detail = {};
+  for (const field of ['stage', 'code', 'causeCode', 'frame', 'resolution', 'failure', 'networkError']) {
+    if (source?.[field] !== undefined) detail[field] = source[field];
+  }
+  const httpStatus = result?.httpStatus ?? source?.httpStatus;
+  return {
+    operation,
+    reason: result?.reason && result.reason !== 'none' ? result.reason : result?.state ?? 'unknown',
+    ...(httpStatus !== undefined ? { httpStatus } : {}),
+    ...(Object.keys(detail).length ? { detail } : {}),
+  };
 }
 
 // Normalize Google's editor/viewer links to the reference the browser can
@@ -425,18 +444,18 @@ class Editor {
   }
 
   async call(operation, args) {
-    return this.acceptReady(await this.perform(operation, args));
+    return this.acceptReady(operation, await this.perform(operation, args));
   }
 
-  acceptReady(value) {
+  acceptReady(operation, value) {
     if (this.directRead && this.stage === 'document_navigation' && documentAccessRequired(value)) {
-      throw new EditorFailure('EDITORS_DOCUMENT_ACCESS_REQUIRED', this.stage);
+      throw new EditorFailure('EDITORS_DOCUMENT_ACCESS_REQUIRED', this.stage, 'not_dispatched', browserFailure(operation, value));
     }
     if (value?.state !== 'ready') {
       const codes = { document_blocked: 'EDITORS_DOCUMENT_BLOCKED', attachment_unsupported: 'EDITORS_EXPORT_UNVERIFIED',
         attachment_link_required: 'EDITORS_UI_UNSUPPORTED', attachment_too_large: 'EDITORS_RESULT_TOO_LARGE' };
       const code = value?.state === 'manual_input_required' ? 'EDITORS_MANUAL_INPUT_REQUIRED' : codes[value?.reason];
-      throw new EditorFailure(code || 'EDITORS_BROWSER_UNAVAILABLE', this.stage);
+      throw new EditorFailure(code || 'EDITORS_BROWSER_UNAVAILABLE', this.stage, 'not_dispatched', browserFailure(operation, value));
     }
     this.pinSession(value);
     return value;
@@ -462,7 +481,7 @@ class Editor {
   }
 
   async observe(args = {}, { allowNewSheet = false } = {}) {
-    const frame = this.acceptReady(await this.readFrame(args));
+    const frame = this.acceptReady('read-text', await this.readFrame(args));
     return this.verifyTarget(frame, allowNewSheet);
   }
 
@@ -514,7 +533,7 @@ class Editor {
     // a bare file link may need navigation to Google's default tab.
     // A protected refusal must never turn into a navigation or an input.
     if (frame?.state !== 'preparing' && !(frame?.state === 'error' && frame.reason === 'session_closed' && !this.sessionId)) {
-      const ready = this.acceptReady(frame);
+      const ready = this.acceptReady('read-text', frame);
       if (ready.kind !== 'trelio.browser-text/v1') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
       const sameFile = ready.documentReference && wholeFile
         && new URL(ready.documentReference).pathname === new URL(this.url).pathname;
@@ -527,11 +546,13 @@ class Editor {
   async navigate(url, { knownEditor = false } = {}) {
     // A cold owner can acknowledge navigation before the browser boots.
     // Wait for this original dispatch; never re-issue it as a retry.
-    let started = await this.perform('navigate', { url });
+    let operation = 'navigate';
+    let started = await this.perform(operation, { url });
     if (started?.state === 'preparing') {
       const until = performance.now() + 25_000;
       do {
-        started = await this.perform('wait', {});
+        operation = 'wait';
+        started = await this.perform(operation, {});
         if (knownEditor && started?.state === 'saved_unverified' && typeof started.sessionId === 'string') {
           // Older hosts can return the live owner's general profile status in
           // place of the initial navigation result. Check the original owner
@@ -549,7 +570,7 @@ class Editor {
       // issue another navigation or change tabs. The fresh frame must identify
       // the intended file and its selector before the workflow may proceed.
       this.pinSession(started);
-    } else this.acceptReady(started);
+    } else this.acceptReady(operation, started);
     return knownEditor ? this.observe() : started;
   }
 
@@ -786,7 +807,7 @@ async function readDriveMetadata(editor, opened) {
       editor.pinSession(frame);
       return null;
     }
-    return editor.verifyTarget(editor.acceptReady(frame));
+    return editor.verifyTarget(editor.acceptReady('read-text', frame));
   };
   let panel = await readPanel();
   if (!panel && !/^(?:Панель свойств развернута\.|Details panel expanded\.?)$/mu.test(opened.text)) {
@@ -1140,7 +1161,7 @@ async function copyEditorFile(editor, spec, opened, command) {
     try { await editor.click({ frame: dialog, item: confirm[0] }); } catch { /* Verify the original copy only. */ }
     const until = performance.now() + 15_000;
     do {
-      const frame = editor.acceptReady(await editor.readFrame({ includeControls: false }));
+      const frame = editor.acceptReady('read-text', await editor.readFrame({ includeControls: false }));
       if (frame.kind === 'trelio.browser-text/v1' && frame.documentReference
           && visibleEditorTitle(frame.title, spec.kind) === displayText(newTitle)) {
         const copied = editorLink(frame.documentReference, spec.kind);
@@ -1237,7 +1258,7 @@ async function download(editor, format, { inlineCsv = false } = {}) {
   if (format === 'pptx' && result?.state === 'error' && ['attachment_unsupported', 'attachment_link_required'].includes(result.reason)) {
     throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   }
-  const receipt = editor.acceptReady(result);
+  const receipt = editor.acceptReady('download-attachment', result);
   await editor.observe();
   // Compare canonical identities from the control and the read-back.
   // If a selector was previously absent, it cannot silently change here.
@@ -1283,7 +1304,7 @@ async function visibleDocumentPage(editor, view) {
       x: Math.floor(frame.width / 2), y: Math.floor(frame.height * .65),
       deltaY: Math.floor(frame.height * .65) * (view === 'next' ? 1 : -1) });
     if (result?.state === 'error' && result.reason === 'stale_frame') editor.pinSession(result);
-    else editor.acceptReady(result);
+    else editor.acceptReady('scroll', result);
     // A stale gesture may already have moved the viewport. Capture its
     // current position and verify the target below without scrolling twice.
   }
@@ -1653,7 +1674,7 @@ async function downloadDriveOriginal(editor) {
     editor.pinSession(result);
     result = await downloadFromCurrentFrame();
   }
-  editor.acceptReady(result);
+  editor.acceptReady('download-attachment', result);
   if (result.kind !== 'trelio.browser-file/v1') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   // A file receipt contains bytes from the same browser session. Its source
   // page must still identify the exact Drive file after the native transfer.
@@ -1689,7 +1710,7 @@ async function uploadDriveFile(editor, opened, spec) {
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
   }
   if (uploaded?.state === 'error' && ['upload_file_invalid', 'upload_file_changed', 'upload_too_large', 'upload_limit_reached',
-    'upload_timed_out', 'stale_frame'].includes(uploaded.reason)) editor.acceptReady(uploaded);
+    'upload_timed_out', 'stale_frame'].includes(uploaded.reason)) editor.acceptReady('upload-files-with-receipt', uploaded);
   if (uploaded?.kind !== 'trelio.browser-upload-receipt/v1' || uploaded.state !== 'ready' || uploaded.files?.length !== 1) {
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
   }
@@ -1844,10 +1865,10 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'download-drive-original') {
     const current = await editor.readFrame();
     if (current?.state === 'ready' && current.documentReference === editor.url) {
-      editor.verifyTitle(editor.verifyTarget(editor.acceptReady(current)));
+      editor.verifyTitle(editor.verifyTarget(editor.acceptReady('read-text', current)));
     } else {
       if (current?.state !== 'ready' && current?.state !== 'preparing' && current?.reason !== 'session_closed') {
-        editor.acceptReady(current);
+        editor.acceptReady('read-text', current);
       }
       editor.verifyTitle(await editor.reopen());
     }

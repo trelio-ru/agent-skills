@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { directDocumentReads, driveCollectionCommands, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
+import { browserFailure, directDocumentReads, driveCollectionCommands, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
 export const SKILL_VERSION = '1.4.0';
@@ -238,7 +238,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     }
     const result = await perform(parsed.browserOperation, parsed.args);
     if (result?.state === 'error' && !noInput.has(operation) && !['invalid_input', 'stale_frame'].includes(result.reason)) {
-      return failure('EDITORS_ACTION_UNKNOWN', 'unknown', 'request');
+      return { ...failure('EDITORS_ACTION_UNKNOWN', 'unknown', 'request'),
+        browser: browserFailure(parsed.browserOperation, result) };
     }
     return result;
   } catch (error) {
@@ -246,7 +247,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     // Workflow failures keep their explicit dispatch boundary. Unexpected
     // errors never expose a URL, cell contents, file paths or provider stack.
     if (error instanceof EditorFailure) return { ...failure(code, error.outcome, error.stage),
-      ...(error.range ? { range: error.range } : {}), ...(error.reference ? { reference: error.reference } : {}) };
+      ...(error.range ? { range: error.range } : {}), ...(error.reference ? { reference: error.reference } : {}),
+      ...(error.browser ? { browser: error.browser } : {}) };
     return failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight');
   }
 }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
 
@@ -280,8 +282,68 @@ test('direct reads distinguish Google access denial from a browser failure witho
     await assert.rejects(executeWorkflow('read-document', spec, async op => {
       calls.push(op);
       return reply;
-    }), { code: expected, outcome: 'not_dispatched' });
+    }), error => {
+      assert.equal(error.code, expected);
+      assert.equal(error.outcome, 'not_dispatched');
+      if (reply.httpStatus) assert.deepEqual(error.browser, {
+        operation: 'navigate', reason: 'http_document_failure', httpStatus: reply.httpStatus,
+      });
+      return true;
+    });
     assert.deepEqual(calls, ['navigate']);
+  }
+});
+
+test('the real CLI reports the failing browser operation after opening the exact document', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editors-failure-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const host = join(directory, 'host.mjs');
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE']
+    .map(name => "export const VISUAL_" + name + "_API = 'trelio.visual-" + name.toLowerCase().replaceAll('_', '-') + "/v1';");
+  const frame = {
+    kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-session-canary', title: 'Fixture - Google Docs',
+    documentReference: docUrl, frameId: 'private-frame-canary', text: 'private-document-canary',
+    scanLimited: false, nextControlsOffset: null,
+  };
+  await writeFile(host, markers.join('\n') + `
+    const frame = ${JSON.stringify(frame)};
+    let menu = 0;
+    export function runVisualSession({ operation }) {
+      const mode = process.env.EDITORS_FIXTURE_MODE;
+      if (operation === 'navigate') return mode === 'wait' ? { state: 'preparing', reason: 'none' } : frame;
+      if (operation === 'wait') return { state: 'error', reason: 'bootstrap_failed',
+        diagnostic: { stage: 'worker_spawn', code: 'browser_spawn_failed', causeCode: 'EACCES' } };
+      if (operation === 'click') { menu += 1; return frame; }
+      if (operation === 'read-text') {
+        if (menu === 1 && mode === 'observation') {
+          return { state: 'error', reason: 'stale_frame', sessionId: frame.sessionId };
+        }
+        return { ...frame, controls: [{ role: 'menuitem', label: ['File', 'Download', 'Plain text (.txt)'][menu], x: 8, y: 9 }] };
+      }
+      if (operation === 'download-attachment') return { state: 'error', reason: 'navigation_blocked',
+        attachmentDiagnostic: { stage: 'redirect', code: 'origin_not_allowed', originSha256: 'private-origin-canary' },
+        url: 'https://private-url-canary.invalid', filePath: '/private-path-canary', text: frame.text, sessionId: frame.sessionId };
+      throw Error('unexpected fixture operation');
+    }
+  `);
+  const cli = fileURLToPath(new URL('../scripts/trelio-google-editors.mjs', import.meta.url));
+  for (const [mode, stage, browser] of [
+    ['download', 'document_read', { operation: 'download-attachment', reason: 'navigation_blocked',
+      detail: { stage: 'redirect', code: 'origin_not_allowed' } }],
+    ['observation', 'document_read', { operation: 'read-text', reason: 'stale_frame' }],
+    ['wait', 'document_navigation', { operation: 'wait', reason: 'bootstrap_failed',
+      detail: { stage: 'worker_spawn', code: 'browser_spawn_failed', causeCode: 'EACCES' } }],
+  ]) {
+    const result = spawnSync(process.execPath, [cli, 'read-document', '--spec', JSON.stringify({ url: docUrl })], {
+      env: { ...process.env, TRELIO_VISUAL_SESSION_MODULE_URL: pathToFileURL(host).href,
+        TRELIO_SKILL_ID: 'google-editors-web', TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1', EDITORS_FIXTURE_MODE: mode },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      schemaVersion: 1, state: 'error', code: 'EDITORS_BROWSER_UNAVAILABLE', outcome: 'not_dispatched', stage, browser,
+    });
+    assert.doesNotMatch(result.stdout, /private-|synthetic_document_1234/u);
   }
 });
 
