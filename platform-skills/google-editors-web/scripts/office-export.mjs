@@ -75,9 +75,8 @@ function attributes(tag) {
   return values;
 }
 
-export function selectExportedFormulas(archive, sheetName, range) {
+function exportedWorksheet(archive, sheetName) {
   const read = parts(archive);
-  const bounds = parseRange(range);
   const sheets = [...read('xl/workbook.xml').matchAll(/<sheet(?:\s+([^<>]+))?\/?>/gu)].map(match => attributes(match[1] || ''));
   const matching = sheets.filter(sheet => sheet.name === sheetName && sheet['r:id']);
   if (matching.length !== 1) fail();
@@ -85,8 +84,26 @@ export function selectExportedFormulas(archive, sheetName, range) {
     .map(match => attributes(match[1])).filter(link => link.Id === matching[0]['r:id'] && link.Type?.endsWith('/worksheet') && !link.TargetMode);
   if (links.length !== 1 || !/^\/?(?:xl\/)?worksheets\/sheet[1-9]\d*\.xml$/u.test(links[0].Target)) fail();
   const target = links[0].Target.replace(/^\//u, '');
-  const xml = read(target.startsWith('xl/') ? target : posix.join('xl', target));
+  return read(target.startsWith('xl/') ? target : posix.join('xl', target));
+}
 
+
+/** XLSX preserves formula cells even when their displayed value is empty.
+ * A CSV baseline alone could cause an append to overwrite such a row. */
+export function lastExportedSheetRow(archive, sheetName) {
+  let lastRow = 0;
+  const xml = exportedWorksheet(archive, sheetName);
+  for (const [, attr, content] of xml.matchAll(/<c(?=\s|>)([^<>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu)) {
+    if (!/<(?:f|v|is)(?=\s|\/|>)/u.test(content ?? '')) continue;
+    const { startRow } = parseRange(attributes(attr).r);
+    lastRow = Math.max(lastRow, startRow);
+  }
+  return lastRow;
+}
+
+export function selectExportedFormulas(archive, sheetName, range) {
+  const bounds = parseRange(range);
+  const xml = exportedWorksheet(archive, sheetName);
   const cells = [];
   const seen = new Set();
   for (const [, attr, content] of xml.matchAll(/<c(?=\s|>)([^<>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu)) {

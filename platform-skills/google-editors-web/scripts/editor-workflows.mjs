@@ -1,5 +1,5 @@
 import { parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
-import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
+import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const EDITORS = 'https://docs.google.com';
@@ -19,6 +19,7 @@ const UI = Object.freeze({
   rename: ['Rename', 'Переименовать'],
   addSheet: ['Add sheet', 'Добавить лист'],
   allSheets: ['All sheets', 'Все листы'],
+  sheetNameBox: ['Sheet address'],
   importSheet: ['Import', 'Импортировать'],
   showDocumentTabs: ['Show tabs and outlines', 'Показать вкладки и их структуру'],
   hideDocumentTabs: ['Hide tabs and outlines', 'Скрыть вкладки и их структуру'],
@@ -30,7 +31,11 @@ const UI = Object.freeze({
 
 export const fieldCheckPolicy = {
   origins: [EDITORS],
-  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName],
+  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox],
+  adjacentTextboxes: [{ origin: EDITORS, label: UI.sheetNameBox[0], buttonLabels: [
+    'Name box menu button. Choose a menu item to navigate to its named range.',
+    'Кнопка меню для поля названия. Выберите один из пунктов меню, чтобы перейти к соответствующему именованному диапазону.',
+  ] }],
 };
 const downloadFormats = {
   csv: { kind: 'spreadsheets', mime: 'text/csv', label: /(?:CSV|запятыми)/iu, query: ['Comma', 'Формат'] },
@@ -103,7 +108,7 @@ export function editorLink(value, requiredKind) {
 export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
-  'read-sheet-formulas', 'open-sheet-import', 'show-document-tabs', 'copy-document',
+  'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'show-document-tabs', 'copy-document',
   'read-drive-folder', 'read-presentation', 'create-presentation',
 ]);
 
@@ -124,6 +129,7 @@ const fields = {
   'add-sheet': [],
   'select-sheet': ['sheet'],
   'open-sheet-import': [],
+  'append-sheet-rows': ['sheet', 'rows', 'column'],
   'show-document-tabs': [],
   'copy-document': ['newTitle', 'destination'],
 };
@@ -151,6 +157,7 @@ export function parseWorkflow(name, raw) {
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const optional = ['title'];
   if (name === 'copy-document') optional.push('destination');
+  if (name === 'append-sheet-rows') optional.push('column');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
   if (name === 'read-drive-folder') optional.push('offset');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
@@ -187,6 +194,20 @@ export function parseWorkflow(name, raw) {
     const navigation = new URL(link.navigationUrl);
     navigation.hash = new URL(link.url).hash;
     link.navigationUrl = navigation.href;
+  }
+  if (name === 'append-sheet-rows') {
+    // All values are literal strings. A rectangular block gives the exact
+    // extent verified after the single native paste.
+    const { rows, column = 'A' } = spec;
+    if (!Array.isArray(rows) || !rows.length || !Array.isArray(rows[0]) || !rows[0].length
+        || !rows.every(row => Array.isArray(row) && row.length === rows[0].length
+          && row.every(value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0')))
+        || rows.at(-1).every(value => value === '') || typeof column !== 'string' || !/^[A-Z]{1,3}$/u.test(column)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const { startColumn } = parseRange(column + '1');
+    parseRange(lettersForColumn(startColumn + rows[0].length - 1) + '1');
+    return { ...spec, ...link, column, startColumn };
   }
   if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' || !validNewTitle(spec.newTitle, link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -563,6 +584,90 @@ async function selectSheet(editor, sheet) {
   return { sheet, url: opened.href };
 }
 
+// The clipboard representation is Google Sheets' HTML table format. Escaping
+// both the visible cell and its literal string metadata avoids interpreting
+// source text as HTML or a formula, and preserves leading zeroes.
+const escapeClipboardHtml = value => value.replace(/[&<>"']/gu, character =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+
+function sheetClipboardTable(rows) {
+  return '<google-sheets-html-origin><table data-sheets-root="1"><tbody>' + rows.map(row => '<tr>' + row.map(value => {
+    const data = JSON.stringify({ 1: 2, 2: value }).replace(/[&<>']/gu, escapeClipboardHtml);
+    const visible = escapeClipboardHtml(value).replace(/\r\n|\r|\n/gu, '<br>');
+    return `<td data-sheets-value='${data}'>${visible}</td>`;
+  }).join('') + '</tr>').join('') + '</tbody></table></google-sheets-html-origin>';
+}
+
+function lettersForColumn(column) {
+  let letters = '';
+  for (let current = column; current > 0; current = Math.floor((current - 1) / 26)) {
+    letters = String.fromCharCode(65 + (current - 1) % 26) + letters;
+  }
+  return letters;
+}
+
+async function appendSheetRows(editor, spec) {
+  editor.stage = 'append_target';
+  // Activate the exact rendered sheet tab. Sheets presents the active tab
+  // as an ordinary button in some layouts, without a selected ARIA state.
+  // The actual file/gid after the click still has to match the supplied link.
+  const tab = await editor.control([spec.sheet], 'button', spec.sheet, undefined, true);
+  if (tab.item) {
+    await editor.click(tab);
+    editor.verifyTarget(await editor.observe());
+  } else {
+    const selected = await selectSheet(editor, spec.sheet);
+    if (new URL(spec.url).hash && selected.url !== editor.url) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    editor.url = selected.url;
+  }
+  editor.requireActiveSheet();
+  editor.navigationUrl = undefined;
+
+  const table = sheetClipboardTable(spec.rows);
+  const endColumn = lettersForColumn(spec.startColumn + spec.rows[0].length - 1);
+  editor.stage = 'append_baseline';
+  const last = lastExportedSheetRow(await officeExport(editor, 'xlsx'), spec.sheet);
+  const firstRow = last + 1;
+  const endRow = last + spec.rows.length;
+  parseRange(endColumn + endRow);
+  const start = spec.column + firstRow;
+  const end = endColumn + endRow;
+
+  editor.stage = 'append_selection';
+  const nameBox = await editor.setField(UI.sheetNameBox, start, 'sheet_append_start');
+  const filled = await editor.observe({ checks: [nameBox] });
+  const selectedCell = frame => frame.fieldChecks?.some(check =>
+    check.id === nameBox.id && check.state === 'matches');
+  if (!selectedCell(filled)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  await editor.call('key', { frameId: filled.frameId, key: 'Enter' });
+  const destination = await editor.observe({ checks: [nameBox] });
+  if (!selectedCell(destination)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+
+  // The key changes sheet selection only. This is the first possible write.
+  // Never send Paste again, even if the native reply or CSV evidence is lost.
+  editor.stage = 'append_readback';
+  try {
+    try { await editor.call('paste-table', { frameId: destination.frameId, html: table }); }
+    catch { /* Reconcile without replay. */ }
+    const { text } = await download(editor, 'csv', { inlineCsv: true });
+    const windowRows = Math.max(1, Math.floor(2500 / spec.rows[0].length));
+    for (let index = 0; index < spec.rows.length; index += windowRows) {
+      const expected = spec.rows.slice(index, index + windowRows);
+      const values = sliceCsv(text, `${spec.column}${firstRow + index}:${endColumn}${firstRow + index + expected.length - 1}`);
+      if (expected.some((row, i) => row.some((value, j) => value !== values[i][j]))) {
+        throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+      }
+    }
+    return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range: `${start}:${end}`, rowsAdded: spec.rows.length };
+  } catch {
+    // The attempted range is available from the baseline export. Do not retry
+    // at a newly calculated row when this write might already have succeeded.
+    const error = new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+    error.range = `${start}:${end}`;
+    throw error;
+  }
+}
+
 async function showDocumentTabs(editor) {
   // The sidebar toggle changes only presentation. If the tabs are already
   // visible, preserve the current pane and the selected document tab.
@@ -829,6 +934,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'select-sheet') return selectSheet(editor, spec.sheet);
   if (name === 'show-document-tabs') return showDocumentTabs(editor);
   if (name === 'copy-document') return copyDocument(editor, spec);
+  if (name === 'append-sheet-rows') return appendSheetRows(editor, spec);
   if (name === 'open-sheet-import') {
     editor.requireActiveSheet();
     await editor.click(await editor.localized(UI.file, 'menuitem'));

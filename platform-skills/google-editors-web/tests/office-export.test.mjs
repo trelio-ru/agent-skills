@@ -55,6 +55,98 @@ test('exact workbook sheet relationship and physical range preserve exported for
   assert.throws(() => selectExportedFormulas(fixtureArchive(files), 'Parts & stock', 'A1'), /EDITORS_OFFICE_EXPORT_INVALID/u);
 });
 
+test('append 680 rows below a formula with an empty display result and verify the full grid', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-paste-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'fixture.xlsx');
+  const bytes = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Other" r:id="other"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c><c r="A3"><f>""</f><v></v></c><c r="A52" s="1"/></row></sheetData></worksheet>',
+  });
+  await writeFile(filePath, bytes);
+  const url = 'https://docs.google.com/spreadsheets/d/synthetic_paste_1234/edit#gid=99';
+  const values = Array.from({ length: 680 }, (_, row) => Array.from({ length: 11 }, (_, col) => `r${row + 1}c${col + 1}`));
+  values[0][1] = '001';
+  values[679][10] = '=literal';
+  const before = ['original,first', '', ''];
+  const committed = [...before];
+  const otherSheet = ['other tab'];
+  let menu = 'editor', coordinate = 'A1', selected = 'A1', frameId, serial = 0, writes = 0;
+  let loseResult = false, changeTarget = false;
+  const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
+  async function perform(operation, args) {
+    if (operation === 'navigate') return identity;
+    if (operation === 'read-text') {
+      frameId = 'grid-' + ++serial;
+      const controls = [];
+      const control = (label, role, x, extra = {}) => controls.push({ label, role, x, y: 1, ...extra });
+      if (menu === 'editor') {
+        control('File', 'menuitem', 0);
+        control('Rows', 'option', 1, { selected: true });
+        control('Sheet address', 'textbox', 2);
+      }
+      if (menu === 'file') control('Download ►', 'menuitem', 3);
+      if (menu === 'download') {
+        control('Microsoft Excel (.xlsx)', 'menuitem', 4);
+        control('Comma Separated Values (.csv)', 'menuitem', 5);
+      }
+      return { ...identity, frameId, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
+        scanLimited: false, nextControlsOffset: null,
+        controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+        fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+          state: check.values.includes(coordinate) ? 'matches' : 'different' })) };
+    }
+    assert.equal(args.frameId, frameId);
+    frameId = undefined;
+    if (operation === 'click') {
+      if (args.x === 0) menu = 'file';
+      if (args.x === 3) menu = 'download';
+      return identity;
+    }
+    if (operation === 'key') {
+      if (args.key === 'Enter') { selected = coordinate; if (changeTarget) coordinate = 'C4'; }
+      return identity;
+    }
+    if (operation === 'type-text') { coordinate = args.text; return identity; }
+    if (operation === 'download-attachment') {
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      if (args.inlineMimeType) return { ...identity, reason: 'none', kind: 'trelio.browser-inline-text/v1',
+        mimeType: 'text/csv', text: committed.join('\n') + '\n' };
+      return { ...identity, kind: 'trelio.browser-file/v1',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', filePath,
+        sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
+    }
+    assert.equal(operation, 'paste-table');
+    assert.equal(selected, 'B4');
+    assert.equal([...args.html.matchAll(/<tr>/gu)].length, 680);
+    assert.match(args.html, /data-sheets-value='\{"1":2,"2":"001"\}'/u);
+    writes++;
+    if (loseResult) return { state: 'error', reason: 'operation_failed' };
+    committed.push(...values.map(row => ',' + row.join(',')));
+    return identity;
+  }
+  const spec = parseWorkflow('append-sheet-rows', JSON.stringify({ url, sheet: 'Rows', rows: values, column: 'B' }));
+  assert.deepEqual(await executeWorkflow('append-sheet-rows', spec, perform), {
+    outcome: 'verified', sheet: 'Rows', url, range: 'B4:L683', rowsAdded: 680,
+  });
+  assert.equal(writes, 1);
+  assert.deepEqual(committed.slice(0, 3), before);
+  assert.deepEqual(otherSheet, ['other tab']);
+  committed.length = before.length;
+  loseResult = true;
+  await assert.rejects(executeWorkflow('append-sheet-rows', spec, perform), {
+    code: 'EDITORS_ACTION_UNKNOWN', range: 'B4:L683', outcome: 'unknown',
+  });
+  assert.equal(writes, 2, 'the unknown native result was never replayed');
+  changeTarget = true;
+  await assert.rejects(executeWorkflow('append-sheet-rows', spec, perform), {
+    code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched',
+  });
+  assert.equal(writes, 2, 'a mismatched range receives no input');
+});
+
 test('exported heading style joins styled runs without including ordinary paragraphs', () => {
   const archive = fixtureArchive({ 'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>Ordinary</w:t></w:r></w:p>'
     + '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Stock &amp; </w:t></w:r><w:r><w:t>Prices</w:t></w:r></w:p></w:body></w:document>' });

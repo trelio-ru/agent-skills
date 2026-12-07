@@ -41,6 +41,7 @@ const commands = Object.freeze({
   'download-attachment': { frameId: 'string', x: 'integer', y: 'integer' },
   'upload-file': { frameId: 'string', x: 'integer', y: 'integer', file: 'string' },
   ...Object.fromEntries(workflowCommands.map(name => [name, { spec: 'string' }])),
+  'append-sheet-rows': { inputStdin: 'json' },
 });
 
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
@@ -63,6 +64,10 @@ const failure = (code, outcome = 'not_dispatched', stage = 'preflight') => ({
 
 export function parseCommand(argv) {
   const [operation, ...tokens] = argv;
+  if (operation === 'append-sheet-rows') {
+    if (tokens.length !== 1 || tokens[0] !== '--input-stdin') throw new EditorFailure('EDITORS_COMMAND_INVALID');
+    return { operation, inputStdin: true };
+  }
   if (!Object.hasOwn(commands, operation) || tokens.length % 2) throw new EditorFailure('EDITORS_COMMAND_INVALID');
   const allowed = commands[operation];
   const args = {};
@@ -119,7 +124,7 @@ export function parseCommand(argv) {
   return { operation, browserOperation: operation, args };
 }
 
-export async function runEditors(argv, env = process.env) {
+export async function runEditors(argv, env = process.env, stdin = process.stdin) {
   // New skill / new namespace: never search other providers' profiles.
   if (argv.length === 1 && argv[0] === '__trelio_accounts_import') return { schemaVersion: 1, accounts: [] };
   let operation, dispatched = false;
@@ -130,11 +135,12 @@ export async function runEditors(argv, env = process.env) {
     if (operation === 'doctor') return { schemaVersion: 1, skillVersion: SKILL_VERSION,
       minimumHostVersion: MINIMUM_HOST_VERSION, connection: 'not_checked', browser: 'not_checked' };
     if (operation === 'guides') {
-      const file = await realpath(fileURLToPath(new URL('./instruction-guides/workflow.md', import.meta.url)));
-      const source = await readFile(file);
-      return { schemaVersion: 1, requiredBeforeWork: 'all_in_order', guides: [
-        { path: file, sizeBytes: source.length, sha256: createHash('sha256').update(source).digest('hex') },
-      ] };
+      const guides = await Promise.all(['workflow.md', 'visual-editing.md'].map(async name => {
+        const path = await realpath(fileURLToPath(new URL(`./instruction-guides/${name}`, import.meta.url)));
+        const source = await readFile(path);
+        return { path, sizeBytes: source.length, sha256: createHash('sha256').update(source).digest('hex') };
+      }));
+      return { schemaVersion: 1, requiredBeforeWork: 'all_in_order', guides };
     }
     const guest = env.TRELIO_SKILL_VISUAL_GUEST_PROFILE === '1';
     // A guest only follows verified read workflows and can close its own
@@ -155,14 +161,28 @@ export async function runEditors(argv, env = process.env) {
         || host.VISUAL_DOCUMENT_REFERENCE_API !== 'trelio.visual-document-reference/v1' || typeof host.runVisualSession !== 'function') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (['read-sheet-range', 'find-sheet-rows'].includes(operation)
+    if (['read-sheet-range', 'find-sheet-rows', 'append-sheet-rows'].includes(operation)
         && host.VISUAL_INLINE_TEXT_API !== 'trelio.browser-inline-text/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
+    if (parsed.inputStdin) {
+      if (host.VISUAL_TABLE_PASTE_API !== 'trelio.visual-table-paste/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+      let input;
+      try {
+        const sessionModule = new URL(env.TRELIO_BROWSER_SESSION_MODULE_URL);
+        if (sessionModule.protocol !== 'file:') throw new EditorFailure('EDITORS_HOST_REQUIRED');
+        input = await (await import(sessionModule.href)).readSkillInput(stdin);
+      } catch {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      parsed.spec = parseWorkflow(operation, JSON.stringify(input));
+    }
+    const businessFields = host.VISUAL_TABLE_PASTE_API === 'trelio.visual-table-paste/v1' ? fieldCheckPolicy
+      : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
     const perform = (op, args) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
-      semanticControls: true, fieldCheckPolicy, referenceRoutes, attachmentDownloads: true,
+      semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes, attachmentDownloads: true,
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
-      ...(guest ? { externalNavigation: false } : {}), operation: op, args, env });
+      ...(guest ? { externalNavigation: false } : businessFields === fieldCheckPolicy ? { tablePaste: true } : {}), operation: op, args, env });
     dispatched = true;
     if (parsed.spec) {
       const result = await executeWorkflow(operation, parsed.spec, perform);
@@ -178,7 +198,7 @@ export async function runEditors(argv, env = process.env) {
     const code = fixedErrors.has(error?.message) ? error.message : 'EDITORS_RUNTIME_FAILED';
     // Workflow failures keep their explicit dispatch boundary. Unexpected
     // errors never expose a URL, cell contents, file paths or provider stack.
-    if (error instanceof EditorFailure) return failure(code, error.outcome, error.stage);
+    if (error instanceof EditorFailure) return { ...failure(code, error.outcome, error.stage), ...(error.range ? { range: error.range } : {}) };
     return failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight');
   }
 }

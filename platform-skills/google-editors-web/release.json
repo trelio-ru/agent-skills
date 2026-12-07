@@ -26,10 +26,12 @@
       { "source": "scripts/trelio-google-editors.mjs", "path": "trelio-google-editors.mjs", "mode": 493 },
       { "source": "scripts/trelio-visual-guest-profile.json", "path": "trelio-visual-guest-profile.json", "mode": 420 },
       { "source": "scripts/trelio-assistant-execution.json", "path": "trelio-assistant-execution.json", "mode": 420 },
+      { "source": "scripts/trelio-skill-input.json", "path": "trelio-skill-input.json", "mode": 420 },
       { "source": "scripts/editor-workflows.mjs", "path": "editor-workflows.mjs", "mode": 420 },
       { "source": "scripts/editor-data.mjs", "path": "editor-data.mjs", "mode": 420 },
       { "source": "scripts/office-export.mjs", "path": "office-export.mjs", "mode": 420 },
-      { "source": "scripts/instruction-guides/workflow.md", "path": "instruction-guides/workflow.md", "mode": 420 }
+      { "source": "scripts/instruction-guides/workflow.md", "path": "instruction-guides/workflow.md", "mode": 420 },
+      { "source": "scripts/instruction-guides/visual-editing.md", "path": "instruction-guides/visual-editing.md", "mode": 420 }
     ]
   }
 }
