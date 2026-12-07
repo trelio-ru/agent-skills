@@ -35,6 +35,7 @@ signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
+const privateInputCommands = [...clipboardCommands, 'upload-drive-file'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
@@ -44,7 +45,7 @@ const commands = Object.freeze({
   'download-attachment': { frameId: 'string', x: 'integer', y: 'integer' },
   'upload-file': { frameId: 'string', x: 'integer', y: 'integer', file: 'string' },
   ...Object.fromEntries(workflowCommands.map(name => [name, { spec: 'string' }])),
-  ...Object.fromEntries(clipboardCommands.map(name => [name, { inputStdin: 'json' }])),
+  ...Object.fromEntries(privateInputCommands.map(name => [name, { inputStdin: 'json' }])),
 });
 
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
@@ -68,7 +69,7 @@ const failure = (code, outcome = 'not_dispatched', stage = 'preflight') => ({
 
 export function parseCommand(argv) {
   const [operation, ...tokens] = argv;
-  if (clipboardCommands.includes(operation)) {
+  if (privateInputCommands.includes(operation)) {
     if (tokens.length !== 1 || tokens[0] !== '--input-stdin') throw new EditorFailure('EDITORS_COMMAND_INVALID');
     return { operation, inputStdin: true };
   }
@@ -172,7 +173,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (parsed.inputStdin) {
-      if (host.VISUAL_TABLE_PASTE_API !== 'trelio.visual-table-paste/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+      if (clipboardCommands.includes(operation) && host.VISUAL_TABLE_PASTE_API !== 'trelio.visual-table-paste/v1') {
+        throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+      }
       let input;
       try {
         const sessionModule = new URL(env.TRELIO_BROWSER_SESSION_MODULE_URL);
@@ -194,6 +197,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'download-drive-original' && !originalAttachment) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'upload-drive-file' && (!rowControls || !captureCopyLink || !originalAttachment
+      || host.VISUAL_FILE_UPLOAD_RECEIPT_API !== 'trelio.visual-file-upload-receipt/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     const perform = (op, args) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
       semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes: sessionReferences, attachmentDownloads: true,
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
@@ -215,7 +222,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const code = fixedErrors.has(error?.message) ? error.message : 'EDITORS_RUNTIME_FAILED';
     // Workflow failures keep their explicit dispatch boundary. Unexpected
     // errors never expose a URL, cell contents, file paths or provider stack.
-    if (error instanceof EditorFailure) return { ...failure(code, error.outcome, error.stage), ...(error.range ? { range: error.range } : {}) };
+    if (error instanceof EditorFailure) return { ...failure(code, error.outcome, error.stage),
+      ...(error.range ? { range: error.range } : {}), ...(error.reference ? { reference: error.reference } : {}) };
     return failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight');
   }
 }

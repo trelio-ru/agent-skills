@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
@@ -652,6 +652,74 @@ test('original Drive files use the exact viewer and a fresh Download control aft
   switchViewer = true;
   await assert.rejects(executeWorkflow('download-drive-original', spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(downloads, 1, 'a stale viewer does not authorize downloading a different ID');
+});
+
+test('upload keeps the original when Drive opens a conflict and checks the new ID against the frozen SHA-256', async () => {
+  const file = resolve('source.bin');
+  const source = { sizeBytes: 4, sha256: 'a'.repeat(64) };
+  const copyUrl = 'https://drive.google.com/file/d/new_attachment_1234/view';
+  const spec = parser('upload-drive-file', { url: folderUrl, file });
+  let page = 'folder', dialog = false, chosen = false, selected = false, saved = false, menuOpen = false;
+  let uploads = 0, keeps = 0, saves = 0, wrongBytes = false, discardKeep = false;
+  let completing = 0;
+  const reset = () => { page = 'folder'; dialog = chosen = selected = saved = menuOpen = false; uploads = keeps = saves = completing = 0; };
+  const frame = args => {
+    let controls;
+    if (page === 'file') controls = [{ label: 'Download', role: 'button', x: 7, y: 1 }];
+    else if (dialog) controls = [
+      { label: 'Keep both files', role: 'radio', x: 4, y: 1, checked: chosen && !discardKeep },
+      { label: 'Upload', role: 'button', x: 5, y: 1 },
+    ];
+    else if (args.controlView === 'rows') controls = [
+      { label: 'source.bin', role: 'row', rowIndex: 1, selected: false, x: 8, y: 1 },
+      ...(saved ? [{ label: 'source (1).bin', role: 'row', rowIndex: 2, selected, x: 6, y: 1 }] : []),
+    ];
+    else controls = [{ label: 'List', role: 'radio', checked: true, x: 1, y: 1 },
+      { label: 'New', role: 'button', x: 2, y: 1 }, { label: 'File upload', role: 'menuitem', x: 3, y: 1 },
+      ...(selected ? [{ label: 'Copy link', role: 'button', x: 9, y: 1 }] : [])];
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'frame',
+      title: (page === 'file' ? 'source (1).bin' : 'Folder') + ' – Google Drive',
+      documentReference: page === 'file' ? copyUrl : folderUrl, nextControlsOffset: menuOpen && !args.controlQuery ? 40 : null, scanLimited: false,
+      text: dialog ? 'A file named "source.bin" already exists.' : '', controls };
+  };
+  let readBacks = 0;
+  async function perform(op, args) {
+    if (op === 'navigate') page = args.url === copyUrl ? 'file' : 'folder';
+    if (op === 'upload-files-with-receipt') {
+      uploads++;
+      assert.deepEqual(args.files, [file]);
+      assert.equal(args.x, 3);
+      menuOpen = false;
+      dialog = true;
+      return { kind: 'trelio.browser-upload-receipt/v1', state: 'ready', sessionId: 'private', files: [source] };
+    }
+    if (op === 'click') {
+      if (args.x === 2) menuOpen = true;
+      if (args.x === 4) { chosen = true; keeps++; }
+      if (args.x === 5) { assert.ok(chosen); completing = 2; saves++; }
+      if (args.x === 6) selected = true;
+    }
+    if (op === 'capture-copy-link') return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: copyUrl };
+    if (op === 'download-attachment') {
+      readBacks++;
+      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', ...source, ...(wrongBytes ? { sha256: 'b'.repeat(64) } : {}) };
+    }
+    if (op === 'read-text' && completing && --completing === 0) { dialog = false; saved = true; }
+    return frame(args);
+  }
+  const run = () => executeWorkflow('upload-drive-file', spec, perform);
+  assert.deepEqual(await run(), { kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2,
+    name: 'source (1).bin', url: copyUrl, parentUrl: folderUrl, outcome: 'verified', ...source });
+  assert.deepEqual([uploads, keeps, saves, readBacks], [1, 1, 1, 1]);
+  reset();
+  discardKeep = true;
+  await assert.rejects(run(), error => error.outcome === 'unknown');
+  assert.deepEqual([uploads, keeps, saves], [1, 1, 0], 'the default replace action must never run');
+  reset();
+  discardKeep = false;
+  wrongBytes = true;
+  await assert.rejects(run(), error => error.outcome === 'unknown' && error.reference?.url === copyUrl);
+  assert.deepEqual([uploads, keeps, saves], [1, 1, 1], 'a failed hash check must not repeat upload');
 });
 
 

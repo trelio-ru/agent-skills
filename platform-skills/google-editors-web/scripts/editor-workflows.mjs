@@ -2,6 +2,7 @@ import { parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { basename, isAbsolute } from 'node:path';
 
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
@@ -29,6 +30,9 @@ const UI = Object.freeze({
   driveFolderName: ['New folder', 'Новая папка'],
   driveList: ['List', 'Список'],
   driveCopyLink: ['Copy link', 'Копировать ссылку'],
+  driveUploadFile: ['File upload', 'Загрузить файл'],
+  driveKeepBoth: ['Keep both files', 'Keep both', 'Сохранить оба файла'],
+  driveUploadConfirm: ['Upload', 'Загрузить'],
   copy: ['Make a copy', 'Создать копию'],
   copyName: ['Name', 'Название'],
   copyShares: ['Share it with the same people', 'Скопировать настройки доступа'],
@@ -123,7 +127,7 @@ export const workflowCommands = Object.freeze([
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'resolve-drive-folder-item',
-  'download-drive-original',
+  'download-drive-original', 'upload-drive-file',
 ]);
 
 const fields = {
@@ -132,6 +136,7 @@ const fields = {
   'list-drive-folder-items': ['offset'],
   'resolve-drive-folder-item': ['rowIndex', 'name'],
   'download-drive-original': [],
+  'upload-drive-file': ['file'],
   'export-slide-thumbnail': [],
   'read-presentation': [],
   'read-document-structure': ['view', 'offset', 'paragraph'],
@@ -234,10 +239,15 @@ export function parseWorkflow(name, raw) {
     }
   }
   const exactKind = { 'read-drive-folder': 'drive-folder', 'list-drive-folder-items': 'drive-folder',
-    'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'read-presentation': 'presentation',
+    'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'upload-drive-file': 'drive-folder',
+    'read-presentation': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
     'create-drive-folder': 'drive-folder' }[name];
   const link = editorLink(spec.url, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
+  if (name === 'upload-drive-file' && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
+    || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (link.kind === 'spreadsheets' && link.navigationUrl) {
     // Workflows get their range from the spec. Keep the gid on its own so
     // Chromium can attest it even if the share link also points at a cell.
@@ -1072,11 +1082,15 @@ async function readDriveFolder(editor, opened, offset = 0) {
     representation: 'visible_folder_page' };
 }
 
-async function driveFolderRows(editor, opened, spec, resolveLink) {
-  editor.stage = 'drive_rows';
+async function openDriveList(editor, opened) {
   await dismissDriveWelcome(editor, opened);
   const list = await editor.localized(UI.driveList, 'radio');
   if (list.item.checked !== true) await editor.click(list);
+}
+
+async function driveFolderRows(editor, opened, spec, resolveLink) {
+  editor.stage = 'drive_rows';
+  await openDriveList(editor, opened);
   if (!resolveLink) {
     const frame = await editor.observe({ controlView: 'rows', controlOffset: spec.offset ?? 0 });
     // This is the native viewport, which Google may virtualize. Positions
@@ -1086,8 +1100,12 @@ async function driveFolderRows(editor, opened, spec, resolveLink) {
     return { kind: 'drive-folder', url: editor.url, items, nextViewportOffset: frame.nextControlsOffset,
       representation: 'visible_folder_rows', scanLimited: frame.scanLimited };
   }
-  const match = rows => rows.filter(item => item.role === 'row' && item.rowIndex === spec.rowIndex && item.label === spec.name);
-  const rowFrame = await editor.observe({ controlView: 'rows', controlQuery: spec.name });
+  return driveRowReference(editor, spec.name, spec.rowIndex);
+}
+
+async function driveRowReference(editor, name, rowIndex) {
+  const match = rows => rows.filter(item => item.role === 'row' && item.rowIndex === rowIndex && item.label === name);
+  const rowFrame = await editor.observe({ controlView: 'rows', controlQuery: name });
   const rows = match(rowFrame.controls);
   if (rows.length !== 1 || rowFrame.nextControlsOffset !== null || rowFrame.scanLimited) {
     throw new EditorFailure(rows.length > 1 ? 'EDITORS_TARGET_AMBIGUOUS' : 'EDITORS_TARGET_UNVERIFIED', editor.stage);
@@ -1110,15 +1128,23 @@ async function driveFolderRows(editor, opened, spec, resolveLink) {
   if (receipt.kind !== 'trelio.browser-copied-reference/v1') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const target = editorLink(receipt.url);
   await verifySelected();
-  return { kind: target.kind, name: spec.name, rowIndex: spec.rowIndex, id: target.id, url: target.url };
+  return { kind: target.kind, name, rowIndex, id: target.id, url: target.url };
 }
 
 async function downloadDriveOriginal(editor) {
   editor.stage = 'drive_original_download';
   const downloadFromCurrentFrame = async () => {
-    const { frame, item } = await editor.localized(UI.download, 'button', true);
-    if (!item) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
-    return editor.perform('download-attachment', { frameId: frame.frameId, x: item.x, y: item.y });
+    for (const label of UI.download) {
+      const frame = await editor.observe({ controlQuery: label });
+      // Files that Google cannot preview have a second Download button in
+      // the body. Prefer the standard top toolbar control on the exact file.
+      const buttons = frame.controls.filter(item => item.role === 'button' && item.label === label).sort((a, b) => a.y - b.y);
+      if (frame.nextControlsOffset !== null || frame.scanLimited || buttons[0]?.y === buttons[1]?.y && buttons.length > 1) {
+        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+      }
+      if (buttons.length) return editor.perform('download-attachment', { frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y });
+    }
+    throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   };
   let result = await downloadFromCurrentFrame();
   if (result?.state === 'error' && result.reason === 'stale_frame') {
@@ -1134,6 +1160,89 @@ async function downloadDriveOriginal(editor) {
   // page must still identify the exact Drive file after the native transfer.
   await editor.observe();
   return result;
+}
+
+async function uploadDriveFile(editor, opened, spec) {
+  editor.stage = 'drive_upload_prepare';
+  await openDriveList(editor, opened);
+  const name = displayText(basename(spec.file));
+  const base = name.replace(/\.[^.]+$/u, '') || name;
+  const extension = name.slice(base.length);
+  const copiesOfName = label => label === name || label.startsWith(base + ' (') && label.endsWith(')' + extension)
+    && /^[1-9]\d*$/u.test(label.slice(base.length + 2, label.length - extension.length - 1));
+  const visibleCandidates = async () => {
+    const frame = await editor.observe({ controlView: 'rows', controlQuery: base.slice(0, 120) });
+    if (frame.nextControlsOffset !== null) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    return frame.controls.filter(item => item.role === 'row' && item.rowIndex !== undefined && copiesOfName(item.label));
+  };
+  const before = new Set((await visibleCandidates()).map(item => item.label));
+  const create = await editor.localized(UI.driveNew, 'button');
+  await editor.click(create);
+  const uploadLabel = UI.driveUploadFile[Number(create.item.label === UI.driveNew[1])];
+  // Drive shows the keyboard shortcut in the item's accessible name. Filter
+  // by the native menu label before unrelated folder controls fill the page.
+  const { frame, item } = await editor.control(label => label === uploadLabel || label.startsWith(uploadLabel + ' '), 'menuitem', uploadLabel);
+  editor.stage = 'drive_upload_input';
+  let uploaded;
+  try {
+    uploaded = await editor.perform('upload-files-with-receipt', { frameId: frame.frameId, x: item.x, y: item.y, files: [spec.file] });
+  } catch {
+    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+  }
+  if (uploaded?.state === 'error' && ['upload_file_invalid', 'upload_file_changed', 'upload_too_large', 'upload_limit_reached',
+    'upload_timed_out', 'stale_frame'].includes(uploaded.reason)) editor.acceptReady(uploaded);
+  if (uploaded?.kind !== 'trelio.browser-upload-receipt/v1' || uploaded.state !== 'ready' || uploaded.files?.length !== 1) {
+    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+  }
+  editor.pinSession(uploaded);
+  const expected = uploaded.files[0];
+  let until = performance.now() + 22_000;
+  let reference, confirmedConflict = false;
+  try {
+    do {
+      editor.stage = 'drive_upload_readback';
+      const current = await editor.observe();
+      const keep = current.controls.filter(control => control.role === 'radio' && UI.driveKeepBoth.includes(control.label));
+      if (keep.length) {
+        // Drive can default to replacing the previous version of a file at
+        // this step. Create only a separate file and verify the chosen option
+        // on the same live dialog before the only confirmation input.
+        const sameFile = frame => [`"${name}"`, `“${name}”`, `«${name}»`].some(quoted => frame.text.includes(quoted));
+        if (keep.length !== 1 || !sameFile(current)) throw Error('unchecked upload conflict');
+        if (confirmedConflict) {
+          // A disabled or closing dialog can remain visible after the
+          // acknowledgement. Wait for Drive without a second click.
+          await delay(350);
+          continue;
+        }
+        if (keep[0].checked !== true) await editor.click({ frame: current, item: keep[0] });
+        const selected = await editor.observe();
+        const actions = selected.controls.filter(control => control.role === 'button' && UI.driveUploadConfirm.includes(control.label));
+        if (!sameFile(selected) || !selected.controls.some(control => control.role === 'radio'
+          && UI.driveKeepBoth.includes(control.label) && control.checked === true) || actions.length !== 1) throw Error('unchecked upload confirmation');
+        confirmedConflict = true;
+        try { await editor.click({ frame: selected, item: actions[0] }); } catch { /* Read back the original confirmation. */ }
+        // The native chooser paused the transfer for the human decision.
+        // Start observing transfer completion after its single confirmation.
+        until = performance.now() + 22_000;
+      } else {
+        const candidates = (await visibleCandidates()).filter(row => !before.has(row.label));
+        if (candidates.length > 1) throw Error('ambiguous new file');
+        if (candidates.length === 1) {
+          reference = await driveRowReference(editor, candidates[0].label, candidates[0].rowIndex);
+          if (reference.kind !== 'drive-file') throw Error('original not available for verification');
+          const target = new Editor(editor.perform, editorLink(reference.url, 'drive-file'), editor.platform, true);
+          target.sessionId = editor.sessionId;
+          target.verifyTitle(await target.reopen(), reference.name);
+          const saved = await downloadDriveOriginal(target);
+          if (saved.sha256 !== expected.sha256 || saved.sizeBytes !== expected.sizeBytes) throw Error('outgoing bytes differ');
+          return { ...reference, parentUrl: editor.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256, outcome: 'verified' };
+        }
+      }
+      await delay(350);
+    } while (performance.now() < until);
+  } catch { /* Preserve any exact reference without retrying the selection. */ }
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_upload_readback', 'unknown'), { reference });
 }
 
 function pageExport(items, offset = 0) {
@@ -1247,6 +1356,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
+  if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
   if (name === 'export-slide-thumbnail') {
     editor.stage = 'slide_export';
     return download(editor, 'slide_png');
