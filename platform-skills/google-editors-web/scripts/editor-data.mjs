@@ -15,7 +15,7 @@ function columnNumber(letters) {
 
 /** A physical rectangle on one already verified sheet. Sheet names, open
  * ranges and unions would make the slice depend on UI state or implicit bounds. */
-export function parseRange(value, { maximumCells = MAX_RETURNED_CELLS } = {}) {
+export function parseRange(value) {
   const match = typeof value === 'string' && /^\$?([A-Za-z]{1,3})\$?([1-9]\d{0,7})(?::\$?([A-Za-z]{1,3})\$?([1-9]\d{0,7}))?$/u.exec(value);
   if (!match || match[0] !== value) throw new Error('EDITORS_RANGE_INVALID');
   const startColumn = columnNumber(match[1]);
@@ -23,7 +23,7 @@ export function parseRange(value, { maximumCells = MAX_RETURNED_CELLS } = {}) {
   const endColumn = match[3] ? columnNumber(match[3]) : startColumn;
   const endRow = match[4] ? Number(match[4]) : startRow;
   if (endColumn < startColumn || endRow < startRow || endColumn > MAX_WORKSHEET_COLUMNS
-      || endRow > MAX_WORKSHEET_ROWS || (endRow - startRow + 1) * (endColumn - startColumn + 1) > maximumCells) {
+      || endRow > MAX_WORKSHEET_ROWS || (endRow - startRow + 1) * (endColumn - startColumn + 1) > MAX_RETURNED_CELLS) {
     throw new Error('EDITORS_RANGE_INVALID');
   }
   return { startColumn, startRow, endColumn, endRow };

@@ -7,7 +7,6 @@ import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from '../scripts/office-structures.mjs';
 
 // Assemble minimal synthetic directory/local records with real raw Deflate.
 // They contain only supplied XML and no identifiers, accounts or archive files.
@@ -54,134 +53,6 @@ test('exact workbook sheet relationship and physical range preserve exported for
   assert.throws(() => selectExportedFormulas(fixtureArchive(files), 'Other', 'A1'), /EDITORS_OFFICE_EXPORT_INVALID/u);
   files['xl/_rels/workbook.xml.rels'] = '<Relationships><Relationship Id="sheet1" Type="ooxml/worksheet" Target="../outside.xml"/></Relationships>';
   assert.throws(() => selectExportedFormulas(fixtureArchive(files), 'Parts & stock', 'A1'), /EDITORS_OFFICE_EXPORT_INVALID/u);
-});
-
-test('append 680 rows below a formula with an empty display result and verify the full grid', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'sheet-paste-fixture-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const filePath = join(directory, 'fixture.xlsx');
-  const bytes = fixtureArchive({
-    'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Other" r:id="other"/></sheets></workbook>',
-    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
-    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c><c r="A3"><f>""</f><v></v></c><c r="A52" s="1"/></row></sheetData><mergeCells><mergeCell ref="A52:B52"/></mergeCells></worksheet>',
-  });
-  await writeFile(filePath, bytes);
-  const afterPath = join(directory, 'after-write.xlsx');
-  let afterCells = '<c r="B1" t="inlineStr"><is><t>001</t></is></c><c r="C1" t="inlineStr"><is><t>=literal</t></is></c>'
-    + '<c r="B2" t="inlineStr"><is><t>new</t></is></c>';
-  const url = 'https://docs.google.com/spreadsheets/d/synthetic_paste_1234/edit#gid=99';
-  const values = Array.from({ length: 680 }, (_, row) => Array.from({ length: 11 }, (_, col) => `r${row + 1}c${col + 1}`));
-  values[0][1] = '001';
-  values[679][10] = '=literal';
-  const before = ['original,first', '', ''];
-  const committed = [...before];
-  const otherSheet = ['other tab'];
-  let menu = 'editor', coordinate = 'A1', selected = 'A1', frameId, serial = 0, writes = 0;
-  let loseResult = false, changeTarget = false, justOverwrote = false;
-  const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
-  async function perform(operation, args) {
-    if (operation === 'navigate') return identity;
-    if (operation === 'read-text') {
-      frameId = 'grid-' + ++serial;
-      const controls = [];
-      const control = (label, role, x, extra = {}) => controls.push({ label, role, x, y: 1, ...extra });
-      if (menu === 'editor') {
-        control('File', 'menuitem', 0);
-        control('Rows', 'option', 1, { selected: true });
-        control('Sheet address', 'textbox', 2);
-      }
-      if (menu === 'file') control('Download ►', 'menuitem', 3);
-      if (menu === 'download') {
-        control('Microsoft Excel (.xlsx)', 'menuitem', 4);
-        control('Comma Separated Values (.csv)', 'menuitem', 5);
-      }
-      return { ...identity, frameId, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
-        scanLimited: false, nextControlsOffset: null,
-        controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
-        fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
-          state: check.values.includes(coordinate) ? 'matches' : 'different' })) };
-    }
-    assert.equal(args.frameId, frameId);
-    frameId = undefined;
-    if (operation === 'click') {
-      if (args.x === 0) menu = 'file';
-      if (args.x === 3) menu = 'download';
-      return identity;
-    }
-    if (operation === 'key') {
-      if (args.key === 'Enter') { selected = coordinate; if (changeTarget) coordinate = 'C4'; }
-      return identity;
-    }
-    if (operation === 'type-text') { coordinate = args.text; return identity; }
-    if (operation === 'download-attachment') {
-      assert.equal(menu, 'download');
-      menu = 'editor';
-      if (args.inlineMimeType) return { ...identity, reason: 'none', kind: 'trelio.browser-inline-text/v1',
-        mimeType: 'text/csv', text: committed.join('\n') + '\n' };
-      let archive = bytes, receiptPath = filePath;
-      if (justOverwrote) {
-        justOverwrote = false;
-        archive = fixtureArchive({
-          'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/></sheets></workbook>',
-          'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-          'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row>${afterCells}</row></sheetData></worksheet>`,
-        });
-        receiptPath = afterPath;
-        await writeFile(receiptPath, archive);
-      }
-      return { ...identity, kind: 'trelio.browser-file/v1',
-        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', filePath: receiptPath,
-        sizeBytes: archive.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(archive).digest('hex') };
-    }
-    assert.equal(operation, 'paste-table');
-    writes++;
-    if (selected === 'B1:C2') {
-      assert.equal([...args.html.matchAll(/<tr>/gu)].length, 2);
-      assert.match(args.html, /data-sheets-value='\{"1":2,"2":"=literal"\}'/u);
-      committed.splice(0, 2, 'left,001,=literal,right', 'still-left,new,,still-right');
-      justOverwrote = true;
-      return identity;
-    }
-    assert.equal(selected, 'B4');
-    assert.equal([...args.html.matchAll(/<tr>/gu)].length, 680);
-    assert.match(args.html, /data-sheets-value='\{"1":2,"2":"001"\}'/u);
-    if (loseResult) return { state: 'error', reason: 'operation_failed' };
-    committed.push(...values.map(row => ',' + row.join(',')));
-    return identity;
-  }
-  const spec = parseWorkflow('append-sheet-rows', JSON.stringify({ url, sheet: 'Rows', rows: values, column: 'B' }));
-  assert.deepEqual(await executeWorkflow('append-sheet-rows', spec, perform), {
-    outcome: 'verified', sheet: 'Rows', url, range: 'B4:L683', rowsAdded: 680,
-  });
-  assert.equal(writes, 1);
-  assert.deepEqual(committed.slice(0, 3), before);
-  assert.deepEqual(otherSheet, ['other tab']);
-  committed.length = before.length;
-  loseResult = true;
-  await assert.rejects(executeWorkflow('append-sheet-rows', spec, perform), {
-    code: 'EDITORS_ACTION_UNKNOWN', range: 'B4:L683', outcome: 'unknown',
-  });
-  assert.equal(writes, 2, 'the unknown native result was never replayed');
-  changeTarget = true;
-  await assert.rejects(executeWorkflow('append-sheet-rows', spec, perform), {
-    code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched',
-  });
-  assert.equal(writes, 2, 'a mismatched range receives no input');
-
-  changeTarget = false;
-  const rectangle = { url, sheet: 'Rows', range: '$b$1:$c$2', rows: [['001', '=literal'], ['new', '']] };
-  const writeRange = input => executeWorkflow('write-sheet-range', parseWorkflow('write-sheet-range', JSON.stringify(input)), perform);
-  assert.deepEqual(await writeRange(rectangle), { outcome: 'verified', sheet: 'Rows', url, range: 'B1:C2', rowsWritten: 2 });
-  assert.equal(writes, 3);
-  assert.deepEqual(committed, ['left,001,=literal,right', 'still-left,new,,still-right', '']);
-  assert.throws(() => parseWorkflow('write-sheet-range', JSON.stringify({ ...rectangle, rows: [['short']] })), /EDITORS_SPEC_INVALID/u);
-  await assert.rejects(writeRange({ ...rectangle, range: 'B52', rows: [['overlap']] }), {
-    code: 'EDITORS_RANGE_MERGED', outcome: 'not_dispatched',
-  });
-  assert.equal(writes, 3, 'a selection cannot expand outside the requested rectangle');
-  afterCells += '<c r="C2" t="str"><f>""</f><v></v></c>';
-  await assert.rejects(writeRange(rectangle), { code: 'EDITORS_ACTION_UNKNOWN', range: 'B1:C2', outcome: 'unknown' });
-  assert.equal(writes, 4, 'identical displayed text cannot pass verification for a retained formula');
 });
 
 test('exported heading style joins styled runs without including ordinary paragraphs', () => {
@@ -252,37 +123,6 @@ test('read Slides through the localized browser export with the deck pinned thro
 });
 
 
-test('a thumbnail downloads one native PNG with the exact slide pinned before and after the click', async () => {
-  const url = `${presentationUrl}#slide=id.synthetic_slide`;
-  const parse = address => parseWorkflow('export-slide-thumbnail', JSON.stringify({ url: address }));
-  assert.throws(() => parse(presentationUrl), /EDITORS_TARGET_INVALID/u);
-  assert.throws(() => parse(`${url}&slide=id.second`), /EDITORS_TARGET_INVALID/u);
-  let page = 'editor', slide = url, downloads = 0, changeAfter = false;
-  async function perform(operation, args) {
-    const frame = { state: 'ready', sessionId: 'native', documentReference: slide };
-    if (operation === 'navigate') { assert.equal(args.url, url); return frame; }
-    if (operation === 'read-text') {
-      const label = { editor: 'Файл', file: 'Скачать ►', download: 'Изображение P N G (текущий слайд)' }[page];
-      return { ...frame, frameId: 'slide-frame', nextControlsOffset: null, scanLimited: false,
-        title: 'Доклад - Google Презентации', controls: [{ role: 'menuitem', label, x: 1, y: 1 }] };
-    }
-    if (operation === 'click') { page = { editor: 'file', file: 'download' }[page]; return frame; }
-    assert.equal(operation, 'download-attachment');
-    downloads++;
-    page = 'editor';
-    if (changeAfter) slide = `${presentationUrl}#slide=id.second`;
-    return { ...frame, kind: 'trelio.browser-file/v1', mimeType: 'image/png' };
-  }
-  const result = await executeWorkflow('export-slide-thumbnail', parse(url), perform);
-  assert.equal(result.mimeType, 'image/png');
-  assert.equal(downloads, 1);
-  changeAfter = true;
-  await assert.rejects(executeWorkflow('export-slide-thumbnail', parse(url), perform), /EDITORS_TARGET_UNVERIFIED/u);
-  assert.equal(downloads, 2);
-  await assert.rejects(executeWorkflow('export-slide-thumbnail', parse(url), perform), /EDITORS_TARGET_UNVERIFIED/u);
-  assert.equal(downloads, 2, 'a neighboring slide must never receive the PNG click');
-});
-
 test('PPTX text follows presentation order and never resolves external parts', () => {
   const files = {
     'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId id="3" r:id="summary"/><p:sldId id="2" r:id="agenda"/></p:sldIdLst></p:presentation>',
@@ -295,61 +135,4 @@ test('PPTX text follows presentation order and never resolves external parts', (
   files['ppt/_rels/presentation.xml.rels'] = files['ppt/_rels/presentation.xml.rels'].replace(
     'Target="/ppt/slides/slide2.xml"', 'Target="https://example.test/slide2.xml" TargetMode="External"');
   assert.throws(() => selectExportedSlideText(fixtureArchive(files)), /EDITORS_OFFICE_EXPORT_INVALID/u);
-});
-
-
-test('structured XLSX reads preserve physical positions, merged cells and native value types', () => {
-  const archive = fixtureArchive({
-    'xl/workbook.xml': '<workbook><sheets><sheet name="Types" r:id="main"/><sheet name="Hidden" r:id="other" state="hidden"/></sheets></workbook>',
-    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-    'xl/sharedStrings.xml': '<sst><si><r><t>00</t></r><r><t>1</t></r></si></sst>',
-    'xl/styles.xml': '<styleSheet><numFmts><numFmt numFmtId="165" formatCode="0.000"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="165"/></cellXfs></styleSheet>',
-    'xl/worksheets/sheet2.xml': '<worksheet><dimension ref="A1:E3"/><sheetViews><sheetView><pane state="frozen" xSplit="2" ySplit="1"/></sheetView></sheetViews>'
-      + '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="1"><v>2.5</v></c><c r="C1" t="b"><v>1</v></c>'
-      + '<c r="D1" t="str"><f>&quot;&quot;</f><v></v></c><c r="E1" t="inlineStr"><is><t>=literal</t></is></c></row></sheetData>'
-      + '<mergeCells><mergeCell ref="B3:C3"/></mergeCells></worksheet>',
-    'xl/worksheets/sheet1.xml': '<worksheet><sheetViews><sheetView><pane state="split" xSplit="2.25"/></sheetView></sheetViews></worksheet>',
-  });
-  assert.deepEqual([...exportedWorkbookMetadata(archive)], [
-    { name: 'Types', index: 0, state: 'visible', usedRange: 'A1:E3', frozenRows: 1, frozenColumns: 2, mergedRanges: ['B3:C3'] },
-    { name: 'Hidden', index: 1, state: 'hidden', usedRange: null, frozenRows: 0, frozenColumns: 0, mergedRanges: [] },
-  ]);
-  assert.deepEqual([...exportedSheetCells(archive, 'Types', 'A1:E3')], [
-    { cell: 'A1', value: '001' }, { cell: 'B1', value: 2.5, numberFormatId: 165, numberFormat: '0.000' },
-    { cell: 'C1', value: true }, { cell: 'D1', formula: '=""', value: '' }, { cell: 'E1', value: '=literal' },
-  ]);
-});
-
-test('DOCX structure keeps UTF-16 paragraph locations and nested merged tables separate', () => {
-  const archive = fixtureArchive({ 'word/document.xml': '<w:document><w:body>'
-    + '<w:p><w:r><w:t>Start 🧪</w:t></w:r></w:p>'
-    + '<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Outer</w:t></w:r></w:p>'
-    + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:tc>'
-    + '<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>Tail</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
-    + '<w:p><w:r><w:t>Finish</w:t></w:r></w:p></w:body></w:document>' });
-  assert.deepEqual(exportedDocumentStructure(archive), [
-    { kind: 'paragraph', text: 'Start 🧪', offset: 0, endOffset: 8 },
-    { kind: 'table', rows: [[{ column: 1, columnSpan: 2, text: 'Outer', tables: [[[{
-      column: 1, columnSpan: 1, text: 'Inner',
-    }]]] }, { column: 3, columnSpan: 1, text: 'Tail', verticalMerge: 'continue' }]] },
-    { kind: 'paragraph', text: 'Finish', offset: 9, endOffset: 15 },
-  ]);
-});
-
-test('PPTX table reading follows presentation order and keeps merge coordinates', () => {
-  const archive = fixtureArchive({
-    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="second"/><p:sldId r:id="first"/></p:sldIdLst></p:presentation>',
-    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="second" Type="ooxml/slide" Target="slides/slide2.xml"/>'
-      + '<Relationship Id="first" Type="ooxml/slide" Target="/ppt/slides/slide1.xml"/></Relationships>',
-    'ppt/slides/slide1.xml': '<p:sld><a:p><a:t>First</a:t></a:p></p:sld>',
-    'ppt/slides/slide2.xml': '<p:sld><a:tbl><a:tr><a:tc gridSpan="2"><a:txBody><a:p><a:t>Table</a:t></a:p></a:txBody></a:tc>'
-      + '<a:tc hMerge="1"><a:txBody/></a:tc></a:tr></a:tbl></p:sld>',
-  });
-  assert.deepEqual([...exportedPresentationStructure(archive, undefined, 'outline')], [
-    { slide: 1, title: 'Table' }, { slide: 2, title: 'First' },
-  ]);
-  assert.deepEqual([...exportedPresentationStructure(archive, 1, 'tables')], [{
-    slide: 1, title: 'Table', tables: [{ rows: [[{ column: 1, columnSpan: 2, rowSpan: 1, text: 'Table' },
-      { column: 2, columnSpan: 1, rowSpan: 1, text: '', horizontalContinuation: true }]] }],
-  }]);
 });

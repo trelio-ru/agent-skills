@@ -37,7 +37,7 @@ function parts(archive) {
     cursor = next;
   }
   if (cursor !== end) fail();
-  function read(name) {
+  return function read(name) {
     const entry = entries.get(name);
     if (!entry || (entry.flags & 1) || ![0, 8].includes(entry.method) || entry.bytes > MAX_PART_BYTES
         || entry.at + 30 > start || archive.readUInt32LE(entry.at) !== 0x04034b50) fail();
@@ -51,9 +51,7 @@ function parts(archive) {
     const xml = utf8.decode(bytes);
     if (/<!DOCTYPE|<!ENTITY/u.test(xml) || xml.includes('\0')) fail();
     return xml;
-  }
-  read.has = name => entries.has(name);
-  return read;
+  };
 }
 
 function decodeXml(text) {
@@ -77,8 +75,9 @@ function attributes(tag) {
   return values;
 }
 
-function exportedWorksheet(archive, sheetName) {
+export function selectExportedFormulas(archive, sheetName, range) {
   const read = parts(archive);
+  const bounds = parseRange(range);
   const sheets = [...read('xl/workbook.xml').matchAll(/<sheet(?:\s+([^<>]+))?\/?>/gu)].map(match => attributes(match[1] || ''));
   const matching = sheets.filter(sheet => sheet.name === sheetName && sheet['r:id']);
   if (matching.length !== 1) fail();
@@ -86,26 +85,8 @@ function exportedWorksheet(archive, sheetName) {
     .map(match => attributes(match[1])).filter(link => link.Id === matching[0]['r:id'] && link.Type?.endsWith('/worksheet') && !link.TargetMode);
   if (links.length !== 1 || !/^\/?(?:xl\/)?worksheets\/sheet[1-9]\d*\.xml$/u.test(links[0].Target)) fail();
   const target = links[0].Target.replace(/^\//u, '');
-  return read(target.startsWith('xl/') ? target : posix.join('xl', target));
-}
+  const xml = read(target.startsWith('xl/') ? target : posix.join('xl', target));
 
-
-/** XLSX preserves formula cells even when their displayed value is empty.
- * A CSV baseline alone could cause an append to overwrite such a row. */
-export function lastExportedSheetRow(archive, sheetName) {
-  let lastRow = 0;
-  const xml = exportedWorksheet(archive, sheetName);
-  for (const [, attr, content] of xml.matchAll(/<c(?=\s|>)([^<>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu)) {
-    if (!/<(?:f|v|is)(?=\s|\/|>)/u.test(content ?? '')) continue;
-    const { startRow } = parseRange(attributes(attr).r);
-    lastRow = Math.max(lastRow, startRow);
-  }
-  return lastRow;
-}
-
-export function selectExportedFormulas(archive, sheetName, range) {
-  const bounds = parseRange(range);
-  const xml = exportedWorksheet(archive, sheetName);
   const cells = [];
   const seen = new Set();
   for (const [, attr, content] of xml.matchAll(/<c(?=\s|>)([^<>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu)) {
@@ -180,6 +161,3 @@ export function selectExportedSlideText(archive) {
   if (!slides.length && links.size) fail();
   return slides.join('\n\n');
 }
-
-// The structured readers share the same bounded archive and XML helpers.
-export { parts as openOfficeParts, attributes as xmlAttributes, decodeXml };
