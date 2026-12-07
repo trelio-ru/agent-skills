@@ -523,3 +523,69 @@ test('adding a sheet verifies its new gid and never repeats the creation click',
     { outcome: 'verified', sheet: null, url: newUrl });
   assert.deepEqual(calls, ['open old', 'add', 'open new']);
 });
+
+const presentationUrl = 'https://docs.google.com/presentation/d/synthetic_deck_1234/edit';
+const folderUrl = 'https://drive.google.com/drive/folders/synthetic_folder_1234';
+const parser = (name, spec) => parseWorkflow(name, JSON.stringify(spec));
+
+test('open Drive search without switching accounts or interpreting the query as a URL', () => {
+  const title = 'type:presentation title:Отчёт &test=1';
+  const parsed = parseCommand(['open-home', '--editor', 'drive', '--query', title]);
+  const url = new URL(parsed.args.url);
+  assert.equal(parsed.browserOperation, 'navigate');
+  assert.equal(url.origin + url.pathname, 'https://drive.google.com/drive/search');
+  assert.deepEqual([...url.searchParams], [['q', title]]);
+  assert.equal(parseCommand(['open-home', '--editor', 'presentation']).args.url,
+    'https://docs.google.com/presentation/u/0/');
+});
+
+test('Slides keep the slide position only for navigation and support whole-deck export', () => {
+  const share = presentationUrl.replace('/edit', '/preview') + '?resourcekey=0-synthetic#slide=id.g123';
+  const spec = parser('read-presentation', { url: share, offset: 10, limit: 12 });
+  assert.equal(spec.url, presentationUrl);
+  assert.equal(spec.navigationUrl, presentationUrl + '?resourcekey=0-synthetic#slide=id.g123');
+  assert.equal(parser('create-presentation', { title: 'Release notes' }).kind, 'presentation');
+  assert.equal(parser('rename-file', { url: presentationUrl, newTitle: 'Release notes' }).kind, 'presentation');
+  for (const format of ['pptx', 'pdf']) assert.equal(parser('export-file', { url: share, format }).format, format);
+  for (const format of ['csv', 'xlsx', 'docx', 'txt']) {
+    assert.throws(() => parser('export-file', { url: share, format }), /EDITORS_SPEC_INVALID/u);
+  }
+  assert.throws(() => parser('read-presentation', { url: docUrl }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parser('read-presentation', { url: share, view: 'current', offset: 1 }), /EDITORS_SPEC_INVALID/u);
+});
+
+test('a Drive folder is verified before observation and no account index survives the returned link', async () => {
+  const indexed = folderUrl.replace('/drive/folders/', '/drive/u/0/folders/');
+  const spec = parser('read-drive-folder', { url: indexed + '?resourcekey=0-folder', offset: 10 });
+  const calls = [];
+  const perform = async (operation, args) => {
+    calls.push([operation, args]);
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'guest', title: 'Test shared folder – Google Диск',
+      documentReference: indexed, text: args.offset ? 'visible second part' : 'visible first part', scanLimited: false,
+      nextOffset: args.offset ? null : 10 };
+  };
+  assert.deepEqual(await executeWorkflow('read-drive-folder', spec, perform), {
+    kind: 'drive-folder', url: folderUrl, title: 'Test shared folder', text: 'visible second part', offset: 10,
+    nextOffset: null, scanLimited: false, representation: 'visible_folder_page',
+  });
+  assert.deepEqual(calls, [
+    ['navigate', { url: folderUrl + '?resourcekey=0-folder' }], ['read-text', { includeControls: true }],
+    ['read-text', { includeControls: true, offset: 10 }],
+  ]);
+  await assert.rejects(executeWorkflow('read-drive-folder', spec, async (op, args) =>
+    ({ ...await perform(op, args), documentReference: indexed.replace('folder_1234', 'folder_9876') })),
+  /EDITORS_TARGET_UNVERIFIED/u);
+  assert.throws(() => parser('rename-file', { url: folderUrl, newTitle: 'Other' }), /EDITORS_SPEC_INVALID/u);
+});
+
+test('guest releases allow the new direct reads, but never start a creation or a raw input', async () => {
+  const guest = { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' };
+  const args = (name, spec) => [name, '--spec', JSON.stringify(spec)];
+  for (const [command, url] of [['read-drive-folder', folderUrl], ['read-presentation', presentationUrl]]) {
+    assert.equal((await runEditors(args(command, { url }), guest)).code, 'EDITORS_HOST_REQUIRED');
+  }
+  for (const [command, spec] of [['create-presentation', { title: 'Release notes' }],
+    ['rename-file', { url: presentationUrl, newTitle: 'New title' }]]) {
+    assert.equal((await runEditors(args(command, spec), guest)).code, 'EDITORS_GUEST_READ_ONLY');
+  }
+});

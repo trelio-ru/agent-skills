@@ -1,8 +1,9 @@
 import { parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
-import { selectExportedFormulas, selectExportedHeadings } from './office-export.mjs';
+import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const EDITORS = 'https://docs.google.com';
+const DRIVE = 'https://drive.google.com';
 const UI = Object.freeze({
   edit: ['Edit', 'Правка'],
   findReplace: ['Find and replace', 'Найти и заменить'],
@@ -35,8 +36,10 @@ const downloadFormats = {
   csv: { kind: 'spreadsheets', mime: 'text/csv', label: /(?:CSV|запятыми)/iu, query: ['Comma', 'Формат'] },
   xlsx: { kind: 'spreadsheets', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', label: /XLSX/iu, query: ['Microsoft', 'Microsoft'] },
   txt: { kind: 'document', mime: 'text/plain', label: /(?:TXT|plaintext)/iu, query: ['Plain', 'Текст в формате'] },
+  pptx: { kind: 'presentation', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    label: /PPTX/iu, query: ['Microsoft', 'Microsoft'] },
   docx: { kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', label: /DOCX/iu, query: ['Microsoft', 'Microsoft'] },
-  pdf: { kind: 'document', mime: 'application/pdf', label: /PDF/iu, query: ['Document', 'Документ'] },
+  pdf: { kinds: ['document', 'presentation'], mime: 'application/pdf', label: /PDF/iu, query: ['Document', 'Документ'] },
 };
 
 export class EditorFailure extends Error {
@@ -54,20 +57,25 @@ export class EditorFailure extends Error {
 export function editorLink(value, requiredKind) {
   let url;
   try { url = new URL(value); } catch { throw new EditorFailure('EDITORS_TARGET_INVALID'); }
-  const match = /^\/(document|spreadsheets)(?:\/u\/\d+)?\/d\/([A-Za-z0-9_-]{12,180})(?:\/(?:edit|view|preview))?\/?$/u.exec(url.pathname);
-  if (url.origin !== EDITORS || url.username || url.password || !match || requiredKind && match[1] !== requiredKind) {
+  // Drive folders and editor files share the native verified-reference
+  // protocol. Account-index segments never choose a profile.
+  const folder = /^\/drive(?:\/u\/\d+)?\/folders\/([A-Za-z0-9_-]{12,180})\/?$/u.exec(url.pathname);
+  const editor = /^\/(document|spreadsheets|presentation)(?:\/u\/\d+)?\/d\/([A-Za-z0-9_-]{12,180})(?:\/(?:edit|view|preview))?\/?$/u.exec(url.pathname);
+  const match = url.origin === DRIVE && folder ? [folder[0], 'drive-folder', folder[1]]
+    : url.origin === EDITORS ? editor : null;
+  if (url.username || url.password || !match || requiredKind && match[1] !== requiredKind) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
   const [kind, id] = match.slice(1);
-  const uiKey = kind === 'document' ? 'tab' : 'gid';
+  const uiKey = { document: 'tab', spreadsheets: 'gid' }[kind];
   // Only the file and its tab identify our target. Ignore account and
   // tracking fields, and reject conflicting selectors for the same file.
   const resourceKey = url.searchParams.get('resourcekey');
   const fragment = new URLSearchParams(url.hash.slice(1));
-  const selectors = new Set([...url.searchParams.getAll(uiKey), ...fragment.getAll(uiKey)]);
+  const selectors = new Set(uiKey ? [...url.searchParams.getAll(uiKey), ...fragment.getAll(uiKey)] : []);
   if (selectors.size > 1) throw new EditorFailure('EDITORS_TARGET_INVALID');
   const [tab] = selectors;
-  url.pathname = `/${kind}/d/${id}/edit`;
+  url.pathname = kind === 'drive-folder' ? `/drive/folders/${id}` : `/${kind}/d/${id}/edit`;
   url.search = '';
   url.hash = '';
   if (kind === 'document') {
@@ -81,7 +89,9 @@ export function editorLink(value, requiredKind) {
   // in-file positions for navigation only, outside the identity/read-back.
   const navigation = new URL(url);
   if (resourceKey) navigation.searchParams.set('resourcekey', resourceKey);
-  const location = kind === 'document' ? ['heading', 'bookmark'] : ['range'];
+  const location = { document: ['heading', 'bookmark'], spreadsheets: ['range'], presentation: ['slide'] }[kind] ?? [];
+  // The host currently attests a deck, not the selected slide. Preserve a
+  // slide link for navigation only. Reads and exports cover the whole deck.
   const position = new URLSearchParams(navigation.hash.slice(1));
   for (const key of location) {
     if (fragment.has(key)) position.set(key, fragment.get(key));
@@ -94,10 +104,13 @@ export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'show-document-tabs', 'copy-document',
+  'read-drive-folder', 'read-presentation', 'create-presentation',
 ]);
 
 const fields = {
   'inspect-file': [],
+  'read-drive-folder': [],
+  'read-presentation': [],
   'find-document-text': ['search'],
   'replace-document-text': ['search', 'replacement'],
   'read-document': [],
@@ -114,9 +127,12 @@ const fields = {
   'show-document-tabs': [],
   'copy-document': ['newTitle', 'destination'],
 };
-const createKind = { 'create-document': 'document', 'create-spreadsheet': 'spreadsheets' };
-const titleLabels = { document: ['Google Docs', 'Google Документы'], spreadsheets: ['Google Sheets', 'Google Таблицы'] };
-export const directDocumentReads = ['read-document', 'read-document-section'];
+const createKind = { 'create-document': 'document', 'create-spreadsheet': 'spreadsheets', 'create-presentation': 'presentation' };
+const titleLabels = {
+  document: ['Google Docs', 'Google Документы'], spreadsheets: ['Google Sheets', 'Google Таблицы'],
+  presentation: ['Google Slides', 'Google Презентации'], 'drive-folder': ['Google Drive', 'Google Диск'],
+};
+export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder'];
 
 function literalText(value, limit, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -135,6 +151,8 @@ export function parseWorkflow(name, raw) {
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const optional = ['title'];
   if (name === 'copy-document') optional.push('destination');
+  if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
+  if (name === 'read-drive-folder') optional.push('offset');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -153,7 +171,16 @@ export function parseWorkflow(name, raw) {
   if (visiblePage && !['current', 'next', 'previous'].includes(spec.view)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'read-document-section' && !visiblePage && (!Number.isSafeInteger(spec.offset) || spec.offset < 0
       || !Number.isSafeInteger(spec.limit) || spec.limit < 1)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  const link = editorLink(spec.url, name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined);
+  if (name === 'read-presentation' && (Object.hasOwn(spec, 'view')
+      && (spec.view !== 'current' || Object.hasOwn(spec, 'offset') || Object.hasOwn(spec, 'limit'))
+      || Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (Object.hasOwn(spec, 'offset') && (!Number.isSafeInteger(spec.offset) || spec.offset < 0)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const exactKind = { 'read-drive-folder': 'drive-folder', 'read-presentation': 'presentation' }[name];
+  const link = editorLink(spec.url, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
   if (link.kind === 'spreadsheets' && link.navigationUrl) {
     // Workflows get their range from the spec. Keep the gid on its own so
     // Chromium can attest it even if the share link also points at a cell.
@@ -161,8 +188,11 @@ export function parseWorkflow(name, raw) {
     navigation.hash = new URL(link.url).hash;
     link.navigationUrl = navigation.href;
   }
-  if (Object.hasOwn(spec, 'newTitle') && !validNewTitle(spec.newTitle, link.kind)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (name === 'export-file' && (!Object.hasOwn(downloadFormats, spec.format) || downloadFormats[spec.format].kind !== link.kind)) {
+  if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' || !validNewTitle(spec.newTitle, link.kind))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (name === 'export-file' && (!Object.hasOwn(downloadFormats, spec.format)
+      || !(downloadFormats[spec.format].kinds ?? [downloadFormats[spec.format].kind]).includes(link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (required.includes('range')) {
@@ -184,7 +214,8 @@ function validNewTitle(value, kind) {
 
 // The native frame supplies both the title and the canonical document link.
 function visibleEditorTitle(value, kind) {
-  const suffix = titleLabels[kind].map(label => ' - ' + label).find(label => typeof value === 'string' && value.endsWith(label));
+  const suffix = titleLabels[kind].flatMap(label => [' - ', ' – '].map(separator => separator + label))
+    .find(label => typeof value === 'string' && value.endsWith(label));
   return suffix ? value.slice(0, -suffix.length) : value ?? '';
 }
 
@@ -194,7 +225,7 @@ const findOptions = [[UI.regex, false], [UI.accents, false], [UI.matchCase, true
 
 function documentAccessRequired(frame) {
   if (frame?.state === 'error') {
-    return frame.reason === 'http_document_failure' && ['https://docs.google.com', 'https://accounts.google.com'].includes(frame.origin)
+    return frame.reason === 'http_document_failure' && [EDITORS, DRIVE, 'https://accounts.google.com'].includes(frame.origin)
       && [401, 403].includes(frame.httpStatus)
       || frame.authenticationDiagnostic === 'password_form_visible';
   }
@@ -431,8 +462,9 @@ class Editor {
   }
 
   async waitForSave(frame) {
-    const saved = /^(?:Статус документа: Сохранено на Диске|Document status: Saved to Drive)[.! ]*$/u;
-    const query = /Google (Таблицы|Документы)$/u.test(frame.title) ? 'статус документа' : 'document status';
+    const saved = /^(?:Статус (?:документа|презентации): Сохранено на Диске|(?:Document|Presentation) status: Saved to Drive)[.! ]*$/u;
+    const russian = /Google (?:Таблицы|Документы|Презентации)$/u.test(frame.title);
+    const query = russian ? 'Статус' : 'status';
     const until = performance.now() + 12_000;
     do {
       const status = await this.observe({ controlQuery: query });
@@ -664,9 +696,16 @@ async function download(editor, format, { inlineCsv = false } = {}) {
     throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   }
   const source = editor.url;
-  const receipt = await editor.call('download-attachment', {
+  const result = await editor.perform('download-attachment', {
     frameId: frame.frameId, x: item.x, y: item.y, ...(inlineCsv ? { inlineMimeType: 'text/csv' } : {}),
   });
+  // A viewer may offer PPTX yet fail to deliver a native file. This refusal
+  // allows visible reading. A receipt with a mismatched session, media type
+  // or target is still an error and never substitutes another file.
+  if (format === 'pptx' && result?.state === 'error' && result.reason === 'attachment_unsupported') {
+    throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
+  }
+  const receipt = editor.acceptReady(result);
   await editor.observe();
   // Compare canonical identities from the control and the read-back.
   // If a selector was previously absent, it cannot silently change here.
@@ -688,7 +727,7 @@ async function officeExport(editor, format) {
   return readExportBytes(receipt, downloadFormats[format].mime, editor.sessionId, 20 * 1024 * 1024);
 }
 
-function documentSection(text, offset, limit) {
+function documentSection(text, offset, limit, representation = 'plain_text_export') {
   const document = Array.from(text);
   const end = Math.min(offset + limit, document.length);
   let next = offset, bytes = 2;
@@ -699,7 +738,7 @@ function documentSection(text, offset, limit) {
     if (bytes > 14_000) break;
   }
   return { text: document.slice(offset, next).join(''), offset, nextOffset: next < document.length ? next : null,
-    representation: 'plain_text_export' };
+    representation };
 }
 
 async function visibleDocumentPage(editor, view) {
@@ -724,18 +763,43 @@ async function visibleDocumentPage(editor, view) {
   return capture;
 }
 
+async function readDriveFolder(editor, opened, offset = 0) {
+  // Public folders can show a welcome banner that hides the file rows from
+  // the accessibility tree. Dismiss just that banner in the verified folder.
+  const welcome = /^(?:About Google Drive|О Google Диске)\s*$/imu.test(opened.text)
+    && /^(?:Try Drive for free|Попробуйте Диск бесплатно)\s*$/imu.test(opened.text);
+  if (welcome) {
+    await editor.click(await editor.localized(['Close', 'Закрыть'], 'button'));
+    opened = await editor.observe();
+  }
+  const page = offset === 0 ? opened : await editor.observe({ offset });
+  return { kind: 'drive-folder', title: visibleEditorTitle(page.title, 'drive-folder'), url: editor.url,
+    text: page.text, offset, nextOffset: page.nextOffset, scanLimited: page.scanLimited,
+    representation: 'visible_folder_page' };
+}
+
 async function readDirectDocument(name, editor, spec) {
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   try {
-    const document = await exportDocumentText(editor);
-    if (name === 'read-document' && Buffer.byteLength(JSON.stringify(document)) <= 14_000) {
-      return { text: document, representation: 'plain_text_export' };
+    const presentation = name === 'read-presentation';
+    const document = presentation ? selectExportedSlideText(await officeExport(editor, 'pptx')) : await exportDocumentText(editor);
+    const representation = presentation ? 'pptx_slide_text' : 'plain_text_export';
+    if ((name === 'read-document' || presentation && spec.offset === undefined && spec.limit === undefined)
+        && Buffer.byteLength(JSON.stringify(document)) <= 14_000) {
+      return { text: document, representation };
     }
-    return documentSection(document, spec.offset ?? 0, spec.limit ?? Infinity);
+    return documentSection(document, spec.offset ?? 0, spec.limit ?? Infinity, representation);
   } catch (error) {
     // This is a viewport, never a substitute for an arbitrary character
     // offset, an original file, or an explicit access/browser refusal.
     if (error.code !== 'EDITORS_EXPORT_UNAVAILABLE' || spec.offset > 0) throw error;
+    if (name === 'read-presentation') {
+      const frame = await editor.observe();
+      // Visible text may include thumbnails and interface labels. It is
+      // evidence from this deck, not a reconstruction of its slide text.
+      return { text: frame.text, nextOffset: frame.nextOffset, scanLimited: frame.scanLimited,
+        representation: 'visible_presentation_page' };
+    }
     return visibleDocumentPage(editor, 'current');
   }
 }
@@ -752,6 +816,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   const opened = editor.verifyTitle(await editor.reopen());
+  if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (directRead) {
     editor.stage = 'document_read';
     return readDirectDocument(name, editor, spec);

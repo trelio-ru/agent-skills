@@ -5,7 +5,7 @@
 корпоративных навыков, личных подключений и production signing.
 
 В `platform-skills/` находятся общие навыки: Apple Calendar, 1С ЭДО, Авито, ВКонтакте, КонсультантПлюс,
-DeepSeek Search, DodoStats / DrinkitStats, Google: поиск и ИИ, Google Календарь, Google Таблицы и Документы, GigaChat, почта, ГАС «Правосудие», Госуслуги,
+DeepSeek Search, DodoStats / DrinkitStats, Google: поиск и ИИ, Google Календарь, Google Диск, Документы, Таблицы и Презентации, GigaChat, почта, ГАС «Правосудие», Госуслуги,
 iPhone Mirroring, Perplexity Search, Yandex Search, ИИ-Консьерж от Гига / Сбер,
 MAX, поиск Ozon, заказные письма Почты России, [проверка российского юрлица](platform-skills/check-russian-company/SKILL.md),
 Право РФ — открытые источники, Т-Банк, Telegram MTProto,
@@ -109,12 +109,14 @@ Google API. Обычная работа скрыта; вход выполняе�
 Source и синтетические тесты не означают опубликованную готовность Google-входа;
 проверки и ограничения — в [browser smoke](platform-skills/google-calendar-web/development/browser-smoke.md).
 
-[Google Таблицы и Документы](platform-skills/google-editors-web/SKILL.md)
+[Google Диск, Документы, Таблицы и Презентации](platform-skills/google-editors-web/SKILL.md)
 (`google-editors-web`) — браузерный кандидат с отдельным видимым входом и
 headless Chromium. Команды читают диапазоны и формулы, переключают и добавляют
 листы, ищут и заменяют отдельный фрагмент Docs и проверяют текст сохранённой
 правки. Чтение диапазона получает CSV в памяти и возвращает только запрошенные ячейки.
-Команда экспорта сохраняет файл через штатное меню Google.
+Поиск Диска использует штатную выдачу, а по ссылке на папку можно прочитать
+видимый список. Презентации можно прочитать, создать, переименовать и выгрузить.
+Экспорт использует штатное меню Google.
 [Проверки браузера](platform-skills/google-editors-web/development/browser-smoke.md).
 
 GigaChat, Perplexity, DeepSeek и Алиса используют Chromium Trelio без окна.

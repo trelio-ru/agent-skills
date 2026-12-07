@@ -6,8 +6,10 @@
     ["download-attachment"], ["upload-file"], ["inspect-file"], ["find-document-text"], ["replace-document-text"],
     ["read-document"], ["read-sheet-range"], ["find-sheet-rows"], ["export-file"], ["create-document"],
     ["create-spreadsheet"], ["rename-file"], ["add-sheet"], ["select-sheet"], ["read-document-outline"],
-    ["read-document-section"], ["read-sheet-formulas"], ["open-sheet-import"], ["show-document-tabs"], ["copy-document"]
+    ["read-document-section"], ["read-sheet-formulas"], ["open-sheet-import"], ["show-document-tabs"], ["copy-document"],
+    ["read-drive-folder"], ["read-presentation"], ["create-presentation"]
   ],
   "deniedOptions": [],
-  "readOnlyCommands": [["commands"], ["guides"], ["doctor"], ["inspect-file"], ["select-sheet"], ["read-sheet-range"], ["find-sheet-rows"]]
+  "readOnlyCommands": [["commands"], ["guides"], ["doctor"], ["inspect-file"], ["select-sheet"], ["read-sheet-range"], ["find-sheet-rows"],
+    ["read-drive-folder"], ["read-presentation"]]
 }

@@ -1,12 +1,12 @@
 ---
 name: google-editors-web
-description: Read public Google Docs links as a guest, inspect Google Sheets ranges, and find or replace text through Trelio's managed Chromium without Google APIs.
+description: Search Google Drive, read shared folders, and work with Google Docs, Sheets, and Slides in managed Chromium without Google APIs.
 metadata:
-  catalog_title: "Google Таблицы и Документы"
-  catalog_description: "Чтение Google Документов по открытой ссылке без входа. Работа с закрытыми документами и Google Таблицами через личное подключение."
+  catalog_title: "Google Диск, Документы, Таблицы и Презентации"
+  catalog_description: "Поиск файлов на Диске, чтение папок и работа с Документами, Таблицами и Презентациями через браузер. Открытые папки, документы и презентации можно читать по ссылке без входа."
 ---
 
-# Google Таблицы и Документы
+# Google Диск, Документы, Таблицы и Презентации
 
 Работай только через подписанный браузерный рантайм этого навыка. Вход проходит человек в видимом Chromium. После сохранения личной сессии выполнение идёт в headless Chromium. Отдельные браузеры, API Google, приватные HTTP endpoints и импорт других сессий не подставляются.
 
@@ -21,6 +21,11 @@ metadata:
 ссылкой и селектором, передавая `view: "next"` или `view: "previous"` в `spec`.
 Явно выбранный пользователем аккаунт используй сразу. После чтения либо перед
 проверкой привязанных аккаунтов закрой свою гостевую сессию через `close --local-guest`.
+
+Для открытой папки Диска начни с `read-drive-folder` и `--local-guest`, для открытой
+презентации — с `read-presentation` и тем же селектором. Передай точную ссылку в
+`spec.url`. При запросе доступа используй тот же порядок проверки привязанных
+аккаунтов. Для поиска по Диску нужен выбранный личный аккаунт.
 
 При `EDITORS_DOCUMENT_ACCESS_REQUIRED` Google запросил вход или доступ при открытии.
 По `account list` можно самостоятельно последовательно проверить записи

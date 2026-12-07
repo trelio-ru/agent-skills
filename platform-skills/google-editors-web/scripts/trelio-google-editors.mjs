@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { directDocumentReads, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
-export const SKILL_VERSION = '1.3.3';
+export const SKILL_VERSION = '1.4.0';
 // The signed host must be able to select a guest even when a personal account
 // is already bound. The provider never rewrites the host's session identity.
 export const MINIMUM_HOST_VERSION = '3.39.5';
@@ -18,10 +18,14 @@ const origins = [
 const referenceRoutes = [
   { origin: 'https://docs.google.com', prefix: '/document/d/', suffix: '/edit', selector: 'tab' },
   { origin: 'https://docs.google.com', prefix: '/spreadsheets/d/', suffix: '/edit', selector: 'gid' },
+  { origin: 'https://docs.google.com', prefix: '/presentation/d/', suffix: '/edit', selector: 'none' },
+  { origin: 'https://drive.google.com', prefix: '/drive/folders/', suffix: '', selector: 'none' },
+  { origin: 'https://drive.google.com', prefix: '/drive/u/0/folders/', suffix: '', selector: 'none' },
 ];
 const startPages = {
   document: 'https://docs.google.com/document/u/0/',
   spreadsheet: 'https://docs.google.com/spreadsheets/u/0/',
+  presentation: 'https://docs.google.com/presentation/u/0/',
   drive: 'https://drive.google.com/drive/my-drive',
 };
 const signIn = new URL('https://accounts.google.com/ServiceLogin');
@@ -30,7 +34,7 @@ signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
-  'open-home': { editor: 'string' }, navigate: { url: 'string' }, screenshot: {},
+  'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
   'read-text': { query: 'string?', offset: 'integer?', controlQuery: 'string?', controlOffset: 'integer?' },
   click: { frameId: 'string', x: 'integer', y: 'integer' }, 'type-text': { frameId: 'string', text: 'string' },
   key: { frameId: 'string', key: 'string' }, scroll: { frameId: 'string', x: 'integer', y: 'integer', deltaY: 'integer', deltaX: 'integer?' },
@@ -42,7 +46,7 @@ const commands = Object.freeze({
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
-  'open-sheet-import', 'show-document-tabs']);
+  'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder']);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
   'EDITORS_SPEC_INVALID', 'EDITORS_RANGE_INVALID', 'EDITORS_CSV_INVALID', 'EDITORS_EXPORT_UNVERIFIED',
@@ -80,10 +84,20 @@ export function parseCommand(argv) {
   // second set here preempted the native diagnostic when those limits differ.
   if (operation === 'open-home') {
     if (!Object.hasOwn(startPages, args.editor)) throw new EditorFailure('EDITORS_COMMAND_INVALID');
-    return { operation, browserOperation: 'navigate', args: { url: startPages[args.editor] } };
+    if (!Object.hasOwn(args, 'query')) {
+      return { operation, browserOperation: 'navigate', args: { url: startPages[args.editor] } };
+    }
+    if (args.editor !== 'drive' || !args.query.isWellFormed() || !args.query.trim()) {
+      throw new EditorFailure('EDITORS_COMMAND_INVALID');
+    }
+    // Use the ordinary Drive results page. Search syntax belongs to Google,
+    // while URL encoding prevents a query from changing the route/account.
+    const search = new URL('/drive/search', startPages.drive);
+    search.searchParams.set('q', args.query);
+    return { operation, browserOperation: 'navigate', args: { url: search.href } };
   }
   if (operation === 'navigate') {
-    // Keep canonical links for supported Docs and Sheets, and pass other
+    // Keep canonical links for supported editors and folders, and pass other
     // page URLs to Chromium. Editor workflows still resolve exact files.
     let url = args.url;
     try {
@@ -123,8 +137,9 @@ export async function runEditors(argv, env = process.env) {
       ] };
     }
     const guest = env.TRELIO_SKILL_VISUAL_GUEST_PROFILE === '1';
-    // A guest is deliberately limited to direct document reads and cleanup.
-    // No browser input, login or account-only workflow runs in this profile.
+    // A guest only follows verified read workflows and can close its own
+    // session. The folder workflow can dismiss Drive's welcome banner. Raw
+    // browser input, login and file creation remain account-only.
     if (guest && !directDocumentReads.includes(operation) && operation !== 'close') {
       throw new EditorFailure('EDITORS_GUEST_READ_ONLY');
     }

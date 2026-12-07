@@ -3,5 +3,5 @@
   "companySetup": false,
   "personalAccount": "optional",
   "authorization": "browser",
-  "connectionLabel": "Аккаунт Google для закрытых документов и Таблиц"
+  "connectionLabel": "Аккаунт Google для поиска на Диске, закрытых файлов и работы в редакторах"
 }

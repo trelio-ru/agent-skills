@@ -126,3 +126,38 @@ export function selectExportedHeadings(archive) {
   }
   return { headings, complete: true, representation: 'docx_heading_styles' };
 }
+
+/** Extract editable DrawingML text from slides in the deck's declared order.
+ * Only slide parts participate; speaker notes, charts outside the slide part
+ * and raster text are not represented. Never follow external relationships. */
+export function selectExportedSlideText(archive) {
+  const read = parts(archive);
+  const links = new Map();
+  for (const [, tag] of read('ppt/_rels/presentation.xml.rels').matchAll(/<Relationship\s+([^<>]+)\/?>/gu)) {
+    const link = attributes(tag);
+    if (!link.Type?.endsWith('/slide')) continue;
+    if (!link.Id || links.has(link.Id) || link.TargetMode
+        || !/^\/?(?:ppt\/)?slides\/slide[1-9]\d*\.xml$/u.test(link.Target || '')) fail();
+    const target = link.Target.replace(/^\//u, '');
+    links.set(link.Id, target.startsWith('ppt/') ? target : posix.join('ppt', target));
+  }
+  const slides = [];
+  let textBytes = 0;
+  const seen = new Set();
+  for (const [, tag] of read('ppt/presentation.xml').matchAll(/<p:sldId\s+([^<>]+)\/?>/gu)) {
+    const target = links.get(attributes(tag)['r:id']);
+    if (!target || seen.has(target)) fail();
+    seen.add(target);
+    const paragraphs = [...read(target).matchAll(/<a:p(?=\s|>)[^<>]*>([\s\S]*?)<\/a:p>/gu)];
+    const text = paragraphs.map(([, body]) => [...body.matchAll(
+      /<a:t(?=\s|>)[^<>]*>([^<>]*)<\/a:t>|<a:br(?=\s|\/|>)[^<>]*>/gu,
+    )].map(([, run]) => run === undefined ? '\n' : decodeXml(run)).join('')).join('\n');
+    // Match the existing text export budget before retaining several expanded
+    // ZIP parts in memory. Individual XML-entry limits alone do not bound it.
+    textBytes += Buffer.byteLength(text) + 2;
+    if (textBytes > 2 * 1024 * 1024) throw new Error('EDITORS_RESULT_TOO_LARGE');
+    slides.push(text);
+  }
+  if (!slides.length && links.size) fail();
+  return slides.join('\n\n');
+}
