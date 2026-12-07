@@ -39,9 +39,10 @@ const UI = Object.freeze({
   driveKeepBoth: ['Keep both files', 'Keep both', 'Сохранить оба файла'],
   driveUploadConfirm: ['Upload', 'Загрузить'],
   copy: ['Make a copy', 'Создать копию'],
+  copyPresentation: ['Entire presentation', 'Вся презентация'],
   copyName: ['Name', 'Название'],
   copyShares: ['Share it with the same people', 'Скопировать настройки доступа'],
-  copyComments: ['Copy comments and suggestions', 'Скопировать комментарии и предложенные исправления'],
+  copyComments: ['Copy comments and suggestions', 'Copy comments', 'Скопировать комментарии и предложенные исправления', 'Скопировать комментарии'],
 });
 
 export const fieldCheckPolicy = {
@@ -128,6 +129,7 @@ export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'show-document-tabs', 'copy-document',
+  'copy-file', 'create-presentation-from-template',
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
@@ -170,6 +172,8 @@ const fields = {
   'write-sheet-range': ['sheet', 'range', 'rows'],
   'show-document-tabs': [],
   'copy-document': ['newTitle', 'destination'],
+  'copy-file': ['newTitle', 'destination'],
+  'create-presentation-from-template': ['newTitle', 'destination'],
 };
 const createKind = { 'create-document': 'document', 'create-spreadsheet': 'spreadsheets', 'create-presentation': 'presentation' };
 const titleLabels = {
@@ -181,6 +185,7 @@ const officeStructuralReads = [
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells',
 ];
+const editorCopyCommands = ['copy-document', 'copy-file', 'create-presentation-from-template'];
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original',
   ...officeStructuralReads];
@@ -205,7 +210,10 @@ export function parseWorkflow(name, raw) {
   const optional = ['title'];
   const structural = officeStructuralReads.includes(name);
   if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
-  if (name === 'copy-document') optional.push('destination');
+  if (editorCopyCommands.includes(name)) {
+    optional.push('destination');
+    if (name !== 'copy-document') optional.push('newTitle');
+  }
   if (name === 'append-sheet-rows') optional.push('column');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
@@ -222,7 +230,7 @@ export function parseWorkflow(name, raw) {
   if (required.includes('search') && !literalText(spec.search, 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (name === 'copy-document' && Object.hasOwn(spec, 'destination') && spec.destination !== 'my_drive') {
+  if (editorCopyCommands.includes(name) && Object.hasOwn(spec, 'destination') && spec.destination !== 'my_drive') {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (visiblePage && !['current', 'next', 'previous'].includes(spec.view)) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -257,8 +265,30 @@ export function parseWorkflow(name, raw) {
     'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'upload-drive-file': 'drive-folder',
     'read-presentation': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
-    'create-drive-folder': 'drive-folder' }[name];
-  const link = editorLink(spec.url, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
+    'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
+  // A template ID already identifies a presentation by the command's type.
+  // The host still opens and verifies the canonical native editor route.
+  const source = name === 'create-presentation-from-template' && /^[A-Za-z0-9_-]{12,180}$/u.test(spec.url)
+    ? EDITORS + '/presentation/d/' + spec.url + '/edit' : spec.url;
+  const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
+  if (name === 'copy-file' || name === 'create-presentation-from-template') {
+    // Both operations copy the entire file. Strip the presentation position
+    // and tab selectors, while keeping any resource key in the navigation URL.
+    const root = new URL(link.url);
+    root.search = '';
+    root.hash = '';
+    link.url = root.href;
+    if (link.navigationUrl) {
+      const navigation = new URL(link.navigationUrl);
+      navigation.searchParams.delete('tab');
+      navigation.searchParams.delete('gid');
+      navigation.hash = '';
+      link.navigationUrl = navigation.href;
+    }
+  }
+  if (editorCopyCommands.includes(name) && !['document', 'spreadsheets', 'presentation'].includes(link.kind)) {
+    throw new EditorFailure('EDITORS_TARGET_INVALID');
+  }
   if (name === 'upload-drive-file' && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
     || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -456,17 +486,19 @@ class Editor {
     return this.navigate(this.navigationUrl ?? this.url, { knownEditor: true });
   }
 
-  async prepareReplacement() {
+  async openExactEditor(wholeFile = false) {
     this.stage = 'document_observation';
     const frame = await this.readFrame();
-    // The exact live file/tab can go straight to the baseline export. Reloading
-    // it discards the editor. Reuse only the requested URL with its selector;
+    // Keep an exact live editor instead of interrupting its autosave with a
+    // page reload. Reuse only the requested URL with its selector;
     // a bare file link may need navigation to Google's default tab.
     // A protected refusal must never turn into a navigation or an input.
     if (frame?.state !== 'preparing' && !(frame?.state === 'error' && frame.reason === 'session_closed' && !this.sessionId)) {
       const ready = this.acceptReady(frame);
       if (ready.kind !== 'trelio.browser-text/v1') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
-      if (ready.documentReference === this.url) return this.verifyTitle(this.verifyTarget(ready));
+      const sameFile = ready.documentReference && wholeFile
+        && new URL(ready.documentReference).pathname === new URL(this.url).pathname;
+      if (ready.documentReference === this.url || sameFile) return this.verifyTitle(this.verifyTarget(ready));
     }
     this.stage = 'document_navigation';
     return this.verifyTitle(await this.reopen());
@@ -1053,12 +1085,26 @@ async function createDriveFolder(editor, spec) {
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
 }
 
-async function copyDocument(editor, spec) {
-  const russian = (await editor.observe()).title.endsWith('Google Документы');
-  const folder = russian ? 'Кнопка для выбора папки. Сейчас выбрана папка "Мой диск".' : 'Folder picker. Currently selected folder is "My Drive".';
+const myDriveCopyLabels = [
+  'Кнопка для выбора папки. Сейчас выбрана папка "Мой диск".',
+  'Folder picker. Currently selected folder is "My Drive".',
+];
+
+async function copyEditorFile(editor, spec, opened, command) {
+  editor.stage = 'copy_dialog';
   await editor.click(await editor.localized(UI.file, 'menuitem'));
-  await editor.click(await editor.localized(UI.copy, 'menuitem'));
-  const name = await editor.setField(UI.copyName, spec.newTitle, 'copy_title');
+  if (spec.kind === 'presentation') {
+    // Slides defaults its copy menu to a choice between the whole presentation
+    // and selected slides. Copy the whole deck even from a URL with a slide.
+    const submenus = UI.copy.flatMap(label => [label + ' ►', label + ' ▸']);
+    await editor.click(await editor.localized(submenus, 'menuitem'));
+    await editor.click(await editor.localized(UI.copyPresentation, 'menuitem'));
+  } else await editor.click(await editor.localized(UI.copy, 'menuitem'));
+  const russian = opened.title.endsWith(titleLabels[spec.kind][1]);
+  const newTitle = spec.newTitle ?? (russian ? 'Копия ' : 'Copy of ')
+    + visibleEditorTitle(opened.title, spec.kind);
+  if (!validNewTitle(newTitle, spec.kind)) throw new EditorFailure('EDITORS_SPEC_INVALID', editor.stage);
+  const name = await editor.setField(UI.copyName, newTitle, 'copy_title');
   // Tying all checks to the same observation avoids copying inherited
   // sharing or comments when Google restores earlier dialog preferences.
   const dialog = await editor.observe({ checks: [name] });
@@ -1066,7 +1112,7 @@ async function copyDocument(editor, spec) {
     const options = dialog.controls.filter(item => item.role === 'checkbox' && labels.includes(item.label));
     return options.length === 1 && options[0].checked === false;
   });
-  const destination = dialog.controls.filter(item => item.role === 'button' && item.label === folder);
+  const destination = dialog.controls.filter(item => item.role === 'button' && myDriveCopyLabels.includes(item.label));
   const confirm = dialog.controls.filter(item => item.role === 'button' && UI.copy.includes(item.label));
   if (!checks || destination.length !== 1 || confirm.length !== 1 || dialog.scanLimited || dialog.nextControlsOffset !== null
       || !dialog.fieldChecks?.some(result => result.id === name.id && result.state === 'matches')) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
@@ -1074,11 +1120,12 @@ async function copyDocument(editor, spec) {
     try { await editor.click({ frame: dialog, item: confirm[0] }); } catch { /* Verify the original copy only. */ }
     const until = performance.now() + 15_000;
     do {
-      const frame = await editor.call('read-text', { includeControls: true });
+      const frame = editor.acceptReady(await editor.readFrame({ includeControls: false }));
       if (frame.kind === 'trelio.browser-text/v1' && frame.documentReference
-          && visibleEditorTitle(frame.title, 'document') === displayText(spec.newTitle)) {
-        const copied = editorLink(frame.documentReference, 'document');
-        if (copied.id !== spec.id) return { outcome: 'verified', title: spec.newTitle, url: copied.url };
+          && visibleEditorTitle(frame.title, spec.kind) === displayText(newTitle)) {
+        const copied = editorLink(frame.documentReference, spec.kind);
+        if (copied.id !== spec.id) return { outcome: 'verified', title: newTitle, url: copied.url,
+          ...(command === 'copy-document' ? {} : { id: copied.id, kind: spec.kind }) };
       }
       await delay(250);
     } while (performance.now() < until);
@@ -1739,9 +1786,10 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   const editor = new Editor(perform, spec, platform, directRead);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
   if (name === 'replace-document-text') {
-    await editor.prepareReplacement();
+    await editor.openExactEditor();
     return replaceDocument(editor, spec);
   }
+  if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {
@@ -1778,7 +1826,6 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'add-sheet') return addSheet(editor);
   if (name === 'select-sheet') return selectSheet(editor, spec.sheet);
   if (name === 'show-document-tabs') return showDocumentTabs(editor);
-  if (name === 'copy-document') return copyDocument(editor, spec);
   if (name === 'append-sheet-rows') return appendSheetRows(editor, spec);
   if (name === 'write-sheet-range') return writeSheetRange(editor, spec);
   if (name === 'create-drive-folder') return createDriveFolder(editor, spec);

@@ -41,7 +41,8 @@ test('validate the exact editor URL and command before touching the host', async
 
 async function docsFixture(t, { errorAfterClick = false, persistWrite = true, initial = 'first marker', title = 'Fixture', fieldMismatch = false,
   unexpectedEdit = '', createPage = false, copyWithSharing = false, openedReference = null, targetReference = docUrl,
-  blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false } = {}) {
+  blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false,
+  copyFolder = 'My Drive' } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'fixture.txt');
@@ -81,7 +82,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
     if (page === 'download' && !withoutTextFormat) control('menuitem', 'Plain Text (.txt)');
     if (page === 'copy') {
       control('textbox', 'Name', () => { field = 'Name'; });
-      control('button', 'Folder picker. Currently selected folder is "My Drive".');
+      control('button', `Folder picker. Currently selected folder is "${copyFolder}".`);
       control('checkbox', 'Share it with the same people', undefined, copyWithSharing);
       control('checkbox', 'Copy comments and suggestions', undefined, false);
       control('button', 'Make a copy', () => {
@@ -481,13 +482,17 @@ test('copy verifies the My Drive destination and refuses inherited sharing witho
   const spec = parseWorkflow(command, JSON.stringify({ url, newTitle: 'My copy' }));
   const allowed = await docsFixture(t, { targetReference: url });
   const refused = await docsFixture(t, { targetReference: url, copyWithSharing: true });
+  const nested = await docsFixture(t, { targetReference: url, copyFolder: 'Source folder' });
   assert.deepEqual(await executeWorkflow(command, spec, allowed.perform), {
     outcome: 'verified', title: 'My copy', url: docUrl.replace('document_1234', 'document_9876'),
   });
   await assert.rejects(executeWorkflow(command, spec, refused.perform), error =>
     error.code === 'EDITORS_UI_UNSUPPORTED' && error.outcome === 'not_dispatched');
+  await assert.rejects(executeWorkflow(command, spec, nested.perform), error =>
+    error.code === 'EDITORS_UI_UNSUPPORTED' && error.outcome === 'not_dispatched');
   assert.equal(allowed.copyCount(), 1);
   assert.equal(refused.copyCount(), 0);
+  assert.equal(nested.copyCount(), 0);
 });
 
 test('adding a sheet verifies its new gid and never repeats the creation click', async () => {
@@ -527,6 +532,72 @@ test('adding a sheet verifies its new gid and never repeats the creation click',
 const presentationUrl = 'https://docs.google.com/presentation/d/synthetic_deck_1234/edit';
 const folderUrl = 'https://drive.google.com/drive/folders/synthetic_folder_1234';
 const parser = (name, spec) => parseWorkflow(name, JSON.stringify(spec));
+
+test('whole-editor copies use the native menu for each type and return only the new ID', async t => {
+  for (const [command, kind, url, suffix] of [
+    ['copy-file', 'spreadsheets', sheetUrl, 'Google Sheets'],
+    ['create-presentation-from-template', 'presentation', presentationUrl, 'Google Slides'],
+  ]) await t.test(kind, async () => {
+    const newUrl = new URL(url);
+    newUrl.pathname = newUrl.pathname.replace(/(?<=\/d\/)[A-Za-z0-9_-]+/u, 'new_native_copy_01');
+    let activeUrl = url, page = 'source', value, submissions = 0, navigations = 0, wholePresentation = false;
+    let actions = new Map(), currentFrame = 0;
+    function frame(args = {}) {
+      actions = new Map();
+      const controls = [];
+      const control = (role, label, action, attrs) => {
+        const x = controls.length + 20;
+        if (action) actions.set(x, action);
+        controls.push({ x, y: 30, role, label, ...attrs });
+      };
+      if (page === 'source') control('menuitem', 'File', () => { page = 'file'; });
+      if (page === 'file') control('menuitem', kind === 'presentation' ? 'Make a copy ►' : 'Make a copy',
+        () => { page = kind === 'presentation' ? 'submenu' : 'copy'; });
+      if (page === 'submenu') {
+        control('menuitem', 'Entire presentation', () => { wholePresentation = true; page = 'copy'; });
+        control('menuitem', 'Selected slides', () => assert.fail('only the whole deck can be copied'));
+      }
+      if (page === 'copy') {
+        control('textbox', 'Name', () => {});
+        control('button', 'Folder picker. Currently selected folder is "My Drive".');
+        control('checkbox', 'Share it with the same people', undefined, { checked: false });
+        control('checkbox', 'Copy comments', undefined, { checked: false });
+        control('button', 'Make a copy', () => {
+          submissions++;
+          page = 'created';
+          activeUrl = newUrl.href;
+          // A lost click acknowledgement may follow creation of a new file.
+          return { state: 'error', reason: 'browser_process_lost' };
+        });
+      }
+      return { state: 'ready', kind: 'trelio.browser-text/v1', title: (page === 'created' ? value : 'Source fixture') + ' - ' + suffix,
+        documentReference: activeUrl, sessionId: 'native-account', frameId: String(++currentFrame),
+        scanLimited: false, nextControlsOffset: null, nextOffset: null, text: '',
+        controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+        ...(args.checks ? { fieldChecks: args.checks.map(check => ({
+          id: check.id, state: check.values[0] === value ? 'matches' : 'different',
+        })) } : {}) };
+    }
+    const perform = async (operation, args) => {
+      if (operation === 'navigate') navigations++;
+      if (operation === 'click') {
+        assert.equal(args.frameId, String(currentFrame));
+        const error = actions.get(args.x)();
+        if (error) return error;
+      }
+      if (operation === 'type-text') value = args.text;
+      return frame(args);
+    };
+    const spec = parser(command, { url: kind === 'presentation' ? new URL(url).pathname.split('/')[3] : url });
+    const result = await executeWorkflow(command, spec, perform);
+    assert.deepEqual(result, { outcome: 'verified', id: 'new_native_copy_01', kind, url: newUrl.href, title: 'Copy of Source fixture' });
+    assert.equal(submissions, 1);
+    assert.equal(navigations, 0, 'copy reuses the already open file even when the editor shows an active sheet');
+    assert.equal(wholePresentation, kind === 'presentation');
+  });
+  assert.throws(() => parser('create-presentation-from-template', { url: sheetUrl }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parser('copy-file', { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+});
 
 test('open Drive search without switching accounts or interpreting the query as a URL', () => {
   const title = 'type:presentation title:Отчёт &test=1';
