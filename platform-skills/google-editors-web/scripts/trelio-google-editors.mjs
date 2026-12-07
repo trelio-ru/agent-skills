@@ -206,6 +206,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     }
     if (operation === 'rename-file' && parsed.spec.kind === 'drive-file'
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'duplicate-sheet-in-new-spreadsheet' && (host.VISUAL_ALT_SHIFT_S_API !== 'trelio.visual-alt-shift-s/v1'
+      || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1'
+      || parsed.spec.newSheetName != null && host.VISUAL_FOCUSED_TEXTBOX_API !== 'trelio.visual-focused-textbox/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     const captureCopyLink = !guest && host.VISUAL_COPIED_REFERENCE_API === 'trelio.visual-copied-reference/v1';
     const driveCollectionControls = rowControls && captureCopyLink
       && host.VISUAL_ROW_VIEWPORT_API === 'trelio.visual-row-viewport/v1'

@@ -756,6 +756,87 @@ test('a failed Sheets popup resolves the one new workbook before applying its fi
   });
 });
 
+test('one-sheet copy uses the active gid and renames only the copied tab', async () => {
+  const command = 'duplicate-sheet-in-new-spreadsheet';
+  const source = sheetUrl.replace('gid=0', 'gid=7');
+  const copy = 'https://docs.google.com/spreadsheets/d/synthetic_single_copy/edit#gid=11';
+  const sheets = { source: 'Second sheet', copy: 'Second sheet' };
+  const spec = parser(command, { url: 'synthetic_sheet_1234', sheet: sheets.source, newTitle: 'New book', newSheetName: 'New tab' });
+  let url = sheetUrl, stage = 'book', copyTitle = 'Untitled spreadsheet', input;
+  let frameId, serial = 0, actions, createClicks = 0, writes = 0, showFocusedField = true;
+  const frame = (args = {}) => {
+    frameId = String(++serial);
+    actions = new Map();
+    const controls = [];
+    const control = (role, label, action, attrs) => {
+      const x = 20 + controls.length;
+      controls.push({ x, y: 30, role, label, ...attrs });
+      if (action) actions.set(x, action);
+    };
+    if (stage === 'book') {
+      control('button', url === copy ? sheets.copy : sheets.source, () => { if (url !== copy) url = source; });
+      if (url === copy) control('textbox', 'Rename', () => { stage = 'titleInput'; });
+    }
+    if (stage === 'tabMenu' && url === source) control('menuitem', 'Copy to… ►', () => { stage = 'destination'; });
+    if (stage === 'destination') control('menuitem', 'New spreadsheet', () => {
+      createClicks++;
+      stage = 'created';
+      return { state: 'error', reason: 'browser_process_lost' };
+    });
+    if (stage === 'created') control('button', 'Open', () => { url = copy; stage = 'book'; });
+    if (stage === 'tabMenu' && url === copy) control('menuitem', 'Rename', () => { stage = 'tabInput'; });
+    if (stage === 'tabInput' && showFocusedField) control('textbox', '', undefined, { focused: true });
+    control('button', 'Document status: Saved to Drive');
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'native-account', frameId,
+      documentReference: url, title: `${url === copy ? copyTitle : 'Source'} - Google Sheets`,
+      text: stage === 'created' ? 'Open the copied sheet' : '', scanLimited: false, nextControlsOffset: null,
+      controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+      fieldChecks: args.checks?.map(field => ({ id: field.id, state: field.values[0] === input ? 'matches' : 'different' })) };
+  };
+  const perform = async (operation, args) => {
+    if (operation === 'navigate') {
+      assert.equal(args.url, url === copy ? copy : sheetUrl.split('#')[0]);
+    } else if (['click', 'key', 'type-text'].includes(operation)) {
+      assert.equal(args.frameId, frameId);
+      if (operation === 'click') {
+        if (stage === 'created') assert.equal(args.expectedButtonLabel, 'Open');
+        const error = actions.get(args.x)();
+        if (error) return error;
+      } else if (args.key === 'Alt+Shift+S') {
+        assert.ok(url === source || url === copy);
+        stage = 'tabMenu';
+      } else if (operation === 'type-text') {
+        writes++;
+        assert.ok(url === copy && ['titleInput', 'tabInput'].includes(stage));
+        input = args.text;
+      } else if (args.key === 'Enter') {
+        if (stage === 'tabInput') sheets.copy = input;
+        else if (stage === 'titleInput') copyTitle = input;
+        else assert.fail(`save outside a name field: ${stage}`);
+        stage = 'book';
+      } else assert.equal(args.key, 'Control+A');
+    }
+    return frame(args);
+  };
+  assert.deepEqual(await executeWorkflow(command, spec, perform, { platform: 'linux' }), {
+    outcome: 'verified', id: 'synthetic_single_copy', kind: 'spreadsheets', url: copy, title: 'New book', sheet: 'New tab',
+  });
+  assert.equal(createClicks, 1);
+  assert.deepEqual(sheets, { source: 'Second sheet', copy: 'New tab' });
+
+  url = sheetUrl;
+  stage = 'book';
+  sheets.copy = sheets.source;
+  showFocusedField = false;
+  await assert.rejects(executeWorkflow(command, spec, perform, { platform: 'linux' }), error =>
+    error.outcome === 'unknown' && error.stage === 'sheet_copy_tab_rename' && error.reference?.url === copy);
+  assert.equal(createClicks, 2, 'one creation per explicit invocation, even when the rename fails');
+  assert.equal(writes, 2, 'only the first copy received two name inputs');
+  assert.equal(sheets.copy, sheets.source);
+  assert.throws(() => parser(command, { url: docUrl, sheet: sheets.source, newTitle: 'New book' }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parser(command, { url: source, sheet: sheets.source, newTitle: 'New book', newSheetName: ' ' }), /EDITORS_SPEC_INVALID/u);
+});
+
 test('open Drive search without switching accounts or interpreting the query as a URL', () => {
   const title = 'type:presentation title:Отчёт &test=1';
   const parsed = parseCommand(['open-home', '--editor', 'drive', '--query', title]);
