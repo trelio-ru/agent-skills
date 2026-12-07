@@ -200,6 +200,20 @@ const fields = {
   'duplicate-sheet-in-new-spreadsheet': ['sheet', 'newTitle', 'newSheetName'],
 };
 const createKind = { 'create-document': 'document', 'create-spreadsheet': 'spreadsheets', 'create-presentation': 'presentation' };
+const driveEditorMenus = {
+  document: {
+    groups: ['Google Docs', 'Google Документы'],
+    blank: [['Blank document', 'Create document'], ['Создать документ']],
+  },
+  spreadsheets: {
+    groups: ['Google Sheets', 'Google Таблицы'],
+    blank: [['Blank spreadsheet', 'Create spreadsheet'], ['Создать таблицу']],
+  },
+  presentation: {
+    groups: ['Google Slides', 'Google Презентации'],
+    blank: [['Blank presentation', 'Create presentation'], ['Создать презентацию']],
+  },
+};
 const titleLabels = {
   document: ['Google Docs', 'Google Документы'], spreadsheets: ['Google Sheets', 'Google Таблицы'],
   presentation: ['Google Slides', 'Google Презентации'], 'drive-folder': ['Google Drive', 'Google Диск'],
@@ -241,8 +255,11 @@ export function parseWorkflow(name, raw) {
     return { ...spec, kind: search ? 'drive-search' : 'drive-recent', url: page.href, collection: true };
   }
   if (Object.hasOwn(createKind, name)) {
-    if (Object.keys(spec).length !== 1 || !validNewTitle(spec.title, createKind[name])) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    return { kind: createKind[name], newTitle: spec.title };
+    const kind = createKind[name];
+    if (Object.keys(spec).some(key => key !== 'title' && key !== 'folderUrl')
+      || !validNewTitle(spec.title, kind)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const folder = Object.hasOwn(spec, 'folderUrl') ? editorLink(spec.folderUrl, 'drive-folder') : undefined;
+    return { kind, newTitle: spec.title, ...(folder ? { folder } : {}) };
   }
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
@@ -1174,6 +1191,7 @@ async function showDocumentTabs(editor) {
 }
 
 async function createFile(editor, spec) {
+  if (spec.folder) return createFileInDriveFolder(editor, spec);
   try {
     // This is Google's ordinary browser creation page. Navigation itself
     // creates the file, hence all subsequent failures keep an unknown fence.
@@ -1185,6 +1203,83 @@ async function createFile(editor, spec) {
   } catch {
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
   }
+}
+
+async function createFileInDriveFolder(editor, spec) {
+  const folder = new Editor(editor.perform, spec.folder, editor.platform);
+  folder.stage = 'drive_create_editor';
+  await folder.reopen();
+  const menu = await folder.localized(UI.driveNew, 'button');
+  const language = UI.driveNew.indexOf(menu.item.label);
+  const { groups, blank } = driveEditorMenus[spec.kind];
+  const group = groups[language];
+  await folder.click(menu);
+  await folder.click(await folder.control([group], 'menuitem', group));
+  let action;
+  for (const label of blank[language]) {
+    action = await folder.control(name => name === label || name.startsWith(label + ' '), 'menuitem', label, undefined, true);
+    if (action.item) break;
+  }
+  if (!action?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', folder.stage);
+
+  let created;
+  let stage = 'drive_create_editor_open';
+  try {
+    // The final submenu item creates a blank editor. Chromium can return a
+    // frame from the folder while Google opens the result in another tab.
+    // Observe the original dispatch without opening another blank editor.
+    let frame;
+    try { frame = await folder.click(action); } catch { /* Inspect only the current tab. */ }
+    const until = performance.now() + 15_000;
+    do {
+      frame ??= folder.acceptReady('read-text', await folder.readFrame({ includeControls: false }));
+      if (frame.documentReference) {
+        const current = editorLink(frame.documentReference);
+        if (current.kind === spec.kind) {
+          created = current;
+          break;
+        }
+        // Account-indexed and canonical Drive links may describe the same
+        // folder while a new editor tab is opening.
+        if (current.kind !== 'drive-folder' || current.id !== spec.folder.id) {
+          throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+        }
+      }
+      await delay(250);
+      frame = undefined;
+    } while (performance.now() < until);
+    if (!created) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+    const file = new Editor(editor.perform, created, editor.platform);
+    file.sessionId = folder.sessionId;
+    stage = 'drive_create_editor_rename';
+    await file.openExactEditor(true);
+    const named = await renameFile(file, spec.newTitle);
+    stage = 'drive_create_editor_parent';
+    await verifyCreatedEditorInDriveFolder(folder, created, spec.newTitle);
+    return { ...named, id: created.id, kind: spec.kind, parentUrl: spec.folder.url };
+  } catch (error) {
+    const failure = new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown', error instanceof EditorFailure ? error.browser : undefined);
+    if (created) failure.reference = created.url;
+    throw failure;
+  }
+}
+
+async function verifyCreatedEditorInDriveFolder(folder, created, wantedTitle) {
+  const opened = await folder.reopen();
+  const label = displayText(wantedTitle);
+  let cursor;
+  do {
+    const page = await driveOrderedPage(folder, opened, { ...folder.spec, cursor });
+    for (const { name, rowIndex } of page.items) {
+      if (name !== label) continue;
+      // Titles can collide. Only the exact native link of a row in this
+      // folder establishes placement, even after the name has been saved.
+      const item = await driveRowReference(folder, name, rowIndex, page.rowCount);
+      if (item.id === created.id && item.kind === created.kind) return;
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', folder.stage);
 }
 
 function confirmedDriveFolder(frame, name) {

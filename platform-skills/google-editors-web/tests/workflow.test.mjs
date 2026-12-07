@@ -595,6 +595,87 @@ const presentationUrl = 'https://docs.google.com/presentation/d/synthetic_deck_1
 const folderUrl = 'https://drive.google.com/drive/folders/synthetic_folder_1234';
 const parser = (name, spec) => parseWorkflow(name, JSON.stringify(spec));
 
+test('editor creation in a Drive folder requires the new ID in that exact folder', async t => {
+  const title = 'Shared title';
+  const wrongUrl = docUrl.replace('document_1234', 'different_document_1234');
+  const indexedFolder = folderUrl.replace('/drive/folders/', '/drive/u/0/folders/');
+  for (const [command, kind, app, blank, suffix, url] of [
+    ['create-document', 'document', 'Google Docs', 'Blank document', 'Google Docs', docUrl],
+    ['create-spreadsheet', 'spreadsheets', 'Google Sheets', 'Blank spreadsheet', 'Google Sheets', sheetUrl],
+    ['create-presentation', 'presentation', 'Google Slides', 'Blank presentation', 'Google Slides', presentationUrl],
+  ]) await t.test(kind, async () => {
+    for (const placed of [true, false]) {
+      const spec = parser(command, { title, folderUrl });
+      assert.equal(spec.folder.url, folderUrl);
+      let page = 'folder', currentTitle = 'Untitled', frameId, serial = 0, selected = 0, creates = 0;
+      const rows = placed ? [wrongUrl, url] : [wrongUrl];
+      const links = [];
+      const observed = (args = {}) => {
+        const controls = [];
+        const add = (label, role, x, state = {}) => controls.push({ label, role, x, y: 1, ...state });
+        const editing = page === 'editor';
+        if (editing) {
+          add('Rename', 'textbox', 4);
+          add('Document status: Saved to Drive', 'button', 5);
+        } else if (args.controlView === 'rows') {
+          rows.forEach((_, index) => add(title, 'row', index + 10, { rowIndex: index + 1, selected: selected === index + 1 }));
+        } else {
+          add('New', 'button', 1);
+          add('List', 'radio', 6, { checked: true });
+          if (page === 'menu') add(app, 'menuitem', 2);
+          if (page === 'submenu') add(blank + ' Ctrl+C then N', 'menuitem', 3);
+          if (selected) add('Copy link', 'button', 7);
+        }
+        frameId = 'create-in-folder-' + ++serial;
+        return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'native-folder-owner', frameId,
+          documentReference: editing ? url : indexedFolder,
+          title: editing ? currentTitle + ' - ' + suffix : 'Fixture - Google Drive',
+          text: '', scanLimited: false,
+          nextControlsOffset: !args.controlQuery && ['menu', 'submenu'].includes(page) ? 40 : null,
+          ...(args.controlView === 'rows' ? { rowViewport: { rowCount: rows.length, top: 0, remaining: 0, height: 100 } } : {}),
+          controls: controls.filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())),
+          ...(args.checks ? { fieldChecks: args.checks.map(check => ({ id: check.id,
+            state: check.values.includes(currentTitle) ? 'matches' : 'different' })) } : {}) };
+      };
+      const perform = async (operation, args) => {
+        if (operation === 'navigate') {
+          assert.ok(args.url === folderUrl || args.url === url);
+          page = args.url === folderUrl ? 'folder' : 'editor';
+          selected = 0;
+          return observed();
+        }
+        if (operation === 'read-text') {
+          if (page === 'opening') page = 'editor';
+          return observed(args);
+        }
+        assert.equal(args.frameId, frameId);
+        if (operation === 'click') {
+          if (args.x === 1) page = 'menu';
+          else if (args.x === 2) page = 'submenu';
+          else if (args.x === 3) { creates++; page = 'opening'; }
+          else if (args.x >= 10) selected = args.x - 9;
+        } else if (operation === 'type-text') {
+          assert.equal(page, 'editor');
+          currentTitle = args.text;
+        } else if (operation === 'capture-copy-link') {
+          links.push(rows[selected - 1]);
+          return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'native-folder-owner', url: rows[selected - 1] };
+        }
+        return observed();
+      };
+      const result = executeWorkflow(command, spec, perform);
+      if (placed) assert.deepEqual(await result, {
+        outcome: 'verified', kind, id: new URL(url).pathname.split('/')[3], title, url, parentUrl: folderUrl,
+      });
+      else await assert.rejects(result, error => error.outcome === 'unknown'
+        && error.stage === 'drive_create_editor_parent' && error.reference === url);
+      assert.deepEqual(links, rows, 'a matching name alone cannot verify the folder');
+      assert.equal(creates, 1, 'read-back never creates a second file');
+    }
+  });
+  assert.throws(() => parser('create-document', { title, folderUrl: docUrl }), /EDITORS_TARGET_INVALID/u);
+});
+
 test('whole-editor copies use the native menu for each type and return only the new ID', async t => {
   for (const [command, kind, url, suffix] of [
     ['copy-file', 'spreadsheets', sheetUrl, 'Google Sheets'],

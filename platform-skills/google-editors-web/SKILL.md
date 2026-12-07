@@ -84,6 +84,9 @@ metadata:
   Google. `sizeBytes` возвращается, если Google показывает точное число байтов.
 - `rename-file` принимает `{url, newTitle, title?}`. Для обычного файла
   Диска команда проверяет сохранённое имя по прежнему ID.
+- `create-document`, `create-spreadsheet` и `create-presentation` принимают
+  `{title, folderUrl?}`. По ссылке на папку команда создаёт файл из её меню
+  «Создать» и сверяет новый ID в списке этой папки.
 - `copy-file` копирует целый Документ, Таблицу или Презентацию.
   `create-presentation-from-template` принимает ссылку или нативный ID
   шаблона через `url`. Обе команды получают `newTitle` при необходимости
