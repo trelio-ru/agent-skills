@@ -661,6 +661,101 @@ test('whole-editor copies use the native menu for each type and return only the 
   assert.throws(() => parser('copy-file', { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
+test('a failed Sheets popup resolves the one new workbook before applying its final title', async t => {
+  for (const mode of ['success', 'other_match', 'foreign_session', 'rename_unknown']) await t.test(mode, async () => {
+    const command = 'copy-file', newTitle = 'Existing name';
+    const original = 'https://docs.google.com/spreadsheets/d/source_book_01/edit';
+    const copy = 'https://docs.google.com/spreadsheets/d/copied_book_01/edit';
+    const spec = parser(command, { url: original, newTitle });
+    const sessionId = 'synthetic owner';
+    let activeUrl, page = 'closed', title, temporary, field, selected = false;
+    let copies = 0, searches = 0, renames = 0, capturedLinks = 0;
+    let currentFrame = 0, actions;
+    const failure = (reason, extra) => ({ state: 'error', sessionId, reason, ...extra });
+    const popupFailure = () => failure('document_blocked', { documentDiagnostic: { stage: 'browser_error_page' },
+      ...(mode === 'foreign_session' ? { sessionId: 'other owner' } : {}) });
+    function frame(args = {}) {
+      actions = new Map();
+      const controls = [];
+      const control = (role, label, action, attrs) => {
+        const x = controls.length + 20;
+        if (action) actions.set(x, action);
+        controls.push({ x, y: 30, role, label, ...attrs });
+      };
+      if (page === 'source') control('menuitem', 'File', () => { page = 'file_menu'; });
+      if (page === 'file_menu') control('menuitem', 'Make a copy', () => { page = 'copy_dialog'; });
+      if (page === 'copy_dialog') {
+        control('textbox', 'Name', () => { field = 'copy'; });
+        control('button', 'Folder picker. Currently selected folder is "My Drive".');
+        control('checkbox', 'Share it with the same people', undefined, { checked: false });
+        control('checkbox', 'Copy comments', undefined, { checked: false });
+        control('button', 'Make a copy', () => { copies++; page = 'popup'; return popupFailure(); });
+      }
+      if (page === 'search' && searches === 2) {
+        if (args.controlView === 'rows') control('row', mode === 'other_match' ? newTitle : temporary,
+          () => { selected = true; }, { rowIndex: 1, selected });
+        if (selected) control('button', 'Copy link', () => {});
+      }
+      if (page === 'copy') {
+        control('textbox', 'Rename', () => { field = 'rename'; });
+        control('button', 'Document status: Saved to Drive');
+      }
+      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, frameId: String(++currentFrame),
+        title: page === 'search' ? 'Drive Search' : (title ?? 'Source book') + ' - Google Sheets',
+        ...(page === 'search' ? { pageVerified: args.expectedPageUrl === activeUrl } : { documentReference: activeUrl }),
+        text: '', scanLimited: false, nextOffset: null, nextControlsOffset: null,
+        ...(args.controlView === 'rows' ? { rowViewport: { rowCount: searches === 1 ? 0 : 1, top: 0, remaining: 0, height: 100 } } : {}),
+        controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+        ...(args.checks ? { fieldChecks: args.checks.map(check => ({ id: check.id,
+          state: check.values[0] === (field === 'copy' ? temporary : title) ? 'matches' : 'different' })) } : {}) };
+    }
+    const perform = async (operation, args) => {
+      if (operation === 'navigate') {
+        activeUrl = args.url;
+        if (activeUrl === original) page = 'source';
+        else if (activeUrl === copy) {
+          page = 'copy';
+          title ??= temporary;
+        } else {
+          assert.equal(new URL(activeUrl).searchParams.get('q'), `title:"${temporary}"`);
+          assert.match(temporary, /^Trelio copy [a-f0-9-]{36}$/u);
+          page = 'search';
+          searches++;
+        }
+      }
+      if (page === 'closed') return failure('session_closed');
+      if (page === 'popup') return popupFailure();
+      if (operation === 'click') return actions.get(args.x)() || frame();
+      if (operation === 'capture-copy-link') {
+        capturedLinks++;
+        return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: copy };
+      }
+      if (operation === 'type-text') {
+        if (field === 'copy') temporary = args.text;
+        else {
+          renames++;
+          title = args.text;
+          if (mode === 'rename_unknown') return failure('browser_process_lost');
+        }
+      }
+      return frame(args);
+    };
+    const run = executeWorkflow(command, spec, perform, { driveCollectionControls: true });
+    if (mode === 'success') assert.deepEqual(await run, { outcome: 'verified', kind: 'spreadsheets',
+      title: newTitle, id: 'copied_book_01', url: copy });
+    else await assert.rejects(run, error => {
+      assert.equal(error.outcome, 'unknown');
+      assert.deepEqual(error.copy, { temporaryTitle: temporary, targetTitle: newTitle });
+      assert.equal(error.reference, mode === 'rename_unknown' ? copy : undefined);
+      return true;
+    });
+    assert.equal(copies, 1, 'a failed popup never replays creation');
+    assert.equal(searches, mode === 'foreign_session' ? 0 : 2);
+    assert.equal(renames, mode === 'success' || mode === 'rename_unknown' ? 1 : 0);
+    assert.equal(capturedLinks, renames, 'unrelated rows never supply a link for recovery');
+  });
+});
+
 test('open Drive search without switching accounts or interpreting the query as a URL', () => {
   const title = 'type:presentation title:Отчёт &test=1';
   const parsed = parseCommand(['open-home', '--editor', 'drive', '--query', title]);

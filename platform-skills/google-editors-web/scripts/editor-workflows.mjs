@@ -3,7 +3,7 @@ import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, s
 import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, isAbsolute } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
@@ -1131,7 +1131,23 @@ const myDriveCopyLabels = [
   'Folder picker. Currently selected folder is "My Drive".',
 ];
 
-async function copyEditorFile(editor, spec, opened, command) {
+async function findSpreadsheetCopy(editor, temporaryTitle) {
+  const search = parseWorkflow('search-drive', JSON.stringify({ query: `title:"${temporaryTitle}"`, limit: 1 }));
+  const finder = new Editor(editor.perform, search, editor.platform);
+  finder.sessionId = editor.sessionId;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const page = await driveOrderedPage(finder, await finder.reopen(), search, { includeLinks: false });
+    if (page.rowCount === 0) continue; // Drive can index the new title after the popup fails.
+    const [row] = page.items;
+    if (page.rowCount !== 1 || row?.name !== temporaryTitle) break;
+    const item = await driveRowReference(finder, row.name, row.rowIndex, page.rowCount);
+    if (item.kind === 'spreadsheets' && item.id !== editor.spec.id) return editorLink(item.url, 'spreadsheets');
+    break;
+  }
+  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'copy_search', 'unknown');
+}
+
+async function copyEditorFile(editor, spec, opened, command, recoverSpreadsheetCopy) {
   editor.stage = 'copy_dialog';
   await editor.click(await editor.localized(UI.file, 'menuitem'));
   if (spec.kind === 'presentation') {
@@ -1145,7 +1161,12 @@ async function copyEditorFile(editor, spec, opened, command) {
   const newTitle = spec.newTitle ?? (russian ? 'Копия ' : 'Copy of ')
     + visibleEditorTitle(opened.title, spec.kind);
   if (!validNewTitle(newTitle, spec.kind)) throw new EditorFailure('EDITORS_SPEC_INVALID', editor.stage);
-  const name = await editor.setField(UI.copyName, newTitle, 'copy_title');
+  // Sheets can save a copy while Chromium loses its popup URL. Give that
+  // one creation its own temporary name so a read-only search cannot mistake
+  // an existing or concurrently created copy with the requested final name.
+  const temporaryTitle = recoverSpreadsheetCopy ? `Trelio copy ${randomUUID()}` : undefined;
+  const copyTitle = temporaryTitle ?? newTitle;
+  const name = await editor.setField(UI.copyName, copyTitle, 'copy_title');
   // Tying all checks to the same observation avoids copying inherited
   // sharing or comments when Google restores earlier dialog preferences.
   const dialog = await editor.observe({ checks: [name] });
@@ -1157,21 +1178,51 @@ async function copyEditorFile(editor, spec, opened, command) {
   const confirm = dialog.controls.filter(item => item.role === 'button' && UI.copy.includes(item.label));
   if (!checks || destination.length !== 1 || confirm.length !== 1 || dialog.scanLimited || dialog.nextControlsOffset !== null
       || !dialog.fieldChecks?.some(result => result.id === name.id && result.state === 'matches')) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+  let copied, canLookUp = Boolean(temporaryTitle);
   try {
     try { await editor.click({ frame: dialog, item: confirm[0] }); } catch { /* Verify the original copy only. */ }
     const until = performance.now() + 15_000;
     do {
-      const frame = editor.acceptReady('read-text', await editor.readFrame({ includeControls: false }));
+      const observed = await editor.readFrame({ includeControls: false });
+      if (canLookUp && observed?.state === 'error' && observed.reason === 'document_blocked'
+        && observed.documentDiagnostic?.stage === 'browser_error_page') {
+        editor.pinSession(observed);
+        break;
+      }
+      const frame = editor.acceptReady('read-text', observed);
       if (frame.kind === 'trelio.browser-text/v1' && frame.documentReference
-          && visibleEditorTitle(frame.title, spec.kind) === displayText(newTitle)) {
-        const copied = editorLink(frame.documentReference, spec.kind);
-        if (copied.id !== spec.id) return { outcome: 'verified', title: newTitle, url: copied.url,
-          ...(command === 'copy-document' ? {} : { id: copied.id, kind: spec.kind }) };
+          && visibleEditorTitle(frame.title, spec.kind) === displayText(copyTitle)) {
+        const target = editorLink(frame.documentReference, spec.kind);
+        if (target.id !== spec.id) { copied = target; break; }
       }
       await delay(250);
     } while (performance.now() < until);
-  } catch { /* The copy click is never replayed. */ }
-  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
+  } catch { canLookUp = false; } // A protected refusal or lost session never authorizes switching routes.
+  let stage = 'readback';
+  try {
+    if (!copied && canLookUp) {
+      stage = 'copy_search';
+      copied = await findSpreadsheetCopy(editor, temporaryTitle);
+    }
+    if (!copied) throw Error('unverified copy');
+    if (temporaryTitle) {
+      stage = 'copy_rename';
+      const created = new Editor(editor.perform, { ...copied, title: temporaryTitle }, editor.platform);
+      created.sessionId = editor.sessionId;
+      await created.openExactEditor(true);
+      const renamed = await renameFile(created, newTitle);
+      copied.url = renamed.url;
+    }
+    return { outcome: 'verified', title: newTitle, url: copied.url,
+      ...(command === 'copy-document' ? {} : { id: copied.id, kind: spec.kind }) };
+  } catch {
+    // The creation and any possible rename stay single-dispatch, even if a
+    // later browser read fails. Keep the known locator for reconciliation.
+    const failure = new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown');
+    if (copied) failure.reference = copied.url;
+    if (temporaryTitle) failure.copy = { temporaryTitle, targetTitle: newTitle };
+    throw failure;
+  }
 }
 
 async function replaceDocument(editor, spec) {
@@ -1485,7 +1536,7 @@ async function scrollDriveRows(editor, frame, deltaY) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
-async function driveOrderedPage(editor, opened, spec) {
+async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = {}) {
   editor.stage = 'drive_rows';
   if (!spec.collection) await openDriveList(editor, opened);
   const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
@@ -1567,6 +1618,7 @@ async function driveOrderedPage(editor, opened, spec) {
   }
   const nextCursor = target < count ? `${target}.${prefix.digest('base64url')}` : null;
   if (spec.collection) {
+    if (!includeLinks) return { kind: spec.kind, items, rowCount: count, nextCursor };
     const linked = [];
     for (const { name, rowIndex } of items) {
       linked.push(await driveRowReference(editor, name, rowIndex, count));
@@ -1850,7 +1902,7 @@ async function readDirectDocument(name, editor, spec) {
   }
 }
 
-export async function executeWorkflow(name, spec, perform, { platform = process.platform } = {}) {
+export async function executeWorkflow(name, spec, perform, { platform = process.platform, driveCollectionControls = false } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
   const editor = new Editor(perform, spec, platform, directRead);
@@ -1859,7 +1911,8 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
     await editor.openExactEditor();
     return replaceDocument(editor, spec);
   }
-  if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name);
+  if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
+    spec.kind === 'spreadsheets' && driveCollectionControls);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {

@@ -207,9 +207,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (operation === 'rename-file' && parsed.spec.kind === 'drive-file'
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     const captureCopyLink = !guest && host.VISUAL_COPIED_REFERENCE_API === 'trelio.visual-copied-reference/v1';
-    if (driveCollectionCommands.includes(operation) && (!rowControls || !captureCopyLink
-      || host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1'
-      || host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1')) {
+    const driveCollectionControls = rowControls && captureCopyLink
+      && host.VISUAL_ROW_VIEWPORT_API === 'trelio.visual-row-viewport/v1'
+      && host.VISUAL_EXACT_PAGE_CONTROLS_API === 'trelio.visual-exact-page-controls/v1';
+    if (driveCollectionCommands.includes(operation) && !driveCollectionControls) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
@@ -232,7 +233,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       ...(guest ? { externalNavigation: false } : businessFields === fieldCheckPolicy ? { tablePaste: true } : {}), operation: op, args, env });
     dispatched = true;
     if (parsed.spec) {
-      const result = await executeWorkflow(operation, parsed.spec, perform);
+      const result = await executeWorkflow(operation, parsed.spec, perform, { driveCollectionControls });
       if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };
     }
@@ -248,7 +249,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     // errors never expose a URL, cell contents, file paths or provider stack.
     if (error instanceof EditorFailure) return { ...failure(code, error.outcome, error.stage),
       ...(error.range ? { range: error.range } : {}), ...(error.reference ? { reference: error.reference } : {}),
-      ...(error.browser ? { browser: error.browser } : {}) };
+      ...(error.browser ? { browser: error.browser } : {}), ...(error.copy ? { copy: error.copy } : {}) };
     return failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight');
   }
 }
