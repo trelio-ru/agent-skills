@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
+export const drivePropertiesPath = '/odp/embed';
 const UI = Object.freeze({
   edit: ['Edit', 'Правка'],
   findReplace: ['Find and replace', 'Найти и заменить'],
@@ -20,6 +21,8 @@ const UI = Object.freeze({
   file: ['File', 'Файл'],
   download: ['Download', 'Скачать'],
   rename: ['Rename', 'Переименовать'],
+  confirmRename: ['OK', 'ОК'],
+  cancelRename: ['Cancel', 'Отмена'],
   addSheet: ['Add sheet', 'Добавить лист'],
   allSheets: ['All sheets', 'Все листы'],
   sheetNameBox: ['Sheet address'],
@@ -31,6 +34,7 @@ const UI = Object.freeze({
   driveFolderName: ['New folder', 'Новая папка'],
   driveList: ['List', 'Список'],
   driveCopyLink: ['Copy link', 'Копировать ссылку'],
+  driveProperties: ['File details', 'Details', 'Свойства'],
   driveUploadFile: ['File upload', 'Загрузить файл'],
   driveKeepBoth: ['Keep both files', 'Keep both', 'Сохранить оба файла'],
   driveUploadConfirm: ['Upload', 'Загрузить'],
@@ -128,7 +132,7 @@ export const workflowCommands = Object.freeze([
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
-  'download-drive-original', 'upload-drive-file', 'read-file-comments',
+  'download-drive-original', 'upload-drive-file', 'read-file-comments', 'read-drive-metadata',
 ]);
 
 const fields = {
@@ -138,6 +142,7 @@ const fields = {
   'list-drive-folder-page': ['limit', 'cursor'],
   'resolve-drive-folder-item': ['rowIndex', 'name'],
   'download-drive-original': [],
+  'read-drive-metadata': [],
   'upload-drive-file': ['file'],
   'read-file-comments': ['cursor', 'limit'],
   'export-slide-thumbnail': [],
@@ -258,6 +263,9 @@ export function parseWorkflow(name, raw) {
     || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  if (name === 'read-drive-metadata' && link.kind !== 'drive-file') {
+    throw new EditorFailure('EDITORS_TARGET_INVALID');
+  }
   if (name === 'read-file-comments') {
     if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
     if (Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
@@ -303,7 +311,7 @@ export function parseWorkflow(name, raw) {
     parseRange(lettersForColumn(startColumn + rows[0].length - 1) + '1');
     return { ...spec, ...link, column, startColumn };
   }
-  if (Object.hasOwn(spec, 'newTitle') && (['drive-folder', 'drive-file'].includes(link.kind) && name === 'rename-file'
+  if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' && name === 'rename-file'
       || !validNewTitle(spec.newTitle, link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
@@ -613,6 +621,145 @@ async function renameFile(editor, newTitle) {
   } catch {
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
   }
+}
+
+function originalRenameDialog(frame) {
+  const [heading] = frame.text.split('\n');
+  if (!UI.rename.includes(heading) || frame.scanLimited || frame.nextControlsOffset !== null) return null;
+  const buttons = frame.controls.filter(item => item.role === 'button');
+  const confirm = buttons.filter(item => UI.confirmRename.includes(item.label));
+  const cancel = buttons.filter(item => UI.cancelRename.includes(item.label));
+  // The viewed binary has no editable body. Google opens its own modal and
+  // focuses the only field; the modal's two actions fence input to the name.
+  return confirm.length === 1 && cancel.length === 1 ? confirm[0] : null;
+}
+
+async function waitForDriveObservation(editor, frame, matches) {
+  const until = performance.now() + 6_000;
+  while (!matches(frame) && performance.now() < until) {
+    // The viewer publishes the file title before it mounts the chrome.
+    // Observe the exact same file until its native controls are present.
+    await delay(180);
+    frame = await editor.observe();
+  }
+  if (!matches(frame)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  return frame;
+}
+
+async function renameDriveOriginal(editor, opened, newTitle) {
+  const oldTitle = visibleEditorTitle(opened.title, 'drive-file');
+  const verified = () => ({ outcome: 'verified', id: editor.spec.id, title: newTitle, url: editor.url });
+  if (oldTitle === displayText(newTitle)) return verified();
+  editor.stage = 'drive_rename_open';
+  const names = [`Rename file ${oldTitle}`, `Переименовать файл ${oldTitle}`];
+  await waitForDriveObservation(editor, opened, frame => frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)
+    || item.role === 'button' && names.includes(item.label)));
+  const toolbar = names.every(name => name.length <= 120) ? await editor.localized(names, 'button', true) : null;
+  if (toolbar?.item) {
+    await editor.call('click', { frameId: toolbar.frame.frameId, x: toolbar.item.x, y: toolbar.item.y,
+      expectedButtonLabel: toolbar.item.label });
+  } else {
+    // The accessible title button has a bounded label. The native File
+    // menu presents the same action without requiring the full filename.
+    await editor.click(await editor.localized(UI.file, 'menuitem'));
+    await editor.click(await editor.localized(UI.rename, 'menuitem'));
+  }
+  let frame = await waitForDriveObservation(editor, await editor.observe(), originalRenameDialog);
+  await editor.call('key', { frameId: frame.frameId, key: editor.platform === 'darwin' ? 'Meta+A' : 'Control+A' });
+  frame = await editor.observe();
+  if (!originalRenameDialog(frame)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  try {
+    await editor.call('type-text', { frameId: frame.frameId, text: newTitle });
+    frame = await editor.observe();
+    const confirm = originalRenameDialog(frame);
+    if (!confirm) throw Error('unverified rename dialog');
+    await editor.call('click', { frameId: frame.frameId, x: confirm.x, y: confirm.y, expectedButtonLabel: confirm.label });
+  } catch {
+    // After typing or clicking, only read-back can establish the outcome.
+    // A native acknowledgement can be lost after Drive has saved the title.
+  }
+  editor.stage = 'readback';
+  try {
+    const until = performance.now() + 8_000;
+    do {
+      frame = await editor.observe();
+      if (!originalRenameDialog(frame) && visibleEditorTitle(frame.title, 'drive-file') === displayText(newTitle)) {
+        editor.verifyTitle(await editor.reopen(), newTitle);
+        return verified();
+      }
+      await delay(250);
+    } while (performance.now() < until);
+  } catch { /* The same file could not be confirmed after the original input. */ }
+  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+}
+
+const drivePropertyNames = {
+  'Тип': 'typeDisplay', 'Type': 'typeDisplay',
+  'Размер': 'sizeDisplay', 'Size': 'sizeDisplay',
+  'Занимает': 'storageDisplay', 'Storage used': 'storageDisplay',
+  'Местоположение': 'location', 'Location': 'location',
+  'Владелец': 'ownerDisplay', 'Owner': 'ownerDisplay',
+  'Изменено': 'modifiedDisplay', 'Modified': 'modifiedDisplay',
+  'Создано': 'createdDisplay', 'Создан': 'createdDisplay', 'Created': 'createdDisplay',
+  'Открыто': 'openedDisplay', 'Opened': 'openedDisplay',
+};
+
+function visibleDriveProperties(text) {
+  const lines = text.split('\n');
+  const heading = lines.findIndex(label => ['Сведения о файле', 'File details'].includes(label));
+  if (heading < 0) return null;
+  const properties = {};
+  for (let index = heading + 1; index + 1 < lines.length; index++) {
+    const label = lines[index], value = lines[index + 1];
+    if (!Object.hasOwn(drivePropertyNames, label) || !value || Object.hasOwn(drivePropertyNames, value)) continue;
+    // Drive resolves Location after the type and size are already painted.
+    // A visible loading placeholder is not a value from the file record.
+    if (/^(?:Загрузка|Loading)(?:…|\.{3})?$/u.test(value)) return null;
+    const key = drivePropertyNames[label];
+    if (Object.hasOwn(properties, key)) return null;
+    properties[key] = value;
+  }
+  // The viewer may round sizes or display a localized file type. Keep those
+  // native strings, and represent bytes only when the UI prints them exactly.
+  const bytes = /^(\d+) (?:байт(?:а|ов)?|bytes?)$/u.exec(properties.sizeDisplay ?? '');
+  if (bytes && Number.isSafeInteger(Number(bytes[1]))) properties.sizeBytes = Number(bytes[1]);
+  return properties.typeDisplay ? properties : null;
+}
+
+async function readDriveMetadata(editor, opened) {
+  editor.stage = 'drive_properties';
+  const readPanel = async () => {
+    const frame = await editor.perform('read-text', { embeddedTextPath: drivePropertiesPath, includeControls: false });
+    if (frame?.state === 'error' && frame.reason === 'stale_frame') {
+      editor.pinSession(frame);
+      return null;
+    }
+    return editor.verifyTarget(editor.acceptReady(frame));
+  };
+  let panel = await readPanel();
+  if (!panel && !/^(?:Панель свойств развернута\.|Details panel expanded\.?)$/mu.test(opened.text)) {
+    await waitForDriveObservation(editor, opened, frame => frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)));
+    await editor.click(await editor.localized(UI.file, 'menuitem'));
+    let action;
+    for (const label of UI.driveProperties) {
+      action = await editor.control(name => name === label || name === label + ' D', 'menuitem', label, undefined, true);
+      if (action.item) break;
+    }
+    if (!action?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    await editor.click(action);
+  }
+  const until = performance.now() + 6_000;
+  do {
+    if (!panel) panel = await readPanel();
+    if (panel?.embeddedTextPath === drivePropertiesPath && !panel.scanLimited && panel.nextOffset === null) {
+      const properties = visibleDriveProperties(panel.text);
+      if (properties) return { kind: 'drive-file', id: editor.spec.id, url: editor.url,
+        name: visibleEditorTitle(panel.title, 'drive-file'), properties };
+    }
+    panel = null;
+    await delay(180);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
 async function addSheet(editor) {
@@ -1384,16 +1531,22 @@ async function driveRowReference(editor, name, rowIndex) {
 async function downloadDriveOriginal(editor) {
   editor.stage = 'drive_original_download';
   const downloadFromCurrentFrame = async () => {
-    for (const label of UI.download) {
-      const frame = await editor.observe({ controlQuery: label });
-      // Files that Google cannot preview have a second Download button in
-      // the body. Prefer the standard top toolbar control on the exact file.
-      const buttons = frame.controls.filter(item => item.role === 'button' && item.label === label).sort((a, b) => a.y - b.y);
-      if (frame.nextControlsOffset !== null || frame.scanLimited || buttons[0]?.y === buttons[1]?.y && buttons.length > 1) {
-        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    const until = performance.now() + 6_000;
+    do {
+      for (const label of UI.download) {
+        const frame = await editor.observe({ controlQuery: label });
+        // Files that Google cannot preview have a second Download button in
+        // the body. Prefer the standard top toolbar control on the exact file.
+        const buttons = frame.controls.filter(item => item.role === 'button' && item.label === label).sort((a, b) => a.y - b.y);
+        if (frame.nextControlsOffset !== null || frame.scanLimited || buttons[0]?.y === buttons[1]?.y && buttons.length > 1) {
+          throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+        }
+        if (buttons.length) return editor.perform('download-attachment', { frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y });
       }
-      if (buttons.length) return editor.perform('download-attachment', { frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y });
-    }
+      // On a cold viewer the file title precedes the Download control.
+      // Keep observing the same document. No download has been dispatched.
+      await delay(180);
+    } while (performance.now() < until);
     throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   };
   let result = await downloadFromCurrentFrame();
@@ -1605,6 +1758,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   }
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
+  if (name === 'read-drive-metadata') return readDriveMetadata(editor, opened);
   if (name === 'list-drive-folder-page') return driveFolderPage(editor, opened, spec);
   if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
@@ -1620,7 +1774,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'inspect-file') return {
     kind: spec.kind, title: visibleEditorTitle(opened.title, spec.kind), url: editor.url,
   };
-  if (name === 'rename-file') return renameFile(editor, spec.newTitle);
+  if (name === 'rename-file') return spec.kind === 'drive-file' ? renameDriveOriginal(editor, opened, spec.newTitle) : renameFile(editor, spec.newTitle);
   if (name === 'add-sheet') return addSheet(editor);
   if (name === 'select-sheet') return selectSheet(editor, spec.sheet);
   if (name === 'show-document-tabs') return showDocumentTabs(editor);

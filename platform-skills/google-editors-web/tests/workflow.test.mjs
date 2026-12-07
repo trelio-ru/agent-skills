@@ -729,6 +729,84 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
   assert.equal(selected, 0);
 });
 
+test('renaming an original Drive file pins its viewer and saves its own native dialog once', async () => {
+  const command = 'rename-file';
+  const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
+  const spec = parser(command, { url, title: 'source.bin', newTitle: 'new.bin' });
+  let title = 'source.bin', input, modal = false, navigations = 0, saveCount = 0;
+  const perform = async (op, args) => {
+    if (op === 'navigate') {
+      assert.equal(args.url, url);
+      navigations++;
+    }
+    if (op === 'key') {
+      assert.equal(args.key, 'Meta+A');
+      assert.equal(modal, true);
+    }
+    if (op === 'type-text') {
+      assert.equal(modal, true);
+      input = args.text;
+    }
+    if (op === 'click') {
+      if (modal) {
+        assert.equal(args.expectedButtonLabel, 'ОК');
+        saveCount++;
+        title = input;
+        modal = false;
+        // The native viewer may save even when the acknowledgement is lost.
+        return { state: 'error', reason: 'operation_failed' };
+      }
+      assert.equal(args.expectedButtonLabel, 'Переименовать файл source.bin');
+      modal = true;
+    }
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
+      title: title + ' - Google Диск', documentReference: url, nextControlsOffset: null, scanLimited: false,
+      text: modal ? 'Переименовать\nОтмена\nОК' : title,
+      controls: modal ? [
+        { role: 'button', label: 'Отмена', x: 90, y: 80 }, { role: 'button', label: 'ОК', x: 100, y: 80 },
+      ] : [{ role: 'button', label: 'Переименовать файл ' + title, x: 20, y: 10 }] };
+  };
+  const result = await executeWorkflow(command, spec, perform, { platform: 'darwin' });
+  assert.deepEqual(result, { outcome: 'verified', id: 'synthetic_original_1234', title: 'new.bin', url });
+  assert.equal(saveCount, 1);
+  assert.equal(navigations, 2);
+});
+
+test('ordinary Drive metadata is read from the exact visible properties pane only', async () => {
+  const command = 'read-drive-metadata';
+  const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
+  const spec = parser(command, { url });
+  assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+  let menu = false, panel = false, wrongViewer = false, opens = 0, panelReads = 0;
+  const perform = async (op, args) => {
+    const frame = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
+      title: 'source.bin - Google Диск', documentReference: url, nextControlsOffset: null,
+      nextOffset: null, scanLimited: false, text: '' };
+    if (args.embeddedTextPath) {
+      assert.equal(op, 'read-text');
+      assert.deepEqual(args, { embeddedTextPath: '/odp/embed', includeControls: false });
+      if (!panel) return { state: 'error', reason: 'stale_frame', sessionId: 'private' };
+      const location = panelReads++ ? 'Тестовая папка' : 'Загрузка…';
+      return { ...frame, embeddedTextPath: args.embeddedTextPath, controls: [],
+        documentReference: wrongViewer ? url.replace('1234', '4567') : url,
+        text: ['Сведения о файле', 'Тип', 'Неизвестно', 'Размер', '7 байт', 'Местоположение', location, 'Владелец', 'я'].join('\n') };
+    }
+    if (op === 'click') {
+      if (menu) { assert.equal(args.x, 70); panel = true; opens++; }
+      else { assert.equal(args.x, 60); menu = true; }
+    } else assert.ok(['navigate', 'read-text'].includes(op));
+    return { ...frame, controls: menu ? [{ role: 'menuitem', label: 'Свойства D', x: 70, y: 80 }]
+      : [{ role: 'menuitem', label: 'Файл', x: 60, y: 80 }] };
+  };
+  assert.deepEqual(await executeWorkflow(command, spec, perform), { kind: 'drive-file', id: 'synthetic_original_1234',
+    url, name: 'source.bin', properties: { typeDisplay: 'Неизвестно', sizeDisplay: '7 байт', sizeBytes: 7,
+      location: 'Тестовая папка', ownerDisplay: 'я' } });
+  assert.equal(opens, 1);
+  wrongViewer = true;
+  await assert.rejects(executeWorkflow(command, spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(opens, 1, 'a stale panel never substitutes another viewer');
+});
+
 test('original Drive files use the exact viewer and a fresh Download control after a stale frame', async () => {
   const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
   const spec = parser('download-drive-original', { url: url.replace('/file/', '/file/u/3/'), title: 'source.bin' });
