@@ -107,8 +107,9 @@ test('rejects invalid input without echoing it and supports the signed text inpu
   assert.deepEqual(typed.body.args, { frameId, text: 'synthetic input' });
 
   assert.deepEqual(await run(['__trelio_accounts_import'], {}), { schemaVersion: 1, accounts: [] });
-  assert.equal(await fs.readFile(new URL('trelio-browser-text-input.json', root), 'utf8'),
-    '{"schemaVersion":1}\n');
+  // Match the host's marker check, which ignores the checkout's LF or CRLF.
+  const browserTextMarker = await fs.readFile(new URL('trelio-browser-text-input.json', root), 'utf8');
+  assert.equal(browserTextMarker.trim(), '{"schemaVersion":1}');
   assert.deepEqual(JSON.parse(await fs.readFile(new URL('trelio-skill-input.json', root), 'utf8')),
     { schemaVersion: 1, commands: [{ prefix: ['search'], kind: 'json' }] });
   const manifest = JSON.parse(await fs.readFile(new URL('release.json', root), 'utf8'));
