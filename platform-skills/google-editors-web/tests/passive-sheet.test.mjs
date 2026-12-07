@@ -102,7 +102,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !['setup','show-login','disconnect'].includes(c)).sort());
   assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
     ['commands','guides','doctor','export-slide-thumbnail','inspect-file','select-sheet','read-sheet-range','find-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
-      'read-presentation-structure','read-workbook-structure','read-sheet-cells','list-drive-folder-items','list-drive-folder-page','resolve-drive-folder-item','download-drive-original','read-file-comments','read-drive-metadata'].sort());
+      'read-presentation-structure','read-workbook-structure','read-sheet-cells','list-drive-folder-items','list-drive-folder-page','resolve-drive-folder-item','download-drive-original','read-file-comments','read-drive-metadata','search-drive','recent-drive-files'].sort());
 
   // Feed the same materialized entrypoint an old and a new host. The old
   // host would persist a normal download if called; reject it before any I/O.

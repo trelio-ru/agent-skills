@@ -661,6 +661,60 @@ test('guest releases allow the new direct reads, but never start a creation or a
   }
 });
 
+test('Drive collection pages bind the query and preserve separate links for equal names', async () => {
+  const command = 'search-drive';
+  const spec = parser(command, { query: 'title:"Same name"', limit: 1 });
+  assert.equal(new URL(spec.url).searchParams.get('q'), spec.query);
+  const ids = ['collection_doc_01', 'collection_doc_02'];
+  let active, selected = 0, clicks = 0, sessionId = 'private', verify = true;
+  const perform = async (op, args) => {
+    if (op === 'navigate') {
+      active = args.url;
+      selected = 0;
+    }
+    if (op === 'click') { selected = args.x; clicks++; }
+    if (op === 'capture-copy-link') return { state: 'ready', sessionId, kind: 'trelio.browser-copied-reference/v1',
+      url: `https://docs.google.com/document/d/${ids[selected - 1]}/edit` };
+    const data = ids.map((_, index) => ({ role: 'row', label: 'Same name', rowIndex: index + 1,
+      selected: selected === index + 1, x: index + 1, y: 30 + index }));
+    return { state: 'ready', sessionId, kind: 'trelio.browser-text/v1', frameId: 'native',
+      pageVerified: verify && args.expectedPageUrl === active, text: '', scanLimited: false, nextControlsOffset: null,
+      ...(args.controlView === 'rows' ? { rowViewport: { rowCount: data.length, top: 0, remaining: 0, height: 100 },
+        controls: args.controlQuery ? data : [{ role: 'row', label: 'Name Size', x: 1, y: 10 }, ...data] }
+        : { controls: [{ role: 'button', label: 'Copy link', x: 80, y: 10 }] }) };
+  };
+  const first = await executeWorkflow(command, spec, perform);
+  assert.deepEqual(first.items.map(item => [item.name, item.id]), [['Same name', ids[0]]]);
+  assert.ok(first.nextCursor);
+  const next = await executeWorkflow(command, { ...spec, cursor: first.nextCursor }, perform);
+  assert.deepEqual(next.items.map(item => [item.name, item.id]), [['Same name', ids[1]]]);
+  assert.equal(next.nextCursor, null);
+  await assert.rejects(executeWorkflow(command, parser(command, { query: 'different', cursor: first.nextCursor }), perform),
+    /EDITORS_TARGET_UNVERIFIED/u);
+  sessionId = 'new-session';
+  await assert.rejects(executeWorkflow(command, { ...spec, cursor: first.nextCursor }, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  verify = false;
+  await assert.rejects(executeWorkflow(command, spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(clicks, 2, 'a stale page or cursor never selects a row');
+});
+
+test('a Drive collection reports an empty result only after the expected page shows it', async () => {
+  const command = 'search-drive';
+  const spec = parser(command, { query: 'Missing QA name' });
+  await assert.rejects(executeWorkflow(command, spec, async (op) => ({
+    state: 'ready', sessionId: 'private', kind: 'trelio.browser-text/v1', frameId: 'native',
+    pageVerified: op === 'navigate', controls: [], text: 'По вашему запросу не найдено ни одного объекта', scanLimited: false, nextControlsOffset: null,
+  })), /EDITORS_TARGET_UNVERIFIED/u);
+  let navigated = false;
+  const result = await executeWorkflow(command, spec, async (op, args) => {
+    if (op === 'navigate') navigated = true;
+    else assert.equal(args.expectedPageUrl, spec.url);
+    return { state: 'ready', sessionId: 'private', kind: 'trelio.browser-text/v1', frameId: 'native',
+      pageVerified: navigated, controls: [], text: 'По вашему запросу не найдено ни одного объекта', scanLimited: false, nextControlsOffset: null };
+  });
+  assert.deepEqual(result, { kind: 'drive-search', items: [], rowCount: 0, nextCursor: null });
+});
+
 test('comments read the exact editor panel and group replies before issuing a bounded cursor', async () => {
   const command = 'read-file-comments';
   const headers = 'Комментарии\nВсе комментарии\nКомментарии для вас\nВсе типы\nВсе вкладки';

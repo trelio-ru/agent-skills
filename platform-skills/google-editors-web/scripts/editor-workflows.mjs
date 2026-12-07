@@ -135,6 +135,7 @@ export const workflowCommands = Object.freeze([
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'read-file-comments', 'read-drive-metadata',
+  'search-drive', 'recent-drive-files',
 ]);
 
 const fields = {
@@ -190,6 +191,7 @@ export const directDocumentReads = ['read-document', 'read-document-section', 'r
   'download-drive-original',
   ...officeStructuralReads];
 export const driveRowCommands = ['list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item'];
+export const driveCollectionCommands = ['search-drive', 'recent-drive-files'];
 const pageCursorPattern = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
 
 function literalText(value, limit, allowEmpty = false) {
@@ -201,6 +203,20 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (driveCollectionCommands.includes(name)) {
+    const search = name === 'search-drive';
+    const fields = search ? ['query', 'limit', 'cursor'] : ['limit', 'cursor'];
+    if (Object.keys(spec).some(key => !fields.includes(key))
+      || search && (!literalText(spec.query, 300) || !spec.query.trim())
+      || Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
+      || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const page = new URL(search ? '/drive/search' : '/drive/recent', DRIVE);
+    if (search) page.searchParams.set('q', spec.query);
+    if (page.href.length > 1536) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return { ...spec, kind: search ? 'drive-search' : 'drive-recent', url: page.href, collection: true };
+  }
   if (Object.hasOwn(createKind, name)) {
     if (Object.keys(spec).length !== 1 || !validNewTitle(spec.title, createKind[name])) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { kind: createKind[name], newTitle: spec.title };
@@ -434,7 +450,7 @@ class Editor {
   }
 
   async readFrame(args = {}) {
-    const params = { includeControls: true, ...args };
+    const params = { includeControls: true, ...args, ...(this.spec.collection ? { expectedPageUrl: this.url } : {}) };
     const first = await this.perform('read-text', params);
     if (first?.state !== 'error' || first.reason !== 'stale_frame') return first;
     // Chromium retired only this observation. Sample the same session once
@@ -451,6 +467,10 @@ class Editor {
   }
 
   verifyTarget(frame, allowNewSheet = false) {
+    if (this.spec.collection) {
+      if (frame.pageVerified !== true) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
+      return frame;
+    }
     let observed;
     try { observed = editorLink(frame.documentReference, this.spec.kind); }
     catch { throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage); }
@@ -1444,12 +1464,28 @@ async function scrollDriveRows(editor, frame, deltaY) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
-async function driveFolderPage(editor, opened, spec) {
+async function driveOrderedPage(editor, opened, spec) {
   editor.stage = 'drive_rows';
-  await openDriveList(editor, opened);
+  if (!spec.collection) await openDriveList(editor, opened);
   const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
   const after = cursor ? Number(cursor[1]) : 0;
   let frame = await editor.observe({ controlView: 'rows' });
+  const pendingRows = value => value.rowViewport?.rowCount === undefined || value.rowViewport.busy;
+  if (spec.collection && pendingRows(frame)) {
+    // Search results mount after the URL changes. A page witness alone
+    // identifies the query, not readiness or an empty result.
+    const until = performance.now() + 6_000;
+    while (pendingRows(frame) && performance.now() < until) {
+      const state = await editor.observe();
+      if (!cursor && !state.scanLimited && /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu.test(state.text)) {
+        return { kind: spec.kind, items: [], rowCount: 0, nextCursor: null };
+      }
+      const list = state.controls.filter(item => item.role === 'radio' && UI.driveList.includes(item.label));
+      if (list.length === 1 && list[0].checked === false) await editor.click({ frame: state, item: list[0] });
+      await delay(180);
+      frame = await editor.observe({ controlView: 'rows' });
+    }
+  }
   const count = frame.rowViewport?.rowCount;
   if (count === undefined || frame.rowViewport.busy || after && after >= count) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
@@ -1466,7 +1502,10 @@ async function driveFolderPage(editor, opened, spec) {
     if (frame.scanLimited || frame.rowViewport?.rowCount !== count || frame.rowViewport.busy) {
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     }
-    const visible = [...frame.controls];
+    // Drive can expose an unindexed column header as a row. The sequence
+    // and declared row count below still detect missing indexed records.
+    const indexed = controls => spec.collection ? controls.filter(row => row.rowIndex !== undefined) : controls;
+    const visible = [...indexed(frame.controls)];
     // The host can return several control pages for one unusually tall viewport.
     // All of them must still describe the same scroll position and list size.
     const top = frame.rowViewport.top;
@@ -1475,7 +1514,7 @@ async function driveFolderPage(editor, opened, spec) {
       if (frame.scanLimited || frame.rowViewport?.top !== top || frame.rowViewport.rowCount !== count || frame.rowViewport.busy) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
-      visible.push(...frame.controls);
+      visible.push(...indexed(frame.controls));
     }
     visible.sort((a, b) => a.rowIndex - b.rowIndex);
     let previous = 0;
@@ -1505,9 +1544,17 @@ async function driveFolderPage(editor, opened, spec) {
       frame = await scrollDriveRows(editor, frame, Math.max(1, Math.min(1600, remaining, Math.floor(height / 2))));
     }
   }
+  const nextCursor = target < count ? `${target}.${prefix.digest('base64url')}` : null;
+  if (spec.collection) {
+    const linked = [];
+    for (const { name, rowIndex } of items) {
+      linked.push(await driveRowReference(editor, name, rowIndex, count));
+    }
+    return { kind: spec.kind, items: linked, rowCount: count, nextCursor };
+  }
   return { kind: 'drive-folder', url: editor.url, items, rowCount: count,
     representation: 'drive_folder_page',
-    nextCursor: target < count ? `${target}.${prefix.digest('base64url')}` : null };
+    nextCursor };
 }
 
 async function driveFolderRows(editor, opened, spec, resolveLink) {
@@ -1525,7 +1572,7 @@ async function driveFolderRows(editor, opened, spec, resolveLink) {
   return driveRowReference(editor, spec.name, spec.rowIndex);
 }
 
-async function driveRowReference(editor, name, rowIndex) {
+async function driveRowReference(editor, name, rowIndex, expectedCount) {
   const match = rows => rows.filter(item => item.role === 'row' && item.rowIndex === rowIndex && item.label === name);
   let rowFrame = await editor.observe({ controlView: 'rows', controlQuery: name });
   let rows = match(rowFrame.controls);
@@ -1538,7 +1585,7 @@ async function driveRowReference(editor, name, rowIndex) {
     rowFrame = await editor.observe({ controlView: 'rows' });
     while (!rowFrame.scanLimited && rowFrame.nextControlsOffset === null
       && rowFrame.rowViewport?.rowCount === count && !rowFrame.rowViewport.busy) {
-      const positions = rowFrame.controls.map(row => row.rowIndex);
+      const positions = rowFrame.controls.filter(row => !editor.spec.collection || row.rowIndex !== undefined).map(row => row.rowIndex);
       if (!positions.length || positions.some(index => index === undefined)) break;
       const direction = rowIndex > Math.max(...positions) ? 1 : rowIndex < Math.min(...positions) ? -1 : 0;
       const { top, remaining, height } = rowFrame.rowViewport;
@@ -1551,7 +1598,8 @@ async function driveRowReference(editor, name, rowIndex) {
     }
     rows = match(rowFrame.controls);
   }
-  if (rows.length !== 1 || rowFrame.nextControlsOffset !== null || rowFrame.scanLimited) {
+  if (rows.length !== 1 || rowFrame.nextControlsOffset !== null || rowFrame.scanLimited
+    || expectedCount !== undefined && (rowFrame.rowViewport?.rowCount !== expectedCount || rowFrame.rowViewport.busy)) {
     throw new EditorFailure(rows.length > 1 ? 'EDITORS_TARGET_AMBIGUOUS' : 'EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   await editor.click({ frame: rowFrame, item: rows[0] });
@@ -1559,14 +1607,15 @@ async function driveRowReference(editor, name, rowIndex) {
     const frame = await editor.observe({ controlView: 'rows' });
     const selected = match(frame.controls);
     if (frame.nextControlsOffset !== null || frame.scanLimited || selected.length !== 1 || selected[0].selected !== true
+      || expectedCount !== undefined && (frame.rowViewport?.rowCount !== expectedCount || frame.rowViewport.busy)
       || frame.controls.filter(item => item.selected).length !== 1) {
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     }
   };
   await verifySelected();
   const { frame, item } = await editor.localized(UI.driveCopyLink, 'button');
-  // The host binds the intercepted Copy Link result to this exact folder
-  // document and fresh click. No new tabs, Drive mutations or clipboard read.
+  // The host binds the intercepted Copy Link result to the exact visible
+  // list and fresh click. No new tabs, Drive mutations or clipboard read.
   editor.stage = 'drive_copy_link';
   const receipt = await editor.call('capture-copy-link', { frameId: frame.frameId, x: item.x, y: item.y });
   if (receipt.kind !== 'trelio.browser-copied-reference/v1') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
@@ -1807,7 +1856,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (name === 'read-drive-metadata') return readDriveMetadata(editor, opened);
-  if (name === 'list-drive-folder-page') return driveFolderPage(editor, opened, spec);
+  if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
   if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
   if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
