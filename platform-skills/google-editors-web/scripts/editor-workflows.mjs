@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
 export const drivePropertiesPath = '/odp/embed';
+export const sheetPickerPath = '/picker';
 const UI = Object.freeze({
   edit: ['Edit', 'Правка'],
   findReplace: ['Find and replace', 'Найти и заменить'],
@@ -41,6 +42,10 @@ const UI = Object.freeze({
   copy: ['Make a copy', 'Создать копию'],
   copySheet: ['Copy to', 'Копировать в'],
   newSheetBook: ['New spreadsheet', 'Новая таблица'],
+  existingSheetBook: ['Existing spreadsheet', 'Существующая таблица'],
+  duplicateSheet: ['Duplicate', 'Создать копию'],
+  pickerSearch: ['Search in Drive or paste URL', 'Search Drive or paste URL', 'Выполните поиск на Диске или вставьте URL'],
+  pickerInsert: ['Insert', 'Insert 1 item', 'Вставить', 'Вставить 1 объект'],
   openCopiedSheet: ['Open', 'Открыть'],
   copyPresentation: ['Entire presentation', 'Вся презентация'],
   copyName: ['Name', 'Название'],
@@ -56,6 +61,7 @@ export const fieldCheckPolicy = {
     'Кнопка меню для поля названия. Выберите один из пунктов меню, чтобы перейти к соответствующему именованному диапазону.',
   ] }],
 };
+export const pickerFieldLabels = Object.freeze(UI.pickerSearch);
 const downloadFormats = {
   csv: { kind: 'spreadsheets', mime: 'text/csv', label: /(?:CSV|запятыми)/iu, query: ['Comma', 'Формат'] },
   xlsx: { kind: 'spreadsheets', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', label: /XLSX/iu, query: ['Microsoft', 'Microsoft'] },
@@ -151,7 +157,7 @@ export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'show-document-tabs', 'copy-document',
-  'copy-file', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet',
+  'copy-file', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
@@ -240,6 +246,28 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'copy-sheet-to-spreadsheet') {
+    if (Object.keys(spec).some(key => !['url', 'sheetId', 'destinationUrl'].includes(key))
+      || typeof spec.url !== 'string' || typeof spec.destinationUrl !== 'string'
+      || Object.hasOwn(spec, 'sheetId') && (!Number.isSafeInteger(spec.sheetId) || spec.sheetId < 0 || spec.sheetId >= 1e14)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const spreadsheetLink = value => editorLink(/^[A-Za-z0-9_-]{12,180}$/u.test(value)
+      ? `${EDITORS}/spreadsheets/d/${value}/edit` : value, 'spreadsheets');
+    const source = spreadsheetLink(spec.url), destination = spreadsheetLink(spec.destinationUrl);
+    const address = new URL(source.url);
+    const requested = spec.sheetId === undefined ? address.hash : `#gid=${spec.sheetId}`;
+    if (!requested || address.hash && address.hash !== requested) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    address.hash = requested;
+    // The source is an exact tab. The picker takes a workbook URL, so the
+    // destination's supplied tab is not part of its search identity.
+    const destinationBook = new URL(destination.url);
+    destinationBook.hash = '';
+    const navigation = new URL(source.navigationUrl ?? source.url);
+    navigation.hash = requested;
+    return { ...source, url: address.href, navigationUrl: navigation.href,
+      destination, pickerUrl: destinationBook.href };
+  }
   if (driveCollectionCommands.includes(name)) {
     const search = name === 'search-drive';
     const fields = search ? ['query', 'limit', 'cursor'] : ['limit', 'cursor'];
@@ -972,6 +1000,31 @@ async function openActiveSheetMenu(editor) {
   await editor.call('key', { frameId: frame.frameId, key: 'Alt+Shift+S' });
 }
 
+async function openSheetCopyMenu(editor) {
+  await openActiveSheetMenu(editor);
+  const choices = UI.copySheet.flatMap(label => ['', '…', '...'].flatMap(suffix =>
+    ['', ' ►', ' ▸'].map(arrow => label + suffix + arrow)));
+  await editor.click(await editor.localized(choices, 'menuitem'));
+}
+
+async function openSheetCopyResult(editor) {
+  const complete = /(?:Open the copied sheet|Откройте скопированный лист)/iu;
+  const until = performance.now() + 16_000;
+  do {
+    const observed = await editor.observe();
+    if (complete.test(observed.text)) {
+      const { frame, item } = await editor.localized(UI.openCopiedSheet, 'button');
+      if (complete.test(frame.text)) {
+        // The confirmation's Open action supplies the identity of the copy.
+        // It never searches Drive by a possibly duplicated file title.
+        return editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label });
+      }
+    }
+    await delay(250);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
 async function renameCopiedSheet(editor, tab, name) {
   await openActiveSheetMenu(editor);
   await editor.click(await editor.localized(UI.rename, 'menuitem'));
@@ -1000,10 +1053,7 @@ async function duplicateSheetInNewSpreadsheet(editor, spec) {
   await editor.openExactEditor();
   editor.stage = 'sheet_copy_source';
   await selectExactSheet(editor, spec);
-  await openActiveSheetMenu(editor);
-  const choices = UI.copySheet.flatMap(label => ['', '…', '...'].flatMap(suffix =>
-    ['', ' ►', ' ▸'].map(arrow => label + suffix + arrow)));
-  await editor.click(await editor.localized(choices, 'menuitem'));
+  await openSheetCopyMenu(editor);
   const create = await editor.localized(UI.newSheetBook, 'menuitem');
 
   let reference;
@@ -1012,22 +1062,7 @@ async function duplicateSheetInNewSpreadsheet(editor, spec) {
     // Only this click can create a workbook. Even if its reply is lost,
     // wait for the copy result on the original sheet and never click twice.
     try { await editor.click(create); } catch { /* Observe the same dispatch. */ }
-    let open;
-    const until = performance.now() + 16_000;
-    do {
-      const observed = await editor.observe();
-      if (/(?:Open the copied sheet|Откройте скопированный лист)/iu.test(observed.text)) {
-        const action = await editor.localized(UI.openCopiedSheet, 'button');
-        if (/(?:Open the copied sheet|Откройте скопированный лист)/iu.test(action.frame.text)) open = action;
-      }
-      if (!open) await delay(250);
-    } while (!open && performance.now() < until);
-    if (!open) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-
-    // The confirmation's Open action supplies the identity of the copy.
-    // Titles can collide in Drive, so never recover the file by its name.
-    const reply = await editor.call('click', { frameId: open.frame.frameId, x: open.item.x, y: open.item.y,
-      expectedButtonLabel: open.item.label });
+    const reply = await openSheetCopyResult(editor);
     const openUntil = performance.now() + 12_000;
     let frame = reply;
     do {
@@ -1068,6 +1103,191 @@ async function duplicateSheetInNewSpreadsheet(editor, spec) {
     return { outcome: 'verified', id: reference.id, kind: reference.kind, url: target.url, title: spec.newTitle, sheet: name };
   } catch {
     throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown'), { reference });
+  }
+}
+
+async function listSheetMenuNames(editor) {
+  const readMenus = async () => {
+    let offset = 0;
+    const entries = [];
+    do {
+      const frame = await editor.observe({ controlOffset: offset });
+      if (frame.scanLimited) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+      entries.push(...frame.controls.filter(control => control.role === 'menuitem'));
+      offset = frame.nextControlsOffset;
+    } while (offset !== null);
+    return entries;
+  };
+  const identity = item => JSON.stringify([item.label, item.x, item.y]);
+  const original = new Set((await readMenus()).map(identity));
+  await editor.click(await editor.localized(UI.allSheets, 'button'));
+  let names;
+  try {
+    // Keep only controls that appeared with the All sheets menu. Toolbar
+    // menus stay present in both frames and can have the same visible names.
+    names = (await readMenus()).filter(item => !original.has(identity(item))).map(item => item.label);
+  } finally {
+    const frame = await editor.observe();
+    await editor.call('key', { frameId: frame.frameId, key: 'Escape' });
+  }
+  if (!names.length || new Set(names).size !== names.length) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  return names;
+}
+
+async function selectExistingWorkbook(editor, title, pickerUrl) {
+  editor.stage = 'sheet_existing_picker_search';
+  const observe = args => editor.observe({ embeddedControlPath: sheetPickerPath, includeControls: true, ...args });
+  const readSearchField = async () => {
+    const until = performance.now() + 12_000;
+    do {
+      for (const label of UI.pickerSearch) {
+        let frame;
+        try { frame = await observe({ controlQuery: label }); }
+        catch (error) {
+          // Mounting the same picker may temporarily retire an observation.
+          if (error.browser?.reason !== 'stale_frame') throw error;
+          break;
+        }
+        const items = frame.controls.filter(item => item.label === label && ['combobox', 'textbox'].includes(item.role));
+        if (frame.embeddedControlPath !== sheetPickerPath || frame.scanLimited || frame.nextControlsOffset !== null || items.length > 1) {
+          throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+        }
+        if (items.length) return { frame, item: items[0] };
+      }
+      await delay(250);
+    } while (performance.now() < until);
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  };
+
+  let searchField = await readSearchField();
+  try { await editor.click(searchField); }
+  catch (error) {
+    // The newly mounted search box may move before the native focus click.
+    if (error.browser?.reason !== 'panel_input_not_dispatched') throw error;
+    searchField = await readSearchField();
+    await editor.click(searchField);
+  }
+  const { label } = searchField.item;
+  const checks = [{ id: 'picker_url', label, match: 'equals', values: [pickerUrl] }];
+  const fieldMatched = frame => frame.fieldChecks?.some(item => item.id === 'picker_url' && item.state === 'matches');
+  const focused = await observe({ controlQuery: label });
+  await editor.call('key', { frameId: focused.frameId, key: editor.platform === 'darwin' ? 'Meta+A' : 'Control+A' });
+  const entry = await observe({ controlQuery: label });
+  await editor.call('type-text', { frameId: entry.frameId, text: pickerUrl });
+  const entered = await observe({ controlQuery: label, checks });
+  if (!fieldMatched(entered)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  await editor.call('key', { frameId: entered.frameId, key: 'Enter' });
+
+  editor.stage = 'sheet_existing_picker_result';
+  const resultUntil = performance.now() + 12_000;
+  let choice;
+  do {
+    const frame = await observe({ checks });
+    const candidates = frame.controls.filter(control => control.role === 'option');
+    if (!frame.scanLimited && frame.nextControlsOffset === null && fieldMatched(frame)) {
+      const intended = candidates.find(item => item.label === title);
+      if (intended && candidates.length > 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+      if (intended) choice = { frame, item: intended };
+    }
+    if (!choice) await delay(250);
+  } while (!choice && performance.now() < resultUntil);
+  if (!choice) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  // Google can select the sole exact result automatically. In that case the
+  // option already has the required native state and needs no click.
+  if (choice.item.selected !== true) await editor.click(choice);
+
+  // The first result frame can catch Insert while Google is still replacing
+  // its controls. Get a fresh panel observation even for automatic selection.
+  // The host revalidates the field and selection at the eventual click.
+  const review = async () => {
+    const insertUntil = performance.now() + 8_000;
+    do {
+      const reviewed = await observe({ checks });
+      const selected = reviewed.controls.filter(item => item.role === 'option' && item.selected === true);
+      const insert = reviewed.controls.filter(item => item.role === 'button' && UI.pickerInsert.includes(item.label));
+      if (reviewed.scanLimited || reviewed.nextControlsOffset !== null || !fieldMatched(reviewed) || selected.length > 1
+        || selected.some(item => item.label !== title) || insert.length > 1) break;
+      if (selected.length === 1 && insert.length === 1) return { frame: reviewed, item: insert[0] };
+      await delay(250);
+    } while (performance.now() < insertUntil);
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  };
+  return { ...await review(), review };
+}
+
+async function copySheetToSpreadsheet(editor, spec) {
+  const target = new Editor(editor.perform, spec.destination, editor.platform, false);
+  target.stage = 'sheet_destination_baseline';
+  const sameBook = spec.id === spec.destination.id;
+  const initial = await target.openExactEditor(true);
+  const title = visibleEditorTitle(initial.title, 'spreadsheets');
+  const before = await listSheetMenuNames(target);
+  const former = target.url;
+  editor.sessionId = target.sessionId;
+  await editor.openExactEditor();
+  editor.stage = 'sheet_existing_destination';
+
+  let submit;
+  if (sameBook) {
+    await openActiveSheetMenu(editor);
+    submit = await editor.localized(UI.duplicateSheet, 'menuitem');
+  } else {
+    await openSheetCopyMenu(editor);
+    await editor.click(await editor.localized(UI.existingSheetBook, 'menuitem'));
+    submit = await selectExistingWorkbook(editor, title, spec.pickerUrl);
+  }
+
+  const stage = 'sheet_existing_readback';
+  editor.stage = target.stage = stage;
+  // Only an explicit refusal before the protected click permits a fresh
+  // observation and another attempt. Reconcile all ambiguous replies.
+  if (sameBook) {
+    try { await editor.click(submit); } catch { /* Inspect only the original copy. */ }
+  } else {
+    const clickPickerButton = ({ frame, item }) => editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y,
+      expectedButtonLabel: item.label });
+    try { await clickPickerButton(submit); }
+    catch (first) {
+      if (first.browser?.reason === 'panel_input_not_dispatched') {
+        const fresh = await submit.review();
+        try { await clickPickerButton(fresh); }
+        catch (second) {
+          if (second.browser?.reason === 'panel_input_not_dispatched') throw second;
+        }
+      }
+    }
+  }
+  try {
+    if (!sameBook) {
+      try { await openSheetCopyResult(editor); } catch { /* The destination already has an exact ID. */ }
+    }
+    // Open only the original target reference. Google may report the prior
+    // active gid in the Open link, so use the change in its native tab list.
+    target.url = spec.pickerUrl;
+    const navigation = new URL(spec.destination.navigationUrl ?? target.url);
+    navigation.hash = '';
+    target.navigationUrl = navigation.href;
+    await target.openExactEditor(true);
+    const after = await listSheetMenuNames(target);
+    const added = after.filter(name => !before.includes(name));
+    if (added.length !== 1 || before.some(name => !after.includes(name))) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', target.stage);
+    const [sheet] = added;
+    if (sameBook) {
+      // The editor can show the new name before its tab control switches the
+      // live gid. Reopen the original gid after observing the added tab, then
+      // select the proven name in All sheets on the freshly loaded editor.
+      target.url = spec.url;
+      target.navigationUrl = spec.navigationUrl;
+      await target.reopen();
+      target.url = (await selectSheet(target, sheet)).url;
+    } else await selectExactSheet(target, { sheet, url: spec.pickerUrl });
+    if (new URL(target.url).hash === new URL(former).hash || target.url === spec.url) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', target.stage);
+    }
+    return { outcome: 'verified', id: target.spec.id, kind: target.spec.kind, url: target.url, sheet };
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown', error instanceof EditorFailure ? error.browser : undefined),
+      { reference: spec.pickerUrl });
   }
 }
 
@@ -2130,6 +2350,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
     spec.kind === 'spreadsheets' && driveCollectionControls);
   if (name === 'duplicate-sheet-in-new-spreadsheet') return duplicateSheetInNewSpreadsheet(editor, spec);
+  if (name === 'copy-sheet-to-spreadsheet') return copySheetToSpreadsheet(editor, spec);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserFailure, directDocumentReads, driveCollectionCommands, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, workflowCommands } from './editor-workflows.mjs';
+import { browserFailure, directDocumentReads, driveCollectionCommands, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, pickerFieldLabels, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
 export const SKILL_VERSION = '1.4.1';
@@ -186,9 +186,13 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       }
       parsed.spec = parseWorkflow(operation, JSON.stringify(input));
     }
-    const businessFields = host.VISUAL_TABLE_PASTE_API === 'trelio.visual-table-paste/v1' ? fieldCheckPolicy
-      : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
+    const tablePaste = host.VISUAL_TABLE_PASTE_API === 'trelio.visual-table-paste/v1';
     const embeddedText = !guest && host.VISUAL_EMBEDDED_TEXT_API === 'trelio.visual-embedded-text/v1';
+    const embeddedInput = !guest && host.VISUAL_EMBEDDED_CONTROL_INPUT_API === 'trelio.visual-embedded-control-input/v1';
+    const baseFields = tablePaste ? fieldCheckPolicy
+      : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
+    // Keep old hosts and guest sessions on their existing field policy.
+    const businessFields = embeddedInput ? { ...baseFields, labels: [...baseFields.labels, ...pickerFieldLabels] } : baseFields;
     if (operation === 'read-drive-metadata' && !embeddedText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     // The policy stays the same for every command in one signed owner session.
     // Drive shares the properties frame across the two supported viewer routes.
@@ -196,6 +200,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: 'slide' };
       if (embeddedText && route.origin === 'https://drive.google.com' && route.suffix === '/view') {
         return { ...route, readPanelPaths: [drivePropertiesPath] };
+      }
+      if (embeddedInput && route.prefix === '/spreadsheets/d/') {
+        return { ...route, controlPanelPaths: [sheetPickerPath], inputPanelPaths: [sheetPickerPath] };
       }
       return route;
     });
@@ -209,6 +216,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (operation === 'duplicate-sheet-in-new-spreadsheet' && (host.VISUAL_ALT_SHIFT_S_API !== 'trelio.visual-alt-shift-s/v1'
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1'
       || parsed.spec.newSheetName != null && host.VISUAL_FOCUSED_TEXTBOX_API !== 'trelio.visual-focused-textbox/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
+    if (operation === 'copy-sheet-to-spreadsheet' && (host.VISUAL_ALT_SHIFT_S_API !== 'trelio.visual-alt-shift-s/v1'
+      || parsed.spec.id !== parsed.spec.destination.id && (!embeddedInput
+        || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1'))) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const captureCopyLink = !guest && host.VISUAL_COPIED_REFERENCE_API === 'trelio.visual-copied-reference/v1';
@@ -239,7 +251,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
       ...(captureCopyLink ? { captureCopyLink } : {}),
       ...(originalAttachment ? { attachmentFilePolicy: { origins: [] } } : {}),
-      ...(guest ? { externalNavigation: false } : businessFields === fieldCheckPolicy ? { tablePaste: true } : {}), operation: op, args, env });
+      ...(guest ? { externalNavigation: false } : tablePaste ? { tablePaste: true } : {}), operation: op, args, env });
     dispatched = true;
     if (parsed.spec) {
       const result = await executeWorkflow(operation, parsed.spec, perform, { driveCollectionControls });

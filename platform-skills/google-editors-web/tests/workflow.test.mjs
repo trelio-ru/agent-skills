@@ -918,6 +918,158 @@ test('one-sheet copy uses the active gid and renames only the copied tab', async
   assert.throws(() => parser(command, { url: source, sheet: sheets.source, newTitle: 'New book', newSheetName: ' ' }), /EDITORS_SPEC_INVALID/u);
 });
 
+test('existing-sheet copy confirms the picker URL, then finds the new gid beside the original tabs', async t => {
+  const command = 'copy-sheet-to-spreadsheet';
+  const book = 'https://docs.google.com/spreadsheets/d/target_workbook_01/edit';
+  const old = book + '#gid=8', newTab = book + '#gid=11';
+  const spec = parser(command, { url: 'synthetic_sheet_1234', sheetId: 0, destinationUrl: 'target_workbook_01' });
+  assert.equal(spec.url, sheetUrl);
+  assert.throws(() => parser(command, { url: sheetUrl, sheetId: 1, destinationUrl: book }), /EDITORS_TARGET_INVALID/u);
+
+  for (const [label, verified, autoSelected, refuseFirstClick = false] of [
+    ['explicit selection', true, false],
+    ['automatic selection with the Russian button name', true, true],
+    ['new observation after a proven refusal before dispatch', true, true, true],
+    ['mismatched picker field', false, false],
+  ]) await t.test(label, async () => {
+    let url = old, page = 'book', input = '', created = 0, selected = 0, serial = 0, frameId, actions;
+    let selectedPanelReads = 0, searchAttempts = 0, insertAttempts = 0;
+    const insertLabel = autoSelected ? 'Вставить 1 объект' : 'Insert';
+    const owner = 'synthetic picker owner';
+    const observed = (args = {}) => {
+      actions = new Map();
+      const controls = [];
+      const add = (role, label, action, attrs) => {
+        const x = controls.length + 20;
+        controls.push({ x, y: 30, role, label, ...attrs });
+        if (action) actions.set(x, action);
+      };
+      if (page === 'book' || page === 'allSheets') {
+        add('menuitem', 'File');
+        add('button', 'All sheets', () => { page = 'allSheets'; });
+        if (created) add('button', 'Copy of Source tab', () => { url = newTab; });
+      }
+      if (page === 'allSheets') {
+        add('menuitem', 'Original tab');
+        if (created) add('menuitem', 'Copy of Source tab', () => { url = newTab; page = 'book'; });
+      }
+      if (page === 'sheetMenu') add('menuitem', 'Copy to… ►', () => { page = 'copyChoice'; });
+      if (page === 'copyChoice') add('menuitem', 'Existing spreadsheet', () => { page = 'picker'; });
+      if (['picker', 'results', 'selected'].includes(page)) {
+        add('combobox', 'Search Drive or paste URL', () => {});
+        if (page !== 'picker') add('option', 'Destination book', () => { selected++; page = 'selected'; }, { selected: page === 'selected' });
+        if (page === 'selected') {
+          if (args.embeddedControlPath) selectedPanelReads++;
+          if (!autoSelected || selectedPanelReads > 1) add('button', insertLabel, () => {
+            created++;
+            page = 'copied';
+            return { state: 'error', reason: 'browser_process_lost' };
+          });
+        }
+      }
+      if (page === 'copied') add('button', 'Open', () => { url = old; page = 'book'; });
+      frameId = 'picker-frame-' + ++serial;
+      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: owner, frameId, documentReference: url,
+        title: (url === sheetUrl ? 'Source book' : 'Destination book') + ' - Google Sheets',
+        nextControlsOffset: null, scanLimited: false, text: page === 'copied' ? 'Open the copied sheet' : '',
+        controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+        ...(args.embeddedControlPath && { embeddedControlPath: args.embeddedControlPath }),
+        fieldChecks: args.checks?.map(field => ({ id: field.id, state: verified && field.values[0] === input ? 'matches' : 'different' })) };
+    };
+    const perform = async (operation, args) => {
+      if (operation === 'navigate') {
+        assert.ok([book, sheetUrl].includes(args.url));
+        url = args.url === book ? old : sheetUrl;
+        page = 'book';
+      } else if (['click', 'key', 'type-text'].includes(operation)) {
+        assert.equal(args.frameId, frameId);
+        if (operation === 'click') {
+          if (page === 'picker' && ++searchAttempts === 1 && refuseFirstClick) {
+            return { state: 'error', reason: 'panel_input_not_dispatched' };
+          }
+          if (page === 'selected') {
+            assert.equal(args.expectedButtonLabel, insertLabel);
+            if (++insertAttempts === 1 && refuseFirstClick) return { state: 'error', reason: 'panel_input_not_dispatched' };
+          }
+          const failure = actions.get(args.x)();
+          if (failure) return failure;
+        } else if (operation === 'type-text') {
+          assert.equal(page, 'picker');
+          input = args.text;
+        } else if (args.key === 'Alt+Shift+S') {
+          assert.equal(url, sheetUrl);
+          page = 'sheetMenu';
+        } else if (args.key === 'Enter') {
+          assert.equal(input, book);
+          page = autoSelected ? 'selected' : 'results';
+        } else if (args.key === 'Escape') page = 'book';
+        else assert.equal(args.key, 'Control+A');
+      }
+      return observed(args);
+    };
+    const result = executeWorkflow(command, spec, perform, { platform: 'linux' });
+    if (verified) assert.deepEqual(await result, { outcome: 'verified', kind: 'spreadsheets', url: newTab,
+      id: 'target_workbook_01', sheet: 'Copy of Source tab' });
+    else await assert.rejects(result, error => error.code === 'EDITORS_TARGET_UNVERIFIED' && error.outcome === 'not_dispatched');
+    assert.equal(created, Number(verified));
+    assert.equal(selected, Number(verified && !autoSelected));
+    assert.equal(searchAttempts, refuseFirstClick ? 2 : 1);
+    assert.equal(insertAttempts, verified ? (refuseFirstClick ? 2 : 1) : 0);
+    if (autoSelected) assert.equal(selectedPanelReads, refuseFirstClick ? 3 : 2);
+  });
+});
+
+test('an in-place sheet copy gets the new gid from All sheets when the tab button leaves the old sheet active', async () => {
+  const command = 'copy-sheet-to-spreadsheet';
+  const book = sheetUrl.split('#')[0], copied = book + '#gid=59';
+  const spec = parser(command, { url: sheetUrl, destinationUrl: book });
+  let url = sheetUrl, page = 'book', copies = 0, serial = 0, frameId, actions;
+  let reopenedAfterCopy = false;
+  const observe = () => {
+    actions = new Map();
+    const controls = [];
+    const add = (role, label, action) => {
+      const x = controls.length + 20;
+      controls.push({ x, y: 30, role, label });
+      if (action) actions.set(x, action);
+    };
+    if (page === 'sheetMenu') add('menuitem', 'Duplicate', () => { copies++; page = 'book'; });
+    else {
+      add('menuitem', 'File');
+      add('button', 'All sheets', () => { page = 'allSheets'; });
+      if (copies) add('button', 'Copy of Source tab', () => {});
+      if (page === 'allSheets') {
+        add('menuitem', 'Source tab');
+        if (copies) add('menuitem', 'Copy of Source tab', () => {
+          if (reopenedAfterCopy) url = copied;
+          page = 'book';
+        });
+      }
+    }
+    frameId = 'same-book-frame-' + ++serial;
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'same book owner', frameId,
+      documentReference: url, title: 'Source book - Google Sheets', nextControlsOffset: null, scanLimited: false, text: '', controls };
+  };
+  const perform = async (operation, args) => {
+    if (operation === 'navigate') {
+      assert.ok([book, sheetUrl].includes(args.url));
+      if (copies) reopenedAfterCopy = true;
+      url = sheetUrl;
+      page = 'book';
+    } else if (['click', 'key'].includes(operation)) {
+      assert.equal(args.frameId, frameId);
+      if (operation === 'click') actions.get(args.x)();
+      else if (args.key === 'Alt+Shift+S') page = 'sheetMenu';
+      else { assert.equal(args.key, 'Escape'); page = 'book'; }
+    }
+    return observe();
+  };
+  assert.deepEqual(await executeWorkflow(command, spec, perform), { outcome: 'verified', kind: 'spreadsheets', url: copied,
+    id: 'synthetic_sheet_1234', sheet: 'Copy of Source tab' });
+  assert.equal(copies, 1);
+  assert.equal(reopenedAfterCopy, true);
+});
+
 test('open Drive search without switching accounts or interpreting the query as a URL', () => {
   const title = 'type:presentation title:Отчёт &test=1';
   const parsed = parseCommand(['open-home', '--editor', 'drive', '--query', title]);
