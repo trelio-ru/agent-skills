@@ -47,7 +47,7 @@ const commands = Object.freeze({
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
-  'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder']);
+  'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail']);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
   'EDITORS_SPEC_INVALID', 'EDITORS_RANGE_INVALID', 'EDITORS_CSV_INVALID', 'EDITORS_EXPORT_UNVERIFIED',
@@ -161,6 +161,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         || host.VISUAL_DOCUMENT_REFERENCE_API !== 'trelio.visual-document-reference/v1' || typeof host.runVisualSession !== 'function') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
+    const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
+    if (operation === 'export-slide-thumbnail' && !slideReference) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (['read-sheet-range', 'find-sheet-rows', 'append-sheet-rows'].includes(operation)
         && host.VISUAL_INLINE_TEXT_API !== 'trelio.browser-inline-text/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
@@ -179,8 +181,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     }
     const businessFields = host.VISUAL_TABLE_PASTE_API === 'trelio.visual-table-paste/v1' ? fieldCheckPolicy
       : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
+    const sessionReferences = slideReference ? referenceRoutes.map(route => route.prefix === '/presentation/d/'
+      ? { ...route, selector: 'slide' } : route) : referenceRoutes;
     const perform = (op, args) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
-      semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes, attachmentDownloads: true,
+      semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes: sessionReferences, attachmentDownloads: true,
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
       ...(guest ? { externalNavigation: false } : businessFields === fieldCheckPolicy ? { tablePaste: true } : {}), operation: op, args, env });
     dispatched = true;

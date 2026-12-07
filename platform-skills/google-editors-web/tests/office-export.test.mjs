@@ -216,6 +216,37 @@ test('read Slides through the localized browser export with the deck pinned thro
 });
 
 
+test('a thumbnail downloads one native PNG with the exact slide pinned before and after the click', async () => {
+  const url = `${presentationUrl}#slide=id.synthetic_slide`;
+  const parse = address => parseWorkflow('export-slide-thumbnail', JSON.stringify({ url: address }));
+  assert.throws(() => parse(presentationUrl), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parse(`${url}&slide=id.second`), /EDITORS_TARGET_INVALID/u);
+  let page = 'editor', slide = url, downloads = 0, changeAfter = false;
+  async function perform(operation, args) {
+    const frame = { state: 'ready', sessionId: 'native', documentReference: slide };
+    if (operation === 'navigate') { assert.equal(args.url, url); return frame; }
+    if (operation === 'read-text') {
+      const label = { editor: 'Файл', file: 'Скачать ►', download: 'Изображение P N G (текущий слайд)' }[page];
+      return { ...frame, frameId: 'slide-frame', nextControlsOffset: null, scanLimited: false,
+        title: 'Доклад - Google Презентации', controls: [{ role: 'menuitem', label, x: 1, y: 1 }] };
+    }
+    if (operation === 'click') { page = { editor: 'file', file: 'download' }[page]; return frame; }
+    assert.equal(operation, 'download-attachment');
+    downloads++;
+    page = 'editor';
+    if (changeAfter) slide = `${presentationUrl}#slide=id.second`;
+    return { ...frame, kind: 'trelio.browser-file/v1', mimeType: 'image/png' };
+  }
+  const result = await executeWorkflow('export-slide-thumbnail', parse(url), perform);
+  assert.equal(result.mimeType, 'image/png');
+  assert.equal(downloads, 1);
+  changeAfter = true;
+  await assert.rejects(executeWorkflow('export-slide-thumbnail', parse(url), perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(downloads, 2);
+  await assert.rejects(executeWorkflow('export-slide-thumbnail', parse(url), perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(downloads, 2, 'a neighboring slide must never receive the PNG click');
+});
+
 test('PPTX text follows presentation order and never resolves external parts', () => {
   const files = {
     'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId id="3" r:id="summary"/><p:sldId id="2" r:id="agenda"/></p:sldIdLst></p:presentation>',

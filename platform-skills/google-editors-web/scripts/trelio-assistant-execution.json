@@ -8,10 +8,10 @@
     ["create-spreadsheet"], ["rename-file"], ["add-sheet"], ["select-sheet"], ["read-document-outline"],
     ["read-document-section"], ["read-sheet-formulas"], ["append-sheet-rows"], ["open-sheet-import"], ["show-document-tabs"], ["copy-document"],
     ["read-drive-folder"], ["read-document-structure"], ["find-exported-document-range"],
-    ["read-workbook-structure"], ["read-sheet-cells"], ["read-presentation-structure"], ["read-presentation"], ["create-presentation"], ["create-drive-folder"]
+    ["read-workbook-structure"], ["read-sheet-cells"], ["read-presentation-structure"], ["export-slide-thumbnail"], ["read-presentation"], ["create-presentation"], ["create-drive-folder"]
   ],
   "deniedOptions": [],
   "readOnlyCommands": [["commands"], ["guides"], ["doctor"], ["inspect-file"], ["select-sheet"], ["read-sheet-range"], ["find-sheet-rows"],
     ["read-drive-folder"], ["read-document-structure"], ["find-exported-document-range"],
-    ["read-workbook-structure"], ["read-sheet-cells"], ["read-presentation-structure"], ["read-presentation"]]
+    ["read-workbook-structure"], ["read-sheet-cells"], ["read-presentation-structure"], ["export-slide-thumbnail"], ["read-presentation"]]
 }

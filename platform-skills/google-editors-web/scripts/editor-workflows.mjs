@@ -47,6 +47,7 @@ const downloadFormats = {
   txt: { kind: 'document', mime: 'text/plain', label: /(?:TXT|plaintext)/iu, query: ['Plain', 'Текст в формате'] },
   pptx: { kind: 'presentation', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     label: /PPTX/iu, query: ['Microsoft', 'Microsoft'] },
+  slide_png: { kind: 'presentation', mime: 'image/png', label: /PNG/iu, query: ['current slide', 'текущий слайд'] },
   docx: { kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', label: /DOCX/iu, query: ['Microsoft', 'Microsoft'] },
   pdf: { kinds: ['document', 'presentation'], mime: 'application/pdf', label: /PDF/iu, query: ['Document', 'Документ'] },
 };
@@ -115,12 +116,13 @@ export const workflowCommands = Object.freeze([
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'show-document-tabs', 'copy-document',
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
-  'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder',
+  'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
 ]);
 
 const fields = {
   'inspect-file': [],
   'read-drive-folder': [],
+  'export-slide-thumbnail': [],
   'read-presentation': [],
   'read-document-structure': ['view', 'offset', 'paragraph'],
   'find-exported-document-range': ['search', 'offset'],
@@ -154,7 +156,7 @@ const officeStructuralReads = [
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells',
 ];
-export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder',
+export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   ...officeStructuralReads];
 
 function literalText(value, limit, allowEmpty = false) {
@@ -213,7 +215,7 @@ export function parseWorkflow(name, raw) {
     }
   }
   const exactKind = { 'read-drive-folder': 'drive-folder', 'read-presentation': 'presentation',
-    'read-presentation-structure': 'presentation', 'read-workbook-structure': 'spreadsheets',
+    'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
     'create-drive-folder': 'drive-folder' }[name];
   const link = editorLink(spec.url, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
   if (link.kind === 'spreadsheets' && link.navigationUrl) {
@@ -222,6 +224,13 @@ export function parseWorkflow(name, raw) {
     const navigation = new URL(link.navigationUrl);
     navigation.hash = new URL(link.url).hash;
     link.navigationUrl = navigation.href;
+  }
+  if (name === 'export-slide-thumbnail') {
+    const fragments = new URLSearchParams(new URL(spec.url).hash.slice(1)).getAll('slide');
+    if (fragments.length !== 1 || !/^id\.[A-Za-z0-9_-]{1,120}$/u.test(fragments[0])) {
+      throw new EditorFailure('EDITORS_TARGET_INVALID');
+    }
+    return { ...spec, ...link, slideReference: `${link.url}#slide=${fragments[0]}` };
   }
   if (name === 'append-sheet-rows') {
     // All values are literal strings. A rectangular block gives the exact
@@ -241,7 +250,7 @@ export function parseWorkflow(name, raw) {
       || !validNewTitle(spec.newTitle, link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  if (name === 'export-file' && (!Object.hasOwn(downloadFormats, spec.format)
+  if (name === 'export-file' && (spec.format === 'slide_png' || !Object.hasOwn(downloadFormats, spec.format)
       || !(downloadFormats[spec.format].kinds ?? [downloadFormats[spec.format].kind]).includes(link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
@@ -353,6 +362,7 @@ class Editor {
     const target = new URL(this.url);
     const address = new URL(observed.url);
     if (target.pathname !== address.pathname
+      || this.spec.slideReference && frame.documentReference !== this.spec.slideReference
       || (!allowNewSheet && target.hash && target.hash !== address.hash) || (target.search && target.search !== address.search)) {
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
     }
@@ -1064,6 +1074,10 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
+  if (name === 'export-slide-thumbnail') {
+    editor.stage = 'slide_export';
+    return download(editor, 'slide_png');
+  }
   if (directRead) {
     editor.stage = 'document_read';
     return readDirectDocument(name, editor, spec);

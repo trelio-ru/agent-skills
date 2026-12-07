@@ -101,7 +101,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.equal(descriptor.schemaVersion, 3);
   assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !['setup','show-login','disconnect'].includes(c)).sort());
   assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
-    ['commands','guides','doctor','inspect-file','select-sheet','read-sheet-range','find-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
+    ['commands','guides','doctor','export-slide-thumbnail','inspect-file','select-sheet','read-sheet-range','find-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
       'read-presentation-structure','read-workbook-structure','read-sheet-cells'].sort());
 
   // Feed the same materialized entrypoint an old and a new host. The old
