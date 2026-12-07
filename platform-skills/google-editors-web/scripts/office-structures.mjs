@@ -98,13 +98,13 @@ export function* exportedWorkbookMetadata(archive) {
   }
 }
 
-export function* exportedSheetCells(archive, sheetName, range) {
+export function* exportedSheetCells(archive, sheetName, range, rangeOptions) {
   const read = openOfficeParts(archive);
   const sheet = workbookSheets(read).find(candidate => candidate.name === sheetName);
   if (!sheet) invalid();
   const worksheet = first(read(sheet.part), 'worksheet');
   if (!worksheet) invalid();
-  const bounds = parseRange(range);
+  const bounds = parseRange(range, rangeOptions);
   const strings = new Map();
   let stringTable;
   let styles;

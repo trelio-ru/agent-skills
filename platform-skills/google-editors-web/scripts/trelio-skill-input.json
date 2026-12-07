@@ -1,1 +1,1 @@
-{"schemaVersion":1,"commands":[{"prefix":["append-sheet-rows"],"kind":"json"}]}
+{"schemaVersion":1,"commands":[{"prefix":["append-sheet-rows"],"kind":"json"},{"prefix":["write-sheet-range"],"kind":"json"}]}

@@ -32,6 +32,7 @@ const signIn = new URL('https://accounts.google.com/ServiceLogin');
 signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
+const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
@@ -41,7 +42,7 @@ const commands = Object.freeze({
   'download-attachment': { frameId: 'string', x: 'integer', y: 'integer' },
   'upload-file': { frameId: 'string', x: 'integer', y: 'integer', file: 'string' },
   ...Object.fromEntries(workflowCommands.map(name => [name, { spec: 'string' }])),
-  'append-sheet-rows': { inputStdin: 'json' },
+  ...Object.fromEntries(clipboardCommands.map(name => [name, { inputStdin: 'json' }])),
 });
 
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
@@ -54,7 +55,7 @@ const fixedErrors = new Set([
   'EDITORS_HOST_REQUIRED', 'EDITORS_HOST_UPGRADE_REQUIRED', 'EDITORS_RUNTIME_FAILED', 'EDITORS_DOCUMENT_BLOCKED',
   'EDITORS_BROWSER_UNAVAILABLE', 'EDITORS_SESSION_CHANGED', 'EDITORS_UI_UNSUPPORTED', 'EDITORS_FIND_UNVERIFIED',
   'EDITORS_FIND_MODE_UNVERIFIED', 'EDITORS_ACTION_UNKNOWN', 'EDITORS_RESULT_TOO_LARGE', 'EDITORS_EXPORT_UNAVAILABLE',
-  'EDITORS_OFFICE_EXPORT_INVALID',
+  'EDITORS_OFFICE_EXPORT_INVALID', 'EDITORS_RANGE_MERGED',
   'EDITORS_MANUAL_INPUT_REQUIRED',
   'EDITORS_DOCUMENT_ACCESS_REQUIRED', 'EDITORS_GUEST_READ_ONLY',
 ]);
@@ -64,7 +65,7 @@ const failure = (code, outcome = 'not_dispatched', stage = 'preflight') => ({
 
 export function parseCommand(argv) {
   const [operation, ...tokens] = argv;
-  if (operation === 'append-sheet-rows') {
+  if (clipboardCommands.includes(operation)) {
     if (tokens.length !== 1 || tokens[0] !== '--input-stdin') throw new EditorFailure('EDITORS_COMMAND_INVALID');
     return { operation, inputStdin: true };
   }
@@ -163,7 +164,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     }
     const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
     if (operation === 'export-slide-thumbnail' && !slideReference) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    if (['read-sheet-range', 'find-sheet-rows', 'append-sheet-rows'].includes(operation)
+    if (['read-sheet-range', 'find-sheet-rows', ...clipboardCommands].includes(operation)
         && host.VISUAL_INLINE_TEXT_API !== 'trelio.browser-inline-text/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }

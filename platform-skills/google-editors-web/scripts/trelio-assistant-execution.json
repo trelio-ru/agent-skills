@@ -6,7 +6,7 @@
     ["download-attachment"], ["upload-file"], ["inspect-file"], ["find-document-text"], ["replace-document-text"],
     ["read-document"], ["read-sheet-range"], ["find-sheet-rows"], ["export-file"], ["create-document"],
     ["create-spreadsheet"], ["rename-file"], ["add-sheet"], ["select-sheet"], ["read-document-outline"],
-    ["read-document-section"], ["read-sheet-formulas"], ["append-sheet-rows"], ["open-sheet-import"], ["show-document-tabs"], ["copy-document"],
+    ["read-document-section"], ["read-sheet-formulas"], ["append-sheet-rows"], ["write-sheet-range"], ["open-sheet-import"], ["show-document-tabs"], ["copy-document"],
     ["read-drive-folder"], ["read-document-structure"], ["find-exported-document-range"],
     ["read-workbook-structure"], ["read-sheet-cells"], ["read-presentation-structure"], ["export-slide-thumbnail"], ["read-presentation"], ["create-presentation"], ["create-drive-folder"]
   ],

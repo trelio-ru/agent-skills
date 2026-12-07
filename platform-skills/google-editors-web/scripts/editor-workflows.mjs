@@ -113,7 +113,7 @@ export function editorLink(value, requiredKind) {
 export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
-  'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'show-document-tabs', 'copy-document',
+  'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'show-document-tabs', 'copy-document',
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
@@ -144,6 +144,7 @@ const fields = {
   'select-sheet': ['sheet'],
   'open-sheet-import': [],
   'append-sheet-rows': ['sheet', 'rows', 'column'],
+  'write-sheet-range': ['sheet', 'range', 'rows'],
   'show-document-tabs': [],
   'copy-document': ['newTitle', 'destination'],
 };
@@ -232,14 +233,24 @@ export function parseWorkflow(name, raw) {
     }
     return { ...spec, ...link, slideReference: `${link.url}#slide=${fragments[0]}` };
   }
-  if (name === 'append-sheet-rows') {
-    // All values are literal strings. A rectangular block gives the exact
-    // extent verified after the single native paste.
+  if (name === 'append-sheet-rows' || name === 'write-sheet-range') {
+    // A rectangular block of literal strings has an exact write extent.
     const { rows, column = 'A' } = spec;
     if (!Array.isArray(rows) || !rows.length || !Array.isArray(rows[0]) || !rows[0].length
         || !rows.every(row => Array.isArray(row) && row.length === rows[0].length
-          && row.every(value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0')))
-        || rows.at(-1).every(value => value === '') || typeof column !== 'string' || !/^[A-Z]{1,3}$/u.test(column)) {
+          && row.every(value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0')))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    if (name === 'write-sheet-range') {
+      // Large writes are verified in the same bounded windows as append.
+      const bounds = parseRange(spec.range, { maximumCells: Infinity });
+      if (rows.length !== bounds.endRow - bounds.startRow + 1
+          || rows[0].length !== bounds.endColumn - bounds.startColumn + 1) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      return { ...spec, ...link, bounds };
+    }
+    if (rows.at(-1).every(value => value === '') || typeof column !== 'string' || !/^[A-Z]{1,3}$/u.test(column)) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     const { startColumn } = parseRange(column + '1');
@@ -646,66 +657,129 @@ function lettersForColumn(column) {
   return letters;
 }
 
-async function appendSheetRows(editor, spec) {
-  editor.stage = 'append_target';
-  // Activate the exact rendered sheet tab. Sheets presents the active tab
-  // as an ordinary button in some layouts, without a selected ARIA state.
-  // The actual file/gid after the click still has to match the supplied link.
+async function selectWriteSheet(editor, spec) {
+  // The rendered tab can be an ordinary button. The post-click document
+  // reference confirms its gid, which must also match any caller-supplied gid.
   const tab = await editor.control([spec.sheet], 'button', spec.sheet, undefined, true);
+  let url;
   if (tab.item) {
     await editor.click(tab);
-    editor.verifyTarget(await editor.observe());
+    url = (await editor.observe({ controlQuery: spec.sheet }, { allowNewSheet: true })).documentReference;
   } else {
-    const selected = await selectSheet(editor, spec.sheet);
-    if (new URL(spec.url).hash && selected.url !== editor.url) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-    editor.url = selected.url;
+    ({ url } = await selectSheet(editor, spec.sheet));
   }
+  if (new URL(spec.url).hash && url !== spec.url) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  editor.url = url;
   editor.requireActiveSheet();
   editor.navigationUrl = undefined;
+}
 
+async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle) {
+  const startColumn = lettersForColumn(bounds.startColumn);
+  const endColumn = lettersForColumn(bounds.endColumn);
+  const start = startColumn + bounds.startRow;
+  const end = endColumn + bounds.endRow;
+  const range = `${start}:${end}`;
+  const address = selectRectangle && start !== end ? range : start;
   const table = sheetClipboardTable(spec.rows);
-  const endColumn = lettersForColumn(spec.startColumn + spec.rows[0].length - 1);
-  editor.stage = 'append_baseline';
-  const last = lastExportedSheetRow(await officeExport(editor, 'xlsx'), spec.sheet);
-  const firstRow = last + 1;
-  const endRow = last + spec.rows.length;
-  parseRange(endColumn + endRow);
-  const start = spec.column + firstRow;
-  const end = endColumn + endRow;
 
-  editor.stage = 'append_selection';
-  const nameBox = await editor.setField(UI.sheetNameBox, start, 'sheet_append_start');
+  editor.stage = `${stage}_selection`;
+  const nameBox = await editor.setField(UI.sheetNameBox, address, 'sheet_write_address');
   const filled = await editor.observe({ checks: [nameBox] });
-  const selectedCell = frame => frame.fieldChecks?.some(check =>
-    check.id === nameBox.id && check.state === 'matches');
-  if (!selectedCell(filled)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const matches = frame => frame.fieldChecks?.some(check => check.id === nameBox.id && check.state === 'matches');
+  if (!matches(filled)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   await editor.call('key', { frameId: filled.frameId, key: 'Enter' });
   const destination = await editor.observe({ checks: [nameBox] });
-  if (!selectedCell(destination)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  if (!matches(destination)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 
-  // The key changes sheet selection only. This is the first possible write.
-  // Never send Paste again, even if the native reply or CSV evidence is lost.
-  editor.stage = 'append_readback';
+  // Selecting an A1 address only moves the cursor. Paste is the first
+  // possible write. Read the resulting rectangle even if its reply was lost.
+  editor.stage = `${stage}_readback`;
   try {
     try { await editor.call('paste-table', { frameId: destination.frameId, html: table }); }
     catch { /* Reconcile without replay. */ }
-    const { text } = await download(editor, 'csv', { inlineCsv: true });
-    const windowRows = Math.max(1, Math.floor(2500 / spec.rows[0].length));
-    for (let index = 0; index < spec.rows.length; index += windowRows) {
-      const expected = spec.rows.slice(index, index + windowRows);
-      const values = sliceCsv(text, `${spec.column}${firstRow + index}:${endColumn}${firstRow + index + expected.length - 1}`);
-      if (expected.some((row, i) => row.some((value, j) => value !== values[i][j]))) {
+    if (selectRectangle) {
+      await verifyLiteralRectangle(editor, spec, range, bounds);
+    } else {
+      const { text } = await download(editor, 'csv', { inlineCsv: true });
+      const columnWindow = Math.min(2500, spec.rows[0].length);
+      const rowWindow = Math.floor(2500 / columnWindow);
+      for (let rowOffset = 0; rowOffset < spec.rows.length; rowOffset += rowWindow) {
+        const expected = spec.rows.slice(rowOffset, rowOffset + rowWindow);
+        const row = bounds.startRow + rowOffset;
+        for (let colOffset = 0; colOffset < spec.rows[0].length; colOffset += columnWindow) {
+          const firstColumn = lettersForColumn(bounds.startColumn + colOffset);
+          const lastColumn = lettersForColumn(Math.min(bounds.startColumn + colOffset + columnWindow - 1, bounds.endColumn));
+          const values = sliceCsv(text, `${firstColumn}${row}:${lastColumn}${row + expected.length - 1}`);
+          if (expected.some((record, i) => values[i].some((value, j) => value !== record[colOffset + j]))) {
+            throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+          }
+        }
+      }
+    }
+    return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range };
+  } catch {
+    const error = new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+    error.range = range;
+    throw error;
+  }
+}
+
+async function verifyLiteralRectangle(editor, spec, range, bounds) {
+  // Rendered values can hide a formula or a typed number already present in
+  // the target. For overwrites compare the actual exported cell kind too.
+  const snapshot = await officeExport(editor, 'xlsx');
+  const cells = new Map();
+  for (const cell of exportedSheetCells(snapshot, spec.sheet, range, { maximumCells: Infinity })) {
+    cells.set(cell.cell, cell);
+  }
+  for (const [rowOffset, row] of spec.rows.entries()) {
+    for (const [columnOffset, value] of row.entries()) {
+      const address = lettersForColumn(bounds.startColumn + columnOffset) + (bounds.startRow + rowOffset);
+      const cell = cells.get(address);
+      if (cell?.error || cell && Object.hasOwn(cell, 'formula') || (cell?.value ?? '') !== value) {
         throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
       }
     }
-    return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range: `${start}:${end}`, rowsAdded: spec.rows.length };
-  } catch {
-    // The attempted range is available from the baseline export. Do not retry
-    // at a newly calculated row when this write might already have succeeded.
-    const error = new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
-    error.range = `${start}:${end}`;
-    throw error;
   }
+}
+
+async function appendSheetRows(editor, spec) {
+  editor.stage = 'append_target';
+  await selectWriteSheet(editor, spec);
+  editor.stage = 'append_baseline';
+  const last = lastExportedSheetRow(await officeExport(editor, 'xlsx'), spec.sheet);
+  const bounds = {
+    startColumn: spec.startColumn, endColumn: spec.startColumn + spec.rows[0].length - 1,
+    startRow: last + 1, endRow: last + spec.rows.length,
+  };
+  parseRange(lettersForColumn(bounds.endColumn) + bounds.endRow);
+  const result = await pasteSheetRows(editor, spec, bounds, 'append', false);
+  return { ...result, rowsAdded: spec.rows.length };
+}
+
+async function writeSheetRange(editor, spec) {
+  editor.stage = 'range_target';
+  await selectWriteSheet(editor, spec);
+  editor.stage = 'range_baseline';
+  // Google can expand a selection over merged cells. Exported merge bounds
+  // let us reject this case before the paste can modify adjacent cells.
+  const workbook = exportedWorkbookMetadata(await officeExport(editor, 'xlsx'));
+  let target;
+  for (const sheet of workbook) {
+    if (sheet.name === spec.sheet) { target = sheet; break; }
+  }
+  if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const { bounds } = spec;
+  for (const range of target.mergedRanges) {
+    const merged = parseRange(range, { maximumCells: Infinity });
+    if (bounds.startRow <= merged.endRow && merged.startRow <= bounds.endRow
+        && bounds.startColumn <= merged.endColumn && merged.startColumn <= bounds.endColumn) {
+      throw new EditorFailure('EDITORS_RANGE_MERGED', editor.stage);
+    }
+  }
+  const result = await pasteSheetRows(editor, spec, bounds, 'range', true);
+  return { ...result, rowsWritten: spec.rows.length };
 }
 
 async function showDocumentTabs(editor) {
@@ -1091,6 +1165,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'show-document-tabs') return showDocumentTabs(editor);
   if (name === 'copy-document') return copyDocument(editor, spec);
   if (name === 'append-sheet-rows') return appendSheetRows(editor, spec);
+  if (name === 'write-sheet-range') return writeSheetRange(editor, spec);
   if (name === 'create-drive-folder') return createDriveFolder(editor, spec);
   if (name === 'open-sheet-import') {
     editor.requireActiveSheet();

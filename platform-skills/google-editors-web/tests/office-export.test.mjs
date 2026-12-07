@@ -63,9 +63,12 @@ test('append 680 rows below a formula with an empty display result and verify th
   const bytes = fixtureArchive({
     'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Other" r:id="other"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
-    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c><c r="A3"><f>""</f><v></v></c><c r="A52" s="1"/></row></sheetData></worksheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c><c r="A3"><f>""</f><v></v></c><c r="A52" s="1"/></row></sheetData><mergeCells><mergeCell ref="A52:B52"/></mergeCells></worksheet>',
   });
   await writeFile(filePath, bytes);
+  const afterPath = join(directory, 'after-write.xlsx');
+  let afterCells = '<c r="B1" t="inlineStr"><is><t>001</t></is></c><c r="C1" t="inlineStr"><is><t>=literal</t></is></c>'
+    + '<c r="B2" t="inlineStr"><is><t>new</t></is></c>';
   const url = 'https://docs.google.com/spreadsheets/d/synthetic_paste_1234/edit#gid=99';
   const values = Array.from({ length: 680 }, (_, row) => Array.from({ length: 11 }, (_, col) => `r${row + 1}c${col + 1}`));
   values[0][1] = '001';
@@ -74,7 +77,7 @@ test('append 680 rows below a formula with an empty display result and verify th
   const committed = [...before];
   const otherSheet = ['other tab'];
   let menu = 'editor', coordinate = 'A1', selected = 'A1', frameId, serial = 0, writes = 0;
-  let loseResult = false, changeTarget = false;
+  let loseResult = false, changeTarget = false, justOverwrote = false;
   const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
   async function perform(operation, args) {
     if (operation === 'navigate') return identity;
@@ -115,15 +118,33 @@ test('append 680 rows below a formula with an empty display result and verify th
       menu = 'editor';
       if (args.inlineMimeType) return { ...identity, reason: 'none', kind: 'trelio.browser-inline-text/v1',
         mimeType: 'text/csv', text: committed.join('\n') + '\n' };
+      let archive = bytes, receiptPath = filePath;
+      if (justOverwrote) {
+        justOverwrote = false;
+        archive = fixtureArchive({
+          'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/></sheets></workbook>',
+          'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+          'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row>${afterCells}</row></sheetData></worksheet>`,
+        });
+        receiptPath = afterPath;
+        await writeFile(receiptPath, archive);
+      }
       return { ...identity, kind: 'trelio.browser-file/v1',
-        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', filePath,
-        sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', filePath: receiptPath,
+        sizeBytes: archive.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(archive).digest('hex') };
     }
     assert.equal(operation, 'paste-table');
+    writes++;
+    if (selected === 'B1:C2') {
+      assert.equal([...args.html.matchAll(/<tr>/gu)].length, 2);
+      assert.match(args.html, /data-sheets-value='\{"1":2,"2":"=literal"\}'/u);
+      committed.splice(0, 2, 'left,001,=literal,right', 'still-left,new,,still-right');
+      justOverwrote = true;
+      return identity;
+    }
     assert.equal(selected, 'B4');
     assert.equal([...args.html.matchAll(/<tr>/gu)].length, 680);
     assert.match(args.html, /data-sheets-value='\{"1":2,"2":"001"\}'/u);
-    writes++;
     if (loseResult) return { state: 'error', reason: 'operation_failed' };
     committed.push(...values.map(row => ',' + row.join(',')));
     return identity;
@@ -146,6 +167,21 @@ test('append 680 rows below a formula with an empty display result and verify th
     code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched',
   });
   assert.equal(writes, 2, 'a mismatched range receives no input');
+
+  changeTarget = false;
+  const rectangle = { url, sheet: 'Rows', range: '$b$1:$c$2', rows: [['001', '=literal'], ['new', '']] };
+  const writeRange = input => executeWorkflow('write-sheet-range', parseWorkflow('write-sheet-range', JSON.stringify(input)), perform);
+  assert.deepEqual(await writeRange(rectangle), { outcome: 'verified', sheet: 'Rows', url, range: 'B1:C2', rowsWritten: 2 });
+  assert.equal(writes, 3);
+  assert.deepEqual(committed, ['left,001,=literal,right', 'still-left,new,,still-right', '']);
+  assert.throws(() => parseWorkflow('write-sheet-range', JSON.stringify({ ...rectangle, rows: [['short']] })), /EDITORS_SPEC_INVALID/u);
+  await assert.rejects(writeRange({ ...rectangle, range: 'B52', rows: [['overlap']] }), {
+    code: 'EDITORS_RANGE_MERGED', outcome: 'not_dispatched',
+  });
+  assert.equal(writes, 3, 'a selection cannot expand outside the requested rectangle');
+  afterCells += '<c r="C2" t="str"><f>""</f><v></v></c>';
+  await assert.rejects(writeRange(rectangle), { code: 'EDITORS_ACTION_UNKNOWN', range: 'B1:C2', outcome: 'unknown' });
+  assert.equal(writes, 4, 'identical displayed text cannot pass verification for a retained formula');
 });
 
 test('exported heading style joins styled runs without including ordinary paragraphs', () => {
