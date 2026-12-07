@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "duckduckgo-search",
+    "version": "1.0.0",
+    "summary": "Гостевой веб-поиск DuckDuckGo с чтением первоисточников.",
+    "routingSummary": "Search DuckDuckGo and verify public sources in the managed browser without signing in."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Поиск DuckDuckGo работает в гостевом Chromium Trelio. Для обычной выдачи аккаунт не нужен."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.40.22",
+    "entrypoint": {
+      "path": "duckduckgo-search.mjs",
+      "interpreter": "node"
+    },
+    "capabilities": [
+      "browser",
+      "local-session",
+      "network",
+      "local-accounts-v1"
+    ],
+    "browserSession": {
+      "apiVersion": 1,
+      "sessionClass": "protected-snapshot",
+      "manualAssist": true
+    },
+    "files": [
+      {
+        "source": "duckduckgo-search.mjs",
+        "path": "duckduckgo-search.mjs",
+        "mode": 493
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-browser-text-input.json",
+        "path": "trelio-browser-text-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-visual-guest-profile.json",
+        "path": "trelio-visual-guest-profile.json",
+        "mode": 420
+      }
+    ]
+  }
+}
