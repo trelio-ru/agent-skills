@@ -78,7 +78,7 @@ test('read Slides through the localized browser export with the deck pinned thro
   });
   await writeFile(filePath, bytes);
   let page = 'editor';
-  let exportUnsupported = false;
+  let exportRefusal;
   let serial = 0;
   let lastFrame;
   const calls = [];
@@ -104,7 +104,7 @@ test('read Slides through the localized browser export with the deck pinned thro
     assert.equal(operation, 'download-attachment');
     assert.equal(page, 'download');
     page = 'editor';
-    if (exportUnsupported) return { state: 'error', reason: 'attachment_unsupported' };
+    if (exportRefusal) return { state: 'error', reason: exportRefusal };
     return { ...identity, kind: 'trelio.browser-file/v1',
       mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', filePath, sizeBytes: bytes.length,
       expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
@@ -113,11 +113,13 @@ test('read Slides through the localized browser export with the deck pinned thro
     url: presentationUrl, offset: 7, limit: 5,
   }), perform), { text: 'слайд', offset: 7, nextOffset: null, representation: 'pptx_slide_text' });
   assert.equal(calls.filter(operation => operation === 'download-attachment').length, 1);
-  exportUnsupported = true;
-  assert.deepEqual(await executeWorkflow('read-presentation', parsePresentation({ url: presentationUrl }), perform), {
-    text: 'Текст видимой презентации', nextOffset: null, scanLimited: false, representation: 'visible_presentation_page',
-  });
-  assert.equal(calls.filter(operation => operation === 'download-attachment').length, 2);
+  for (const reason of ['attachment_unsupported', 'attachment_link_required']) {
+    exportRefusal = reason;
+    assert.deepEqual(await executeWorkflow('read-presentation', parsePresentation({ url: presentationUrl }), perform), {
+      text: 'Текст видимой презентации', nextOffset: null, scanLimited: false, representation: 'visible_presentation_page',
+    });
+  }
+  assert.equal(calls.filter(operation => operation === 'download-attachment').length, 3);
 });
 
 

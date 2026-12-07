@@ -702,7 +702,7 @@ async function download(editor, format, { inlineCsv = false } = {}) {
   // A viewer may offer PPTX yet fail to deliver a native file. This refusal
   // allows visible reading. A receipt with a mismatched session, media type
   // or target is still an error and never substitutes another file.
-  if (format === 'pptx' && result?.state === 'error' && result.reason === 'attachment_unsupported') {
+  if (format === 'pptx' && result?.state === 'error' && ['attachment_unsupported', 'attachment_link_required'].includes(result.reason)) {
     throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   }
   const receipt = editor.acceptReady(result);
