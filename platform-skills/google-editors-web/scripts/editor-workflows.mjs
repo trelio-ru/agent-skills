@@ -73,7 +73,9 @@ export function editorLink(value, requiredKind) {
   // protocol. Account-index segments never choose a profile.
   const folder = /^\/drive(?:\/u\/\d+)?\/folders\/([A-Za-z0-9_-]{12,180})\/?$/u.exec(url.pathname);
   const editor = /^\/(document|spreadsheets|presentation)(?:\/u\/\d+)?\/d\/([A-Za-z0-9_-]{12,180})(?:\/(?:edit|view|preview))?\/?$/u.exec(url.pathname);
+  const file = /^\/file(?:\/u\/\d+)?\/d\/([A-Za-z0-9_-]{12,180})(?:\/(?:view|preview|edit))?\/?$/u.exec(url.pathname);
   const match = url.origin === DRIVE && folder ? [folder[0], 'drive-folder', folder[1]]
+    : url.origin === DRIVE && file ? [file[0], 'drive-file', file[1]]
     : url.origin === EDITORS ? editor : null;
   if (url.username || url.password || !match || requiredKind && match[1] !== requiredKind) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -87,7 +89,8 @@ export function editorLink(value, requiredKind) {
   const selectors = new Set(uiKey ? [...url.searchParams.getAll(uiKey), ...fragment.getAll(uiKey)] : []);
   if (selectors.size > 1) throw new EditorFailure('EDITORS_TARGET_INVALID');
   const [tab] = selectors;
-  url.pathname = kind === 'drive-folder' ? `/drive/folders/${id}` : `/${kind}/d/${id}/edit`;
+  url.pathname = kind === 'drive-folder' ? `/drive/folders/${id}`
+    : kind === 'drive-file' ? `/file/d/${id}/view` : `/${kind}/d/${id}/edit`;
   url.search = '';
   url.hash = '';
   if (kind === 'document') {
@@ -120,6 +123,7 @@ export const workflowCommands = Object.freeze([
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'resolve-drive-folder-item',
+  'download-drive-original',
 ]);
 
 const fields = {
@@ -127,6 +131,7 @@ const fields = {
   'read-drive-folder': [],
   'list-drive-folder-items': ['offset'],
   'resolve-drive-folder-item': ['rowIndex', 'name'],
+  'download-drive-original': [],
   'export-slide-thumbnail': [],
   'read-presentation': [],
   'read-document-structure': ['view', 'offset', 'paragraph'],
@@ -157,12 +162,14 @@ const createKind = { 'create-document': 'document', 'create-spreadsheet': 'sprea
 const titleLabels = {
   document: ['Google Docs', 'Google Документы'], spreadsheets: ['Google Sheets', 'Google Таблицы'],
   presentation: ['Google Slides', 'Google Презентации'], 'drive-folder': ['Google Drive', 'Google Диск'],
+  'drive-file': ['Google Drive', 'Google Диск'],
 };
 const officeStructuralReads = [
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells',
 ];
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
+  'download-drive-original',
   ...officeStructuralReads];
 export const driveRowCommands = ['list-drive-folder-items', 'resolve-drive-folder-item'];
 
@@ -227,7 +234,7 @@ export function parseWorkflow(name, raw) {
     }
   }
   const exactKind = { 'read-drive-folder': 'drive-folder', 'list-drive-folder-items': 'drive-folder',
-    'resolve-drive-folder-item': 'drive-folder', 'read-presentation': 'presentation',
+    'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'read-presentation': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
     'create-drive-folder': 'drive-folder' }[name];
   const link = editorLink(spec.url, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
@@ -269,7 +276,7 @@ export function parseWorkflow(name, raw) {
     parseRange(lettersForColumn(startColumn + rows[0].length - 1) + '1');
     return { ...spec, ...link, column, startColumn };
   }
-  if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' && name === 'rename-file'
+  if (Object.hasOwn(spec, 'newTitle') && (['drive-folder', 'drive-file'].includes(link.kind) && name === 'rename-file'
       || !validNewTitle(spec.newTitle, link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
@@ -1106,6 +1113,29 @@ async function driveFolderRows(editor, opened, spec, resolveLink) {
   return { kind: target.kind, name: spec.name, rowIndex: spec.rowIndex, id: target.id, url: target.url };
 }
 
+async function downloadDriveOriginal(editor) {
+  editor.stage = 'drive_original_download';
+  const downloadFromCurrentFrame = async () => {
+    const { frame, item } = await editor.localized(UI.download, 'button', true);
+    if (!item) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
+    return editor.perform('download-attachment', { frameId: frame.frameId, x: item.x, y: item.y });
+  };
+  let result = await downloadFromCurrentFrame();
+  if (result?.state === 'error' && result.reason === 'stale_frame') {
+    // Drive can replace the preview document as it loads. Read the same
+    // file again before using its replacement control. Other errors retain
+    // their original disposition instead of opening a new download route.
+    editor.pinSession(result);
+    result = await downloadFromCurrentFrame();
+  }
+  editor.acceptReady(result);
+  if (result.kind !== 'trelio.browser-file/v1') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  // A file receipt contains bytes from the same browser session. Its source
+  // page must still identify the exact Drive file after the native transfer.
+  await editor.observe();
+  return result;
+}
+
 function pageExport(items, offset = 0) {
   const result = [];
   let index = 0, bytes = 2;
@@ -1202,6 +1232,18 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   }
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
+  if (name === 'download-drive-original') {
+    const current = await editor.readFrame();
+    if (current?.state === 'ready' && current.documentReference === editor.url) {
+      editor.verifyTitle(editor.verifyTarget(editor.acceptReady(current)));
+    } else {
+      if (current?.state !== 'ready' && current?.state !== 'preparing' && current?.reason !== 'session_closed') {
+        editor.acceptReady(current);
+      }
+      editor.verifyTitle(await editor.reopen());
+    }
+    return downloadDriveOriginal(editor);
+  }
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');

@@ -626,6 +626,34 @@ test('Drive rows keep duplicate names and resolve only the freshly selected posi
   assert.equal(captureCount, 1, 'a stale row must not copy a different object');
 });
 
+test('original Drive files use the exact viewer and a fresh Download control after a stale frame', async () => {
+  const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
+  const spec = parser('download-drive-original', { url: url.replace('/file/', '/file/u/3/'), title: 'source.bin' });
+  assert.equal(spec.url, url);
+  assert.throws(() => parser('download-drive-original', { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+  const original = { state: 'ready', kind: 'trelio.browser-file/v1', sessionId: 'private' };
+  let downloads = 0, frames = 0, switchViewer = false;
+  const perform = async (op, args) => {
+    if (op === 'download-attachment') {
+      downloads++;
+      assert.equal(args.frameId, 'frame-' + frames);
+      assert.equal(args.x, frames);
+      return downloads === 1 ? { state: 'error', reason: 'stale_frame', sessionId: 'private' } : original;
+    }
+    assert.equal(op, 'read-text', 'an already verified viewer needs no navigation');
+    frames++;
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'frame-' + frames,
+      title: 'source.bin – Google Drive', documentReference: switchViewer && downloads ? url.replace('1234', '4567') : url,
+      controls: [{ role: 'button', label: 'Download', x: frames, y: 20 }], nextControlsOffset: null, scanLimited: false };
+  };
+  assert.equal(await executeWorkflow('download-drive-original', spec, perform), original);
+  assert.equal(downloads, 2);
+  downloads = 0;
+  switchViewer = true;
+  await assert.rejects(executeWorkflow('download-drive-original', spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(downloads, 1, 'a stale viewer does not authorize downloading a different ID');
+});
+
 
 test('Drive creates one folder and opens the returned exact child after the original save', async () => {
   const parent = 'https://drive.google.com/drive/folders/synthetic_parent_1234';
