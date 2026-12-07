@@ -1186,7 +1186,7 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
 });
 
 
-test('Drive creates one folder and opens the returned exact child after the original save', async () => {
+test('Drive creates one folder on a page with paginated controls and opens the exact child after the original save', async () => {
   const parent = 'https://drive.google.com/drive/folders/synthetic_parent_1234';
   const child = 'https://drive.google.com/drive/folders/synthetic_child_5678';
   const spec = parseWorkflow('create-drive-folder', JSON.stringify({ url: parent, newTitle: 'Drafts' }));
@@ -1205,7 +1205,7 @@ test('Drive creates one folder and opens the returned exact child after the orig
       documentReference: page === 'child' ? child : changeFolder && page === 'dialog' ? child : parent,
       text: page === 'saved' ? 'Folder "Drafts" created.\n1 item selected' : '',
       controls: controls.filter(item => !args?.controlQuery || item.label.includes(args.controlQuery)),
-      scanLimited: false, nextControlsOffset: null,
+      scanLimited: false, nextControlsOffset: !args?.controlQuery && ['new', 'dialog'].includes(page) ? 40 : null,
       fieldChecks: (args?.checks ?? []).map(check => ({ id: check.id, state: check.values.includes(value) ? 'matches' : 'different' })),
     };
   };

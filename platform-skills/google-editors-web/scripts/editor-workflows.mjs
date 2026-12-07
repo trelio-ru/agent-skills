@@ -409,7 +409,6 @@ function visibleEditorTitle(value, kind) {
 }
 
 const findMenu = /^(?:Find and replace|Найти и заменить)(?: [⌘Ctrl].*)?$/u;
-const driveFolderMenu = /^(?:New folder|Новая папка)(?: .*)?$/u;
 const downloadMenu = /^(?:Download|Скачать)(?: [►▸])?$/u;
 const findOptions = [[UI.regex, false], [UI.accents, false], [UI.matchCase, true]];
 
@@ -1088,11 +1087,18 @@ async function createDriveFolder(editor, spec) {
   editor.stage = 'drive_create_folder';
   const displayName = displayText(spec.newTitle);
   const parentUrl = editor.url;
-  await editor.click(await editor.localized(UI.driveNew, 'button'));
-  await editor.click(await editor.control(driveFolderMenu, 'menuitem', undefined));
+  const create = await editor.localized(UI.driveNew, 'button');
+  const language = UI.driveNew.indexOf(create.item.label);
+  const folderLabel = UI.driveFolderName[language];
+  const confirmLabel = UI.driveCreateFolder[language];
+  await editor.click(create);
+  // Drive leaves other folder controls in the observation behind the menu.
+  // Filter in Chromium before pagination so they cannot mask the exact item.
+  // Google can append a displayed shortcut to the native menu label.
+  await editor.click(await editor.control(label => label === folderLabel || label.startsWith(folderLabel + ' '), 'menuitem', folderLabel));
   const field = await editor.setField(UI.driveFolderName, spec.newTitle, 'folder_title');
-  const dialog = await editor.observe({ checks: [field] });
-  const button = dialog.controls.filter(item => item.role === 'button' && UI.driveCreateFolder.includes(item.label));
+  const dialog = await editor.observe({ controlQuery: confirmLabel, checks: [field] });
+  const button = dialog.controls.filter(item => item.role === 'button' && item.label === confirmLabel);
   if (button.length !== 1 || dialog.nextControlsOffset !== null || dialog.scanLimited
       || !dialog.fieldChecks?.some(check => check.id === field.id && check.state === 'matches')) {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
