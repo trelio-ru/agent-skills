@@ -150,8 +150,8 @@ export function editorLink(value, requiredKind) {
   const navigation = new URL(url);
   if (resourceKey) navigation.searchParams.set('resourcekey', resourceKey);
   const location = { document: ['heading', 'bookmark'], spreadsheets: ['range'], presentation: ['slide'] }[kind] ?? [];
-  // The host currently attests a deck, not the selected slide. Preserve a
-  // slide link for navigation only. Reads and exports cover the whole deck.
+  // Whole-deck actions keep the slide anchor for navigation. Workflows that
+  // select one exact slide pin it separately in slideReference.
   const position = new URLSearchParams(navigation.hash.slice(1));
   for (const key of location) {
     if (fragment.has(key)) position.set(key, fragment.get(key));
@@ -210,7 +210,7 @@ const fields = {
   'read-presentation': [],
   'read-document-structure': ['view', 'offset', 'paragraph'],
   'find-exported-document-range': ['search', 'offset'],
-  'read-presentation-structure': ['view', 'offset', 'slide'],
+  'read-presentation-structure': ['view', 'offset', 'slide', 'slideId', 'includeSlideIds'],
   'read-workbook-structure': ['offset'],
   'read-sheet-cells': ['sheet', 'range', 'offset'],
   'create-drive-folder': ['newTitle'],
@@ -334,6 +334,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'fetch-drive-file-version') optional.push('view', 'offset', 'limit');
   const structural = officeStructuralReads.includes(name);
   if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
+  if (name === 'read-presentation-structure') optional.push('slideId', 'includeSlideIds');
   if (editorCopyCommands.includes(name)) {
     optional.push('destination');
     if (name !== 'copy-document') optional.push('newTitle');
@@ -418,7 +419,8 @@ export function parseWorkflow(name, raw) {
     'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
   // These typed source IDs already identify an editor kind. Convert them to
   // native editor links and let the host verify the opened document as usual.
-  const sourceKind = { 'create-presentation-from-template': 'presentation', 'duplicate-sheet-in-new-spreadsheet': 'spreadsheets' }[name];
+  const sourceKind = { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
+    'duplicate-sheet-in-new-spreadsheet': 'spreadsheets' }[name];
   const rawId = /^[A-Za-z0-9_-]{12,180}$/u.test(spec.url);
   if (name === 'read-drive-metadata' && rawId) {
     // Let the user's Drive UI choose the resource type. The requested ID
@@ -513,6 +515,24 @@ export function parseWorkflow(name, raw) {
       throw new EditorFailure('EDITORS_TARGET_INVALID');
     }
     return { ...spec, ...link, slideReference: `${link.url}#slide=${fragments[0]}` };
+  }
+  if (name === 'read-presentation-structure') {
+    const fragments = new URLSearchParams(new URL(source).hash.slice(1)).getAll('slide');
+    const fragment = fragments[0]?.match(/^id\.([A-Za-z0-9_-]{1,120})$/u)?.[1];
+    if (fragments.length > 1 || fragments.length && !fragment) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    if (Object.hasOwn(spec, 'slideId') && (typeof spec.slideId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(spec.slideId)
+      || spec.slide !== undefined || fragment && fragment !== spec.slideId)
+      || Object.hasOwn(spec, 'includeSlideIds') && typeof spec.includeSlideIds !== 'boolean') {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    // Keep an explicit legacy position positional even when its link happens
+    // to open another slide. Without a position, a native anchor is exact.
+    const slideId = spec.slideId ?? (spec.slide === undefined ? fragment : undefined);
+    if (slideId !== undefined) {
+      const navigation = new URL(link.navigationUrl ?? link.url);
+      navigation.hash = 'slide=id.' + slideId;
+      return { ...spec, ...link, slideId, navigationUrl: navigation.href, slideReference: `${link.url}#slide=id.${slideId}` };
+    }
   }
   if (name === 'append-sheet-rows' || name === 'write-sheet-range') {
     // A rectangular block of literal strings has an exact write extent.
@@ -2081,7 +2101,7 @@ async function replaceDocument(editor, spec) {
   }
 }
 
-async function download(editor, format, { inlineCsv = false } = {}) {
+async function download(editor, format, { inlineCsv = false, internalOfficeExport = false } = {}) {
   const file = await editor.localized(UI.file, 'menuitem', true);
   if (!file.item) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   await editor.click(file);
@@ -2112,6 +2132,7 @@ async function download(editor, format, { inlineCsv = false } = {}) {
   const source = editor.url;
   const result = await editor.perform('download-attachment', {
     frameId: frame.frameId, x: item.x, y: item.y, ...(inlineCsv ? { inlineMimeType: 'text/csv' } : {}),
+    ...(internalOfficeExport ? { internalOfficeExport: format } : {}),
   });
   // A viewer may offer PPTX yet fail to deliver a native file. This refusal
   // allows visible reading. A receipt with a mismatched session, media type
@@ -2137,7 +2158,7 @@ async function exportDocumentText(editor) {
 }
 
 async function officeExport(editor, format) {
-  const receipt = await download(editor, format);
+  const receipt = await download(editor, format, { internalOfficeExport: editor.internalOfficeExports });
   return readExportBytes(receipt, downloadFormats[format].mime, editor.sessionId, 20 * 1024 * 1024);
 }
 
@@ -3237,6 +3258,63 @@ function* documentMatches(paragraphs, search) {
   }
 }
 
+async function observeSlideOrder(editor, offset = 0) {
+  const until = performance.now() + 8_000;
+  do {
+    const result = await editor.perform('read-text', { readGoogleSlideMap: true, offset });
+    if (result?.state === 'error' && result.reason === 'stale_frame') editor.pinSession(result);
+    else {
+      const frame = editor.verifyTarget(editor.acceptReady('read-text', result));
+      if (frame.googleSlideMap && frame.googleSlideMap.offset === offset) return frame;
+    }
+    await delay(200);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
+async function readPresentationStructure(editor, spec) {
+  if (spec.slideId === undefined && spec.includeSlideIds !== true) {
+    const archive = await officeExport(editor, 'pptx');
+    return { representation: 'pptx_export',
+      ...pageExport(exportedPresentationStructure(archive, spec.slide, spec.view), spec.offset) };
+  }
+  editor.stage = 'slide_order';
+  const first = await observeSlideOrder(editor);
+  const order = first.googleSlideMap;
+  const slideIds = [...order.slideIds];
+  const sameOrder = map => map.orderSha256 === order.orderSha256 && map.total === order.total
+    && map.selectedId === order.selectedId;
+  let next = first.nextOffset;
+  while (next !== null) {
+    const page = await observeSlideOrder(editor, next);
+    if (!sameOrder(page.googleSlideMap) || next !== slideIds.length) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    slideIds.push(...page.googleSlideMap.slideIds);
+    next = page.nextOffset;
+  }
+  if (slideIds.length !== order.total || new Set(slideIds).size !== slideIds.length) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const position = spec.slideId === undefined ? spec.slide : slideIds.indexOf(spec.slideId) + 1;
+  if (spec.slideId !== undefined && (!position || order.selectedId !== spec.slideId)) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  editor.stage = 'document_read';
+  const archive = await officeExport(editor, 'pptx');
+  // PPTX has its own slide IDs. Only an unchanged filmstrip order and the
+  // same slide count let us label its positions with native Google IDs.
+  if (!sameOrder((await observeSlideOrder(editor)).googleSlideMap)) {
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
+  const items = exportedPresentationStructure(archive, position, spec.view, order.total);
+  function* withGoogleIds() {
+    for (const item of items) {
+      const slideId = slideIds[item.slide - 1];
+      yield { ...item, slideId, url: `${spec.url}#slide=id.${slideId}` };
+    }
+  }
+  return { representation: 'pptx_export', ...pageExport(withGoogleIds(), spec.offset) };
+}
+
 async function readOfficeStructure(name, editor, spec) {
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
     const archive = await officeExport(editor, 'xlsx');
@@ -3245,11 +3323,7 @@ async function readOfficeStructure(name, editor, spec) {
     return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),
       ...pageExport(items, spec.offset) };
   }
-  if (name === 'read-presentation-structure') {
-    const archive = await officeExport(editor, 'pptx');
-    return { representation: 'pptx_export',
-      ...pageExport(exportedPresentationStructure(archive, spec.slide, spec.view), spec.offset) };
-  }
+  if (name === 'read-presentation-structure') return readPresentationStructure(editor, spec);
   const paragraphs = [];
   const archive = await officeExport(editor, 'docx');
   const blocks = exportedDocumentStructure(archive).map(block => {
@@ -3314,10 +3388,13 @@ async function readDriveProfile(editor) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
-export async function executeWorkflow(name, spec, perform, { platform = process.platform, driveCollectionControls = false, driveFolderDetails = true } = {}) {
+export async function executeWorkflow(name, spec, perform, {
+  platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, internalOfficeExports = false,
+} = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
   const editor = new Editor(perform, spec, platform, directRead);
+  editor.internalOfficeExports = internalOfficeExports;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
   if (name === 'replace-document-text') {

@@ -172,6 +172,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     }
     const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
     if (operation === 'export-slide-thumbnail' && !slideReference) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'read-presentation-structure' && (parsed.spec.slideId !== undefined || parsed.spec.includeSlideIds)
+      && (!slideReference || host.VISUAL_GOOGLE_SLIDE_MAP_API !== 'trelio.visual-google-slide-map/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (['read-sheet-range', 'find-sheet-rows', ...clipboardCommands].includes(operation)
         && host.VISUAL_INLINE_TEXT_API !== 'trelio.browser-inline-text/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
@@ -295,7 +299,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     dispatched = true;
     if (parsed.spec) {
       const driveFolderDetails = rowControls && host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';
-      const result = await executeWorkflow(operation, parsed.spec, perform, { driveCollectionControls, driveFolderDetails });
+      const internalOfficeExports = host.VISUAL_INTERNAL_OFFICE_EXPORT_API === 'trelio.visual-internal-office-export/v1';
+      const result = await executeWorkflow(operation, parsed.spec, perform, { driveCollectionControls, driveFolderDetails, internalOfficeExports });
       if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };
     }

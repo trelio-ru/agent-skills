@@ -251,6 +251,58 @@ test('read Slides through the localized browser export with the deck pinned thro
   assert.equal(calls.filter(operation => operation === 'download-attachment').length, 3);
 });
 
+test('native slide links map to PPTX positions only while the browser order is unchanged', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editors-slide-identity-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'release.pptx');
+  const bytes = fixtureArchive({
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="early"/><p:sldId r:id="late"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
+      + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide2.xml': '<p:sld><a:p><a:t>First</a:t></a:p></p:sld>',
+    'ppt/slides/slide1.xml': '<p:sld><a:p><a:t>Second</a:t></a:p></p:sld>',
+  });
+  await writeFile(filePath, bytes);
+  const url = `${presentationUrl}#slide=id.second`;
+  const command = 'read-presentation-structure';
+  const parse = spec => parseWorkflow(command, JSON.stringify(spec));
+  assert.equal(parse({ url: 'synthetic_deck_1234', slideId: 'second' }).slideReference, url);
+  assert.throws(() => parse({ url, slideId: 'first' }), /EDITORS_SPEC_INVALID/u);
+  let page = 'editor', mapReads = 0, orderChanges = false, miscount = false;
+  const identity = { state: 'ready', sessionId: 'slide-identity', documentReference: url };
+  async function perform(operation, args) {
+    if (operation === 'navigate') { assert.equal(args.url, url); return identity; }
+    if (operation === 'read-text') {
+      if (args.readGoogleSlideMap) {
+        mapReads++;
+        const slideIds = miscount ? ['p', 'second', 'another'] : ['p', 'second'];
+        return { ...identity, googleSlideMap: { offset: 0, total: slideIds.length, slideIds, selectedId: 'second',
+          orderSha256: (orderChanges && mapReads === 2 ? 'b' : 'a').repeat(64) }, nextOffset: null };
+      }
+      const label = { editor: 'Файл', file: 'Скачать ►', download: 'Microsoft PowerPoint (.ppt x )' }[page];
+      return { ...identity, frameId: 'read', controls: [{ role: 'menuitem', label, x: 1, y: 1 }],
+        scanLimited: false, nextControlsOffset: null };
+    }
+    if (operation === 'click') { page = { editor: 'file', file: 'download' }[page]; return identity; }
+    assert.equal(operation, 'download-attachment');
+    page = 'editor';
+    return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+  }
+  const read = () => executeWorkflow(command, parse({ url, view: 'outline' }), perform);
+  const rewriteFixture = () => writeFile(filePath, bytes);
+  assert.deepEqual((await read()).items, [{ slide: 2, title: 'Second', slideId: 'second', url }]);
+  await rewriteFixture();
+  orderChanges = true;
+  mapReads = 0;
+  await assert.rejects(read(), /EDITORS_EXPORT_UNVERIFIED/u);
+  await rewriteFixture();
+  orderChanges = false;
+  miscount = true;
+  await assert.rejects(read(), /EDITORS_EXPORT_UNVERIFIED/u);
+});
+
 
 test('a thumbnail downloads one native PNG with the exact slide pinned before and after the click', async () => {
   const url = `${presentationUrl}#slide=id.synthetic_slide`;

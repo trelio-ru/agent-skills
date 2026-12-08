@@ -1,5 +1,8 @@
 ## Визуальное продолжение
 
+`read-presentation-structure` принимает `slideId` без `id.` или `url`
+с `#slide=id.…`. `includeSlideIds: true` даёт ссылки, сверенные по ленте и PPTX.
+
 По `commands` доступны `read-text`, `screenshot`, `click`, `type-text`, `key`, `scroll` и штатное скачивание через `download-attachment`. После каждого изменения бери новый кадр. Внутри headless UI используй только этот аккаунт, тот же файл и его подтверждённую вкладку. Доступ к странице не даёт разрешения на приглашения, публикацию в интернет, перемещение или удаление файла.
 
 Для обсуждений вызови `read-file-comments` с `{url, limit?, cursor?}`.
