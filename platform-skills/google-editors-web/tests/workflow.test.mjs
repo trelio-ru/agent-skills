@@ -2070,13 +2070,23 @@ test('Sheets comment batch binds one publication click to the selected cell and 
   assert.throws(() => parser(command, { ...input, replies: [{ comment_id: 'example', content: 'reply' }] }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parser(command, { ...input, id: 'differentFile12345' }), /EDITORS_TARGET_INVALID/u);
 
-  function fixture({ loseFirstReply = false, changePrior = false, wrongAnchor = false, wrongBody = false } = {}) {
+  function fixture({ loseFirstReply = false, changePrior = false, wrongAnchor = false, wrongBody = false,
+    unavailablePanel = false, unexpectedGid = false } = {}) {
     const stored = [card('A1', 'Старый комментарий'), card('C7', 'Точный текст')];
     const control = (label, role, x, properties = {}) => ({ label, role, x, y: 30, ...properties });
     const clicks = [];
-    let panel = false, insert = false, draft = false, visible = '', address = 'A1', field = null;
+    const navigations = [];
+    let panel = false, insert = false, draft = false, visible = '', address = 'A1', field = null, stalePanel = false;
+    let documentReference = url;
     async function perform(operation, args) {
-      assert.notEqual(operation, 'navigate', 'the already selected book stays in the same live session');
+      if (operation === 'navigate') {
+        assert.ok(stalePanel, 'ordinary or conflicting read-back keeps the live editor open');
+        assert.equal(args.url, url, 'read-back reopens the original exact gid');
+        navigations.push(args.url);
+        stalePanel = false;
+        panel = false;
+        if (unexpectedGid) documentReference = url.replace('#gid=17', '#gid=21');
+      }
       if (operation === 'click') {
         clicks.push(args.x);
         if (args.x === 1) { assert.equal(args.expectedButtonLabel, 'Показать все комментарии'); panel = !panel; }
@@ -2090,6 +2100,7 @@ test('Sheets comment batch binds one publication click to the selected cell and 
           if (changePrior) stored[0] = card('A1', 'Соседнее обсуждение изменилось');
           stored.push(card(wrongAnchor ? 'C70' : address, visible));
           draft = false;
+          if (unavailablePanel && stored.length === 3) stalePanel = true;
           if (loseFirstReply && stored.length === 3) return { state: 'error', sessionId: 'private-test', reason: 'stale_frame' };
         }
       }
@@ -2101,7 +2112,8 @@ test('Sheets comment batch binds one publication click to the selected cell and 
       }
       const list = args.controlView === 'list-items';
       if (list) assert.ok(panel);
-      const controls = list ? stored.map((item, index) => ({ ...item, role: 'listitem', x: 8, y: 80 + index * 35, itemTop: index * 35 }))
+      const visibleCards = stalePanel ? [] : stored;
+      const controls = list ? visibleCards.map((item, index) => ({ ...item, role: 'listitem', x: 8, y: 80 + index * 35, itemTop: index * 35 }))
         : [control('Показать все комментарии', 'button', 1), control('Sheet address', 'textbox', 2),
           control('Вставка', 'menuitem', 3), control('Лист 1', 'option', 7, { selected: true }),
           ...(insert ? [control('Комментарий Ctrl+Alt+M', 'menuitem', 4)] : []),
@@ -2109,13 +2121,13 @@ test('Sheets comment batch binds one publication click to the selected cell and 
         ].filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase()));
       const values = { 'Sheet address': address, 'Комментарий': draft ? visible : null };
       return { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Review – Google Sheets', sessionId: 'private-test',
-        documentReference: url, frameId: 'fresh-frame', scanLimited: false, nextControlsOffset: null,
+        documentReference, frameId: 'fresh-frame', scanLimited: false, nextControlsOffset: null,
         text: panel ? headers : 'Таблица', controls,
         ...(list ? { listViewport: { top: 0, remaining: 0, height: 300 } } : {}),
         fieldChecks: args.checks?.map(check => ({ id: check.id, state: check.values.includes(values[check.label]) ? 'matches' : 'mismatch' })),
       };
     }
-    return { clicks, stored, run: () => executeWorkflow(command, spec, perform, { platform: 'linux' }) };
+    return { clicks, stored, navigations, run: () => executeWorkflow(command, spec, perform, { platform: 'linux' }) };
   }
   const complete = fixture({ loseFirstReply: true });
   const result = await complete.run();
@@ -2123,10 +2135,20 @@ test('Sheets comment batch binds one publication click to the selected cell and 
   assert.deepEqual(result.batch.created, ['C7', 'C8'].map(address => ({ sheet: 'Лист 1', address, url })));
   assert.equal(complete.clicks.filter(x => x === 6).length, 2, 'one submission per verified step even when an acknowledgement is lost');
   assert.deepEqual(complete.stored.slice(0, 2), [card('A1', 'Старый комментарий'), card('C7', 'Точный текст')]);
+  const recovered = fixture({ unavailablePanel: true });
+  assert.deepEqual(await recovered.run(), result);
+  assert.deepEqual(recovered.navigations, [url]);
+  assert.equal(recovered.clicks.filter(x => x === 6).length, 2, 'panel recovery may read twice but must never resubmit');
+  const redirected = fixture({ unavailablePanel: true, unexpectedGid: true });
+  await assert.rejects(redirected.run(), error => error.outcome === 'unknown' && error.batch.stoppedAt === 1
+    && error.reference?.url === url && error.reference?.address === 'C7');
+  assert.deepEqual(redirected.navigations, [url]);
+  assert.equal(redirected.clicks.filter(x => x === 6).length, 1);
   for (const mode of [{ changePrior: true }, { wrongAnchor: true }]) {
     const uncertain = fixture(mode);
     await assert.rejects(uncertain.run(), error => error.outcome === 'unknown' && error.batch.stoppedAt === 1);
     assert.equal(uncertain.clicks.filter(x => x === 6).length, 1);
+    assert.deepEqual(uncertain.navigations, [], 'an explicit conflict stops on its first complete snapshot');
   }
   const invalid = fixture({ wrongBody: true });
   await assert.rejects(invalid.run(), error => error.outcome === 'not_dispatched' && error.batch.stoppedAt === 1);
