@@ -64,6 +64,8 @@ const UI = Object.freeze({
   copyName: ['Name', 'Название'],
   copyShares: ['Share it with the same people', 'Скопировать настройки доступа'],
   copyComments: ['Copy comments and suggestions', 'Copy comments', 'Скопировать комментарии и предложенные исправления', 'Скопировать комментарии'],
+  comment: ['Comment', 'Комментарий'],
+  addComment: ['Add comment', 'Добавить комментарий'],
 });
 
 // Runtime only understands exact markers on visible controls. The menu
@@ -77,7 +79,7 @@ const editorMenuMarkers = Object.freeze({
 
 export const fieldCheckPolicy = {
   origins: [EDITORS, DRIVE],
-  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox, ...UI.driveFolderName],
+  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox, ...UI.driveFolderName, ...UI.comment],
   adjacentTextboxes: [{ origin: EDITORS, label: UI.sheetNameBox[0], buttonLabels: [
     'Name box menu button. Choose a menu item to navigate to its named range.',
     'Кнопка меню для поля названия. Выберите один из пунктов меню, чтобы перейти к соответствующему именованному диапазону.',
@@ -282,7 +284,7 @@ export const workflowCommands = Object.freeze([
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'import-office-file', 'convert-office-file', 'move-drive-file',
   'trash-drive-file',
-  'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
+  'read-file-comments', 'bulk-update-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
   'search-drive', 'recent-drive-files', 'read-drive-profile', 'list-shared-drives',
 ]);
@@ -451,6 +453,31 @@ function parseSheetRangeRead(spec) {
     firstSheet: url === undefined && !new URL(link.url).hash };
 }
 
+function parseSheetCommentBatch({ url, id, comments, replies, resolutions, ...rest }) {
+  if (Object.keys(rest).length || !Array.isArray(comments) || !comments.length || comments.length > 20
+    || [replies, resolutions].some(steps => steps != null && (!Array.isArray(steps) || steps.length))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const link = spreadsheetReadLink(id, url);
+  useSpreadsheetTabNavigation(link);
+  const steps = comments.map(step => {
+    if (!step || typeof step !== 'object' || Array.isArray(step)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const { content, sheet_cell_range: selector, anchor, quoted_text: quote, slide_number: slide, ...rest } = step;
+    if (Object.keys(rest).length || !literalText(content, 512) || displayText(content) !== content
+      || anchor != null || quote != null || slide != null) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const target = qualifiedSheetRange(selector);
+    // The proven Sheets anchor is a single cell. A multi-cell address could
+    // silently create a discussion at the first cell of the selection.
+    if (!target || !/^\$?[A-Za-z]{1,3}\$?[1-9]\d{0,7}$/u.test(target.range)) {
+      throw new EditorFailure('EDITORS_RANGE_INVALID');
+    }
+    const address = target.range.replaceAll('$', '').toUpperCase();
+    parseRange(address);
+    return { sheet: target.sheet, address, content };
+  });
+  return { ...link, comments: steps };
+}
+
 const sheetCellReadOptions = ['includeAnnotations', 'includeValidation', 'includeFormatting'];
 const invalidSheetCellOptions = spec => sheetCellReadOptions.some(key => Object.hasOwn(spec, key) && typeof spec[key] !== 'boolean');
 
@@ -525,6 +552,7 @@ export function parseWorkflow(name, raw) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'export-file') return parseExportSpec(spec);
   if (name === 'read-sheet-range') return parseSheetRangeRead(spec);
+  if (name === 'bulk-update-file-comments') return parseSheetCommentBatch(spec);
   if (name === 'search-sheet-rows') return parseSheetSearchSpec(spec);
   if (name === 'read-sheet-cells' && Object.hasOwn(spec, 'ranges')) return parseSheetCellRanges(spec);
   if (name === 'read-drive-profile') {
@@ -1677,7 +1705,9 @@ async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {})
       || before.controls.some(item => item.role === 'menuitem' && item.label === sheet)) {
     throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
   }
-  await editor.click(await editor.localized(UI.allSheets, 'button'));
+  const menu = await editor.localized(UI.allSheets, 'button', allowMissingMenuItem);
+  if (!menu.item) return null;
+  await editor.click(menu);
   let target;
   try {
     target = await editor.control([sheet], 'menuitem', sheet, undefined, allowMissingMenuItem);
@@ -3014,11 +3044,11 @@ async function exportSheetPdf(editor, layout) {
   return receipt;
 }
 
-async function selectSheetForRead(editor, sheet, knownTabs) {
+async function selectSheetForRead(editor, sheet, readTabs = async () => exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'))) {
   editor.requireActiveSheet();
   let selected = sheet === null ? null : await selectSheet(editor, sheet, { allowMissingMenuItem: true });
   if (!selected) {
-    const tabs = knownTabs ?? exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
+    const tabs = await readTabs();
     const target = sheet === null ? tabs[0] : tabs.find(tab => displayText(tab.name) === sheet);
     if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     // All sheets exposes visible tabs only. Unhiding a physical first tab
@@ -3040,7 +3070,7 @@ async function selectSheetForRead(editor, sheet, knownTabs) {
       // button without a selected flag. Prove the omission against the full
       // set of other visible tabs from the same verified workbook.
       const offered = await listSheetMenuNames(editor);
-      if (offered.length !== others.length || !others.every(name => offered.includes(name))) {
+      if (offered.length !== others.length || new Set(others).size !== others.length || !others.every(name => offered.includes(name))) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
     }
@@ -3298,18 +3328,24 @@ function discussionCard({ label, itemText, itemTextLimited }) {
   return { ...result, anchorText: lines.slice(0, root).join('\n'), comment: messages[0], replies: messages.slice(1) };
 }
 
+async function fileDiscussionToolbar(editor) {
+  for (const prefix of ['Show all comments', 'Показать все комментарии']) {
+    const toolbar = await editor.control(discussionToolbar, 'button', prefix, undefined, true);
+    if (toolbar.item) return toolbar;
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function toggleFileDiscussion(editor) {
+  const { frame, item } = await fileDiscussionToolbar(editor);
+  await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label });
+}
+
 async function readFileComments(editor, opened, spec) {
   editor.stage = 'file_comments';
   let pane = opened;
   if (!discussionPanel(pane, spec.kind)) {
-    let toolbar;
-    for (const prefix of ['Show all comments', 'Показать все комментарии']) {
-      toolbar = await editor.control(discussionToolbar, 'button', prefix, undefined, true);
-      if (toolbar.item) break;
-    }
-    if (!toolbar?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-    await editor.call('click', { frameId: toolbar.frame.frameId, x: toolbar.item.x, y: toolbar.item.y,
-      expectedButtonLabel: toolbar.item.label });
+    await toggleFileDiscussion(editor);
     pane = await editor.observe();
   }
   if (pane.scanLimited || !discussionPanel(pane, spec.kind)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
@@ -3333,6 +3369,195 @@ async function readFileComments(editor, opened, spec) {
   const end = Math.min(target, ordered.length);
   return { kind: spec.kind, url: editor.url, items: ordered.slice(after, end).map(discussionCard),
     nextCursor: moreInPanel || end < ordered.length ? `${end}.${prefixHash(end)}` : null };
+}
+
+// Whole-book snapshots let read-back distinguish a single new thread even
+// when an old comment has the same author, text and cell. The cap bounds any
+// preflight scroll before a mutation and requires the last visible page.
+async function sheetDiscussionSnapshot(editor, limit, opened) {
+  const page = await readFileComments(editor, opened ?? await editor.observe(), { kind: 'spreadsheets', limit });
+  if (page.nextCursor || page.items.some(item => item.textLimited)) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  return page.items;
+}
+
+function sheetDiscussionDelta(before, after, { sheet, address, content }) {
+  const key = item => JSON.stringify([item.state, item.author, item.replyCount, item.displayText]);
+  const remaining = new Map();
+  for (const item of before) {
+    const id = key(item);
+    remaining.set(id, (remaining.get(id) ?? 0) + 1);
+  }
+  const added = [];
+  for (const item of after) {
+    const id = key(item);
+    if (!remaining.has(id)) added.push(item);
+    else if (remaining.get(id) === 1) remaining.delete(id);
+    else remaining.set(id, remaining.get(id) - 1);
+  }
+  if (!added.length && !remaining.size) return 'unchanged';
+  if (added.length !== 1 || remaining.size) return 'conflict';
+  const [item] = added;
+  // Sheets renders the sheet name and A1 address as separate lines with
+  // this punctuation separator. Match the entire native anchor verbatim.
+  const exactAnchor = item.anchorText === `${sheet}\n·\n${address}`;
+  const exactMessage = item.comment?.text === content && item.replyCount === 0 && ['Open', 'Открытое'].includes(item.state);
+  return exactAnchor && exactMessage ? 'verified' : 'conflict';
+}
+
+const sheetCommentMenuItem = /^(?:Comment|Комментарий)(?:\s*\(?(?:Ctrl|Control|Alt|Option|⌘|⌥)[^\r\n]+)?$/u;
+const sheetDiscussionLimit = 120;
+
+async function prepareSheetDiscussion(editor, step) {
+  editor.stage = 'sheet_comment_panel';
+  await toggleFileDiscussion(editor);
+  const previous = await editor.localized(UI.comment, 'textbox', true);
+  if (previous.item || discussionPanel(previous.frame, 'spreadsheets')) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  const { check: destination } = await selectSheetWriteAddress(editor, step.address, 'sheet_comment');
+
+  editor.stage = 'sheet_comment_form';
+  // Use the standard Insert menu. The top-level Comment action is a menu
+  // item; the similarly named buttons in the sidebar can publish or reply.
+  await editor.click(await editor.menuControl('insert', () => editor.localized(UI.insert, 'menuitem')));
+  let opener;
+  for (const prefix of UI.comment) {
+    const frame = await editor.observe({ controlQuery: prefix, checks: [destination] });
+    const items = frame.controls.filter(item => item.role === 'menuitem' && sheetCommentMenuItem.test(item.label));
+    if (frame.scanLimited || frame.nextControlsOffset !== null || !matchedField(frame, destination) || items.length > 1) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    if (items.length) { opener = { frame, item: items[0] }; break; }
+  }
+  if (!opener) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  await editor.click(opener);
+  const composer = await editor.localized(UI.comment, 'textbox');
+  const body = { id: 'sheet_comment_body', label: composer.item.label, match: 'equals', values: [''] };
+  const empty = await editor.observe({ controlQuery: body.label, checks: [destination, body] });
+  const fields = empty.controls.filter(item => item.role === 'textbox' && item.label === body.label);
+  if (empty.scanLimited || empty.nextControlsOffset !== null || fields.length !== 1
+    || ![destination, body].every(check => matchedField(empty, check))) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  await editor.click({ frame: empty, item: fields[0] });
+  const focused = await editor.observe({ checks: [destination, body] });
+  if (![destination, body].every(check => matchedField(focused, check))) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  await editor.call('type-text', { frameId: focused.frameId, text: step.content });
+
+  const filled = { ...body, values: [step.content] };
+  // The same protected frame has to attest both the selected address and
+  // the exact private input. The publisher sits beside the composer;
+  // a similarly named toolbar command does not belong to that form.
+  const frame = await editor.observe({ controlQuery: body.label, checks: [destination, filled] });
+  const textboxes = frame.controls.filter(item => item.role === 'textbox' && item.label === body.label);
+  const [textbox] = textboxes;
+  const buttons = textbox ? frame.controls.filter(item => item.role === 'button' && UI.addComment.includes(item.label)
+    && Math.abs(item.x - textbox.x) < 240 && item.y >= textbox.y) : [];
+  if (frame.scanLimited || frame.nextControlsOffset !== null || textboxes.length !== 1 || buttons.length !== 1
+    || ![destination, filled].every(check => matchedField(frame, check))) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  return { frame, item: buttons[0] };
+}
+
+async function createSheetDiscussion(editor, step, before) {
+  const { frame, item } = await prepareSheetDiscussion(editor, step);
+  const reference = { url: editor.url, sheet: step.sheet, address: step.address };
+  editor.stage = 'sheet_comment_submit';
+  let diagnostic;
+  try {
+    await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label });
+  } catch (error) { diagnostic = error?.browser; }
+
+  // A dropped input reply can follow an actual commit. Reconcile only by
+  // reading this workbook and stop the batch unless exactly one card landed.
+  let recover = false;
+  try {
+    const until = performance.now() + 2_000;
+    do {
+      const after = await sheetDiscussionSnapshot(editor, sheetDiscussionLimit);
+      const outcome = sheetDiscussionDelta(before, after, step);
+      if (outcome === 'verified') return after;
+      recover = outcome === 'unchanged';
+      if (!recover) break;
+      await delay(250);
+    } while (performance.now() < until);
+  } catch (error) {
+    diagnostic ??= error?.browser;
+    recover = error instanceof EditorFailure && ['EDITORS_UI_UNSUPPORTED', 'EDITORS_TARGET_UNVERIFIED'].includes(error.code);
+  }
+  if (recover) {
+    try {
+      // The inline panel can remain unavailable after the comment has been
+      // saved. Reopen the same gid once, as the ordinary comment reader does.
+      // Validate the live session and exact workbook before navigating. A
+      // complete but conflicting diff never takes this recovery path.
+      await editor.observe({ includeControls: false });
+      const location = new URL(editor.spec.navigationUrl ?? reference.url);
+      location.hash = new URL(reference.url).hash;
+      const opened = await editor.navigate(location.href, { knownEditor: true });
+      const after = await sheetDiscussionSnapshot(editor, sheetDiscussionLimit, opened);
+      if (sheetDiscussionDelta(before, after, step) === 'verified') return after;
+    } catch (error) { diagnostic ??= error?.browser; }
+  }
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'sheet_comment_readback', 'unknown', diagnostic), { reference });
+}
+
+async function bulkUpdateFileComments(editor, spec) {
+  const planned = new Map();
+  const pinned = new URL(spec.url).hash;
+  const report = { requested: spec.comments.length, verified: 0, created: [] };
+  let exportedTabs;
+  const select = async sheet => {
+    editor.stage = 'sheet_comment_target';
+    await selectSheetForRead(editor, sheet, async () => {
+      // Some layouts omit the active sheet from the All sheets menu. Reuse
+      // the complete omitted-tab proof against one verified workbook export.
+      // The exact name must also refer to a grid in the original workbook.
+      exportedTabs ??= exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
+      const worksheet = exportedTabs.find(tab => tab.name === sheet && tab.state === 'visible');
+      if (!worksheet || worksheet.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      return exportedTabs;
+    });
+    const url = editor.url;
+    if ((pinned && pinned !== new URL(url).hash) || (planned.has(sheet) && planned.get(sheet) !== url)) {
+      throw new EditorFailure('EDITORS_TARGET_INVALID', editor.stage);
+    }
+    return url;
+  };
+  for (const { sheet } of spec.comments) {
+    if (!planned.has(sheet)) planned.set(sheet, await select(sheet));
+  }
+
+  let before = await sheetDiscussionSnapshot(editor, sheetDiscussionLimit);
+  if (before.length + spec.comments.length > sheetDiscussionLimit) {
+    throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+  }
+  for (const [index, step] of spec.comments.entries()) {
+    try {
+      const priorTab = editor.url;
+      await select(step.sheet);
+      if (editor.url !== priorTab) {
+        // Switching tabs can close the side panel, so restore the full scope
+        // before tracking the next change against the confirmed snapshot.
+        const current = await editor.observe();
+        if (!discussionPanel(current, 'spreadsheets')) await toggleFileDiscussion(editor);
+      }
+      before = await createSheetDiscussion(editor, step, before);
+      report.created.push({ sheet: step.sheet, address: step.address, url: editor.url });
+      report.verified++;
+    } catch (error) {
+      const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
+      throw Object.assign(new EditorFailure(cause.code, cause.stage,
+        report.verified && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome, cause.browser),
+      { reference: cause.reference, batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
+    }
+  }
+  return { outcome: 'verified', verification: 'visible_sheet_discussions', batch: report };
 }
 
 async function readSidePanelCards(editor, observeCards, initialFrame, target, { includeNext = true } = {}) {
@@ -4631,7 +4856,7 @@ async function readWorkbookSheetReferences(editor, spec, archive) {
     if (sheet.state !== 'visible') { items.push(sheet); continue; }
     editor.requireActiveSheet();
     const before = editor.url;
-    if (visible.length > 1) await selectSheetForRead(editor, displayText(sheet.name), sheets);
+    if (visible.length > 1) await selectSheetForRead(editor, displayText(sheet.name), () => sheets);
     changedTab ||= editor.url !== before;
     const url = editorLink(editor.url, 'spreadsheets').url;
     const gid = new URLSearchParams(new URL(url).hash.slice(1)).get('gid');
@@ -4815,6 +5040,10 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'insert-presentation-slides') {
     await editor.openExactEditor(true);
     return insertPresentationSlides(editor, spec);
+  }
+  if (name === 'bulk-update-file-comments') {
+    await editor.openExactEditor();
+    return bulkUpdateFileComments(editor, spec);
   }
   if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
     spec.kind === 'spreadsheets' && driveCollectionControls);
