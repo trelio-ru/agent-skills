@@ -335,6 +335,74 @@ function worksheetBorders(border) {
   return definedProperties([...sides, ['diagonalUp', border.attributes.diagonalUp], ['diagonalDown', border.attributes.diagonalDown]]);
 }
 
+const worksheetAlignment = node => pickAttributes(node,
+  ['horizontal', 'vertical', 'wrapText', 'textRotation', 'indent', 'relativeIndent', 'shrinkToFit', 'readingOrder', 'justifyLastLine']);
+
+function differentialFormatting(node) {
+  if (!node) return undefined;
+  return definedProperties([
+    ['font', worksheetFont(first(node.inner, 'font'))], ['fill', worksheetFill(first(node.inner, 'fill'))],
+    ['borders', worksheetBorders(first(node.inner, 'border'))], ['alignment', worksheetAlignment(first(node.inner, 'alignment'))],
+    ['numberFormat', pickAttributes(first(node.inner, 'numFmt'), ['numFmtId', 'formatCode'])],
+  ]);
+}
+
+const conditionalRuleAttributes = ['type', 'priority', 'operator', 'stopIfTrue', 'dxfId', 'text', 'timePeriod',
+  'rank', 'percent', 'bottom', 'aboveAverage', 'equalAverage', 'stdDev'];
+
+function* conditionalGroups(worksheet) {
+  yield* nodes(worksheet.inner, 'conditionalFormatting');
+  for (const extension of nodes(first(worksheet.inner, 'extLst')?.inner ?? '', 'ext')) {
+    yield* nodes(first(extension.inner, 'x14:conditionalFormattings')?.inner ?? '', 'x14:conditionalFormatting');
+  }
+}
+
+function conditionalColorScale(element, prefix) {
+  if (!element) return undefined;
+  const thresholds = nodes(element.inner, `${prefix}cfvo`).map(threshold => {
+    const formula = first(threshold.inner, 'xm:f');
+    return { ...pickAttributes(threshold, ['type', 'val', 'gte']), ...(formula && { formula: textOf(formula) }) };
+  });
+  // Thresholds and colors each have an export order. Keep the two arrays
+  // instead of inventing correspondences for an incomplete color scale.
+  const colors = nodes(element.inner, `${prefix}color`).map(color => xlsxColor(color) ?? {});
+  return { thresholds, colors };
+}
+
+export function* exportedWorkbookFormatRules(archive, sheetName) {
+  const read = openOfficeParts(archive);
+  const sheets = workbookSheets(read).filter(sheet => sheetName === undefined || sheetName === sheet.name);
+  if (sheetName !== undefined && !sheets.length) throw Error('EDITORS_TARGET_UNVERIFIED');
+  let styles;
+  function readDifferential(id) {
+    if (!/^\d+$/u.test(id ?? '')) return undefined;
+    if (!styles) {
+      const stylesheet = read.has('xl/styles.xml') ? first(read('xl/styles.xml'), 'styleSheet') : undefined;
+      styles = nodes(first(stylesheet?.inner ?? '', 'dxfs')?.inner ?? '', 'dxf');
+    }
+    return styles[Number(id)];
+  }
+  for (const { name: sheet, index: sheetIndex, part } of sheets) {
+    const worksheet = readWorksheet(read, part);
+    for (const group of conditionalGroups(worksheet)) {
+      const extended = group.name === 'x14:conditionalFormatting';
+      const prefix = extended ? 'x14:' : '';
+      const references = (extended ? textOf(first(group.inner, 'xm:sqref')) : group.attributes.sqref)?.trim();
+      if (!references) invalid();
+      const ranges = references.split(/\s+/u);
+      for (const rule of nodes(group.inner, `${prefix}cfRule`)) {
+        // Expose the stored rule and formatting, never its calculated result.
+        // OOXML differential style indices and theme colors stay export-local.
+        const style = differentialFormatting(first(rule.inner, `${prefix}dxf`) ?? readDifferential(rule.attributes.dxfId));
+        const formulas = nodes(rule.inner, extended ? 'xm:f' : 'formula').map(textOf);
+        const colorScale = conditionalColorScale(first(rule.inner, `${prefix}colorScale`), prefix);
+        yield { sheet, sheetIndex, ranges, ...pickAttributes(rule, conditionalRuleAttributes),
+          ...(formulas.length && { formulas }), ...(style && { style }), ...(colorScale && { colorScale }) };
+      }
+    }
+  }
+}
+
 function xlsxFormatting(stylesheet, records) {
   const styleParts = stylesheet?.inner ?? '';
   const fonts = nodes(first(styleParts, 'fonts')?.inner ?? '', 'font');
@@ -348,8 +416,7 @@ function xlsxFormatting(stylesheet, records) {
     // These are fields recorded by the export, including unresolved theme
     // colors. Do not invent a default style or evaluate named/conditional
     // formatting and do not report an explicitly disabled override.
-    const alignment = explicitFalse(attributes.applyAlignment) ? undefined : pickAttributes(first(inner, 'alignment'),
-      ['horizontal', 'vertical', 'wrapText', 'textRotation', 'indent', 'relativeIndent', 'shrinkToFit', 'readingOrder', 'justifyLastLine']);
+    const alignment = explicitFalse(attributes.applyAlignment) ? undefined : worksheetAlignment(first(inner, 'alignment'));
     const format = definedProperties([
       ['font', worksheetFont(linked(fonts, attributes.fontId, attributes.applyFont))],
       ['fill', worksheetFill(linked(fills, attributes.fillId, attributes.applyFill))],

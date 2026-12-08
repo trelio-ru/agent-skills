@@ -8,7 +8,7 @@ import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
 import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata,
-  exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
+  exportedWorkbookFormatRules, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
 
 // Assemble minimal synthetic directory/local records with real raw Deflate.
 // They contain only supplied XML and no identifiers, accounts or archive files.
@@ -515,6 +515,41 @@ test('XLSX validation rules clip disjoint areas and preserve both standard and e
   ]);
 });
 
+test('XLSX conditional formatting preserves rule scopes, priorities, styles and color stops', () => {
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Rules" r:id="rules"/><sheet name="Other" r:id="other" state="hidden"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rules" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/>'
+      + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/styles.xml': '<styleSheet><dxfs><dxf><font><b/><color theme="2"/></font><fill><patternFill patternType="solid">'
+      + '<fgColor rgb="FFFFFF00"/></patternFill></fill></dxf></dxfs></styleSheet>',
+    'xl/worksheets/sheet2.xml': '<worksheet><conditionalFormatting sqref="A1:B2 Z91:Z98">'
+      + '<cfRule type="expression" priority="2" dxfId="0" stopIfTrue="1"><formula>A1&gt;5</formula></cfRule></conditionalFormatting>'
+      + '<conditionalFormatting sqref="D2:D10"><cfRule type="colorScale" priority="1"><colorScale>'
+      + '<cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/>'
+      + '<color rgb="FFFF0000"/><color theme="3" tint="0.5"/><color rgb="FF00FF00"/>'
+      + '</colorScale></cfRule></conditionalFormatting><extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting>'
+      + '<x14:cfRule priority="3" type="cellIs" operator="greaterThan"><xm:f>10</xm:f></x14:cfRule>'
+      + '<xm:sqref>C1 C5:C8</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><conditionalFormatting sqref="F1"><cfRule priority="1" type="containsText" text="Memo"/>'
+      + '</conditionalFormatting></worksheet>',
+  });
+  const expected = [
+    { sheet: 'Rules', sheetIndex: 0, ranges: ['A1:B2', 'Z91:Z98'], type: 'expression', priority: '2', dxfId: '0',
+      stopIfTrue: '1', formulas: ['A1>5'], style: { font: { bold: true, color: { theme: '2' } },
+        fill: { patternType: 'solid', foreground: { rgb: 'FFFFFF00' } } } },
+    { sheet: 'Rules', sheetIndex: 0, ranges: ['D2:D10'], type: 'colorScale', priority: '1', colorScale: {
+      thresholds: [{ type: 'min' }, { type: 'percentile', val: '50' }, { type: 'max' }],
+      colors: [{ rgb: 'FFFF0000' }, { theme: '3', tint: '0.5' }, { rgb: 'FF00FF00' }],
+    } },
+    { sheet: 'Rules', sheetIndex: 0, ranges: ['C1', 'C5:C8'], type: 'cellIs', priority: '3', operator: 'greaterThan', formulas: ['10'] },
+  ];
+  assert.deepEqual([...exportedWorkbookFormatRules(archive, 'Rules')], expected);
+  assert.deepEqual([...exportedWorkbookFormatRules(archive)], [...expected,
+    { sheet: 'Other', sheetIndex: 1, ranges: ['F1'], type: 'containsText', priority: '1', text: 'Memo' },
+  ]);
+  assert.throws(() => [...exportedWorkbookFormatRules(archive, 'Missing')], /EDITORS_TARGET_UNVERIFIED/u);
+});
+
 test('batch cell reads page ordered ranges from one exact workbook download at a time', async t => {
   const text = 'a'.repeat(8000), otherText = 'b'.repeat(7500);
   const archive = fixtureArchive({
@@ -524,7 +559,8 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
     'xl/styles.xml': '<styleSheet><fonts><font/><font><b/></font></fonts><cellXfs><xf numFmtId="0"/><xf numFmtId="0" fontId="1"/></cellXfs></styleSheet>',
     'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row>`
       + '<row r="10"><c r="Y10" s="1"/></row></sheetData>'
-      + '<dataValidations><dataValidation type="list" sqref="Z10:Z20"><formula1>&quot;Open,Closed&quot;</formula1></dataValidation></dataValidations></worksheet>',
+      + '<dataValidations><dataValidation type="list" sqref="Z10:Z20"><formula1>&quot;Open,Closed&quot;</formula1></dataValidation></dataValidations>'
+      + '<conditionalFormatting sqref="A1:A5"><cfRule type="containsText" priority="1" text="Open"/></conditionalFormatting></worksheet>',
     'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="1"><c r="B1" t="inlineStr"><is><t>${otherText}</t></is></c></row></sheetData></worksheet>`,
   });
   const target = 'synthetic_range_book';
@@ -588,6 +624,11 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
     ],
   });
   assert.equal(downloads, 6);
+  const rulesCommand = 'read-workbook-format-rules';
+  const rulesInput = parseWorkflow(rulesCommand, JSON.stringify({ url: target, sheet: 'Notes' }));
+  assert.deepEqual(await executeWorkflow(rulesCommand, rulesInput, perform), { representation: 'xlsx_export', nextOffset: null,
+    items: [{ sheet: 'Notes', sheetIndex: 0, ranges: ['A1:A5'], type: 'containsText', priority: '1', text: 'Open' }] });
+  assert.equal(downloads, 7);
 });
 
 test('workbook structure verifies native gids for visible tabs and restores the original address', async t => {

@@ -56,6 +56,7 @@ metadata:
 
 - `read-workbook-structure` читает области, закрепления и объединения.
   `includeSheetIds` добавляет ссылки видимых листов, `limit` задаёт размер страницы.
+- `read-workbook-format-rules` читает условное форматирование, `sheet` фильтрует лист.
 - `read-sheet-cells` принимает `sheet` и `range` или `ranges` с именами листов.
   `includeAnnotations` — заметки и ссылки, `includeValidation` — правила, `includeFormatting` — оформление.
 - `read-document-structure` возвращает блоки текста и вложенные таблицы
