@@ -5,7 +5,7 @@ import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocu
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { translateFormulaAfterRowInsertion } from './xlsx-formula-translation.mjs';
+import { translateFormulaAfterColumnInsertion, translateFormulaAfterRowInsertion } from './xlsx-formula-translation.mjs';
 import { basename, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -25,6 +25,7 @@ const UI = Object.freeze({
   edit: ['Edit', 'Правка'],
   insert: ['Insert', 'Вставка'],
   insertRows: ['Rows', 'Строки'],
+  insertColumns: ['Columns', 'Столбцы'],
   findReplace: ['Find and replace', 'Найти и заменить'],
   find: ['Find', 'Найти'],
   replacement: ['Replace with', 'Заменить на'],
@@ -276,7 +277,7 @@ export const workflowCommands = Object.freeze([
   'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'show-document-tabs', 'copy-document',
-  'insert-sheet-rows',
+  'insert-sheet-rows', 'insert-sheet-columns',
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'insert-presentation-slides',
@@ -336,6 +337,7 @@ const fields = {
   'write-sheet-range': ['sheet', 'range', 'rows'],
   'write-sheet-formula': ['sheet', 'cell', 'formula'],
   'insert-sheet-rows': ['sheet', 'beforeRow', 'rowCount'],
+  'insert-sheet-columns': ['sheet', 'beforeColumn', 'columnCount'],
   'show-document-tabs': [],
   'copy-document': ['newTitle', 'destination'],
   'copy-file': ['newTitle', 'destination'],
@@ -797,6 +799,7 @@ export function parseWorkflow(name, raw) {
   const sourceKind = documentTabScoped ? 'document' : { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
     'insert-presentation-slides': 'presentation',
     'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets', 'insert-sheet-rows': 'spreadsheets',
+    'insert-sheet-columns': 'spreadsheets',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-format-rules': 'spreadsheets', 'read-workbook-charts': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
   if (name === 'read-drive-metadata' && rawId) {
@@ -924,15 +927,19 @@ export function parseWorkflow(name, raw) {
       return { ...spec, ...link, slideId, navigationUrl: navigation.href, slideReference: `${link.url}#slide=id.${slideId}` };
     }
   }
-  if (name === 'insert-sheet-rows') {
-    const { beforeRow, rowCount } = spec;
-    if (!Number.isSafeInteger(beforeRow) || beforeRow < 1 || !Number.isSafeInteger(rowCount) || rowCount < 1) {
+  if (name === 'insert-sheet-rows' || name === 'insert-sheet-columns') {
+    const rows = name === 'insert-sheet-rows';
+    const first = rows ? spec.beforeRow : spec.beforeColumn;
+    const count = rows ? spec.rowCount : spec.columnCount;
+    if (!Number.isSafeInteger(first) || first < 1 || !Number.isSafeInteger(count) || count < 1) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
-    const lastRow = beforeRow + rowCount - 1;
-    const address = rowCount === 1 ? 'A' + beforeRow : 'A' + beforeRow + ':A' + lastRow;
+    const last = first + count - 1;
+    const cell = position => rows ? 'A' + position : lettersForColumn(position) + '1';
+    // The width (or height) of the native selection sets the insertion count.
+    const address = count === 1 ? cell(first) : cell(first) + ':' + cell(last);
     parseRange(address, { maximumCells: Infinity });
-    return { ...spec, ...link, address, lastRow };
+    return { ...spec, ...link, address, ...(rows ? { lastRow: last } : { lastColumn: last }) };
   }
   if (name === 'write-sheet-formula') {
     if (typeof spec.cell !== 'string' || !/^\$?[A-Za-z]{1,3}\$?[1-9]\d{0,7}$/u.test(spec.cell)
@@ -2188,9 +2195,9 @@ async function appendSheetRows(editor, spec) {
   return { ...result, rowsAdded: spec.rows.length };
 }
 
-function rowInsertionSnapshot(archive, sheetName, insertion) {
+function sheetInsertionSnapshot(archive, sheetName, stage, insertion) {
   const tabs = exportedWorkbookTabOrder(archive);
-  if (!tabs.some(tab => tab.name === sheetName && !tab.chartSheet)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'insert_rows_baseline');
+  if (!tabs.some(tab => tab.name === sheetName && !tab.chartSheet)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
   // The range limits only the sparse XLSX iteration. Never allocate a full
   // grid or use visible/CSV values, which lose formula and literal types.
   const ranges = tabs.filter(tab => !tab.chartSheet).map(tab => ({ sheet: tab.name, range: 'A1:ZZZ10000000' }));
@@ -2204,14 +2211,21 @@ function rowInsertionSnapshot(archive, sheetName, insertion) {
     const entry = [sheet, cell, type, formula !== undefined ? formula : value];
     current.update(JSON.stringify(entry) + '\n');
     if (!insertion) continue;
-    const { beforeRow, rowCount } = insertion;
+    const { axis, first, count } = insertion;
     if (sheet === sheetName) {
       const { startRow, startColumn } = parseRange(cell);
-      if (startRow >= beforeRow) entry[1] = lettersForColumn(startColumn) + (startRow + rowCount);
+      if (axis === 'row' && startRow >= first) entry[1] = lettersForColumn(startColumn) + (startRow + count);
+      if (axis === 'column' && startColumn >= first) {
+        entry[1] = lettersForColumn(startColumn + count) + startRow;
+        // A cell shifted beyond the supported grid cannot be reconciled in
+        // the next export. Catch that from the baseline before the click.
+        parseRange(entry[1]);
+      }
     }
     if (type === 'formula') {
-      entry[3] = formula && translateFormulaAfterRowInsertion(formula, sheet, sheetName, beforeRow, rowCount);
-      if (!entry[3]) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'insert_rows_baseline');
+      const translate = axis === 'row' ? translateFormulaAfterRowInsertion : translateFormulaAfterColumnInsertion;
+      entry[3] = formula && translate(formula, sheet, sheetName, first, count);
+      if (!entry[3]) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
     }
     expected.update(JSON.stringify(entry) + '\n');
   }
@@ -2231,12 +2245,28 @@ function insertAboveLabels(count) {
     'Вставить строки выше: ' + count, 'Вставить строки выше: ' + russianCount];
 }
 
-async function insertSheetRows(editor, spec) {
-  editor.stage = 'insert_rows_target';
+function insertLeftLabels(count) {
+  if (count === 1) return ['Insert 1 column left', 'Insert one column left', 'Insert column left',
+    'Вставить 1 столбец слева', 'Вставить столбец слева', 'Вставить столбец слева: 1', 'Вставить слева: 1'];
+  const columns = { one: 'столбец', few: 'столбца', many: 'столбцов' }[new Intl.PluralRules('ru').select(count)];
+  const russianCount = new Intl.NumberFormat('ru').format(count);
+  return ['Insert ' + count + ' columns left', 'Вставить ' + count + ' ' + columns + ' слева',
+    'Insert ' + new Intl.NumberFormat('en').format(count) + ' columns left',
+    'Вставить ' + russianCount + ' ' + columns + ' слева',
+    'Вставить столбцы слева: ' + count, 'Вставить столбцы слева: ' + russianCount,
+    'Вставить слева: ' + count, 'Вставить слева: ' + russianCount];
+}
+
+async function insertSheetGrid(editor, spec, axis) {
+  const rows = axis === 'row';
+  const prefix = rows ? 'insert_rows' : 'insert_columns';
+  const first = rows ? spec.beforeRow : spec.beforeColumn;
+  const count = rows ? spec.rowCount : spec.columnCount;
+  editor.stage = prefix + '_target';
   await selectExactSheet(editor, spec);
-  editor.stage = 'insert_rows_baseline';
+  editor.stage = prefix + '_baseline';
   let baseline;
-  try { baseline = rowInsertionSnapshot(await officeExport(editor, 'xlsx'), spec.sheet, spec); }
+  try { baseline = sheetInsertionSnapshot(await officeExport(editor, 'xlsx'), spec.sheet, editor.stage, { axis, first, count }); }
   catch (error) {
     if (error instanceof EditorFailure) throw error;
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
@@ -2245,33 +2275,36 @@ async function insertSheetRows(editor, spec) {
   // Require an observable change before dispatching the native write.
   if (baseline.current === baseline.expected) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
 
-  const { check } = await selectSheetWriteAddress(editor, spec.address, 'insert_rows');
-  editor.stage = 'insert_rows_menu';
+  const { check } = await selectSheetWriteAddress(editor, spec.address, prefix);
+  editor.stage = prefix + '_menu';
   const insert = await editor.menuControl('insert', () => editor.localized(UI.insert, 'menuitem'));
   await editor.click(insert);
   const russian = insert.item.label.startsWith(UI.insert[1]);
-  const rows = UI.insertRows[Number(russian)];
-  await editor.click(await editor.control(label => label.replace(/\s*[►▸›]$/u, '') === rows, 'menuitem', rows));
+  const submenu = (rows ? UI.insertRows : UI.insertColumns)[Number(russian)];
+  await editor.click(await editor.control(label => label.replace(/\s*[►▸›]$/u, '') === submenu, 'menuitem', submenu));
 
   // Verify the exact selected address and the requested count in the same
-  // frame that supplies the mutating click. "Below" is a different write.
-  const labels = insertAboveLabels(spec.rowCount).map(displayText);
-  const frame = await editor.observe({ controlQuery: russian ? 'выше' : 'above', checks: [check] });
+  // frame that supplies the mutating click. The other direction shifts a
+  // different part of the sheet even though it inserts the same count.
+  const labels = (rows ? insertAboveLabels(count) : insertLeftLabels(count)).map(displayText);
+  const direction = rows ? (russian ? 'выше' : 'above') : (russian ? 'слева' : 'left');
+  const frame = await editor.observe({ controlQuery: direction, checks: [check] });
   if (!matchedField(frame, check)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const actions = frame.controls.filter(item => item.role === 'menuitem' && labels.includes(displayText(item.label)));
   if (frame.scanLimited || frame.nextControlsOffset !== null || actions.length !== 1) {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   }
 
-  editor.stage = 'insert_rows_readback';
-  const range = spec.beforeRow + ':' + spec.lastRow;
+  editor.stage = prefix + '_readback';
+  const range = rows ? spec.beforeRow + ':' + spec.lastRow : lettersForColumn(spec.beforeColumn) + ':' + lettersForColumn(spec.lastColumn);
   let dispatchFailure;
   try {
     // Even when Chromium loses the click response, only inspect the export.
     try { await editor.click({ frame, item: actions[0] }); } catch (error) { dispatchFailure = error; }
-    const after = rowInsertionSnapshot(await officeExport(editor, 'xlsx'), spec.sheet);
+    const after = sheetInsertionSnapshot(await officeExport(editor, 'xlsx'), spec.sheet, editor.stage);
     if (after.current !== baseline.expected) throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
-    return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range, rowsInserted: spec.rowCount, verification: 'xlsx_workbook_cells' };
+    return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range,
+      ...(rows ? { rowsInserted: count } : { columnsInserted: count }), verification: 'xlsx_workbook_cells' };
   } catch (error) {
     throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser ?? dispatchFailure?.browser), { range });
   }
@@ -5202,7 +5235,8 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'select-sheet') return selectSheet(editor, spec.sheet);
   if (name === 'show-document-tabs') return showDocumentTabs(editor);
   if (name === 'append-sheet-rows') return appendSheetRows(editor, spec);
-  if (name === 'insert-sheet-rows') return insertSheetRows(editor, spec);
+  if (name === 'insert-sheet-rows') return insertSheetGrid(editor, spec, 'row');
+  if (name === 'insert-sheet-columns') return insertSheetGrid(editor, spec, 'column');
   if (name === 'write-sheet-range') return writeSheetRange(editor, spec);
   if (name === 'write-sheet-formula') return writeSheetFormula(editor, spec);
   if (name === 'open-sheet-import') {

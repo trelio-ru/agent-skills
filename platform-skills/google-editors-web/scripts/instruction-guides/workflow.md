@@ -98,10 +98,10 @@ Google в папке, поиске или «Недавних». Опущенны
 перечитай возвращённый `range` на том же gid. Повторный запуск может
 продублировать строки. Операция не загружает файлы на Диск.
 
-`insert-sheet-rows` с `--input-stdin` принимает `{url, sheet, beforeRow,
-rowCount}`. Нумерация с единицы. Вставляет перед `beforeRow` и сверяет
-ячейки и формулы всей книги по XLSX. При неизвестном результате
-перечитай тот же gid без повторной вставки.
+`insert-sheet-rows` и `insert-sheet-columns` с `--input-stdin` принимают
+`{url, sheet, beforeRow, rowCount}` и `{url, sheet, beforeColumn, columnCount}`
+соответственно. Нумерация с единицы. Вставка перед позицией сверяется по XLSX
+всей книги. При неизвестном результате перечитай gid без повтора.
 
 Для записи в существующую область передай `["write-sheet-range", "--input-stdin"]`
 и `parameters.skillInput: {url, sheet, range, rows}`. `range` задаёт ровно

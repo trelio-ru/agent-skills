@@ -78,12 +78,22 @@ export function translateSharedFormula(source, columnOffset, rowOffset) {
   return end === source.length ? result : null;
 }
 
-/** Adjust A1 references to the sheet whose rows are inserted. Copying a
- * shared formula leaves absolute references fixed. A structural insertion
- * moves the referenced address even when that reference is absolute. */
 export function translateFormulaAfterRowInsertion(source, formulaSheet, targetSheet, beforeRow, rowCount) {
+  return translateFormulaAfterInsertion(source, formulaSheet, targetSheet, 'row', beforeRow, rowCount);
+}
+
+export function translateFormulaAfterColumnInsertion(source, formulaSheet, targetSheet, beforeColumn, columnCount) {
+  return translateFormulaAfterInsertion(source, formulaSheet, targetSheet, 'column', beforeColumn, columnCount);
+}
+
+/** A structural insertion moves absolute and relative references alike.
+ * Only the affected axis on the referenced sheet moves. A whole-row range
+ * already spans every column, so inserting a column leaves it intact. */
+function translateFormulaAfterInsertion(source, formulaSheet, targetSheet, axis, before, count) {
   const isTargetSheet = sheet => sheet.toLowerCase() === targetSheet.toLowerCase();
-  const moveRow = digits => shiftedRow(digits, Number(digits) >= beforeRow ? rowCount : 0);
+  const rowInsertion = axis === 'row';
+  const move = rowInsertion ? coordinate => shiftedRow(coordinate, Number(coordinate) >= before ? count : 0)
+    : coordinate => shiftedColumn(coordinate, columnIndex(coordinate) >= before ? count : 0);
   let end = 0, result = '';
   let explicitSheet, previousReference, rangeSheet;
   for (const match of source.matchAll(token)) {
@@ -100,20 +110,21 @@ export function translateFormulaAfterRowInsertion(source, formulaSheet, targetSh
     } else if (original.trim()) {
       const currentSheet = explicitSheet ?? rangeSheet ?? formulaSheet;
       const reference = name && !/^\s*\(/u.test(source.slice(end)) && cellReference.exec(original);
-      if (isTargetSheet(currentSheet) && rows) {
+      if (isTargetSheet(currentSheet) && (rowInsertion ? rows : columns)) {
         const [from, colon, to] = original.split(/(\s*:\s*)/u);
         const moveEndpoint = endpoint => {
           const [, absolute, coordinate] = wholeAxis.exec(endpoint);
-          const moved = moveRow(coordinate);
+          const moved = move(coordinate);
           return moved === null ? null : absolute + moved;
         };
         const start = moveEndpoint(from), finish = moveEndpoint(to);
         if (start === null || finish === null) return null;
         result += start + colon + finish;
       } else if (isTargetSheet(currentSheet) && reference && columnIndex(reference[2]) <= MAX_COLUMN) {
-        const row = moveRow(reference[4]);
-        if (row === null) return null;
-        result += reference[1] + reference[2] + reference[3] + row;
+        const [, absoluteColumn, column, absoluteRow, row] = reference;
+        const shifted = move(rowInsertion ? row : column);
+        if (shifted === null) return null;
+        result += absoluteColumn + (rowInsertion ? column : shifted) + absoluteRow + (rowInsertion ? shifted : row);
       } else {
         if (name?.includes('$') && !reference) return null;
         result += original;
