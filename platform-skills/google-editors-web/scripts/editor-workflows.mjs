@@ -1200,8 +1200,8 @@ class Editor {
     return legacy();
   }
 
-  async setField(labels, value, id) {
-    const control = await this.localized(labels, 'textbox');
+  async setField(labels, value, id, observedControl) {
+    const control = observedControl ?? await this.localized(labels, 'textbox');
     await this.click(control);
     const frame = await this.observe();
     await this.call('key', { frameId: frame.frameId, key: this.platform === 'darwin' ? 'Meta+A' : 'Control+A' });
@@ -2467,16 +2467,17 @@ const myDriveCopyLabels = [
   'Folder picker. Currently selected folder is "My Drive".',
 ];
 const folderPickerLabel = /^(?:Кнопка для выбора папки\. Сейчас выбрана папка |Folder picker\. Currently selected folder is )".+"\.$/u;
+const copyDestinationControls = frame => frame.controls.filter(item => item.role === 'button' && folderPickerLabel.test(item.label));
 
 async function selectMyDriveCopyDestination(editor, stage, canOpenPicker) {
+  editor.stage = stage;
   const dialog = await editor.observe();
-  const pickers = dialog.controls.filter(item => item.role === 'button' && folderPickerLabel.test(item.label));
+  const pickers = copyDestinationControls(dialog);
   if (dialog.scanLimited || dialog.nextControlsOffset !== null || pickers.length !== 1) {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   }
   const [picker] = pickers;
-  if (myDriveCopyLabels.includes(picker.label)) return;
-  editor.stage = stage;
+  if (myDriveCopyLabels.includes(picker.label)) return dialog;
   if (!canOpenPicker) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
   await editor.click({ frame: dialog, item: picker });
   // The host activates exactly one named control in the cross-origin Drive
@@ -2491,6 +2492,24 @@ async function selectMyDriveCopyDestination(editor, stage, canOpenPicker) {
       await editor.call('drive-revision-folder', { frameId: fresh.frameId, step });
     }
   }
+}
+
+async function observeCopyStagingTitle(editor, initialDialog) {
+  // The folder picker can close before the copy dialog is visible again.
+  // Observe only the same editor until the destination and title field are
+  // present together. A conflicting folder or incomplete scan gives no focus.
+  for (const wait of [0, 250, 500, 750]) {
+    if (wait) await delay(wait);
+    const frame = wait === 0 && initialDialog ? initialDialog : await editor.observe();
+    const folders = copyDestinationControls(frame);
+    const fields = frame.controls.filter(item => item.role === 'textbox' && UI.copyName.includes(item.label));
+    if (frame.scanLimited || frame.nextControlsOffset !== null || folders.length > 1 || fields.length > 1
+      || (folders.length === 1 && !myDriveCopyLabels.includes(folders[0].label))) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    }
+    if (folders.length === 1 && fields.length === 1) return { frame, item: fields[0] };
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
 async function findEditorCopy(editor, temporaryTitle) {
@@ -2511,6 +2530,7 @@ async function findEditorCopy(editor, temporaryTitle) {
 
 async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive, { preparedDestination, driveRootPicker } = {}) {
   const revisionCopy = command === 'copy-file-revision';
+  let stagingDialog;
   if (revisionCopy) {
     const { live: { frame, item } } = await chooseFileRevision(editor, spec);
     editor.stage = 'copy_revision_menu';
@@ -2526,7 +2546,7 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
       await editor.click(await editor.localized(submenus, 'menuitem'));
       await editor.click(await editor.localized(UI.copyPresentation, 'menuitem'));
     } else await editor.click(await editor.localized(UI.copy, 'menuitem'));
-    if (spec.destinationFolder) await selectMyDriveCopyDestination(editor, 'copy_destination', driveRootPicker);
+    if (spec.destinationFolder) stagingDialog = await selectMyDriveCopyDestination(editor, 'copy_destination', driveRootPicker);
   }
   editor.stage = 'copy_dialog';
   const russian = opened?.title.endsWith(titleLabels[spec.kind][1]);
@@ -2537,18 +2557,24 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
   // copy also needs this identity before moving a new file out of My Drive.
   const temporaryTitle = recoverThroughDrive ? `Trelio copy ${randomUUID()}` : undefined;
   const copyTitle = temporaryTitle ?? newTitle;
-  const name = await editor.setField(UI.copyName, copyTitle, 'copy_title');
+  editor.stage = 'copy_dialog_fields';
+  const titleControl = spec.destinationFolder ? await observeCopyStagingTitle(editor, stagingDialog) : undefined;
+  const name = await editor.setField(UI.copyName, copyTitle, 'copy_title', titleControl);
   // Tying all checks to the same observation avoids copying inherited
   // sharing or comments when Google restores earlier dialog preferences.
+  editor.stage = 'copy_dialog_commit_checks';
   const dialog = await editor.observe({ checks: [name] });
   const checks = [UI.copyShares, UI.copyComments].every(labels => {
     const options = dialog.controls.filter(item => item.role === 'checkbox' && labels.includes(item.label));
     return (revisionCopy && options.length === 0) || options.length === 1 && options[0].checked === false;
   });
-  const destination = dialog.controls.filter(item => item.role === 'button' && myDriveCopyLabels.includes(item.label));
+  const destination = copyDestinationControls(dialog);
   const confirm = dialog.controls.filter(item => item.role === 'button' && UI.copy.includes(item.label));
-  if (!checks || destination.length !== 1 || confirm.length !== 1 || dialog.scanLimited || dialog.nextControlsOffset !== null
-      || !dialog.fieldChecks?.some(result => result.id === name.id && result.state === 'matches')) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+  if (!checks || destination.length !== 1 || !myDriveCopyLabels.includes(destination[0].label)
+      || confirm.length !== 1 || dialog.scanLimited || dialog.nextControlsOffset !== null
+      || !dialog.fieldChecks?.some(result => result.id === name.id && result.state === 'matches')) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
   let copied, canLookUp = Boolean(temporaryTitle);
   try {
     try { await editor.click({ frame: dialog, item: confirm[0] }); } catch { /* Verify the original copy only. */ }

@@ -30,7 +30,7 @@ test('native copy destinations accept exact folder links, native IDs and My Driv
   }
 });
 
-function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrongReadback, stagingFault } = {}) {
+function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrongReadback, stagingFault, afterPicker } = {}) {
   const type = kind[command];
   const original = editorUrl(type, sourceId), copied = editorUrl(type, copyId), other = editorUrl(type, otherId);
   const viewer = 'https://drive.google.com/file/d/' + copyId + '/view';
@@ -39,7 +39,7 @@ function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrong
     documentDiagnostic: { stage: 'browser_error_page' } });
   let url = original, view = 'editor', selected, details = false, focus, submitted, stored, copiedInRoot = false, copiedInFolder = false;
   let usesMyDrive = false, fullDeck = false, panel = null, selectedFolder = null, frameId = 0, actions;
-  const trace = { rootPicker: [], copies: 0, renamed: [], moves: [], captured: [], confirms: 0, searches: 0 };
+  const trace = { rootPicker: [], staging: [], copies: 0, renamed: [], moves: [], captured: [], confirms: 0, searches: 0 };
 
   function observe(args = {}) {
     if (view === 'popup') return popupFailure();
@@ -54,7 +54,7 @@ function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrong
       if (action) actions.set(x, action);
       controls.push({ x, y: 30, role, label, ...attrs });
     };
-    let text = '', rendered = 'Synthetic origin';
+    let text = '', rendered = 'Synthetic origin', scanLimited = false;
     const list = url === root || url === folder || view === 'search';
     const collection = url === root || view === 'search';
     if (list) {
@@ -116,9 +116,20 @@ function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrong
       } else if (view === 'slides_choice') {
         add('menuitem', 'Entire presentation', () => { fullDeck = true; view = 'copy_dialog'; });
         add('menuitem', 'Selected slides', () => assert.fail('do not copy just the active template slide'));
+      } else if (view === 'copy_dialog_mounting') {
+        // The folder picker can report success before its parent modal has
+        // recomposed. The first read still identifies the original file.
+        view = 'copy_dialog';
+        trace.staging.push(afterPicker);
+        if (afterPicker === 'ambiguous') {
+          add('button', 'Folder picker. Currently selected folder is "My Drive".');
+          add('textbox', 'Name');
+          add('textbox', 'Название');
+        }
+        scanLimited = afterPicker === 'limited';
       } else if (view === 'copy_dialog') {
         const safeFolder = usesMyDrive && !(stagingFault === 'folder' && submitted);
-        add('textbox', 'Name', () => { focus = 'copy'; });
+        add('textbox', 'Name', () => { trace.staging.push('focus'); focus = 'copy'; });
         add('button', 'Folder picker. Currently selected folder is "' + (safeFolder ? 'My Drive' : 'Template folder') + '".',
           () => { view = 'root_picker'; });
         add('checkbox', 'Share it with the same people', undefined, { checked: stagingFault === 'sharing' });
@@ -141,7 +152,7 @@ function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrong
     }
     const rowViewport = args.controlView === 'rows' ? { rowCount: controls.length, top: 0, remaining: 0, height: 100 } : undefined;
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-copy-owner', frameId: String(++frameId),
-      title: rendered, text, scanLimited: false, nextOffset: null, nextControlsOffset: null,
+      title: rendered, text, scanLimited, nextOffset: null, nextControlsOffset: null,
       ...(collection ? { pageVerified: args.expectedPageUrl === url } : {
         documentReference: wrongDestination && url === folder ? folder.replace(folderId, 'unrelated_destination_01') : url,
       }),
@@ -175,6 +186,10 @@ function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrong
       trace.rootPicker.push(args.step);
       if (args.step === 'confirm') {
         usesMyDrive = true;
+        if (afterPicker) {
+          view = 'copy_dialog_mounting';
+          return { state: 'ready', sessionId: 'private-copy-owner' };
+        }
         view = 'copy_dialog';
       }
     } else if (operation === 'click') {
@@ -221,6 +236,24 @@ test('a guest or a mismatched private staging frame cannot create a copy', async
     assert.deepEqual(fixture.trace.rootPicker, ['locations', 'root', 'confirm']);
     assert.equal(fixture.trace.copies, 0, stagingFault);
     assert.deepEqual(fixture.trace.moves, []);
+  }
+});
+
+test('copy waits for the same My Drive dialog after the native picker closes', async () => {
+  const command = 'create-presentation-from-template';
+  for (const afterPicker of ['mounting', 'ambiguous', 'limited']) {
+    const { perform, trace, original, copied } = copyFixture(command, { afterPicker });
+    const spec = parse(command, { url: original, newTitle: title, destinationFolderUrl: folder });
+    const result = executeWorkflow(command, spec, perform, { driveCollectionControls: true, driveRootPicker: true });
+    if (afterPicker === 'mounting') {
+      assert.equal((await result).url, copied);
+      assert.deepEqual(trace.staging, ['mounting', 'focus']);
+      assert.equal(trace.copies, 1);
+    } else {
+      await assert.rejects(result, { code: 'EDITORS_UI_UNSUPPORTED', outcome: 'not_dispatched', stage: 'copy_dialog_fields' });
+      assert.deepEqual(trace.staging, [afterPicker]);
+      assert.equal(trace.copies, 0);
+    }
   }
 });
 
