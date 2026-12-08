@@ -2661,14 +2661,19 @@ test('Office imports accept a protected source path and an exact Drive folder', 
 });
 
 
-test('Drive creates one folder on a page with paginated controls and opens the exact child after the original save', async () => {
-  const parent = 'https://drive.google.com/drive/folders/synthetic_parent_1234';
-  const child = 'https://drive.google.com/drive/folders/synthetic_child_5678';
-  const spec = parseWorkflow('create-drive-folder', JSON.stringify({ url: parent, newTitle: 'Drafts' }));
+const folderCreation = 'create-drive-folder';
+const creationParentId = 'synthetic_parent_1234';
+const creationParent = `https://drive.google.com/drive/folders/${creationParentId}`;
+const creationChild = 'https://drive.google.com/drive/folders/synthetic_child_5678';
+const creationRoot = 'https://drive.google.com/drive/my-drive';
+const creationRedirect = `https://drive.google.com/open?id=${creationParentId}`;
+
+function folderCreationBrowser({ navigation, root = false, redirect = creationParent, loseSaveReply = false } = {}) {
   let page = 'parent', value = 'Untitled', frameId, serial = 0, writes = 0;
-  let loseSaveReply = false, changeFolder = false;
+  let changeFolder = false, rootVerified, clicks = 0;
   const frame = args => {
     frameId = 'drive-folder-' + ++serial;
+    rootVerified = root && page !== 'child' && !changeFolder && args?.expectedPageUrl === creationRoot;
     const controls = [];
     const control = (label, role, x) => controls.push({ label, role, x, y: 1 });
     if (page === 'parent') control('New', 'button', 1);
@@ -2677,7 +2682,8 @@ test('Drive creates one folder on a page with paginated controls and opens the e
     if (page === 'saved') control('Drafts', 'button', 5);
     return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'drive-test', frameId,
       title: (page === 'child' ? 'Drafts' : 'Parent') + ' - Google Drive',
-      documentReference: page === 'child' ? child : changeFolder && page === 'dialog' ? child : parent,
+      documentReference: page === 'child' || changeFolder && page === 'dialog' ? creationChild : root ? undefined : redirect,
+      ...(rootVerified ? { pageVerified: true } : {}),
       text: page === 'saved' ? 'Folder "Drafts" created.\n1 item selected' : '',
       controls: controls.filter(item => !args?.controlQuery || item.label.includes(args.controlQuery)),
       scanLimited: false, nextControlsOffset: !args?.controlQuery && ['new', 'dialog'].includes(page) ? 40 : null,
@@ -2685,10 +2691,12 @@ test('Drive creates one folder on a page with paginated controls and opens the e
     };
   };
   async function perform(operation, args) {
-    if (operation === 'navigate') { assert.equal(args.url, parent); page = 'parent'; return frame(); }
+    if (operation === 'navigate') { assert.equal(args.url, navigation); page = 'parent'; return frame(); }
     if (operation === 'read-text') return frame(args);
     assert.equal(args.frameId, frameId);
     if (operation === 'click') {
+      assert.ok(!root || rootVerified, 'each Drive root click must use a verified frame');
+      clicks++;
       if (args.x === 1) page = 'new';
       if (args.x === 2) page = 'dialog';
       if (args.x === 4) {
@@ -2699,19 +2707,73 @@ test('Drive creates one folder on a page with paginated controls and opens the e
       }
     }
     if (operation === 'type-text') value = args.text;
-    if (operation === 'key' && args.key === 'Enter') { assert.equal(page, 'saved'); page = 'child'; }
+    if (operation === 'key' && args.key === 'Enter') {
+      assert.equal(page, 'saved');
+      assert.ok(!root || rootVerified, 'the selected row must open from a verified My Drive frame');
+      page = 'child';
+    }
     return frame();
   }
-  loseSaveReply = true;
-  assert.deepEqual(await executeWorkflow('create-drive-folder', spec, perform), {
-    outcome: 'verified', kind: 'drive-folder', title: 'Drafts', parentUrl: parent, url: child,
+  return { perform, get writes() { return writes; }, get clicks() { return clicks; }, changeFolder() { changeFolder = true; } };
+}
+
+test('Drive creates one folder on a page with paginated controls and opens the exact child after the original save', async () => {
+  const spec = parser(folderCreation, { url: creationParent, newTitle: 'Drafts' });
+  const browser = folderCreationBrowser({ navigation: creationParent, loseSaveReply: true });
+  assert.deepEqual(await executeWorkflow(folderCreation, spec, browser.perform), {
+    outcome: 'verified', kind: 'drive-folder', title: 'Drafts', parentUrl: creationParent, url: creationChild,
   });
-  assert.equal(writes, 1);
-  changeFolder = true;
-  await assert.rejects(executeWorkflow('create-drive-folder', spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
-  assert.equal(writes, 1, 'a changed parent must not receive the confirmation');
+  assert.equal(browser.writes, 1);
+  browser.changeFolder();
+  await assert.rejects(executeWorkflow(folderCreation, spec, browser.perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(browser.writes, 1, 'a changed parent must not receive the confirmation');
 });
 
-test('folder creation requires an exact parent folder link', () => {
-  assert.throws(() => parseWorkflow('create-drive-folder', JSON.stringify({ url: docUrl, newTitle: 'Drafts' })), /EDITORS_TARGET_INVALID/u);
+test('Drive folder creation parses exact connector parents and preserves the legacy link contract', () => {
+  for (const input of [{ name: 'Drafts' }, { name: 'Drafts', parent_folder: null }, { name: 'Drafts', parent_folder: 'root' },
+    { newTitle: 'Drafts' }, { newTitle: 'Drafts', url: creationRoot }]) {
+    assert.deepEqual(parser(folderCreation, input), { newTitle: 'Drafts', kind: 'drive-folder', url: creationRoot, collection: true });
+  }
+  assert.deepEqual(parser(folderCreation, { name: 'Drafts', parent_folder: creationParentId }), {
+    newTitle: 'Drafts', kind: 'drive-folder', id: creationParentId, url: creationRedirect, openByDriveId: true,
+  });
+  assert.equal(parser(folderCreation, { name: 'Drafts', parent_folder: creationParent }).url, creationParent);
+  const sharedLink = creationParent.replace('/drive/', '/drive/u/1/') + '?resourcekey=synthetic-key';
+  assert.deepEqual(parser(folderCreation, { newTitle: 'Drafts', title: 'Parent', url: sharedLink }), {
+    newTitle: 'Drafts', title: 'Parent', kind: 'drive-folder', id: creationParentId, url: creationParent,
+    navigationUrl: creationParent + '?resourcekey=synthetic-key',
+  });
+  for (const parent of ['', ' ', docUrl, 'https://example.test/drive/my-drive']) {
+    assert.throws(() => parser(folderCreation, { name: 'Drafts', parent_folder: parent }), /EDITORS_TARGET_INVALID/u);
+  }
+  assert.throws(() => parser(folderCreation, { newTitle: 'Drafts', url: null }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parser(folderCreation, { name: 'Drafts', url: creationParent }), /EDITORS_SPEC_INVALID/u);
+});
+
+test('Drive folder creation uses only the verified My Drive or native folder ID as parent', async () => {
+  for (const [parent_folder, parentUrl, navigation, root] of [
+    ['root', creationRoot, creationRoot, true],
+    [creationParentId, creationParent, creationRedirect, false],
+  ]) {
+    const spec = parser(folderCreation, { name: 'Drafts', parent_folder });
+    const browser = folderCreationBrowser({ navigation, root });
+    assert.deepEqual(await executeWorkflow(folderCreation, spec, browser.perform), {
+      outcome: 'verified', kind: 'drive-folder', title: 'Drafts', parentUrl, url: creationChild,
+    });
+    assert.equal(browser.writes, 1);
+  }
+});
+
+test('Drive folder creation rejects an unverified root, a non-folder ID and an ID redirect before clicking', async () => {
+  const root = folderCreationBrowser({ navigation: creationRoot, root: true });
+  root.changeFolder();
+  await assert.rejects(executeWorkflow(folderCreation, parser(folderCreation, { name: 'Drafts' }), root.perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(root.clicks, 0);
+
+  const spec = parser(folderCreation, { name: 'Drafts', parent_folder: creationParentId });
+  for (const redirect of [`https://drive.google.com/file/d/${creationParentId}/view`, creationChild]) {
+    const browser = folderCreationBrowser({ navigation: creationRedirect, redirect });
+    await assert.rejects(executeWorkflow(folderCreation, spec, browser.perform), /EDITORS_TARGET_UNVERIFIED/u);
+    assert.equal(browser.clicks, 0);
+  }
 });

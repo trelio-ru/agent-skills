@@ -315,7 +315,6 @@ const fields = {
   'read-workbook-format-rules': ['sheet', 'offset'],
   'read-workbook-charts': ['sheet', 'offset'],
   'read-sheet-cells': ['sheet', 'range', 'offset'],
-  'create-drive-folder': ['newTitle'],
   'find-document-text': ['search'],
   'replace-document-text': ['search', 'replacement'],
   'replace-document-text-batch': ['replacements'],
@@ -530,6 +529,29 @@ export function parseWorkflow(name, raw) {
     if (Object.keys(spec).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { kind: 'drive-profile', url: DRIVE + '/drive/my-drive', collection: true };
   }
+  if (name === 'create-drive-folder') {
+    const connector = Object.hasOwn(spec, 'name') || Object.hasOwn(spec, 'parent_folder');
+    const fields = connector ? ['name', 'parent_folder'] : ['newTitle', 'url', 'title'];
+    const newTitle = connector ? spec.name : spec.newTitle;
+    const parent = connector ? spec.parent_folder ?? undefined : spec.url;
+    if (Object.keys(spec).some(key => !fields.includes(key)) || !validNewTitle(newTitle, 'drive-folder')
+      || (Object.hasOwn(spec, 'title') && typeof spec.title !== 'string')
+      || (parent !== undefined && typeof parent !== 'string')) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const options = { newTitle, ...(spec.title === undefined ? {} : { title: spec.title }) };
+    const myDrive = DRIVE + '/drive/my-drive';
+    // Only the explicit root selector or an absent parent chooses My Drive.
+    // A supplied ID uses the same native resolver as Drive metadata so the
+    // browser can confirm the resource is a folder with that exact ID.
+    if (parent === undefined || parent === 'root' || parent === myDrive) {
+      return { ...options, kind: 'drive-folder', url: myDrive, collection: true };
+    }
+    if (nativeFileId.test(parent)) {
+      return { ...options, kind: 'drive-folder', id: parent, url: `${DRIVE}/open?id=${parent}`, openByDriveId: true };
+    }
+    return { ...options, ...editorLink(parent, 'drive-folder') };
+  }
   if (name === 'copy-sheet-to-spreadsheet') {
     if (Object.keys(spec).some(key => !['url', 'sheetId', 'destinationUrl'].includes(key))
       || typeof spec.url !== 'string' || typeof spec.destinationUrl !== 'string'
@@ -720,7 +742,7 @@ export function parseWorkflow(name, raw) {
     'read-presentation': 'presentation', 'insert-presentation-slides': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-charts': 'spreadsheets',
-    'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
+    'create-presentation-from-template': 'presentation' }[name];
   // These typed source IDs already identify an editor kind. Convert them to
   // native editor links and let the host verify the opened document as usual.
   const sourceKind = documentTabScoped ? 'document' : { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
@@ -2354,10 +2376,10 @@ function confirmedDriveFolder(frame, name) {
   return announcement && frame.controls.some(item => item.role === 'button' && item.label === name);
 }
 
-async function createDriveFolder(editor, spec) {
+async function createDriveFolder(editor, opened, spec) {
   editor.stage = 'drive_create_folder';
   const displayName = displayText(spec.newTitle);
-  const parentUrl = editor.url;
+  const parentUrl = spec.openByDriveId ? editorLink(opened.documentReference, 'drive-folder').url : editor.url;
   const create = await editor.localized(UI.driveNew, 'button');
   const language = UI.driveNew.indexOf(create.item.label);
   const folderLabel = UI.driveFolderName[language];
@@ -2380,8 +2402,10 @@ async function createDriveFolder(editor, spec) {
     try { result = await editor.click({ frame: dialog, item: button[0] }); } catch { /* Observe the same creation. */ }
     const until = performance.now() + 16_000;
     do {
-      if (result?.kind === 'trelio.browser-text/v1') editor.verifyTarget(result);
-      if (result?.kind === 'trelio.browser-text/v1' && confirmedDriveFolder(result, displayName)) {
+      // My Drive has no document reference. If the click response does not
+      // carry the exact-page proof, refresh it before using the selected row.
+      const identifiable = result?.kind === 'trelio.browser-text/v1' && (!spec.collection || result.pageVerified === true);
+      if (identifiable && confirmedDriveFolder(editor.verifyTarget(result), displayName)) {
         // Drive selects the just-created row. Enter only opens that row;
         // it does not repeat the creation. Read the resulting folder identity.
         await editor.call('key', { frameId: result.frameId, key: 'Enter' });
@@ -4749,6 +4773,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') return readSheetRange(editor, spec, name === 'find-sheet-rows');
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
+  if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
   if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
   if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
@@ -4773,7 +4798,6 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'insert-sheet-rows') return insertSheetRows(editor, spec);
   if (name === 'write-sheet-range') return writeSheetRange(editor, spec);
   if (name === 'write-sheet-formula') return writeSheetFormula(editor, spec);
-  if (name === 'create-drive-folder') return createDriveFolder(editor, spec);
   if (name === 'open-sheet-import') {
     editor.requireActiveSheet();
     await editor.click(await editor.localized(UI.file, 'menuitem'));
