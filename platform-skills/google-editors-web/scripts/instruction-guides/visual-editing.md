@@ -1,7 +1,8 @@
 ## Визуальное продолжение
 
-`read-presentation-structure` принимает `slideId` без `id.` или `url`
-с `#slide=id.…`. `includeSlideIds: true` даёт ссылки, сверенные по ленте и PPTX.
+`read-presentation-structure`: `slideId` без `id.` или `url` с `#slide=id.…`.
+`includeSlideIds` сверяет ссылки по ленте и PPTX.
+`tables` даёт геометрию EMU и ID PPTX.
 
 Для надписи в Slides сверь `slideId` и `elements` до записи. Открой
 «Вставка → Надпись», кликни один раз по свободной области свежего кадра.

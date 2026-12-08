@@ -1135,6 +1135,12 @@ test('native slide links map to PPTX positions only while the browser order is u
   const directory = await mkdtemp(join(tmpdir(), 'editors-slide-identity-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'release.pptx');
+  const table = (id, x) => `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Same table"/></p:nvGraphicFramePr>`
+    + `<p:xfrm><a:off x="${x}" y="22"/><a:ext cx="90" cy="50"/></p:xfrm><a:graphic><a:graphicData>`
+    + '<a:tbl><a:tblGrid><a:gridCol w="40"/><a:gridCol w="50"/></a:tblGrid><a:tr h="20">'
+    + '<a:tc gridSpan="2" rowSpan="2" hMerge="false"><a:txBody><a:p><a:r><a:t>Merged</a:t></a:r></a:p></a:txBody></a:tc>'
+    + '<a:tc hMerge="true"/></a:tr><a:tr h="30"><a:tc vMerge="1"/><a:tc hMerge="1" vMerge="true"/></a:tr>'
+    + '</a:tbl></a:graphicData></a:graphic></p:graphicFrame>';
   const bytes = fixtureArchive({
     'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="early"/><p:sldId r:id="late"/></p:sldIdLst>'
       + '<p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>',
@@ -1144,7 +1150,9 @@ test('native slide links map to PPTX positions only while the browser order is u
     'ppt/slides/slide1.xml': '<p:sld show="0"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/></p:nvSpPr>'
       + '<p:txBody><a:p><a:r><a:t>Body comes first</a:t></a:r></a:p></p:txBody></p:sp>'
       + '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Heading"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
-      + '<p:txBody><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+      + '<p:txBody><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp>'
+      + table(4, -15) + '<p:grpSp><p:nvGrpSpPr><p:cNvPr id="5"/></p:nvGrpSpPr>'
+      + table(6, 90) + '</p:grpSp></p:spTree></p:cSld></p:sld>',
     'ppt/slides/_rels/slide1.xml.rels': '<Relationships><Relationship Id="notes" Type="ooxml/notesSlide" Target="../notesSlides/notesSlide7.xml"/>'
       + '<Relationship Id="layout" Type="ooxml/slideLayout" Target="/ppt/slideLayouts/slideLayout3.xml"/></Relationships>',
     'ppt/slideLayouts/slideLayout3.xml': '<p:sldLayout type="picTx"><p:cSld name="Picture &amp; text"><p:spTree>'
@@ -1226,6 +1234,11 @@ test('native slide links map to PPTX positions only while the browser order is u
     representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: null, items: [
       { slide: 2, kind: 'shape', exportId: '2', name: 'Body', text: 'Body comes first', slideId: 'second', url },
       { slide: 2, kind: 'shape', exportId: '3', name: 'Heading', text: 'Second', slideId: 'second', url },
+      { slide: 2, kind: 'table', exportId: '4', name: 'Same table',
+        transform: { offset: { x: -15, y: 22 }, size: { width: 90, height: 50 } }, slideId: 'second', url },
+      { slide: 2, kind: 'group', exportId: '5', slideId: 'second', url },
+      { slide: 2, kind: 'table', exportId: '6', parentExportId: '5', name: 'Same table',
+        transform: { offset: { x: 90, y: 22 }, size: { width: 90, height: 50 } }, slideId: 'second', url },
     ],
   });
   await rewriteFixture();
@@ -1261,6 +1274,27 @@ test('native slide links map to PPTX positions only while the browser order is u
   assert.deepEqual((await read({ view: 'layout' })).items, [{ slide: 2, layout: secondLayout, slideId: 'second', url }]);
   assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
 
+  await rewriteFixture();
+  const tableRows = [
+    [{ column: 1, columnSpan: 2, rowSpan: 2, text: 'Merged' },
+      { column: 2, columnSpan: 1, rowSpan: 1, text: '', horizontalContinuation: true }],
+    [{ column: 1, columnSpan: 1, rowSpan: 1, text: '', verticalContinuation: true },
+      { column: 2, columnSpan: 1, rowSpan: 1, text: '', horizontalContinuation: true, verticalContinuation: true }],
+  ];
+  assert.deepEqual(await read({ view: 'tables' }), {
+    representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: null,
+    items: [{ slide: 2, title: 'Second', slideId: 'second', url, tables: [
+      { exportId: '4', transform: { offset: { x: -15, y: 22 }, size: { width: 90, height: 50 } },
+        columnWidths: [40, 50], rowHeights: [20, 30], rows: tableRows },
+      { exportId: '6', parentExportId: '5', transform: { offset: { x: 90, y: 22 }, size: { width: 90, height: 50 } },
+        columnWidths: [40, 50], rowHeights: [20, 30], rows: tableRows },
+    ] }],
+  });
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+  // The default result keeps its former table schema, including the grid
+  // locations represented by continuation cells.
+  assert.deepEqual([...exportedPresentationStructure(bytes, 2)][0].tables, [{ rows: tableRows }, { rows: tableRows }]);
+
   const readsWithoutExport = downloads;
   orderedFault = 'page-link';
   await assert.rejects(read(allSlides), { code: 'EDITORS_TARGET_UNVERIFIED', stage: 'slide_order' });
@@ -1272,7 +1306,7 @@ test('native slide links map to PPTX positions only while the browser order is u
 
   for (const fault of ['export-link', 'export-order']) {
     orderedFault = fault;
-    for (const view of ['outline', 'layout']) {
+    for (const view of ['outline', 'layout', 'tables']) {
       await rewriteFixture();
       await assert.rejects(read({ ...allSlides, view }), { code: 'EDITORS_EXPORT_UNVERIFIED', stage: 'document_read' });
       assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);

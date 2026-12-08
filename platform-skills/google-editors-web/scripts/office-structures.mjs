@@ -1011,17 +1011,30 @@ export function* exportedDocumentHeadersFooters(archive) {
   }
 }
 
-function drawingTables(xml) {
+function drawingTables(xml, frames) {
   const tables = [];
-  for (const [, body] of xml.matchAll(/<a:tbl(?=[\s>])[^<>]*>([\s\S]*?)<\/a:tbl>/gu)) {
-    const rows = nodes(body, 'a:tr').map(row => nodes(row.inner, 'a:tc').map((cell, index) => {
+  for (const match of xml.matchAll(/<a:tbl(?=[\s>])[^<>]*>([\s\S]*?)<\/a:tbl>/dgu)) {
+    const body = match[1];
+    const rowNodes = nodes(body, 'a:tr');
+    const rows = rowNodes.map(row => nodes(row.inner, 'a:tc').map((cell, index) => {
       const props = first(cell.inner, 'a:txBody')?.inner ?? '';
       return { column: index + 1, columnSpan: integer(cell.attributes.gridSpan, 1),
         rowSpan: integer(cell.attributes.rowSpan, 1), text: paragraphRuns(props, 'a:p', slideText),
-        ...(cell.attributes.hMerge === '1' ? { horizontalContinuation: true } : {}),
-        ...(cell.attributes.vMerge === '1' ? { verticalContinuation: true } : {}) };
+        ...(drawingBoolean(cell.attributes.hMerge) === true ? { horizontalContinuation: true } : {}),
+        ...(drawingBoolean(cell.attributes.vMerge) === true ? { verticalContinuation: true } : {}) };
     }));
-    tables.push({ rows });
+    const result = { rows };
+    if (frames) {
+      // Join only to the same XML node. Text, table order and names do not
+      // identify a graphic frame, and the legacy rows may have no frame.
+      Object.assign(result, frames.get(match.indices[1][0]));
+      const grid = first(body, 'a:tblGrid');
+      const columnWidths = nodes(grid?.inner ?? '', 'a:gridCol').map(column => transformInteger(column.attributes.w));
+      const rowHeights = rowNodes.map(row => transformInteger(row.attributes.h));
+      if (columnWidths.length && columnWidths.every(width => width !== undefined)) result.columnWidths = columnWidths;
+      if (rowHeights.length && rowHeights.every(height => height !== undefined)) result.rowHeights = rowHeights;
+    }
+    tables.push(result);
   }
   return tables;
 }
@@ -1031,7 +1044,8 @@ const isTitlePlaceholder = type => type === 'title' || type === 'ctrTitle';
 function slideShapeTree(xml, rootName) {
   const root = first(xml, rootName);
   const slide = root && first(root.inner, 'p:cSld');
-  return slide && first(slide.inner, 'p:spTree');
+  const tree = slide && first(slide.inner, 'p:spTree');
+  return tree && { ...tree, contentOffset: root.start + slide.start + tree.start };
 }
 
 function placeholderMarker(nonVisual) {
@@ -1243,6 +1257,26 @@ function slideGraphicKind(frame) {
   return 'graphic';
 }
 
+function* slideTableFrames(container, contentOffset, parentExportId) {
+  for (const shape of children(container?.inner ?? '')) {
+    if (shape.name === 'p:grpSp') {
+      const id = first(first(shape.inner, 'p:nvGrpSpPr')?.inner ?? '', 'p:cNvPr')?.attributes.id;
+      yield* slideTableFrames(shape, contentOffset + shape.start, id);
+    }
+    if (shape.name !== 'p:graphicFrame') continue;
+    const graphic = first(shape.inner, 'a:graphic');
+    const data = first(graphic?.inner ?? '', 'a:graphicData');
+    const table = first(data?.inner ?? '', 'a:tbl');
+    if (!table) continue;
+    const id = first(first(shape.inner, 'p:nvGraphicFramePr')?.inner ?? '', 'p:cNvPr')?.attributes.id;
+    yield [contentOffset + shape.start + graphic.start + data.start + table.start, definedProperties([
+      ['exportId', /^\d+$/u.test(id ?? '') ? id : undefined],
+      ['parentExportId', /^\d+$/u.test(parentExportId ?? '') ? parentExportId : undefined],
+      ['transform', slideTransform(first(shape.inner, 'p:xfrm'))],
+    ])];
+  }
+}
+
 function* exportedSlideElements(tree, slide, seen = new Set(), parentExportId) {
   for (const shape of children(tree?.inner ?? '')) {
     if (!Object.hasOwn(slideElementTypes, shape.name)) continue;
@@ -1314,6 +1348,9 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
     const header = { slide: index + 1, title };
     if (view === 'outline') yield header;
     else if (view === 'notes') yield { ...header, notesText: exportedSpeakerNotes(read, file) };
-    else yield { ...header, ...(view !== 'tables' ? { text: paragraphs.join('\n') } : {}), tables: drawingTables(xml) };
+    else if (view === 'tables') {
+      const tree = slideShapeTree(xml, 'p:sld');
+      yield { ...header, tables: drawingTables(xml, new Map(slideTableFrames(tree, tree?.contentOffset))) };
+    } else yield { ...header, text: paragraphs.join('\n'), tables: drawingTables(xml) };
   }
 }

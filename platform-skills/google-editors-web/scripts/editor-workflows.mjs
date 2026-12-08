@@ -5240,7 +5240,7 @@ async function insertPresentationSlides(editor, spec) {
 }
 
 async function readPresentationStructure(editor, spec, orderedItems) {
-  const representation = { representation: 'pptx_export', ...(spec.view === 'elements' && { coordinateUnit: 'emu' }) };
+  const representation = { representation: 'pptx_export', ...(['elements', 'tables'].includes(spec.view) && { coordinateUnit: 'emu' }) };
   const resultPage = (archive, items) => ({
     ...representation,
     ...pageExport(items, spec.offset),
