@@ -8,7 +8,7 @@ import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
 import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata,
-  exportedWorkbookFormatRules, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
+  exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
 
 // Assemble minimal synthetic directory/local records with real raw Deflate.
 // They contain only supplied XML and no identifiers, accounts or archive files.
@@ -550,9 +550,75 @@ test('XLSX conditional formatting preserves rule scopes, priorities, styles and 
   assert.throws(() => [...exportedWorkbookFormatRules(archive, 'Missing')], /EDITORS_TARGET_UNVERIFIED/u);
 });
 
+function chartDrawingFixture() {
+  const marker = (name, row, col) => `<xdr:${name}><xdr:col>${col}</xdr:col><xdr:colOff>200</xdr:colOff>`
+    + `<xdr:row>${row}</xdr:row><xdr:rowOff>100</xdr:rowOff></xdr:${name}>`;
+  const frame = (id, name, relation) => '<xdr:graphicFrame><xdr:nvGraphicFramePr>'
+    + `<xdr:cNvPr id="${id}" name="${name}"/></xdr:nvGraphicFramePr>`
+    + `<a:graphic><a:graphicData><c:chart rel:id="${relation}"/></a:graphicData></a:graphic></xdr:graphicFrame>`;
+  return {
+    'xl/worksheets/_rels/sheet2.xml.rels': '<Relationships><Relationship Id="drawing" Type="ooxml/drawing" Target="../drawings/drawing1.xml"/></Relationships>',
+    'xl/drawings/drawing1.xml': '<xdr:wsDr><xdr:twoCellAnchor>' + marker('from', 0, 3) + marker('to', 12, 8)
+      + frame('31', 'Chart 1', 'first') + '</xdr:twoCellAnchor>'
+      + '<xdr:oneCellAnchor>' + marker('from', 14, 3) + '<xdr:ext cx="5000" cy="8000"/>'
+      + frame('32', 'Chart 2', 'second') + '</xdr:oneCellAnchor></xdr:wsDr>',
+    'xl/drawings/_rels/drawing1.xml.rels': '<Relationships><Relationship Id="first" Type="ooxml/chart" Target="/xl/charts/chart2.xml"/>'
+      + '<Relationship Id="second" Type="ooxml/chart" Target="../charts/chart1.xml"/>'
+      + '<Relationship Id="unrelated" Type="ooxml/hyperlink" Target="https://example.invalid" TargetMode="External"/></Relationships>',
+    'xl/charts/chart2.xml': '<c:chartSpace><c:chart><c:title><c:tx><c:rich><d:p><d:r><d:t>Revenue &amp; cost</d:t></d:r>'
+      + '<d:br/><d:r><d:t>2026</d:t></d:r></d:p></c:rich></c:tx></c:title>'
+      + '<c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="2"/>'
+      + '<c:cat><c:strRef><c:f>Notes!$A$2:$A$5</c:f></c:strRef></c:cat>'
+      + '<c:val><c:numRef><c:f>Notes!$B$2:$B$5</c:f></c:numRef></c:val></c:ser></c:barChart><c:catAx/>'
+      + '<c:lineChart><c:ser><c:idx val="3"/><c:val><c:numRef><c:f>Notes!$C$2:$C$5</c:f></c:numRef></c:val></c:ser></c:lineChart>'
+      + '</c:plotArea></c:chart></c:chartSpace>',
+    'xl/charts/chart1.xml': '<chartSpace><chart><title><tx><strRef><f>Notes!$B$1</f><strCache>'
+      + '<pt idx="0"><v>Monthly</v></pt></strCache></strRef></tx></title><plotArea><pieChart/></plotArea></chart></chartSpace>',
+  };
+}
+
+test('chart reading follows the selected drawing chain and rejects external chart targets', () => {
+  const parts = chartDrawingFixture();
+  const archive = fixtureArchive({
+    ...parts,
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Charts" r:id="main"/><sheet name="No charts" r:id="other"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/>'
+      + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/worksheets/sheet2.xml': '<worksheet><drawing r:id="drawing"/></worksheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData/></worksheet>',
+  });
+  const expected = [
+    { sheet: 'Charts', sheetIndex: 0, exportId: '31', exportName: 'Chart 1', title: 'Revenue & cost\n2026',
+      anchor: { type: 'twoCellAnchor', start: { row: 1, column: 4, rowOffsetEmu: '100', columnOffsetEmu: '200' },
+        end: { row: 13, column: 9, rowOffsetEmu: '100', columnOffsetEmu: '200' } },
+      plots: [
+        { type: 'barChart', barDirection: 'col', series: [{ exportIndex: '2', references: { cat: 'Notes!$A$2:$A$5', val: 'Notes!$B$2:$B$5' } }] },
+        { type: 'lineChart', series: [{ exportIndex: '3', references: { val: 'Notes!$C$2:$C$5' } }] },
+      ] },
+    { sheet: 'Charts', sheetIndex: 0, exportId: '32', exportName: 'Chart 2', title: 'Monthly', titleReference: 'Notes!$B$1',
+      anchor: { type: 'oneCellAnchor', start: { row: 15, column: 4, rowOffsetEmu: '100', columnOffsetEmu: '200' },
+        sizeEmu: { cx: '5000', cy: '8000' } },
+      plots: [{ type: 'pieChart', series: [] }] },
+  ];
+  assert.deepEqual([...exportedWorkbookCharts(archive)], expected);
+  assert.deepEqual([...exportedWorkbookCharts(archive, 'Charts')], expected);
+  assert.deepEqual([...exportedWorkbookCharts(archive, 'No charts')], []);
+  assert.throws(() => [...exportedWorkbookCharts(archive, 'charts')], /EDITORS_TARGET_UNVERIFIED/u);
+  const external = fixtureArchive({
+    ...parts,
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Charts" r:id="main"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/worksheets/sheet2.xml': '<worksheet><drawing r:id="drawing"/></worksheet>',
+    'xl/drawings/_rels/drawing1.xml.rels': '<Relationships><Relationship Id="first" Type="ooxml/chart" '
+      + 'Target="https://example.invalid/chart.xml" TargetMode="External"/></Relationships>',
+  });
+  assert.throws(() => [...exportedWorkbookCharts(external)], /EDITORS_OFFICE_EXPORT_INVALID/u);
+});
+
 test('batch cell reads page ordered ranges from one exact workbook download at a time', async t => {
   const text = 'a'.repeat(8000), otherText = 'b'.repeat(7500);
   const archive = fixtureArchive({
+    ...chartDrawingFixture(),
     'xl/workbook.xml': '<workbook><sheets><sheet name="Notes" r:id="note"/><sheet name="O&apos;Reilly!" r:id="other"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="note" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/>'
       + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
@@ -560,7 +626,7 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
     'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row>`
       + '<row r="10"><c r="Y10" s="1"/></row></sheetData>'
       + '<dataValidations><dataValidation type="list" sqref="Z10:Z20"><formula1>&quot;Open,Closed&quot;</formula1></dataValidation></dataValidations>'
-      + '<conditionalFormatting sqref="A1:A5"><cfRule type="containsText" priority="1" text="Open"/></conditionalFormatting></worksheet>',
+      + '<conditionalFormatting sqref="A1:A5"><cfRule type="containsText" priority="1" text="Open"/></conditionalFormatting><drawing r:id="drawing"/></worksheet>',
     'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="1"><c r="B1" t="inlineStr"><is><t>${otherText}</t></is></c></row></sheetData></worksheet>`,
   });
   const target = 'synthetic_range_book';
@@ -629,6 +695,16 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
   assert.deepEqual(await executeWorkflow(rulesCommand, rulesInput, perform), { representation: 'xlsx_export', nextOffset: null,
     items: [{ sheet: 'Notes', sheetIndex: 0, ranges: ['A1:A5'], type: 'containsText', priority: '1', text: 'Open' }] });
   assert.equal(downloads, 7);
+  const chartCommand = 'read-workbook-charts';
+  const input = parseWorkflow(chartCommand, JSON.stringify({ url: target, sheet: 'Notes', offset: 1 }));
+  const charts = await executeWorkflow(chartCommand, input, perform);
+  assert.equal(downloads, 8);
+  assert.equal(charts.representation, 'xlsx_export');
+  assert.equal(charts.nextOffset, null);
+  assert.deepEqual(charts.items.map(({ sheet, title, exportId }) => ({ sheet, title, exportId })),
+    [{ sheet: 'Notes', title: 'Monthly', exportId: '32' }]);
+  assert.throws(() => parseWorkflow(chartCommand, JSON.stringify({ url: `https://docs.google.com/document/d/${target}/edit` })),
+    /EDITORS_TARGET_INVALID/u);
 });
 
 test('workbook structure verifies native gids for visible tabs and restores the original address', async t => {

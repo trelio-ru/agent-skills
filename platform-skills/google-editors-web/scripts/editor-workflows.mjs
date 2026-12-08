@@ -1,7 +1,7 @@
 import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
-  exportedWorkbookFormatRules, exportedWorkbookTabOrder } from './office-structures.mjs';
+  exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -257,7 +257,7 @@ export const workflowCommands = Object.freeze([
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
-  'read-workbook-structure', 'read-workbook-format-rules', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
+  'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'import-office-file', 'convert-office-file', 'move-drive-file',
   'trash-drive-file',
@@ -292,6 +292,7 @@ const fields = {
   'read-presentation-structure': ['view', 'offset', 'slide', 'slideId', 'includeSlideIds'],
   'read-workbook-structure': ['offset'],
   'read-workbook-format-rules': ['sheet', 'offset'],
+  'read-workbook-charts': ['sheet', 'offset'],
   'read-sheet-cells': ['sheet', 'range', 'offset'],
   'create-drive-folder': ['newTitle'],
   'find-document-text': ['search'],
@@ -337,7 +338,7 @@ const titleLabels = {
 };
 const officeStructuralReads = [
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
-  'read-workbook-structure', 'read-workbook-format-rules', 'read-sheet-cells',
+  'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts', 'read-sheet-cells',
 ];
 const editorCopyCommands = ['copy-document', 'copy-file', 'create-presentation-from-template'];
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
@@ -516,7 +517,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-presentation-structure') optional.push('slideId', 'includeSlideIds');
   if (name === 'read-sheet-cells') optional.push(...sheetCellReadOptions);
   if (name === 'read-workbook-structure') optional.push('includeSheetIds', 'limit');
-  if (name === 'read-workbook-format-rules') optional.push('sheet');
+  if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') optional.push('sheet');
   if (editorCopyCommands.includes(name)) {
     optional.push('destination');
     if (name !== 'copy-document') optional.push('newTitle');
@@ -604,13 +605,14 @@ export function parseWorkflow(name, raw) {
     'import-office-file': 'drive-folder', 'convert-office-file': 'drive-folder',
     'upload-drive-file-version': 'drive-file', 'list-drive-file-versions': 'drive-file', 'fetch-drive-file-version': 'drive-file',
     'read-presentation': 'presentation',
-    'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
+    'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation',
+    'read-workbook-structure': 'spreadsheets', 'read-workbook-charts': 'spreadsheets',
     'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
   // These typed source IDs already identify an editor kind. Convert them to
   // native editor links and let the host verify the opened document as usual.
   const sourceKind = { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
     'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets',
-    'read-workbook-structure': 'spreadsheets', 'read-workbook-format-rules': 'spreadsheets' }[name];
+    'read-workbook-structure': 'spreadsheets', 'read-workbook-format-rules': 'spreadsheets', 'read-workbook-charts': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
   if (name === 'read-drive-metadata' && rawId) {
     // Let the user's Drive UI choose the resource type. The requested ID
@@ -3854,9 +3856,10 @@ async function readWorkbookSheetReferences(editor, spec, archive) {
 }
 
 async function readOfficeStructure(name, editor, spec) {
-  if (name === 'read-workbook-format-rules') {
+  if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') {
     const archive = await officeExport(editor, 'xlsx');
-    return { representation: 'xlsx_export', ...pageExport(exportedWorkbookFormatRules(archive, spec.sheet), spec.offset) };
+    const read = name === 'read-workbook-charts' ? exportedWorkbookCharts : exportedWorkbookFormatRules;
+    return { representation: 'xlsx_export', ...pageExport(read(archive, spec.sheet), spec.offset) };
   }
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
     const archive = await officeExport(editor, 'xlsx');

@@ -520,6 +520,105 @@ const wordText = xml => flatText(xml, 'w:t', { 'w:tab': '\t', 'w:br': '\n', 'w:c
 const slideText = xml => flatText(xml, 'a:t', { 'a:br': '\n', 'a:tab': '\t' });
 const paragraphRuns = (body, name, read) => nodes(body, name).map(item => read(item.inner)).join('\n');
 
+// Office may use different namespace prefixes for the same chart elements.
+const localName = name => name.slice(name.lastIndexOf(':') + 1);
+const chartChildren = (element, name) => children(element?.inner ?? '')
+  .filter(node => name === undefined || localName(node.name) === name);
+const chartChild = (element, ...path) => path.reduce((parent, name) => chartChildren(parent, name)[0], element);
+
+function chartRelatedPart(read, source, reference, type, directory) {
+  const part = posix.join(posix.dirname(source), '_rels', posix.basename(source) + '.rels');
+  const id = Object.entries(reference.attributes).find(([name]) => name.endsWith(':id'))?.[1];
+  const root = chartChild({ inner: read(part) }, 'Relationships');
+  const matches = chartChildren(root, 'Relationship').filter(({ attributes }) => attributes.Id === id);
+  const link = matches[0]?.attributes;
+  if (!id || matches.length !== 1 || !link.Type?.endsWith('/' + type) || !link.Target
+      || (link.TargetMode && link.TargetMode !== 'Internal')) invalid();
+  // Follow only the referenced part inside the bounded XLSX archive. Chart
+  // sources and external relationships are never opened as files or URLs.
+  const target = link.Target.startsWith('/') ? link.Target.slice(1) : posix.join(posix.dirname(source), link.Target);
+  if (posix.dirname(target) !== directory || !/^[\w.-]+\.xml$/u.test(posix.basename(target))) invalid();
+  return target;
+}
+
+function drawingCell(marker) {
+  if (!marker) return undefined;
+  const row = integer(textOf(chartChild(marker, 'row')));
+  const column = integer(textOf(chartChild(marker, 'col')));
+  return { row: row + 1, column: column + 1,
+    ...definedProperties([['rowOffsetEmu', chartChild(marker, 'rowOff')?.inner],
+      ['columnOffsetEmu', chartChild(marker, 'colOff')?.inner]]) };
+}
+
+function chartTitle(title) {
+  const text = chartChild(title, 'tx');
+  const reference = chartChild(text, 'strRef');
+  const cache = chartChild(reference, 'strCache');
+  const points = chartChildren(cache, 'pt');
+  const rich = chartChild(text, 'rich');
+  // A referenced title may have a cache or only a formula. Keep the formula
+  // even when the displayed text cannot be recovered from this chart part.
+  const paragraphs = chartChildren(rich, 'p').map(paragraph => chartChildren(paragraph)
+    .map(run => localName(run.name) === 'br' ? '\n' : textOf(chartChild(run, 't'))).join(''));
+  const formula = chartChild(reference, 'f');
+  const cached = points.length ? points.map(point => textOf(chartChild(point, 'v'))).join('\n') : undefined;
+  return definedProperties([
+    ['title', rich ? paragraphs.join('\n') : cached], ['titleReference', formula && textOf(formula)],
+  ]);
+}
+
+const seriesSources = ['tx', 'cat', 'val', 'xVal', 'yVal', 'bubbleSize'];
+const seriesReferenceKinds = new Set(['strRef', 'numRef', 'multiLvlStrRef']);
+function chartPlot(plot) {
+  const series = chartChildren(plot, 'ser').map(item => {
+    const references = {};
+    for (const source of seriesSources) {
+      const field = chartChild(item, source);
+      const reference = chartChildren(field).find(child => seriesReferenceKinds.has(localName(child.name)));
+      const formula = chartChild(reference, 'f');
+      if (formula) references[source] = textOf(formula);
+    }
+    return { ...definedProperties([['exportIndex', chartChild(item, 'idx')?.attributes.val]]), references };
+  });
+  return { type: localName(plot.name), ...definedProperties([['barDirection', chartChild(plot, 'barDir')?.attributes.val]]),
+    series };
+}
+
+export function* exportedWorkbookCharts(archive, sheetName) {
+  const read = openOfficeParts(archive);
+  const sheets = workbookSheets(read).filter(sheet => sheetName === undefined || sheetName === sheet.name);
+  if (sheetName !== undefined && !sheets.length) throw Error('EDITORS_TARGET_UNVERIFIED');
+  for (const { name: sheet, index: sheetIndex, part } of sheets) {
+    const reference = chartChild(readWorksheet(read, part), 'drawing');
+    if (!reference) continue;
+    const drawingPart = chartRelatedPart(read, part, reference, 'drawing', 'xl/drawings');
+    const drawing = chartChild({ inner: read(drawingPart) }, 'wsDr');
+    if (!drawing) invalid();
+    for (const anchor of chartChildren(drawing)) {
+      const frame = chartChild(anchor, 'graphicFrame');
+      const chartReference = chartChild(frame, 'graphic', 'graphicData', 'chart');
+      if (!chartReference) continue;
+      const chartPart = chartRelatedPart(read, drawingPart, chartReference, 'chart', 'xl/charts');
+      const chart = chartChild({ inner: read(chartPart) }, 'chartSpace', 'chart');
+      if (!chart) invalid();
+      const properties = chartChild(frame, 'nvGraphicFramePr', 'cNvPr');
+      // These identifiers are scoped to this export and sheet. They cannot
+      // address an embedded chart in Google Sheets.
+      yield {
+        sheet, sheetIndex,
+        ...definedProperties([['exportId', properties?.attributes.id], ['exportName', properties?.attributes.name]]),
+        ...chartTitle(chartChild(chart, 'title')),
+        anchor: { type: localName(anchor.name), ...definedProperties([
+          ['start', drawingCell(chartChild(anchor, 'from'))], ['end', drawingCell(chartChild(anchor, 'to'))],
+          ['positionEmu', pickAttributes(chartChild(anchor, 'pos'), ['x', 'y'])],
+          ['sizeEmu', pickAttributes(chartChild(anchor, 'ext'), ['cx', 'cy'])],
+        ]) },
+        plots: chartChildren(chartChild(chart, 'plotArea')).filter(plot => localName(plot.name).endsWith('Chart')).map(chartPlot),
+      };
+    }
+  }
+}
+
 function wordTable(body) {
   return nodes(body, 'w:tr').map(item => {
     let column = 1;

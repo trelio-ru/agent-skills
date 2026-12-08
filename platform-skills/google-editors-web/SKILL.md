@@ -51,25 +51,24 @@ metadata:
 
 ## Структура файлов и операции в папке Диска
 
-Передавай точные ссылки в JSON.
-Чтение использует штатные выгрузки той же браузерной сессии.
+Передавай точный URL в JSON. Выгружай в той же сессии.
 
 - `read-workbook-structure` читает области, закрепления и объединения.
-  `includeSheetIds` добавляет ссылки видимых листов, `limit` задаёт размер страницы.
-- `read-workbook-format-rules` читает условное форматирование, `sheet` фильтрует лист.
+  `includeSheetIds` даёт ссылки видимых листов, `limit` — размер страницы.
+- `read-workbook-format-rules` читает условное форматирование.
+- `read-workbook-charts` читает диаграммы из XLSX. Их `exportId` действует в выгрузке.
+  Для обеих команд `sheet` фильтрует лист.
 - `read-sheet-cells` принимает `sheet` и `range` или `ranges` с именами листов.
   `includeAnnotations` — заметки и ссылки, `includeValidation` — правила, `includeFormatting` — оформление.
 - `read-document-structure` возвращает блоки текста и вложенные таблицы
-  из DOCX. `view` принимает `blocks`, `text` или `tables`; `paragraph`
-  выбирает один абзац с нумерацией от единицы. `find-exported-document-range`
-  принимает `search` и возвращает точные вхождения в текст абзацев. Смещения
-  UTF-16 принадлежат выгрузке, а не API или другой версии документа.
+  из DOCX. `view` принимает `blocks`, `text` или `tables`. `paragraph` задаёт
+  номер абзаца от единицы. `find-exported-document-range` ищет `search` в
+  абзацах и возвращает смещения UTF-16 в выгрузке.
 - `read-presentation-structure` принимает `slides`, `outline`, `tables` и
-  `elements`. Точный слайд задают `url`, `slideId` или позиция `slide`.
+  `elements`. Слайд задают `url`, `slideId` или позиция `slide`.
   `includeSlideIds` даёт ссылки на слайды. `exportId` относится к PPTX.
-- Для постраничного чтения повторы используют возвращённый `nextOffset`
-  в `spec.offset` при тех же аргументах. После изменения исходного файла
-  начни чтение заново.
+- Передавай `nextOffset` в `spec.offset` с теми же аргументами.
+  После изменения файла начни чтение заново.
 - `list-drive-folder-page` читает папку или `root` («Мой диск»).
   `includeLinks: true` добавляет типы, ID и ссылки, `includeDetails: true` —
   видимые свойства. `resolve-drive-folder-item` даёт ссылку по имени и позиции.
