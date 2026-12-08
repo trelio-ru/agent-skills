@@ -235,7 +235,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
     // Keep old hosts and guest sessions on their existing field policy.
     const businessFields = embeddedInput ? { ...baseFields, labels: [...baseFields.labels, ...pickerFieldLabels] } : baseFields;
-    if (operation === 'read-drive-metadata' && !embeddedText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'read-drive-metadata' && parsed.spec.view !== 'access' && !embeddedText) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (['list-file-revisions', 'select-file-revision'].includes(operation) && !revisionHistory) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
