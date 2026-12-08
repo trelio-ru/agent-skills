@@ -86,13 +86,14 @@ test('Google Docs advances the native tab export dialog only with verified scope
   const command = 'export-file';
   const url = docUrl + '?tab=t.selected';
   const mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  const run = async ({ all = false, russian = false, scopeVisible = true, conflictingScope = false,
+  const run = async ({ all = false, russian = false, mixedLanguage = false, scopeVisible = true, conflictingScope = false,
     changeWorks = true, switchesTab = false, direct = false } = {}) => {
     const labels = russian
       ? { file: 'Файл', download: 'Скачать', format: 'Microsoft Word (.docx)', tab: 'Вкладка',
         current: 'Текущая вкладка', all: 'Все вкладки', export: 'Экспорт' }
       : { file: 'File', download: 'Download', format: 'Microsoft Word (.docx)', tab: 'Tab',
         current: 'Current Tab', all: 'All Tabs', export: 'Export' };
+    if (mixedLanguage) Object.assign(labels, { tab: 'Tab', current: 'Current Tab', all: 'All Tabs' });
     let view = 'editor', scope = 'current', serial = 0, reference = url;
     const actions = [];
     const control = (label, x, role = 'menuitem') => ({ label, x, y: 1, role });
@@ -149,6 +150,7 @@ test('Google Docs advances the native tab export dialog only with verified scope
 
   for (const [options, expected, code] of [
     [{}, [1, 2, 3, 6]],
+    [{ russian: true, mixedLanguage: true }, [1, 2, 3, 6]],
     [{ all: true, russian: true }, [1, 2, 3, 4, 5, 6]],
     [{ scopeVisible: false }, [1, 2, 3], 'EDITORS_UI_UNSUPPORTED'],
     [{ conflictingScope: true }, [1, 2, 3], 'EDITORS_UI_UNSUPPORTED'],
@@ -480,7 +482,8 @@ test('validate the exact editor URL and command before touching the host', async
 async function docsFixture(t, { errorAfterClick = false, persistWrite = true, initial = 'first marker', title = 'Fixture', fieldMismatch = false,
   unexpectedEdit = '', createPage = false, copyWithSharing = false, openedReference = null, targetReference = docUrl,
   blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false,
-  copyFolder = 'My Drive', searchScope, neighbor, resetScopeBeforeStep, unrelatedEditAt = 1 } = {}) {
+  copyFolder = 'My Drive', searchScope, neighbor, resetScopeBeforeStep, unrelatedEditAt = 1, internalText = false,
+  namedSearchScope = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'fixture.txt');
@@ -540,7 +543,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       for (const label of Object.keys(toggles)) control('checkbox', label, () => { toggles[label] = !toggles[label]; }, toggles[label]);
       if (searchScope) {
         if (args.checks && writes + 1 === resetScopeBeforeStep) searchScope = 'All Tabs';
-        control('combobox', searchScope, () => { page = 'scope-menu'; });
+        control('combobox', namedSearchScope ? 'Search' : searchScope, () => { page = 'scope-menu'; });
       }
       if (fields.Find) {
         const content = searchScope === 'All Tabs' && neighbor !== undefined ? document + '\n' + neighbor : document;
@@ -557,10 +560,12 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
           control('button', 'Replace all', () => { throw Error('bulk replace is forbidden'); });
         }
       }
+      if (namedSearchScope) text = ['Find and replace', 'Find', ...(text ? [text] : []), 'Replace with', 'Search', searchScope].join('\n');
       control('button', 'Done', () => { page = 'editor'; });
     }
     lastFrame = 'frame-' + ++serial;
-    return { ...result, title: title + ' - Google Docs', frameId: lastFrame, width: 1200, height: 800, text, nextOffset: null, scanLimited: false, nextControlsOffset: null,
+    const nextControlsOffset = namedSearchScope && page === 'dialog' && !args.controlQuery ? 40 : null;
+    return { ...result, title: title + ' - Google Docs', frameId: lastFrame, width: 1200, height: 800, text, nextOffset: null, scanLimited: false, nextControlsOffset,
       controls: controls.filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())),
       ...(args.checks ? { fieldChecks: args.checks.map(({ id, label, values }) => ({
         id, state: !fieldMismatch && values.includes(fields[label]) ? 'matches' : 'different',
@@ -594,6 +599,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
     if (op === 'download-attachment') {
       assert.equal(page, 'download');
       assert.equal(args.x, 0);
+      assert.equal(args.temporaryMimeType, internalText ? 'text/plain' : undefined);
       if (blockedExport) return { state: 'error', reason: 'document_blocked' };
       page = 'editor';
       exports += 1;
@@ -681,8 +687,8 @@ test('ordered document edits select the current tab and reuse each complete read
   const spec = parseWorkflow(command, JSON.stringify({ url: new URL(docUrl).pathname.split('/')[3], tabId, replacements }));
   assert.equal(spec.url, targetReference);
   const fake = await docsFixture(t, { initial: 'Alpha | Gamma', targetReference, openedReference: targetReference,
-    searchScope: 'All Tabs', neighbor: 'Alpha | Gamma', errorAfterClick: 2 });
-  assert.deepEqual(await executeWorkflow(command, spec, fake.perform), {
+    searchScope: 'All Tabs', neighbor: 'Alpha | Gamma', errorAfterClick: 2, internalText: true, namedSearchScope: true });
+  assert.deepEqual(await executeWorkflow(command, spec, fake.perform, { temporaryDownloads: true }), {
     outcome: 'verified', tabId, url: targetReference, verification: 'fresh_text_export',
     batch: { requested: 4, verified: 4, replacementsApplied: 3 },
   });
@@ -712,7 +718,7 @@ test('a document batch rejects a bad plan before editing and never replays or co
   await assert.rejects(run(noTab, edits, docUrl), { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
   assert.equal(noTab.state().writes, 0);
 
-  const wrongScope = await fixture({ resetScopeBeforeStep: 2 });
+  const wrongScope = await fixture({ resetScopeBeforeStep: 2, namedSearchScope: true });
   await assert.rejects(run(wrongScope, edits), {
     code: 'EDITORS_FIND_MODE_UNVERIFIED', stage: 'replace_dialog', outcome: 'partial',
     batch: { requested: 3, verified: 1, replacementsApplied: 1, stoppedAt: 2, stepOutcome: 'not_dispatched' },

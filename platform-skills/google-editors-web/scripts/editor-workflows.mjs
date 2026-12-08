@@ -2393,16 +2393,42 @@ function expectedDocumentReplacement(before, { search, replacement }, stage) {
   return search === replacement ? before : before.slice(0, at) + replacement + before.slice(at + search.length);
 }
 
+const docsCurrentTabLabels = ['Current Tab', 'This Tab', 'Текущая вкладка', 'Эта вкладка'];
 const docsCurrentSearchTab = /^(?:Current Tab|This Tab|Текущая вкладка|Эта вкладка)$/iu;
 const docsAllSearchTabs = /^(?:All Tabs|Все вкладки)$/iu;
 const docsSelectedSearchScope = item => ['button', 'combobox', 'select'].includes(item.role)
   || item.role === 'option' && item.selected === true || item.role === 'radio' && item.checked === true;
+const docsFindScopeUi = [
+  { heading: 'Find and replace', find: 'Find', replacement: 'Replace with', selector: 'Search', choices: docsCurrentTabLabels.slice(0, 2) },
+  { heading: 'Найти и заменить', find: 'Найти', replacement: 'Заменить на', selector: 'Поиск', choices: docsCurrentTabLabels.slice(2) },
+];
 
 function documentSearchScope(frame) {
-  if (frame.scanLimited || frame.nextControlsOffset !== null) return undefined;
+  if (frame.scanLimited || frame.nextOffset !== null) return undefined;
+  // The actual Docs combobox is labelled Search, while its selected option
+  // is rendered on a separate line in the Find dialog. Use that exact
+  // dialog header and field sequence, even if background toolbar controls
+  // paginate. An occurrence elsewhere in the document cannot prove scope.
+  const lines = (frame.text?.split('\n') ?? []).map(displayText);
+  const named = lines.flatMap((line, index) => {
+    // The match counter appears between Find and Replace with after typing.
+    const replacementLine = /^\d+\s+(?:из|of)\s+\d+$/u.test(lines[index + 2] ?? '') ? index + 3 : index + 2;
+    const ui = docsFindScopeUi.find(candidate => line === candidate.heading && lines[index + 1] === candidate.find
+      && lines[replacementLine] === candidate.replacement && lines[replacementLine + 1] === candidate.selector);
+    if (!ui) return [];
+    const label = lines[replacementLine + 2];
+    if (!docsCurrentSearchTab.test(label ?? '') && !docsAllSearchTabs.test(label ?? '')) return [];
+    return [{ label, selector: ui.selector, choices: ui.choices }];
+  });
+  if (named.length) {
+    const [scope] = named;
+    const selectors = frame.controls.filter(item => item.role === 'combobox' && item.label === scope.selector);
+    return named.length === 1 && selectors.length === 1 ? scope : undefined;
+  }
+  if (frame.nextControlsOffset !== null) return undefined;
   const controls = frame.controls.filter(item => docsSelectedSearchScope(item)
     && (docsCurrentSearchTab.test(item.label) || docsAllSearchTabs.test(item.label)));
-  if (controls.length === 1) return controls[0];
+  if (controls.length === 1) return { label: controls[0].label, control: controls[0], choices: docsCurrentTabLabels };
 }
 
 async function restrictDocumentSearchToTab(editor) {
@@ -2410,17 +2436,26 @@ async function restrictDocumentSearchToTab(editor) {
   const scope = documentSearchScope(frame);
   if (!scope) throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
   if (docsCurrentSearchTab.test(scope.label)) return;
-  let menu = frame;
-  if (scope.role !== 'radio') {
-    await editor.click({ frame, item: scope });
-    menu = await editor.observe();
+  if (scope.selector) {
+    const dropdown = await editor.control([scope.selector], 'combobox', scope.selector);
+    if (documentSearchScope(dropdown.frame)?.label !== scope.label) {
+      throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
+    }
+    await editor.click(dropdown);
+  } else if (scope.control.role !== 'radio') {
+    await editor.click({ frame, item: scope.control });
   }
-  const choices = menu.controls.filter(item => ['menuitem', 'option', 'radio'].includes(item.role)
-    && docsCurrentSearchTab.test(item.label));
-  if (menu.scanLimited || menu.nextControlsOffset !== null || choices.length !== 1) {
-    throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
+  for (const label of scope.choices) {
+    const menu = await editor.observe({ controlQuery: label });
+    const choices = menu.controls.filter(item => ['menuitem', 'option', 'radio'].includes(item.role)
+      && item.label.toLowerCase() === label.toLowerCase());
+    if (menu.scanLimited || menu.nextControlsOffset !== null || choices.length > 1) break;
+    if (choices.length === 1) {
+      await editor.click({ frame: menu, item: choices[0] });
+      return;
+    }
   }
-  await editor.click({ frame: menu, item: choices[0] });
+  throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
 }
 
 async function applyDocumentReplacement(editor, spec, before, expected, requireCurrentTab = false) {
@@ -2559,8 +2594,8 @@ async function openDownloadControl(editor, format) {
 }
 
 const docsExportUi = [
-  { selector: 'Tab', current: 'Current Tab', all: 'All Tabs', confirm: 'Export' },
-  { selector: 'Вкладка', current: 'Текущая вкладка', all: 'Все вкладки', confirm: 'Экспорт' },
+  { selector: 'Tab', current: 'Current Tab', all: 'All Tabs' },
+  { selector: 'Вкладка', current: 'Текущая вкладка', all: 'Все вкладки' },
 ];
 
 const docsExportLabel = text => displayText(text).toLowerCase();
@@ -2584,11 +2619,18 @@ function docsExportControl(frame, label, roles) {
 }
 
 async function docsExportConfirmation(editor, requested) {
-  for (const ui of docsExportUi) {
-    let frame = await editor.observe({ controlQuery: ui.confirm });
-    const scope = docsExportScope(frame, ui);
-    const button = () => docsExportControl(frame, ui.confirm, ['button']);
-    if (!scope || !button()) continue;
+  for (const confirm of ['Export', 'Экспорт']) {
+    let frame = await editor.observe({ controlQuery: confirm });
+    const button = () => docsExportControl(frame, confirm, ['button']);
+    if (!button()) continue;
+    // Docs can render an English Tab selector and a Russian Export button
+    // in the same modal. Identify the selected scope independently.
+    const selections = docsExportUi.flatMap(ui => {
+      const scope = docsExportScope(frame, ui);
+      return scope ? [{ ui, scope }] : [];
+    });
+    if (selections.length !== 1) continue;
+    const [{ ui, scope }] = selections;
     if (scope !== requested) {
       // The dialog belongs to the format already chosen. Change only its
       // scope, then verify the visible selection again before exporting.
@@ -2608,7 +2650,7 @@ async function docsExportConfirmation(editor, requested) {
       const choice = docsExportControl(menu, ui[requested], ['menuitem', 'option']);
       if (!choice) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
       await editor.click({ frame: menu, item: choice });
-      frame = await editor.observe({ controlQuery: ui.confirm });
+      frame = await editor.observe({ controlQuery: confirm });
       if (docsExportScope(frame, ui) !== requested || !button()) {
         throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
       }
@@ -2618,12 +2660,15 @@ async function docsExportConfirmation(editor, requested) {
   return undefined;
 }
 
-async function download(editor, format, { inlineCsv = false, internalOfficeExport = false, documentTabScope = 'current' } = {}) {
+async function download(editor, format, { inlineCsv = false, consumeInternally = false, documentTabScope = 'current' } = {}) {
   const control = await openDownloadControl(editor, format);
   const source = editor.url;
+  const temporaryMimeType = consumeInternally && editor.temporaryDownloads ? downloadFormats[format].mime : null;
+  const legacyOfficeRead = consumeInternally && !temporaryMimeType && editor.internalOfficeExports
+    && ['docx', 'xlsx', 'pptx'].includes(format);
   const request = ({ frame, item }) => editor.perform('download-attachment', {
     frameId: frame.frameId, x: item.x, y: item.y, ...(inlineCsv ? { inlineMimeType: 'text/csv' } : {}),
-    ...(internalOfficeExport ? { internalOfficeExport: format } : {}),
+    ...(temporaryMimeType ? { temporaryMimeType } : legacyOfficeRead ? { internalOfficeExport: format } : {}),
   });
   let result = await request(control);
   if (editor.spec.kind === 'document') {
@@ -2836,12 +2881,14 @@ async function exportFile(editor, sheetPdfExport) {
 }
 
 async function exportDocumentText(editor) {
-  const receipt = await download(editor, 'txt');
+  // Internal verification consumes the TXT immediately. On hosts that
+  // support launch-local receipts it can proceed with the ordinary cache full.
+  const receipt = await download(editor, 'txt', { consumeInternally: true });
   return readTextExport(receipt, 'text/plain', editor.sessionId);
 }
 
 async function officeExport(editor, format) {
-  const receipt = await download(editor, format, { internalOfficeExport: editor.internalOfficeExports });
+  const receipt = await download(editor, format, { consumeInternally: true });
   return readExportBytes(receipt, downloadFormats[format].mime, editor.sessionId, 20 * 1024 * 1024);
 }
 
@@ -4407,13 +4454,14 @@ async function readDriveProfile(editor) {
 }
 
 export async function executeWorkflow(name, spec, perform, {
-  platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, internalOfficeExports = false, sheetPdfExport = true,
-  controlMatchEnabled = false,
+  platform = process.platform, driveCollectionControls = false, driveFolderDetails = true,
+  internalOfficeExports = false, temporaryDownloads = false, sheetPdfExport = true, controlMatchEnabled = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
   const editor = new Editor(perform, spec, platform, directRead);
   editor.internalOfficeExports = internalOfficeExports;
+  editor.temporaryDownloads = temporaryDownloads;
   editor.controlMatchEnabled = controlMatchEnabled;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (name === 'list-shared-drives') return listSharedDrives(editor);
