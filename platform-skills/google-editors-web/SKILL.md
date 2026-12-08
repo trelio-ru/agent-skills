@@ -133,8 +133,7 @@ metadata:
 `replacements: [{search, replacement}]` из `parameters.skillInput`.
 При сбое используй квитанцию `batch`.
 
-`write-sheet-range` получает `url`, `sheet`, `range` и блок `rows` в
-`parameters.skillInput`. За одну вставку пишет строки, числа и `true`/`false`.
-Пустые строки очищают ячейки. Навык сверяет значения и типы.
-`write-sheet-formula` получает `url`, `sheet`, `cell` и `formula` в
-`parameters.skillInput`. Сверяет формулу одной ячейки по XLSX.
+В `parameters.skillInput` передай:
+- `write-sheet-range`: `{url, sheet, range, rows}`. Одна вставка строк, чисел
+  и `true`/`false`. `""` очищает ячейку. Сверяются значения и типы.
+- `write-sheet-formula`: `{url, sheet, cell, formula}`. Сверка формулы по XLSX.

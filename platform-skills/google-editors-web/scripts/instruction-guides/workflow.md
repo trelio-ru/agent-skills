@@ -116,4 +116,9 @@ PPTX всей презентации. Если есть `nextOffset`, повто
 `export-file`: `url` или `id`, `format` или `mime_type`, `title?`. Sheets: `xlsx`, `ods`, `pdf`, `zip` всей книги. `csv` — текущий лист. `text/csv` и `tsv` — первый. Docs: `txt`, `docx`, `odt`, `pdf`, `md`, `rtf`, `zip`, `epub`. Сверь файл и получателей.
 Для PDF Таблиц необязательный `print_layout` задаёт `orientation: portrait | landscape` и `paper_size: A3 | A4 | A5 | letter | legal | tabloid`.
 
-`read-sheet-formulas` получает `sheet` и `range`, ищет точное имя листа в XLSX и возвращает формулы для физических ячеек в представлении Excel. Общие формулы восстанавливаются из XLSX. Если это невозможно, вернутся `null` и `complete: false`. `read-document-outline` читает стили заголовков из DOCX. `read-document-section` принимает `offset` от нуля и положительный `limit` в символах Unicode. Ответ ограничен размером транспорта. Продолжай по `nextOffset` до `null`. Если Google отключил выгрузку, используй `view`.
+`read-sheet-formulas` читает формулы XLSX точного `sheet` в `range`, включая
+общие формулы. Если формулу нельзя восстановить, вернутся `null` и
+`complete: false`. `read-document-outline` читает стили заголовков DOCX.
+Для `read-document-section` задай `offset` от нуля и положительный `limit`
+в символах Unicode. Читай по `nextOffset` до `null`. Если выгрузка закрыта,
+используй `view`.
