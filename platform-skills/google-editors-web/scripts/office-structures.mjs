@@ -42,6 +42,17 @@ const integer = (value, fallback = 0) => {
   return Number(value);
 };
 
+function frozenPaneCount(value) {
+  if (value === undefined) return 0;
+  // SpreadsheetML stores worksheet split positions as doubles. With a
+  // frozen pane they count whole rows or columns, but Google serializes
+  // those counts as "1.0". Keep the integer parser for unrelated attributes.
+  const count = Number(value);
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(value)
+      || !Number.isSafeInteger(count) || count < 0) invalid();
+  return count;
+}
+
 function flatText(fragment, textTag, breaks) {
   let text = '';
   const matcher = new RegExp(
@@ -93,7 +104,7 @@ export function* exportedWorkbookMetadata(archive) {
     const pane = viewport && first(viewport.inner, 'pane');
     const merged = first(root.inner, 'mergeCells');
     const frozen = /^frozen/u.test(pane?.attributes.state ?? '') ? pane.attributes : {};
-    yield { ...sheet, usedRange, frozenRows: integer(frozen.ySplit), frozenColumns: integer(frozen.xSplit),
+    yield { ...sheet, usedRange, frozenRows: frozenPaneCount(frozen.ySplit), frozenColumns: frozenPaneCount(frozen.xSplit),
       mergedRanges: merged ? nodes(merged.inner, 'mergeCell').map(cell => cell.attributes.ref) : [] };
   }
 }

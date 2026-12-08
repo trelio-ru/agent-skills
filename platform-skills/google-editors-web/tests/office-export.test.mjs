@@ -304,7 +304,7 @@ test('structured XLSX reads preserve physical positions, merged cells and native
     'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
     'xl/sharedStrings.xml': '<sst><si><r><t>00</t></r><r><t>1</t></r></si></sst>',
     'xl/styles.xml': '<styleSheet><numFmts><numFmt numFmtId="165" formatCode="0.000"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="165"/></cellXfs></styleSheet>',
-    'xl/worksheets/sheet2.xml': '<worksheet><dimension ref="A1:E3"/><sheetViews><sheetView><pane state="frozen" xSplit="2" ySplit="1"/></sheetView></sheetViews>'
+    'xl/worksheets/sheet2.xml': '<worksheet><dimension ref="A1:E3"/><sheetViews><sheetView><pane state="frozen" xSplit="2.0" ySplit="1.0"/></sheetView></sheetViews>'
       + '<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" s="1"><v>2.5</v></c><c r="C1" t="b"><v>1</v></c>'
       + '<c r="D1" t="str"><f>&quot;&quot;</f><v></v></c><c r="E1" t="inlineStr"><is><t>=literal</t></is></c></row></sheetData>'
       + '<mergeCells><mergeCell ref="B3:C3"/></mergeCells></worksheet>',
