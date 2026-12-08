@@ -1,5 +1,5 @@
 {
-  "originalSha256": "557dbd2b42532854af34c5ba0bbab39613aba7522d54bde9b441188ae9d13e98",
+  "originalSha256": "24d9c14fabb06b4d132dfa8463c0896311c0b2d7e1e4d9db64644e058219ab55",
   "sections": [
     {
       "file": "workflow.md",
@@ -9,8 +9,8 @@
     },
     {
       "file": "visual-editing.md",
-      "sha256": "babd429bd642b74ea2d4b5f94c1b05377dc74a50421fdc4280c70f1ac94ee90d",
-      "bytes": 14566,
+      "sha256": "8679b0e6c00f6cd452d33b3a990e63bd636177fcbd114ef58736c477f19795c7",
+      "bytes": 14795,
       "relocatedLinks": []
     }
   ]

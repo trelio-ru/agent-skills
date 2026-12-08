@@ -1777,6 +1777,7 @@ test('ordinary Drive metadata is read from the exact visible properties pane onl
   const command = 'read-drive-metadata';
   const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
   const spec = parser(command, { url });
+  assert.equal(parser(command, { url: 'synthetic_original_1234' }).url, url);
   assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
   let menu = false, panel = false, wrongViewer = false, opens = 0, panelReads = 0;
   const perform = async (op, args) => {
@@ -1806,6 +1807,22 @@ test('ordinary Drive metadata is read from the exact visible properties pane onl
   wrongViewer = true;
   await assert.rejects(executeWorkflow(command, spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(opens, 1, 'a stale panel never substitutes another viewer');
+});
+
+test('editor metadata uses the exact Drive viewer and returns the original whole-file link', async () => {
+  const command = 'read-drive-metadata';
+  const spec = parser(command, { url: sheetUrl.replace('#gid=0', '?resourcekey=synthetic_key#gid=17'), title: 'Book' });
+  const viewer = 'https://drive.google.com/file/d/synthetic_sheet_1234/view';
+  const perform = async (op, args) => {
+    if (op === 'navigate') assert.equal(args.url, viewer + '?resourcekey=synthetic_key');
+    const panel = args.embeddedTextPath;
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
+      title: 'Book - Google Drive', documentReference: viewer, nextControlsOffset: null, scanLimited: false,
+      nextOffset: null, controls: [], text: panel ? 'File details\nType\nGoogle Sheets' : '',
+      ...(panel ? { embeddedTextPath: panel } : {}) };
+  };
+  assert.deepEqual(await executeWorkflow(command, spec, perform), { kind: 'spreadsheets', id: 'synthetic_sheet_1234', name: 'Book',
+    url: 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit', properties: { typeDisplay: 'Google Sheets' } });
 });
 
 test('original Drive files use the exact viewer and a fresh Download control after a stale frame', async () => {

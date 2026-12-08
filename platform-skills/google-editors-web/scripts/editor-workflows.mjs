@@ -391,8 +391,21 @@ export function parseWorkflow(name, raw) {
   const sourceKind = { 'create-presentation-from-template': 'presentation', 'duplicate-sheet-in-new-spreadsheet': 'spreadsheets' }[name];
   const rawId = /^[A-Za-z0-9_-]{12,180}$/u.test(spec.url);
   const source = sourceKind && rawId ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit`
-    : driveFileVersionCommands.includes(name) && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
+    : (driveFileVersionCommands.includes(name) || name === 'read-drive-metadata') && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
   const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
+  if (name === 'read-drive-metadata') {
+    if (link.kind === 'drive-file') return { ...spec, ...link };
+    if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+    // Google opens the same file ID in its native Drive viewer. Its
+    // properties belong to the whole file even when the editor link points
+    // to a tab, cell or slide. Keep only the resource key for navigation.
+    const original = new URL(link.url), viewer = new URL(`${DRIVE}/file/d/${link.id}/view`);
+    const resourceKey = new URL(link.navigationUrl ?? link.url).searchParams.get('resourcekey');
+    if (resourceKey) viewer.searchParams.set('resourcekey', resourceKey);
+    original.search = '';
+    original.hash = '';
+    return { ...spec, ...editorLink(viewer.href, 'drive-file'), metadataTarget: { kind: link.kind, url: original.href } };
+  }
   if (name === 'copy-file' || name === 'create-presentation-from-template') {
     // Both operations copy the entire file. Strip the presentation position
     // and tab selectors, while keeping any resource key in the navigation URL.
@@ -417,9 +430,6 @@ export function parseWorkflow(name, raw) {
   }
   if (driveFileVersionCommands.includes(name) && Object.hasOwn(spec, 'folderUrl')) {
     link.folder = editorLink(spec.folderUrl, 'drive-folder');
-  }
-  if (name === 'read-drive-metadata' && link.kind !== 'drive-file') {
-    throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
   const revisionReference = name === 'select-file-revision' || name === 'copy-file-revision';
   if (name === 'read-file-comments' || name === 'list-file-revisions' || revisionReference) {
@@ -966,8 +976,10 @@ async function readDriveMetadata(editor, opened) {
     if (!panel) panel = await readPanel();
     if (panel?.embeddedTextPath === drivePropertiesPath && !panel.scanLimited && panel.nextOffset === null) {
       const properties = visibleDriveProperties(panel.text);
-      if (properties) return { kind: 'drive-file', id: editor.spec.id, url: editor.url,
-        name: visibleEditorTitle(panel.title, 'drive-file'), properties };
+      if (properties) {
+        const target = editor.spec.metadataTarget ?? { kind: 'drive-file', url: editor.url };
+        return { ...target, id: editor.spec.id, name: visibleEditorTitle(panel.title, 'drive-file'), properties };
+      }
     }
     panel = null;
     await delay(180);
