@@ -276,6 +276,18 @@ test("MAX task locator is canonical and cannot carry query, credentials or anoth
   assert.equal(parseArguments(["read", "--chat", "123", "--context-ref", task], environment).contextRef, task);
 });
 
+test("Fippo task links reuse the existing MAX binding across the domain migration", async () => withJournal(async () => {
+  const chat = { url: "https://web.max.ru/123", title: "Виктория" };
+  rememberChatReference(options, chat, true);
+  for (const origin of ["https://fippo.to", "https://fippo.ru"]) {
+    const alias = new URL(new URL(task).pathname, origin).href;
+    const aliasOptions = { ...options, contextRef: normalizeChatContextRef(alias) };
+    assert.equal(contextChatReference(aliasOptions), chat.url);
+    rememberChatReference(aliasOptions, chat, true);
+  }
+  assert.deepEqual(loadChatReferences(options).chats[0].contextRefs, [task]);
+}));
+
 test("MAX instructions require immediate ambiguity inspection and stable task-scoped reuse", () => {
   const skill = readSkillInstructions(new URL("../", import.meta.url));
   for (const expected of ["MAX_CHAT_AMBIGUOUS", "chatReference", "knownChats", "--context-ref", "не повторяй", "assist-stop"]) assert.ok(skill.includes(expected), expected);

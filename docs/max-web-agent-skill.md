@@ -126,9 +126,11 @@ login не считается автоматически распознанно�
 `dialogs` возвращает сохранённые ссылки отдельно в `knownChats`, не присваивает
 их текущим строкам по имени и не объявляет их live coverage. Query фильтрует
 aliases, `--context-ref` дополнительно фильтрует exact task URL. Этот optional
-параметр принимает только HTTPS `trelio.ru/<company>/<project>/tasks/<number>/`
+параметр принимает HTTPS-ссылку Fippo вида `fippo.to/<company>/<project>/tasks/<number>/`
 без credentials, query и fragment и разрешён только у `dialogs`, `read`,
-`profile`. Он не меняет ACL задачи или MAX.
+`profile`. Ссылки `fippo.ru` и `trelio.ru` с тем же путём используют
+существующий ключ журнала, совместимый с прежним runtime. Параметр не меняет
+ACL задачи или MAX.
 
 Только успешный exact `read`/`profile` с `--context-ref` закрепляет чат за
 задачей. Assist discovery сохраняет URL без task binding, чтобы чтение двух

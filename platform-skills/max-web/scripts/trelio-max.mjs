@@ -640,15 +640,19 @@ const hasChatReferenceIdentity = (options) => [options.companyId, options.member
   .every((id) => UUID_PATTERN.test(id || ""))
   && (UUID_PATTERN.test(options.connectionId || "") || (options.connectionId === null
     && UUID_PATTERN.test(options.account?.id || "") && /^[a-f0-9]{64}$/u.test(options.account?.companyBinding || "")));
+const TASK_REFERENCE_STORAGE_ORIGIN = "https://trelio.ru";
+const TASK_REFERENCE_ORIGINS = new Set(["https://fippo.to", "https://fippo.ru", TASK_REFERENCE_STORAGE_ORIGIN]);
 const normalizeChatContextRef = (value) => {
   try {
     if (typeof value !== "string" || value.length > 512) throw new Error();
     const url = new URL(value);
-    if (url.origin !== "https://trelio.ru" || url.username || url.password
+    if (!TASK_REFERENCE_ORIGINS.has(url.origin) || url.username || url.password
       || url.search || url.hash || !/^\/[a-z0-9_-]+\/[a-z0-9_-]+\/tasks\/\d+\/?$/u.test(url.pathname)) throw new Error();
-    return `${url.origin}${url.pathname.replace(/\/?$/u, "/")}`;
+    // Both web addresses identify the same task. Keep the existing journal key
+    // so old bindings and a rollback to the previous runtime still read it.
+    return `${TASK_REFERENCE_STORAGE_ORIGIN}${url.pathname.replace(/\/?$/u, "/")}`;
   } catch {
-    throw new MaxRuntimeError("MAX_CHAT_CONTEXT_INVALID", "--context-ref requires a canonical Trelio task URL without query or fragment.");
+    throw new MaxRuntimeError("MAX_CHAT_CONTEXT_INVALID", "--context-ref requires a Fippo task URL without query or fragment.");
   }
 };
 

@@ -1111,6 +1111,7 @@ Job Object; native parent-death/timeout regression проверяет освоб
 по [контракту выпуска](docs/release-process.md).
 Межкомпонентный stand выбирай до CI по [влиянию diff](docs/release-process.md#выбор-межкомпонентного-стенда-до-выпуска):
 совместимый provider patch не требует нового backend pin/deploy; неизвестный риск – full.
+MAX принимает ссылки Fippo на задачи и сохраняет старый ключ журнала при откате.
 MAX фото/альбомы следуют [контракту](docs/max-web-agent-skill.md#история-и-состояние-чтения):
 read-only downloadRef связывает exact аккаунт/чат/сообщение с thumbnail bytes,
 не с позицией или меняющимся CDN URL. При сверке оригинала просмотрщик
