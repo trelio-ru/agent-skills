@@ -840,6 +840,20 @@ function* exportedSlideElements(tree, slide, seen = new Set(), parentExportId) {
   }
 }
 
+export function exportedPresentationPageSize(archive) {
+  const read = openOfficeParts(archive);
+  const presentation = first(read('ppt/presentation.xml'), 'p:presentation');
+  if (!presentation) invalid();
+  const [size, duplicate] = nodes(presentation.inner, 'p:sldSz');
+  // The deck's slide surface is a direct child of the presentation. Notes
+  // dimensions and individual shape extents describe different surfaces.
+  // An absent slide size gives no evidence about the original Google deck.
+  if (!size) return null;
+  const width = integer(size.attributes.cx), height = integer(size.attributes.cy);
+  if (duplicate || !width || !height) invalid();
+  return { width: { magnitude: width, unit: 'EMU' }, height: { magnitude: height, unit: 'EMU' } };
+}
+
 export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {
   const read = openOfficeParts(archive);
   const links = byRelationship(relationshipRecords(read, 'ppt/_rels/presentation.xml.rels'), 'slide', 'ppt',

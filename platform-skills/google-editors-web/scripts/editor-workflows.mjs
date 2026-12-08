@@ -1,6 +1,6 @@
 import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
-import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
+import { exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure, exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, isAbsolute } from 'node:path';
@@ -293,7 +293,7 @@ const fields = {
   'read-presentation': [],
   'read-document-structure': ['view', 'offset', 'paragraph'],
   'find-exported-document-range': ['search', 'offset'],
-  'read-presentation-structure': ['view', 'offset', 'slide', 'slideId', 'includeSlideIds'],
+  'read-presentation-structure': ['view', 'offset', 'slide', 'slideId', 'includeSlideIds', 'includePageSize'],
   'read-workbook-structure': ['offset'],
   'read-workbook-format-rules': ['sheet', 'offset'],
   'read-workbook-charts': ['sheet', 'offset'],
@@ -522,7 +522,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'fetch-drive-file-version') optional.push('view', 'offset', 'limit');
   const structural = officeStructuralReads.includes(name);
   if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
-  if (name === 'read-presentation-structure') optional.push('slideId', 'includeSlideIds');
+  if (name === 'read-presentation-structure') optional.push('slideId', 'includeSlideIds', 'includePageSize');
   if (name === 'read-sheet-cells') optional.push(...sheetCellReadOptions);
   if (name === 'read-workbook-structure') optional.push('includeSheetIds', 'limit');
   if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') optional.push('sheet');
@@ -743,7 +743,7 @@ export function parseWorkflow(name, raw) {
     if (fragments.length > 1 || fragments.length && !fragment) throw new EditorFailure('EDITORS_TARGET_INVALID');
     if (Object.hasOwn(spec, 'slideId') && (typeof spec.slideId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(spec.slideId)
       || spec.slide !== undefined || fragment && fragment !== spec.slideId)
-      || Object.hasOwn(spec, 'includeSlideIds') && typeof spec.includeSlideIds !== 'boolean') {
+      || ['includeSlideIds', 'includePageSize'].some(key => Object.hasOwn(spec, key) && typeof spec[key] !== 'boolean')) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     // Keep an explicit legacy position positional even when its link happens
@@ -3867,9 +3867,16 @@ async function observeSlideOrder(editor, offset = 0) {
 
 async function readPresentationStructure(editor, spec) {
   const representation = { representation: 'pptx_export', ...(spec.view === 'elements' && { coordinateUnit: 'emu' }) };
+  const resultPage = (archive, items) => ({
+    ...representation,
+    ...pageExport(items, spec.offset),
+    // Both the page size and its selected slide records come from the same
+    // verified browser snapshot, including when native slide IDs were requested.
+    ...(spec.includePageSize && { pageSize: exportedPresentationPageSize(archive) }),
+  });
   if (spec.slideId === undefined && spec.includeSlideIds !== true) {
     const archive = await officeExport(editor, 'pptx');
-    return { ...representation, ...pageExport(exportedPresentationStructure(archive, spec.slide, spec.view), spec.offset) };
+    return resultPage(archive, exportedPresentationStructure(archive, spec.slide, spec.view));
   }
   editor.stage = 'slide_order';
   const first = await observeSlideOrder(editor);
@@ -3905,7 +3912,7 @@ async function readPresentationStructure(editor, spec) {
       yield { ...item, slideId, url: `${spec.url}#slide=id.${slideId}` };
     }
   }
-  return { ...representation, ...pageExport(withGoogleIds(), spec.offset) };
+  return resultPage(archive, withGoogleIds());
 }
 
 async function readWorkbookSheetReferences(editor, spec, archive) {

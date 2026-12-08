@@ -7,7 +7,7 @@ import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
+import { exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure, exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
 
 // Assemble minimal synthetic directory/local records with real raw Deflate.
@@ -306,7 +306,8 @@ test('native slide links map to PPTX positions only while the browser order is u
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'release.pptx');
   const bytes = fixtureArchive({
-    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="early"/><p:sldId r:id="late"/></p:sldIdLst></p:presentation>',
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="early"/><p:sldId r:id="late"/></p:sldIdLst>'
+      + '<p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>',
     'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
       + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
     'ppt/slides/slide2.xml': '<p:sld><a:p><a:t>First</a:t></a:p></p:sld>',
@@ -326,6 +327,7 @@ test('native slide links map to PPTX positions only while the browser order is u
   const parse = spec => parseWorkflow(command, JSON.stringify(spec));
   assert.equal(parse({ url: 'synthetic_deck_1234', slideId: 'second' }).slideReference, url);
   assert.throws(() => parse({ url, slideId: 'first' }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse({ url, includePageSize: 'true' }), /EDITORS_SPEC_INVALID/u);
   let page = 'editor', mapReads = 0, orderChanges = false, miscount = false;
   const identity = { state: 'ready', sessionId: 'slide-identity', documentReference: url };
   async function perform(operation, args) {
@@ -348,9 +350,15 @@ test('native slide links map to PPTX positions only while the browser order is u
       sha256: createHash('sha256').update(bytes).digest('hex'),
       mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
   }
-  const read = () => executeWorkflow(command, parse({ url, view: 'outline' }), perform);
+  const read = (options = {}) => executeWorkflow(command, parse({ url, view: 'outline', ...options }), perform);
   const rewriteFixture = () => writeFile(filePath, bytes);
   assert.deepEqual((await read()).items, [{ slide: 2, title: 'Second', slideId: 'second', url }]);
+  await rewriteFixture();
+  assert.deepEqual(await read({ includePageSize: true }), {
+    representation: 'pptx_export', nextOffset: null,
+    items: [{ slide: 2, title: 'Second', slideId: 'second', url }],
+    pageSize: { width: { magnitude: 12192000, unit: 'EMU' }, height: { magnitude: 6858000, unit: 'EMU' } },
+  });
   await rewriteFixture();
   assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'elements' }), perform), {
     representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: null, items: [
@@ -403,6 +411,21 @@ test('a thumbnail downloads one native PNG with the exact slide pinned before an
   assert.equal(downloads, 2);
   await assert.rejects(executeWorkflow('export-slide-thumbnail', parse(url), perform), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(downloads, 2, 'a neighboring slide must never receive the PNG click');
+});
+
+test('PPTX slide size preserves custom dimensions and ignores unrelated surface sizes', () => {
+  const readSize = content => exportedPresentationPageSize(fixtureArchive({
+    'ppt/presentation.xml': '<p:presentation><p:notesSz cx="6858000" cy="9144000"/>'
+      + '<p:extLst><p:sldSz cx="11" cy="22"/></p:extLst>' + content + '</p:presentation>',
+  }));
+  assert.deepEqual(readSize('<p:sldSz cx="7874000" cy="12230000" type="custom"/>'), {
+    width: { magnitude: 7874000, unit: 'EMU' }, height: { magnitude: 12230000, unit: 'EMU' },
+  });
+  assert.equal(readSize(''), null);
+  for (const invalidSize of ['<p:sldSz cx="0" cy="100"/>', '<p:sldSz cx="100"/>',
+    '<p:sldSz cx="100" cy="100"/><p:sldSz cx="200" cy="200"/>']) {
+    assert.throws(() => readSize(invalidSize), /EDITORS_OFFICE_EXPORT_INVALID/u);
+  }
 });
 
 test('PPTX text follows presentation order and never resolves external parts', () => {

@@ -64,9 +64,9 @@ metadata:
   `view` принимает `blocks`, `text` или `tables`. Абзац задают `paragraph`
   от 1 или `exportedIndexWithin` в UTF-16 выгрузки.
   `find-exported-document-range` ищет `search` по тем же смещениям.
-- `read-presentation-structure` читает `slides`, `outline`, `tables`,
-  `elements` и заметки `notes`. Слайд задают `url`, `slideId` или `slide`.
-  `includeSlideIds` даёт ссылки слайдов. `exportId` действует в PPTX.
+- `read-presentation-structure`: `slides`, `outline`, `tables`, `elements`,
+  `notes`. Слайд задают `url`, `slideId` или `slide`. `includeSlideIds` даёт
+  ссылки. `exportId` действует в PPTX. `includePageSize` даёт размер в EMU.
 - Передавай `nextOffset` в `spec.offset` с теми же аргументами.
   После изменения файла начни чтение заново.
 - `list-drive-folder-page` читает папку или `root` («Мой диск»).
