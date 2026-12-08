@@ -263,11 +263,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
-    if (operation === 'export-file' && parsed.spec.format === 'pdf'
-      && new URL(parsed.spec.url).pathname.startsWith('/spreadsheets/d/')
-      && (!originalAttachment || host.VISUAL_SHEETS_PDF_EXPORT_API !== 'trelio.visual-sheets-pdf-export/v1')) {
-      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    }
+    const sheetPdfExport = originalAttachment && host.VISUAL_SHEETS_PDF_EXPORT_API === 'trelio.visual-sheets-pdf-export/v1';
     if (driveRowCommands.includes(operation) && (!rowControls || operation === 'resolve-drive-folder-item' && !captureCopyLink)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
@@ -309,7 +305,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (parsed.spec) {
       const driveFolderDetails = rowControls && host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';
       const internalOfficeExports = host.VISUAL_INTERNAL_OFFICE_EXPORT_API === 'trelio.visual-internal-office-export/v1';
-      const result = await executeWorkflow(operation, parsed.spec, perform, { driveCollectionControls, driveFolderDetails, internalOfficeExports });
+      const result = await executeWorkflow(operation, parsed.spec, perform, {
+        driveCollectionControls, driveFolderDetails, internalOfficeExports, sheetPdfExport,
+      });
       if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };
     }

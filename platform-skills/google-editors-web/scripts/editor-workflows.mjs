@@ -77,11 +77,16 @@ const downloadFormats = {
     label: /PPTX/iu, query: ['Microsoft', 'Microsoft'] },
   slide_png: { kind: 'presentation', mime: 'image/png', label: /PNG/iu, query: ['current slide', 'текущий слайд'] },
   docx: { kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', label: /DOCX/iu, query: ['Microsoft', 'Microsoft'] },
+  // Match the native format token. Docs can show (ODT) without a dot.
+  odt: { kind: 'document', mime: 'application/vnd.oasis.opendocument.text', label: /\(\.?odt\)/iu, query: ['ODT', 'ODT'] },
+  ods: { kind: 'spreadsheets', mime: 'application/vnd.oasis.opendocument.spreadsheet', label: /\(\.ods\)/iu, query: ['.ods', '.ods'] },
+  odp: { kind: 'presentation', mime: 'application/vnd.oasis.opendocument.presentation', label: /\(\.odp\)/iu, query: ['.odp', '.odp'] },
   pdf: { kinds: ['document', 'presentation', 'spreadsheets'], mime: 'application/pdf', label: /PDF/iu, query: ['Document', 'Документ'] },
 };
 
 const sheetPdfPapers = ['A3', 'A4', 'A5', 'letter', 'legal', 'tabloid'];
 const sheetPdfOrientations = ['portrait', 'landscape'];
+const nativeFileId = /^[A-Za-z0-9_-]{12,180}$/u;
 
 export class EditorFailure extends Error {
   constructor(code, stage = 'preflight', outcome = 'not_dispatched', browser) {
@@ -176,6 +181,59 @@ function driveMetadataSpec(link, title) {
   return { ...editorLink(viewer.href, 'drive-file'), ...options, metadataTarget: { kind: link.kind, url: original.href } };
 }
 
+function assertExportKind(kind, format, layout) {
+  const rule = downloadFormats[format];
+  if (!(rule.kinds ?? [rule.kind]).includes(kind) || layout != null && kind !== 'spreadsheets') {
+    throw new EditorFailure('EDITORS_SPEC_INVALID', 'export_target');
+  }
+}
+
+function exportLink(value) {
+  let url;
+  try { url = new URL(value); } catch { throw new EditorFailure('EDITORS_TARGET_INVALID'); }
+  if (url.origin === DRIVE && url.pathname === '/open') {
+    const ids = url.searchParams.getAll('id');
+    if (ids.length !== 1 || !nativeFileId.test(ids[0])) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    url.pathname = '/file/d/' + ids[0] + '/view';
+  }
+  return editorLink(url.href);
+}
+
+function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_layout: layout, ...extra }) {
+  if (Object.keys(extra).length || url == null && id == null
+    || url != null && typeof url !== 'string'
+    || id != null && (typeof id !== 'string' || !nativeFileId.test(id))
+    || title !== undefined && typeof title !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+
+  const requestedMime = typeof mimeType === 'string' ? mimeType.toLowerCase() : undefined;
+  const mimeFormat = Object.keys(downloadFormats).find(candidate => candidate !== 'slide_png'
+    && downloadFormats[candidate].mime === requestedMime);
+  const selectedFormat = format ?? mimeFormat;
+  if (typeof selectedFormat !== 'string' || selectedFormat === 'slide_png' || !Object.hasOwn(downloadFormats, selectedFormat)
+    || mimeType !== undefined && mimeFormat !== selectedFormat) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (layout != null && (selectedFormat !== 'pdf' || typeof layout !== 'object' || Array.isArray(layout)
+    || Object.keys(layout).length !== 2 || !sheetPdfPapers.includes(layout.paper_size)
+    || !sheetPdfOrientations.includes(layout.orientation))) throw new EditorFailure('EDITORS_SPEC_INVALID');
+
+  const options = { format: selectedFormat, ...(title !== undefined ? { title } : {}),
+    ...(layout !== undefined ? { print_layout: layout } : {}) };
+  const link = url == null ? null : exportLink(url);
+  if (link?.kind === 'drive-folder' || link && id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  if (link && link.kind !== 'drive-file') {
+    assertExportKind(link.kind, selectedFormat, layout);
+    return { ...link, ...options };
+  }
+
+  // The format describes the output, not the type or identity of the source.
+  // Let the selected account's Drive open the native editor for this ID.
+  // A shortcut to any other ID still fails the normal browser identity check.
+  const open = new URL('/open', DRIVE);
+  open.searchParams.set('id', link?.id ?? id);
+  const resourceKey = link && new URL(link.navigationUrl ?? link.url).searchParams.get('resourcekey');
+  if (resourceKey) open.searchParams.set('resourcekey', resourceKey);
+  return { ...options, id: link?.id ?? id, url: open.href, openByDriveId: true };
+}
+
 export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
@@ -227,7 +285,6 @@ const fields = {
   'read-sheet-range': ['sheet', 'range'],
   'read-sheet-formulas': ['sheet', 'range'],
   'find-sheet-rows': ['sheet', 'range', 'column', 'value'],
-  'export-file': ['format', 'print_layout'],
   'rename-file': ['newTitle'],
   'add-sheet': [],
   'select-sheet': ['sheet'],
@@ -283,6 +340,7 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'export-file') return parseExportSpec(spec);
   if (name === 'read-drive-profile') {
     if (Object.keys(spec).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { kind: 'drive-profile', url: DRIVE + '/drive/my-drive', collection: true };
@@ -334,7 +392,6 @@ export function parseWorkflow(name, raw) {
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const optional = ['title'];
-  if (name === 'export-file') optional.push('print_layout');
   if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
@@ -428,7 +485,7 @@ export function parseWorkflow(name, raw) {
   // native editor links and let the host verify the opened document as usual.
   const sourceKind = { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
     'duplicate-sheet-in-new-spreadsheet': 'spreadsheets' }[name];
-  const rawId = /^[A-Za-z0-9_-]{12,180}$/u.test(spec.url);
+  const rawId = nativeFileId.test(spec.url);
   if (name === 'read-drive-metadata' && rawId) {
     // Let the user's Drive UI choose the resource type. The requested ID
     // still has to match the browser's verified destination after redirect.
@@ -573,16 +630,6 @@ export function parseWorkflow(name, raw) {
   if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' && name === 'rename-file'
       || !validNewTitle(spec.newTitle, link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
-  }
-  if (name === 'export-file' && (spec.format === 'slide_png' || !Object.hasOwn(downloadFormats, spec.format)
-      || !(downloadFormats[spec.format].kinds ?? [downloadFormats[spec.format].kind]).includes(link.kind))) {
-    throw new EditorFailure('EDITORS_SPEC_INVALID');
-  }
-  if (name === 'export-file' && spec.print_layout != null) {
-    const layout = spec.print_layout;
-    if (spec.format !== 'pdf' || link.kind !== 'spreadsheets' || !layout || typeof layout !== 'object'
-      || Array.isArray(layout) || Object.keys(layout).length !== 2 || !sheetPdfPapers.includes(layout.paper_size)
-      || !sheetPdfOrientations.includes(layout.orientation)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (required.includes('range')) {
     const bounds = parseRange(spec.range);
@@ -2251,6 +2298,29 @@ async function exportSheetPdf(editor, layout) {
   return receipt;
 }
 
+async function exportFile(editor, sheetPdfExport) {
+  editor.stage = 'export_target';
+  const opened = await editor.reopen();
+  const { format, print_layout: layout } = editor.spec;
+  if (editor.spec.openByDriveId) {
+    // The verified Drive redirect already opened this editor. Rebind the
+    // same browser session and active tab without a second navigation.
+    const link = editorLink(opened.documentReference);
+    assertExportKind(link.kind, format, layout);
+    editor = new Editor(editor.perform, { ...editor.spec, ...link, openByDriveId: false }, editor.platform);
+    editor.stage = 'export_target';
+    editor.pinSession(opened);
+    editor.verifyTarget(opened);
+  }
+  editor.verifyTitle(opened);
+  if (editor.spec.kind === 'spreadsheets' && format === 'pdf') {
+    if (!sheetPdfExport) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
+    return exportSheetPdf(editor, layout);
+  }
+  editor.stage = 'export_menu';
+  return download(editor, format);
+}
+
 async function exportDocumentText(editor) {
   const receipt = await download(editor, 'txt');
   return readTextExport(receipt, 'text/plain', editor.sessionId);
@@ -3545,7 +3615,7 @@ async function readDriveProfile(editor) {
 }
 
 export async function executeWorkflow(name, spec, perform, {
-  platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, internalOfficeExports = false,
+  platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, internalOfficeExports = false, sheetPdfExport = true,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -3584,6 +3654,7 @@ export async function executeWorkflow(name, spec, perform, {
     return downloadDriveOriginal(editor);
   }
   if (name === 'read-drive-metadata') return openDriveMetadata(editor, driveFolderDetails);
+  if (name === 'export-file') return exportFile(editor, sheetPdfExport);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
@@ -3616,8 +3687,6 @@ export async function executeWorkflow(name, spec, perform, {
     await editor.click(await editor.localized(UI.importSheet, 'menuitem'));
     return { title: visibleEditorTitle(opened.title, spec.kind), url: editor.url, outcome: 'import_menu_selected' };
   }
-  if (name === 'export-file') return spec.kind === 'spreadsheets' && spec.format === 'pdf'
-    ? exportSheetPdf(editor, spec.print_layout) : download(editor, spec.format);
   if (name === 'read-document-outline') {
     return selectExportedHeadings(await officeExport(editor, 'docx'));
   }

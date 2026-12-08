@@ -13,6 +13,66 @@ const docUrl = 'https://docs.google.com/document/d/synthetic_document_1234/edit'
 const sheetUrl = 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit#gid=0';
 const docSpec = { url: docUrl, title: 'Fixture', search: 'first marker', replacement: 'second marker' };
 
+test('editor exports resolve Drive IDs and MIME types without losing the source selector', async () => {
+  const command = 'export-file';
+  const id = 'synthetic_document_1234';
+  const open = 'https://drive.google.com/open?id=' + id;
+  assert.deepEqual(parseWorkflow(command, JSON.stringify({ url: sheetUrl, format: 'csv', mime_type: 'text/csv' })),
+    { kind: 'spreadsheets', id: 'synthetic_sheet_1234', url: sheetUrl, format: 'csv' });
+  for (const url of [
+    'https://drive.google.com/file/d/' + id + '/view?resourcekey=test-key',
+    open + '&resourcekey=test-key',
+  ]) {
+    const parsed = parseWorkflow(command, JSON.stringify({ url, id, mime_type: 'text/plain' }));
+    assert.deepEqual(parsed, { openByDriveId: true, id, url: open + '&resourcekey=test-key', format: 'txt' });
+  }
+  for (const [mime, format] of [['text', 'odt'], ['spreadsheet', 'ods'], ['presentation', 'odp']]) {
+    assert.equal(parseWorkflow(command, JSON.stringify({ id, mime_type: 'application/vnd.oasis.opendocument.' + mime })).format, format);
+  }
+  for (const input of [
+    { id, url: sheetUrl, mime_type: 'text/csv' },
+    { url: open + '&id=synthetic_sheet_1234', mime_type: 'text/plain' },
+    { url: 'https://drive.google.com/drive/folders/' + id, mime_type: 'application/pdf' },
+    { id, mime_type: 'image/png' },
+    { id, format: 'txt', mime_type: 'application/pdf' },
+    { url: docUrl, mime_type: 'application/vnd.oasis.opendocument.spreadsheet' },
+    { id, mime_type: 'text/plain', print_layout: { paper_size: 'A4', orientation: 'portrait' } },
+  ]) assert.throws(() => parseWorkflow(command, JSON.stringify(input)), /EDITORS_(?:TARGET|SPEC)_INVALID/u);
+
+  const frame = { state: 'ready', sessionId: 'private', title: 'Fixture - Google Docs',
+    documentReference: docUrl, controls: [], text: '', nextControlsOffset: null, scanLimited: false, frameId: 'fresh' };
+  const odtMime = 'application/vnd.oasis.opendocument.text';
+  const byId = parseWorkflow(command, JSON.stringify({ id, mime_type: odtMime, title: 'Fixture' }));
+  let clicks = 0, downloads = 0, navigations = 0;
+  const receipt = await executeWorkflow(command, byId, async (op, args) => {
+    if (op === 'navigate') { assert.equal(args.url, open); navigations++; return frame; }
+    if (op === 'click') { clicks++; return frame; }
+    if (op === 'download-attachment') {
+      downloads++;
+      assert.equal(args.x, 3);
+      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', mimeType: odtMime };
+    }
+    assert.equal(op, 'read-text');
+    const menu = [{ label: 'Файл', x: 1 }, { label: 'Скачать ►', x: 2 }, { label: 'Формат O penDocument (ODT)', x: 3 }][clicks];
+    return { ...frame, controls: menu?.label.toLowerCase().includes(args.controlQuery?.toLowerCase() ?? '')
+      ? [{ ...menu, role: 'menuitem', y: 1 }] : [] };
+  });
+  assert.equal(receipt.mimeType, odtMime);
+  assert.deepEqual([navigations, clicks, downloads], [1, 2, 1]);
+
+  for (const [observed, spec, code] of [
+    [sheetUrl, byId, 'EDITORS_TARGET_UNVERIFIED'],
+    [docUrl, parseWorkflow(command, JSON.stringify({ id, mime_type: 'text/csv' })), 'EDITORS_SPEC_INVALID'],
+    [sheetUrl, parseWorkflow(command, JSON.stringify({ id: 'synthetic_sheet_1234', mime_type: 'application/pdf' })),
+      'EDITORS_HOST_UPGRADE_REQUIRED'],
+  ]) {
+    await assert.rejects(executeWorkflow(command, spec, async op => {
+      assert.ok(['navigate', 'read-text'].includes(op), 'refused target must never reach an export control');
+      return { ...frame, documentReference: observed };
+    }, { sheetPdfExport: false }), { code });
+  }
+});
+
 test('Sheets PDF exports the workbook with its verified native paper and orientation', async () => {
   const command = 'export-file';
   const input = { url: sheetUrl, format: 'pdf', print_layout: { paper_size: 'A5', orientation: 'portrait' } };
