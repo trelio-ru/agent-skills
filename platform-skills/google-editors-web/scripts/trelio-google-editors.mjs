@@ -46,6 +46,7 @@ const commands = Object.freeze({
   'upload-file': { frameId: 'string', x: 'integer', y: 'integer', file: 'string' },
   ...Object.fromEntries(workflowCommands.map(name => [name, { spec: 'string' }])),
   ...Object.fromEntries(privateInputCommands.map(name => [name, { inputStdin: 'json' }])),
+  'read-drive-profile': {},
 });
 
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
@@ -54,6 +55,7 @@ const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version',
+  'read-drive-profile',
   ...driveRowCommands, ...driveCollectionCommands]);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
@@ -127,7 +129,7 @@ export function parseCommand(argv) {
     if (!isAbsolute(file) || file.length > 4096) throw new EditorFailure('EDITORS_COMMAND_INVALID');
     return { operation, browserOperation: 'upload-files', args: { ...control, files: [file] } };
   }
-  if (workflowCommands.includes(operation)) return { operation, spec: parseWorkflow(operation, args.spec) };
+  if (workflowCommands.includes(operation)) return { operation, spec: parseWorkflow(operation, args.spec ?? '{}') };
   return { operation, browserOperation: operation, args };
 }
 
@@ -244,6 +246,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const driveCollectionControls = rowControls && captureCopyLink
       && host.VISUAL_ROW_VIEWPORT_API === 'trelio.visual-row-viewport/v1'
       && host.VISUAL_EXACT_PAGE_CONTROLS_API === 'trelio.visual-exact-page-controls/v1';
+    if (operation === 'read-drive-profile'
+      && host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'move-drive-file' && (!driveMovePicker || !embeddedText || !driveCollectionControls
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if ((driveCollectionCommands.includes(operation) || driveFileVersionCommands.includes(operation) && !parsed.spec?.folder)

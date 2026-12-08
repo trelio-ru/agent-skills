@@ -13,6 +13,30 @@ const docUrl = 'https://docs.google.com/document/d/synthetic_document_1234/edit'
 const sheetUrl = 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit#gid=0';
 const docSpec = { url: docUrl, title: 'Fixture', search: 'first marker', replacement: 'second marker' };
 
+test('Drive profile reads the current account link in the exact private page without input', async () => {
+  const command = 'read-drive-profile';
+  const { spec } = parseCommand([command]);
+  assert.throws(() => parseCommand([command, '--url', docUrl]), /EDITORS_COMMAND_INVALID/u);
+  assert.equal((await runEditors([command], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  for (const [prefix, suffix] of [['Google Account', 'open account menu'], ['Аккаунт Google', 'открыть меню']]) {
+    const calls = [];
+    const result = await executeWorkflow(command, spec, async (op, args) => {
+      calls.push(op);
+      const state = { state: 'ready', sessionId: 'private' };
+      if (op === 'navigate') {
+        assert.equal(args.url, 'https://drive.google.com/drive/my-drive');
+        return state;
+      }
+      assert.equal(op, 'read-text');
+      assert.equal(args.expectedPageUrl, spec.url);
+      return { ...state, pageVerified: true, scanLimited: false, nextControlsOffset: null,
+        controls: args.controlQuery === prefix ? [{ role: 'link', label: `${prefix}: Fixture Person (fixture@example.test), ${suffix}` }] : [] };
+    });
+    assert.deepEqual(result, { displayName: 'Fixture Person', emailAddress: 'fixture@example.test' });
+    assert.equal(calls.filter(op => op === 'navigate').length, 1);
+  }
+});
+
 test('validate the exact editor URL and command before touching the host', async () => {
   assert.deepEqual(await runEditors(['__trelio_accounts_import'], {}), { schemaVersion: 1, accounts: [] });
   assert.equal((await runEditors(['replace-document-text', '--spec', '{}'], {})).code, 'EDITORS_SPEC_INVALID');

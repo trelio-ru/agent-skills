@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
   "taskCommands": [
-    ["commands"], ["guides"], ["doctor"], ["ready"], ["status"], ["wait"], ["close"],
+    ["commands"], ["guides"], ["doctor"], ["ready"], ["status"], ["wait"], ["close"], ["read-drive-profile"],
     ["open-home"], ["navigate"], ["screenshot"], ["read-text"], ["click"], ["type-text"], ["key"], ["scroll"],
     ["download-attachment"], ["upload-file"], ["inspect-file"], ["find-document-text"], ["replace-document-text"],
     ["read-document"], ["read-sheet-range"], ["find-sheet-rows"], ["export-file"], ["create-document"],
@@ -13,7 +13,7 @@
     ["read-workbook-structure"], ["read-sheet-cells"], ["read-presentation-structure"], ["export-slide-thumbnail"], ["read-presentation"], ["create-presentation"], ["create-drive-folder"]
   ],
   "deniedOptions": [],
-  "readOnlyCommands": [["commands"], ["guides"], ["doctor"], ["inspect-file"], ["select-sheet"], ["read-sheet-range"], ["find-sheet-rows"],
+  "readOnlyCommands": [["commands"], ["guides"], ["doctor"], ["inspect-file"], ["select-sheet"], ["read-sheet-range"], ["find-sheet-rows"], ["read-drive-profile"],
     ["search-drive"], ["recent-drive-files"], ["list-drive-file-versions"], ["fetch-drive-file-version"],
     ["read-drive-folder"], ["list-drive-folder-items"], ["list-drive-folder-page"], ["resolve-drive-folder-item"], ["download-drive-original"], ["read-file-comments"], ["list-file-revisions"], ["select-file-revision"], ["read-drive-metadata"], ["read-document-structure"], ["find-exported-document-range"],
     ["read-workbook-structure"], ["read-sheet-cells"], ["read-presentation-structure"], ["export-slide-thumbnail"], ["read-presentation"]]

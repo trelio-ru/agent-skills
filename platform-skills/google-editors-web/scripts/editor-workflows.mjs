@@ -185,7 +185,7 @@ export const workflowCommands = Object.freeze([
   'download-drive-original', 'upload-drive-file', 'import-office-file', 'convert-office-file', 'move-drive-file',
   'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
-  'search-drive', 'recent-drive-files',
+  'search-drive', 'recent-drive-files', 'read-drive-profile',
 ]);
 
 const fields = {
@@ -278,6 +278,10 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'read-drive-profile') {
+    if (Object.keys(spec).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return { kind: 'drive-profile', url: DRIVE + '/drive/my-drive', collection: true };
+  }
   if (name === 'copy-sheet-to-spreadsheet') {
     if (Object.keys(spec).some(key => !['url', 'sheetId', 'destinationUrl'].includes(key))
       || typeof spec.url !== 'string' || typeof spec.destinationUrl !== 'string'
@@ -3290,10 +3294,31 @@ async function readDirectDocument(name, editor, spec) {
   }
 }
 
+async function readDriveProfile(editor) {
+  editor.stage = 'drive_profile';
+  await editor.reopen();
+  // The account link belongs to the exact Drive page in the signed owner
+  // session. Reading its visible label leaves the account switcher unopened.
+  const accountLabel = /^(?:Google Account|Аккаунт Google):\s+(.+)\s+\(([^()\s@]+@[^()\s@]+)\)(?:,.*)?$/u;
+  const until = performance.now() + 4_000;
+  do {
+    for (const query of ['Google Account', 'Аккаунт Google']) {
+      const { item } = await editor.control(accountLabel, 'link', query, undefined, true);
+      if (item) {
+        const [, displayName, emailAddress] = accountLabel.exec(item.label);
+        return { displayName: displayName.trim(), emailAddress };
+      }
+    }
+    await delay(120);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
 export async function executeWorkflow(name, spec, perform, { platform = process.platform, driveCollectionControls = false, driveFolderDetails = true } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
   const editor = new Editor(perform, spec, platform, directRead);
+  if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
   if (name === 'replace-document-text') {
     await editor.openExactEditor();
