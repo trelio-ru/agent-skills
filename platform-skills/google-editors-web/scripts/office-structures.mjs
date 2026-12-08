@@ -81,8 +81,7 @@ function byRelationship(records, type, directory, pattern) {
   return links;
 }
 
-function workbookSheets(read) {
-  const workbook = first(read('xl/workbook.xml'), 'workbook');
+function workbookSheets(read, workbook = first(read('xl/workbook.xml'), 'workbook')) {
   const sheets = workbook && first(workbook.inner, 'sheets');
   if (!sheets) invalid();
   const records = relationshipRecords(read, 'xl/_rels/workbook.xml.rels');
@@ -105,6 +104,54 @@ function workbookSheets(read) {
 // tab does not need to parse any worksheet cells or infer a Google gid.
 export function exportedWorkbookTabOrder(archive) {
   return workbookSheets(openOfficeParts(archive)).map(({ name, state, chartSheet }) => ({ name, state, ...(chartSheet && { chartSheet }) }));
+}
+
+function workbookNamedRangeTarget(expression, worksheetNames) {
+  const match = /^(?:'((?:[^']|'')+)'|([^'!]+))!(.+)$/u.exec(expression.replace(/^=/u, ''));
+  if (!match) return null;
+  const sheet = match[1]?.replaceAll("''", "'") ?? match[2];
+  if (!worksheetNames.has(sheet)) return null;
+  const range = match[3];
+  const columns = /^(\$?[A-Za-z]{1,3}):(\$?[A-Za-z]{1,3})$/u.exec(range);
+  const rows = /^(\$?[1-9]\d{0,7}):(\$?[1-9]\d{0,7})$/u.exec(range);
+  // Validate whole rows and columns against the same worksheet bounds as
+  // rectangles. Retain the original span shape without expanding it.
+  const probe = columns ? `${columns[1]}1:${columns[2]}1`
+    : rows ? `A${rows[1]}:A${rows[2]}` : range;
+  try {
+    parseRange(probe, { maximumCells: Infinity });
+  } catch {
+    // Formulas and unions remain raw expressions and are never evaluated.
+    return null;
+  }
+  return { sheet, range: range.replaceAll('$', '').toUpperCase() };
+}
+
+export function* exportedWorkbookNamedRanges(archive) {
+  const read = openOfficeParts(archive);
+  const workbook = first(read('xl/workbook.xml'), 'workbook');
+  if (!workbook) invalid();
+  const definitions = first(workbook.inner, 'definedNames');
+  if (!definitions) return;
+  const sheets = workbookSheets(read, workbook);
+  const worksheetNames = new Set(sheets.filter(sheet => !sheet.chartSheet).map(sheet => sheet.name));
+  const seen = new Set();
+  for (const { attributes, inner } of nodes(definitions.inner, 'definedName')) {
+    const { name, localSheetId } = attributes;
+    if (!name) invalid();
+    // SpreadsheetML reserves these names for features such as print areas
+    // and filters. A sheet scope is a zero-based workbook position.
+    if (/^_xlnm\./iu.test(name)) continue;
+    const sheetIndex = integer(localSheetId, null);
+    if (sheetIndex !== null && !sheets[sheetIndex]) invalid();
+    const key = `${sheetIndex}:${name.toUpperCase()}`;
+    if (seen.has(key)) invalid();
+    seen.add(key);
+    const scope = sheetIndex === null ? { type: 'workbook' }
+      : { type: 'sheet', sheet: sheets[sheetIndex].name, sheetIndex };
+    const expression = decodeXml(inner).trim();
+    yield { name, scope, expression, target: workbookNamedRangeTarget(expression, worksheetNames) };
+  }
 }
 
 function boundingWorksheetRange(sheetData, mergedRanges) {

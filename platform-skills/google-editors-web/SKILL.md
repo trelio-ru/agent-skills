@@ -55,6 +55,7 @@ metadata:
 
 - `read-workbook-structure` читает области, закрепления и объединения.
   `includeSheetIds` даёт ссылки видимых листов, `limit` — размер страницы.
+  Вид `named-ranges` читает именованные диапазоны XLSX.
 - `read-workbook-format-rules` читает условное форматирование.
 - `read-workbook-charts` читает встроенные диаграммы и отдельные вкладки XLSX.
   `exportId` локален для выгрузки. В обеих командах `sheet` фильтрует лист.

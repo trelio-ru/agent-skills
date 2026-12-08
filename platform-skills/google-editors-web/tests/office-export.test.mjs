@@ -9,7 +9,7 @@ import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs'
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
-  exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
+  exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
 
 // Assemble minimal synthetic directory/local records with real raw Deflate.
 // They contain only supplied XML and no identifiers, accounts or archive files.
@@ -56,6 +56,42 @@ test('exact workbook sheet relationship and physical range preserve exported for
   assert.throws(() => selectExportedFormulas(fixtureArchive(files), 'Other', 'A1'), /EDITORS_OFFICE_EXPORT_INVALID/u);
   files['xl/_rels/workbook.xml.rels'] = '<Relationships><Relationship Id="sheet1" Type="ooxml/worksheet" Target="../outside.xml"/></Relationships>';
   assert.throws(() => selectExportedFormulas(fixtureArchive(files), 'Parts & stock', 'A1'), /EDITORS_OFFICE_EXPORT_INVALID/u);
+});
+
+test('named ranges preserve workbook and sheet scopes without reading grid parts or evaluating formulas', () => {
+  const sheets = '<sheets><sheet name="Rows" sheetId="29" r:id="main"/><sheet name="O&apos;Brien" sheetId="82" r:id="other" state="hidden"/></sheets>';
+  const names = `<definedNames>
+    <definedName name="Prices">'O''Brien'!$B$2:$C$5</definedName>
+    <definedName name="Prices" localSheetId="1">Rows!$d:$f</definedName>
+    <definedName name="Header">Rows!$1:$2</definedName>
+    <definedName name="_xlnm.Print_Area" localSheetId="0">Rows!$A$1:$F$8</definedName>
+    <definedName name="Pair">Rows!A1,Rows!B2</definedName>
+    <definedName name="Computed">IF(1&lt;2,1,0)</definedName>
+    <definedName name="External">'[External.xlsx]Rows'!$A$1</definedName>
+    <definedName name="Bad">Rows!A$$1</definedName>
+    </definedNames>`;
+  const files = {
+    'xl/workbook.xml': `<workbook>${sheets}${names}</workbook>`,
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+  };
+  const workbook = { type: 'workbook' };
+  const read = () => [...exportedWorkbookNamedRanges(fixtureArchive(files))];
+  assert.deepEqual(read(), [
+    { name: 'Prices', scope: workbook, expression: "'O''Brien'!$B$2:$C$5", target: { sheet: "O'Brien", range: 'B2:C5' } },
+    { name: 'Prices', scope: { type: 'sheet', sheet: "O'Brien", sheetIndex: 1 }, expression: 'Rows!$d:$f', target: { sheet: 'Rows', range: 'D:F' } },
+    { name: 'Header', scope: workbook, expression: 'Rows!$1:$2', target: { sheet: 'Rows', range: '1:2' } },
+    { name: 'Pair', scope: workbook, expression: 'Rows!A1,Rows!B2', target: null },
+    { name: 'Computed', scope: workbook, expression: 'IF(1<2,1,0)', target: null },
+    { name: 'External', scope: workbook, expression: "'[External.xlsx]Rows'!$A$1", target: null },
+    { name: 'Bad', scope: workbook, expression: 'Rows!A$$1', target: null },
+  ]);
+  files['xl/workbook.xml'] = `<workbook>${sheets}${names.replace('localSheetId="1"', 'localSheetId="82"')}</workbook>`;
+  assert.throws(read, /EDITORS_OFFICE_EXPORT_INVALID/u);
+  files['xl/workbook.xml'] = `<workbook>${sheets}${names.replace('name="Header"', 'name="prices"')}</workbook>`;
+  assert.throws(read, /EDITORS_OFFICE_EXPORT_INVALID/u);
+  files['xl/workbook.xml'] = `<workbook>${sheets}</workbook>`;
+  delete files['xl/_rels/workbook.xml.rels'];
+  assert.deepEqual(read(), []);
 });
 
 test('append 680 rows below a formula with an empty display result and verify the full grid', async t => {
@@ -848,7 +884,9 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   const tabUrl = name => `${book}#gid=${gids[name]}`;
   const exported = tabOrder => fixtureArchive({
     'xl/workbook.xml': '<workbook><sheets>' + tabOrder.map((name, index) => `<sheet name="${name}" r:id="tab${index}" sheetId="${41 + index}"`
-      + `${name === 'Archive' ? ' state="hidden"' : ''}/>`).join('') + '</sheets></workbook>',
+      + `${name === 'Archive' ? ' state="hidden"' : ''}/>`).join('')
+      + '</sheets><definedNames><definedName name="Review">\'Morning\'!$A$2:$B$3</definedName>'
+      + '<definedName name="Totals">Budget!$C$5</definedName></definedNames></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships>' + tabOrder.map((_, index) =>
       `<Relationship Id="tab${index}" Type="ooxml/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('') + '</Relationships>',
     ...Object.fromEntries(tabOrder.map((_, index) => [`xl/worksheets/sheet${index + 1}.xml`, '<worksheet><sheetData/></worksheet>'])),
@@ -861,6 +899,8 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   assert.equal(parse({ url: 'synthetic_gid_book' }).url, book);
   assert.throws(() => parse({ includeSheetIds: 'true' }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse({ limit: 3 }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse({ view: 'tables' }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse({ view: 'named-ranges', includeSheetIds: true }), /EDITORS_SPEC_INVALID/u);
 
   function browser({ reorder = false, wrongTarget = false } = {}) {
     let active = 'Morning', mode = 'editor', frame = 0, downloads = 0;
@@ -940,6 +980,15 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   assert.equal((await run(basic)).items.some(item => Object.hasOwn(item, 'gid')), false);
   assert.equal(basic.downloads(), 1);
   assert.deepEqual(basic.selections, []);
+  const named = browser();
+  const ranges = await run(named, { view: 'named-ranges', offset: 1 });
+  assert.equal(ranges.representation, 'xlsx_export');
+  assert.equal(ranges.nextOffset, null);
+  assert.deepEqual(ranges.items, [
+    { name: 'Totals', scope: { type: 'workbook' }, expression: 'Budget!$C$5', target: { sheet: 'Budget', range: 'C5' } },
+  ]);
+  assert.equal(named.downloads(), 1);
+  assert.deepEqual(named.selections, []);
 });
 
 test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {

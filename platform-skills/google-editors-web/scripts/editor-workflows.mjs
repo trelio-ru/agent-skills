@@ -2,7 +2,7 @@ import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
-  exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from './office-structures.mjs';
+  exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -295,7 +295,7 @@ const fields = {
   'read-document-structure': ['view', 'offset', 'paragraph'],
   'find-exported-document-range': ['search', 'offset'],
   'read-presentation-structure': ['view', 'offset', 'slide', 'slideId', 'includeSlideIds', 'includePageSize'],
-  'read-workbook-structure': ['offset'],
+  'read-workbook-structure': ['offset', 'view'],
   'read-workbook-format-rules': ['sheet', 'offset'],
   'read-workbook-charts': ['sheet', 'offset'],
   'read-sheet-cells': ['sheet', 'range', 'offset'],
@@ -561,6 +561,7 @@ export function parseWorkflow(name, raw) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (name === 'read-workbook-structure' && (Object.hasOwn(spec, 'includeSheetIds') && typeof spec.includeSheetIds !== 'boolean'
+      || spec.view === 'named-ranges' && spec.includeSheetIds === true
       || Object.hasOwn(spec, 'limit') && (spec.includeSheetIds !== true || !positiveInteger(spec.limit)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
@@ -620,6 +621,7 @@ export function parseWorkflow(name, raw) {
   }
   if (structural) {
     const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables', 'footnotes', 'headers-footers']
+      : name === 'read-workbook-structure' ? ['named-ranges']
       : ['slides', 'outline', 'tables', 'elements', 'notes', 'properties'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
       || ['footnotes', 'headers-footers'].includes(spec.view) && (Object.hasOwn(spec, 'paragraph') || Object.hasOwn(spec, 'exportedIndexWithin'))
@@ -4006,6 +4008,9 @@ async function readOfficeStructure(name, editor, spec) {
   }
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
     const archive = await officeExport(editor, 'xlsx');
+    if (spec.view === 'named-ranges') {
+      return { representation: 'xlsx_export', ...pageExport(exportedWorkbookNamedRanges(archive), spec.offset) };
+    }
     if (name === 'read-workbook-structure' && spec.includeSheetIds) return readWorkbookSheetReferences(editor, spec, archive);
     const { includeAnnotations, includeValidation, includeFormatting } = spec;
     const options = { includeAnnotations, includeValidation, includeFormatting };
