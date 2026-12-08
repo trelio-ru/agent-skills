@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { lettersForColumn, parseRange } from './editor-data.mjs';
+import { lettersForColumn, parseRange, parseValueRange } from './editor-data.mjs';
 import { openOfficeParts, xmlAttributes, decodeXml, worksheetFormulaReader } from './office-export.mjs';
 
 const invalid = () => { throw Error('EDITORS_OFFICE_EXPORT_INVALID'); };
@@ -113,14 +113,10 @@ function workbookNamedRangeTarget(expression, worksheetNames) {
   const sheet = match[1]?.replaceAll("''", "'") ?? match[2];
   if (!worksheetNames.has(sheet)) return null;
   const range = match[3];
-  const columns = /^(\$?[A-Za-z]{1,3}):(\$?[A-Za-z]{1,3})$/u.exec(range);
-  const rows = /^(\$?[1-9]\d{0,7}):(\$?[1-9]\d{0,7})$/u.exec(range);
-  // Validate whole rows and columns against the same worksheet bounds as
-  // rectangles. Retain the original span shape without expanding it.
-  const probe = columns ? `${columns[1]}1:${columns[2]}1`
-    : rows ? `A${rows[1]}:A${rows[2]}` : range;
   try {
-    parseRange(probe, { maximumCells: Infinity });
+    // Definitions can exceed one read's result limit. Validate their
+    // coordinates here and leave the returned extent to the value reader.
+    parseValueRange(range, { maximumCells: Infinity });
   } catch {
     // Formulas and unions remain raw expressions and are never evaluated.
     return null;

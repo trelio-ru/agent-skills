@@ -49,10 +49,11 @@ metadata:
 
 Передавай точный URL в JSON. Выгружай в той же сессии.
 
-- `read-sheet-range` — `A:C`, `2:7`, `A5:B`.
+- `read-sheet-range` — `A:C`, `2:7`, `A5:B`, R1C1, имя диапазона или вкладка в кавычках.
+  A1/R1C1 без имени и gid для `spreadsheet_id`/`spreadsheet_url` — первый видимый лист.
 - `read-workbook-structure` читает области, закрепления и объединения.
-  `includeSheetIds` даёт ссылки видимых листов, `limit` — размер страницы.
-  Вид `named-ranges` читает именованные диапазоны XLSX.
+  `includeSheetIds` — ссылки видимых листов, `limit` — размер страницы,
+  `view: "named-ranges"` — имена из XLSX.
 - `read-workbook-format-rules` читает условное форматирование.
 - `read-workbook-charts` читает встроенные диаграммы и отдельные вкладки XLSX.
   `exportId` локален для выгрузки. В обеих командах `sheet` фильтрует лист.
@@ -77,8 +78,8 @@ metadata:
   позициями, типами, ID и ссылками. `list-shared-drives` даёт имена, ID и ссылки
   видимых общих дисков. Для этих списков и папок передавай `nextCursor` как
   `cursor` в той же сессии с неизменными папкой или запросом.
-- `download-drive-original` скачивает оригинал обычного файла Диска по
-  точной ссылке `/file/d/…/view` и возвращает файловую квитанцию браузера.
+- `download-drive-original` скачивает оригинал по точной `/file/d/…/view`
+  и выдаёт файловую квитанцию.
 - `read-drive-metadata` принимает ID или ссылку файла, редактора или папки.
   `view: "access"` сверяет «Доступно только вам». Роли — в панели доступа.
   `view: "trash"` сверяет ID в личной Корзине.
@@ -90,9 +91,8 @@ metadata:
 - `move-drive-file` принимает `{url, sourceFolderUrl, destinationFolderUrl}`.
   Источник может быть `root`.
 - `trash-drive-file {url, folderUrl?}` отправляет точный файл в Корзину.
-- `create-document`, `create-spreadsheet` и `create-presentation` принимают
-  `{title, folderUrl?}`. По ссылке на папку команда создаёт файл из её меню
-  «Создать» и сверяет новый ID в списке этой папки.
+- `create-document`, `create-spreadsheet`, `create-presentation` —
+  `{title, folderUrl?}`. В выбранной папке используют «Создать» и сверяют новый ID.
 - `copy-file` и `create-presentation-from-template` принимают
   `{url, newTitle?, destinationFolderUrl?}`. Шаблон — ссылка или ID.
   Цель — ссылка, ID или `root`. Для обычного файла задай `sourceFolderUrl`.

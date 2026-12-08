@@ -90,30 +90,46 @@ test('Sheets comment target verifies an omitted active tab against one workbook 
   }
 });
 
-test('typed range reads select an exact XLSX tab and preserve formula text, scalar types and blanks', async t => {
+test('range reads select an exact XLSX tab and preserve formula text, scalar types and blanks', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-range-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const url = 'https://docs.google.com/spreadsheets/d/synthetic_range_1234/edit#gid=99';
-  const bytes = fixtureArchive({
-    'xl/workbook.xml': '<workbook><sheets><sheet name="First" r:id="main"/><sheet name="Current" r:id="second"/></sheets></workbook>',
-    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="second" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+  const parts = {
+    'xl/workbook.xml': '<workbook><sheets><sheet name="First" r:id="main"/><sheet name="Current" r:id="second"/>'
+      + '<sheet name="Archive" r:id="archive" state="hidden"/></sheets><definedNames>'
+      + '<definedName name="First">Current!$A$2:$C$2</definedName>'
+      + '<definedName name="First" localSheetId="0">First!$A$2</definedName>'
+      + '<definedName name="Current" localSheetId="0">First!$A$2</definedName>'
+      + '<definedName name="Starting_At_Two">Current!$A$2:$E</definedName>'
+      + '<definedName name="Restricted_To_Archive">Archive!$B$2</definedName>'
+      + '<definedName name="Union">First!A1,Current!A1</definedName>'
+      + '</definedNames></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
+      + '<Relationship Id="second" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/>'
+      + '<Relationship Id="archive" Type="ooxml/worksheet" Target="worksheets/sheet3.xml"/></Relationships>',
     'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A2"><v>99</v></c></row></sheetData></worksheet>',
     'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row><c r="A2"><v>7</v></c><c r="B2"><f>A2+3</f><v>10</v></c>'
       + '<c r="C2" t="inlineStr"><is><t>001</t></is></c><c r="E2" t="b"><v>0</v></c>'
       + '<c r="F2"><f>A2+4</f></c><c r="G2"><f t="shared" si="9"/><v>11</v></c></row>'
       + '<row r="4"><c r="C4" t="inlineStr"><is><t>tail</t></is></c></row><row r="6"><c r="E6" s="1"/></row>'
       + '<row r="9000"><c r="Z9000"><v>77</v></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet3.xml': '<worksheet><sheetData><row><c r="B2"><v>23</v></c></row></sheetData></worksheet>',
     'xl/styles.xml': '<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="0"/></cellXfs></styleSheet>',
-  });
+  };
+  const bytes = fixtureArchive(parts);
+  const hiddenFirst = fixtureArchive({ ...parts, 'xl/workbook.xml': parts['xl/workbook.xml']
+    .replace('name="First" r:id="main"', 'name="First" r:id="main" state="hidden"') });
   const filePath = join(directory, 'example.xlsx');
+  const hiddenFirstPath = join(directory, 'hidden-first.xlsx');
   await writeFile(filePath, bytes);
+  await writeFile(hiddenFirstPath, hiddenFirst);
   const command = 'read-sheet-range';
-  const execute = (args, { showSelected = true, changeAfter = false } = {}) => {
-    let view = 'editor', serial = 0, address = url;
+  const execute = (args, { showSelected = true, changeAfter = false, changeAfterCsv = false, actions = [],
+    firstHidden = false } = {}) => {
+    let view = 'editor', serial = 0, address = url, active = 'Current';
     const identity = () => ({ state: 'ready', reason: 'none', sessionId: 'native-test', documentReference: address });
     const controls = {
-      editor: [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'All sheets', role: 'button', x: 4 },
-        ...(showSelected ? [{ label: 'Current', role: 'option', selected: true }] : [])],
+      editor: [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'All sheets', role: 'button', x: 4 }],
       file: [{ label: 'Download ►', role: 'menuitem', x: 2 }],
       download: [{ label: 'Microsoft Excel (.xlsx)', role: 'menuitem', x: 3 },
         { label: 'Comma-separated values (.csv)', role: 'menuitem', x: 6 }],
@@ -123,9 +139,18 @@ test('typed range reads select an exact XLSX tab and preserve formula text, scal
       if (op === 'navigate') return identity();
       if (op === 'read-text') return { ...identity(), frameId: String(++serial), kind: 'trelio.browser-text/v1',
         title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null,
-        controls: controls[view].filter(item => !params.controlQuery || item.label.includes(params.controlQuery)).map(item => ({ ...item, y: 1 })) };
+        controls: [...controls[view], ...(view === 'editor' && showSelected
+          ? [{ label: active, role: 'option', selected: true }] : [])]
+          .filter(item => !params.controlQuery || item.label.includes(params.controlQuery)).map(item => ({ ...item, y: 1 })) };
       assert.equal(params.frameId, String(serial));
       if (op === 'click') {
+        if (view === 'tabs' && params.x === 5) {
+          actions.push('select:First');
+          active = 'First';
+          address = url.replace('gid=99', 'gid=40');
+          view = 'editor';
+          return identity();
+        }
         assert.ok(view === 'editor' && [1, 4].includes(params.x) || view === 'file' && params.x === 2);
         view = { 1: 'file', 2: 'download', 4: 'tabs' }[params.x];
         return identity();
@@ -140,16 +165,21 @@ test('typed range reads select an exact XLSX tab and preserve formula text, scal
       assert.equal(view, 'download');
       if (params.x === 6) {
         assert.equal(params.inlineMimeType, 'text/csv');
+        actions.push('csv:' + active);
         view = 'editor';
+        if (changeAfterCsv) address = url.replace('gid=99', 'gid=25');
         return { ...identity(), kind: 'trelio.browser-inline-text/v1', mimeType: 'text/csv',
-          text: 'header,ignore,extra\n"007","a\nb",,far-right\n\n0\n,,\n' };
+          text: active === 'First' ? '\n99\n' : 'header,ignore,extra\n"007","a\nb",,far-right\n\n0\n,,\n' };
       }
       assert.equal(params.x, 3);
       assert.equal(params.inlineMimeType, undefined);
+      actions.push('xlsx');
       view = 'editor';
       if (changeAfter) address = url.replace('gid=99', 'gid=40');
-      return { ...identity(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
-        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sha256: createHash('sha256').update(bytes).digest('hex') };
+      const archive = firstHidden ? hiddenFirst : bytes;
+      return { ...identity(), kind: 'trelio.browser-file/v1', filePath: firstHidden ? hiddenFirstPath : filePath,
+        sizeBytes: archive.length, expiresAt: Date.now() + 60_000, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        sha256: createHash('sha256').update(archive).digest('hex') };
     };
     return executeWorkflow(command, parseWorkflow(command, JSON.stringify(args)), perform);
   };
@@ -164,6 +194,9 @@ test('typed range reads select an exact XLSX tab and preserve formula text, scal
     });
   }
   assert.deepEqual((await execute({ ...active, spreadsheet_url: url.split('#')[0], range: 'A2' })).values, [[99]]);
+  const noGid = { spreadsheet_url: url.split('#')[0], range: 'A2' };
+  assert.deepEqual((await execute({ ...noGid, value_render_option: 'UNFORMATTED_VALUE' }, { firstHidden: true })).values, [[7]]);
+  assert.deepEqual((await execute(noGid, { firstHidden: true, showSelected: false })).values, [['007']]);
   assert.deepEqual((await execute({ ...active, url, spreadsheet_url: null, range: 'A2' })).values, [[7]]);
   assert.deepEqual((await execute({ ...named, range: 'F2', value_render_option: 'FORMULA' })).values, [['=A2+4']]);
   await assert.rejects(execute({ ...named, range: 'F2', value_render_option: 'UNFORMATTED_VALUE' }), /EDITORS_EXPORT_UNVERIFIED/u);
@@ -181,6 +214,35 @@ test('typed range reads select an exact XLSX tab and preserve formula text, scal
     [['007', 'a\nb'], ['', ''], ['0', '']]);
   await assert.rejects(execute({ ...active, range: 'Z:Z' }), /EDITORS_RESULT_TOO_LARGE/u);
   await assert.rejects(execute({ ...active, range: 'A:E' }, { changeAfter: true }), /EDITORS_TARGET_UNVERIFIED/u);
+  const typedActions = [];
+  assert.deepEqual(await execute({ ...active, range: 'first' }, { actions: typedActions }), {
+    sheet: 'Current', range: 'first', resolvedRange: 'A2:C2', representation: 'xlsx_formulas',
+    values: [[7, '=A2+3', '001']],
+  });
+  assert.deepEqual(typedActions, ['xlsx']);
+  const displayedActions = [];
+  assert.deepEqual(await execute({ url, range: "'First'" }, { actions: displayedActions }), {
+    sheet: 'First', range: "'First'", representation: 'displayed_values', values: [[''], ['99']],
+  });
+  assert.deepEqual(displayedActions, ['xlsx', 'select:First', 'csv:First']);
+  assert.deepEqual(await execute({ url, range: 'First', sheet_name: 'First' }), {
+    sheet: 'First', range: 'First', resolvedRange: 'A2', representation: 'displayed_values', values: [['99']],
+  });
+  assert.deepEqual((await execute({ ...active, range: 'Current', sheet_name: 'First' })).values, [[99]]);
+  assert.deepEqual((await execute({ ...active, range: 'Starting_At_Two' })).values,
+    [[7, '=A2+3', '001', '', false], ['', '', '', '', ''], ['', '', 'tail', '', '']]);
+  assert.deepEqual(await execute({ ...active, range: 'Restricted_To_Archive' }), {
+    sheet: 'Archive', range: 'Restricted_To_Archive', resolvedRange: 'B2', representation: 'xlsx_formulas', values: [[23]],
+  });
+  const hiddenActions = [];
+  await assert.rejects(execute({ url, range: 'Restricted_To_Archive' }, { actions: hiddenActions }),
+    /EDITORS_TARGET_UNVERIFIED/u);
+  assert.deepEqual(hiddenActions, ['xlsx']);
+  for (const range of ['Current', 'Union', 'Missing', "'Archive'"]) {
+    await assert.rejects(execute({ ...active, range }), /EDITORS_TARGET_UNVERIFIED/u);
+  }
+  await assert.rejects(execute({ ...active, range: 'Starting_At_Two', sheet_name: 'First' }), /EDITORS_TARGET_UNVERIFIED/u);
+  await assert.rejects(execute({ url, range: "'First'" }, { changeAfterCsv: true }), /EDITORS_TARGET_UNVERIFIED/u);
 });
 
 test('a Sheets formula is pasted once at the verified cell and checked as a formula in XLSX', async t => {

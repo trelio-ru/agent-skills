@@ -40,8 +40,8 @@ export function parseRange(value, { maximumCells = MAX_RETURNED_CELLS } = {}) {
 /** Open intervals are used only for value reads from a verified worksheet.
  * Their upper bounds limit the scan. Empty exported rows never set the size
  * of the resulting matrix. The shared write parser still requires a rectangle. */
-export function parseValueRange(value) {
-  if (typeof value !== 'string') return parseRange(value);
+export function parseValueRange(value, options) {
+  if (typeof value !== 'string') return parseRange(value, options);
   const columns = /^\$?([A-Za-z]{1,3})(?:\$?([1-9]\d{0,7}))?:\$?([A-Za-z]{1,3})$/u.exec(value);
   if (columns?.[0] === value) {
     const [, first, row, last] = columns;
@@ -54,7 +54,11 @@ export function parseValueRange(value) {
     const bounds = parseRange(`A${rows[1]}:${last}${rows[2]}`, { maximumCells: Infinity });
     return { ...bounds, open: true };
   }
-  return parseRange(value);
+  return parseRange(value, options);
+}
+
+export function wholeSheetValueRange() {
+  return { startRow: 1, startColumn: 1, endRow: MAX_WORKSHEET_ROWS, endColumn: MAX_WORKSHEET_COLUMNS, open: true };
 }
 
 export function projectOpenRange({ startRow, startColumn, endRow, endColumn }) {

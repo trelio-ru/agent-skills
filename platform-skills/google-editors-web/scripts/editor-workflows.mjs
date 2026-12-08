@@ -1,4 +1,5 @@
-import { lettersForColumn, parseRange, parseValueRange, projectOpenRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
+import { lettersForColumn, parseRange, parseValueRange, projectOpenRange, readExportBytes, readTextExport, sliceCsv,
+  wholeSheetValueRange } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
@@ -474,6 +475,21 @@ function parseSheetRangeRead(spec) {
   const link = spreadsheetReadLink(id, url ?? spreadsheetUrl);
   useSpreadsheetTabNavigation(link);
   const target = sheetReadTarget(range, name);
+  const common = { ...link, title, sheet, sheetName: target.sheet,
+    renderOption: renderOption === 'FORMATTED_VALUE' ? undefined : renderOption ?? undefined };
+  const quoted = /^'(?:[^']|'')+'$/u.exec(target.range);
+  const symbol = /^[\p{L}_][\p{L}\p{M}\p{N}_]{0,249}$/u.exec(target.range);
+  const reference = quoted?.[0] === target.range ? { quotedSheet: unquoteSheetName(target.range) }
+    // A coordinate with invalid bounds is still a coordinate. Keep its
+    // existing argument error instead of opening the book for a name lookup.
+    : symbol?.[0] === target.range && !/^(?:[a-z]{1,3}\d+|r\d+c\d+)$/iu.test(target.range)
+      ? { rangeName: target.range } : null;
+  if (reference) {
+    if (reference.quotedSheet && target.sheet !== null && target.sheet !== reference.quotedSheet) {
+      throw new EditorFailure('EDITORS_TARGET_INVALID');
+    }
+    return { ...common, range: target.range, ...reference };
+  }
   // Convert absolute R1C1 to the same physical rectangle as the CSV and
   // XLSX readers. Relative R1C1 would need an anchor which this command lacks.
   const r1c1 = /^R([1-9]\d{0,7})C([1-9]\d{0,4})(?::R([1-9]\d{0,7})C([1-9]\d{0,4}))?$/iu.exec(target.range);
@@ -482,9 +498,8 @@ function parseSheetRangeRead(spec) {
       + (r1c1[3] ? ':' + lettersForColumn(Number(r1c1[4])) + r1c1[3] : '')
     : target.range;
   const bounds = parseValueRange(a1);
-  return { ...link, title, sheet, sheetName: target.sheet, range: a1,
+  return { ...common, range: a1,
     ...(bounds.open && { openRange: bounds }),
-    renderOption: renderOption === 'FORMATTED_VALUE' ? undefined : renderOption ?? undefined,
     firstSheet: url === undefined && !new URL(link.url).hash };
 }
 
@@ -3497,18 +3512,51 @@ async function activeExportedSheet(editor, tabs) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
-async function readXlsxRange(editor, spec) {
-  const archive = await officeExport(editor, 'xlsx');
-  const tabs = exportedWorkbookTabOrder(archive);
-  // XLSX contains the whole verified book. Look up a requested title or the
-  // physical first tab directly in that snapshot. To use a supplied gid we
-  // need the browser's active tab, since Excel's sheetId is a different ID.
-  const tab = spec.sheetName !== null ? tabs.find(tab => tab.name === spec.sheetName)
-    : spec.firstSheet ? tabs[0] : await activeExportedSheet(editor, tabs);
-  if (spec.firstSheet && spec.sheetName === null && tab && tab.state !== 'visible') {
-    throw new EditorFailure('EDITORS_FIRST_SHEET_HIDDEN', editor.stage);
+function resolveSheetRangeReference(editor, spec, archive, tabs) {
+  let sheet = spec.quotedSheet;
+  let range;
+  if (spec.rangeName !== undefined) {
+    const key = spec.rangeName.toUpperCase();
+    const matches = [];
+    for (const item of exportedWorkbookNamedRanges(archive)) {
+      if (item.name.toUpperCase() === key) matches.push(item);
+    }
+    // An explicit tab can bind an XLSX sheet-scoped definition. A bare
+    // reference sees workbook scope and takes precedence over a tab title.
+    const definition = matches.find(item => item.scope.type === 'sheet' && item.scope.sheet === spec.sheetName)
+      ?? matches.find(item => item.scope.type === 'workbook');
+    if (definition) {
+      if (!definition.target || (spec.sheetName !== null && definition.target.sheet !== spec.sheetName)) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      ({ sheet, range } = definition.target);
+    } else if (spec.sheetName === null && matches.length === 0) {
+      // A known sheet-scoped name without its scope is ambiguous. Never
+      // substitute all cells from a tab with the same spelling.
+      sheet = spec.rangeName;
+    }
   }
-  if (!tab || tab.state !== 'visible' || tab.chartSheet) {
+  const tab = tabs.find(item => item.name === sheet);
+  if (!tab || tab.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const bounds = range === undefined ? wholeSheetValueRange() : parseValueRange(range);
+  return { tab, range, openRange: bounds.open ? bounds : undefined };
+}
+
+async function readXlsxRange(editor, spec, archive, resolved) {
+  archive ??= await officeExport(editor, 'xlsx');
+  // XLSX contains the whole verified book. Look up a requested title or the
+  // first visible tab directly in that snapshot. To use a supplied gid we
+  // need the browser's active tab, since Excel's sheetId is a different ID.
+  let tab = resolved?.tab;
+  if (!tab) {
+    const tabs = exportedWorkbookTabOrder(archive);
+    tab = spec.sheetName !== null ? tabs.find(tab => tab.name === spec.sheetName)
+      : spec.firstSheet ? tabs.find(item => item.state === 'visible') : await activeExportedSheet(editor, tabs);
+  }
+  // An exported definition can identify the exact cells of a hidden tab.
+  // Reading the whole sheet or using a plain coordinate keeps the prior
+  // visible-tab contract, and CSV can only come from a visible native tab.
+  if (!tab || (!resolved?.range && tab.state !== 'visible') || tab.chartSheet) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   const { startRow, endRow, startColumn, endColumn } = spec.openRange ?? parseRange(spec.range);
@@ -3537,17 +3585,44 @@ async function readXlsxRange(editor, spec) {
 
 async function readSheetRange(editor, spec, findRows) {
   const typed = spec.renderOption !== undefined;
+  const requestedRange = spec.range;
+  let archive, tabs, resolved;
+  if (spec.rangeName !== undefined || spec.quotedSheet !== undefined) {
+    editor.stage = 'sheet_range_target';
+    editor.requireActiveSheet();
+    archive = await officeExport(editor, 'xlsx');
+    tabs = exportedWorkbookTabOrder(archive);
+    resolved = resolveSheetRangeReference(editor, spec, archive, tabs);
+    spec = { ...spec, sheetName: resolved.tab.name, range: resolved.range ?? requestedRange, openRange: resolved.openRange };
+  }
   let sheet = spec.sheet;
   if (!typed && (spec.sheetName != null || spec.firstSheet)) {
     editor.stage = 'sheet_range_target';
-    const target = await selectSheetForRead(editor, spec.sheetName);
-    sheet ??= target;
+    let label = spec.sheetName;
+    let readTabs;
+    if (resolved) {
+      // The book proves the target title. CSV exports the selected visible
+      // tab, so verify that its UI label identifies only that tab.
+      label = displayText(label);
+      if (resolved.tab.state !== 'visible') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      const visibleTabs = tabs.filter(item => item.state === 'visible');
+      if (visibleTabs.filter(item => displayText(item.name) === label).length !== 1) {
+        throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+      }
+      readTabs = () => visibleTabs;
+    } else if (spec.firstSheet && label === null) {
+      // Connector-style A1 starts at the first visible tab. File export
+      // still has its own policy for the workbook's physical first tab.
+      readTabs = async () => exportedWorkbookTabOrder(await officeExport(editor, 'xlsx')).filter(tab => tab.state === 'visible');
+    }
+    const target = await selectSheetForRead(editor, label, readTabs);
+    sheet ??= resolved?.tab.name ?? target;
   }
   editor.requireActiveSheet();
   let values, representation = 'displayed_values';
   if (typed) {
     editor.stage = 'sheet_range_values';
-    ({ sheet, values, representation } = await readXlsxRange(editor, spec));
+    ({ sheet, values, representation } = await readXlsxRange(editor, spec, archive, resolved));
   } else {
     const csv = await download(editor, 'csv', { inlineCsv: true });
     values = sliceCsv(csv.text, spec.range, { openRange: spec.openRange });
@@ -3559,7 +3634,8 @@ async function readSheetRange(editor, spec, findRows) {
       row[spec.column - startColumn] === spec.value ? [{ row: startRow + offset, values: row }] : []);
   }
   if (Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
-  return { sheet, range: spec.range, representation, [findRows ? 'matches' : 'values']: result };
+  return { sheet, range: requestedRange, ...(resolved?.range && { resolvedRange: resolved.range }),
+    representation, [findRows ? 'matches' : 'values']: result };
 }
 
 async function searchSheetRows(editor, spec) {
