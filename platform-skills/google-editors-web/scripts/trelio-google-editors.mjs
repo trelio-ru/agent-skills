@@ -266,8 +266,12 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (operation === 'trash-drive-file' && (!exactDriveRows || !selectedControlMatch && !legacyDriveTrash)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if ((operation === 'read-drive-profile' || operation === 'create-drive-folder' && parsed.spec.collection)
+    if (operation === 'read-drive-profile'
       && host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    // At My Drive there is no folder ID. The same observation has to attest
+    // the root page and the typed name before it can authorize the Save click.
+    if (operation === 'create-drive-folder' && parsed.spec.collection
+      && host.VISUAL_EXACT_PAGE_FIELDS_API !== 'trelio.visual-exact-page-fields/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'list-shared-drives' && (!rowControls
       || host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1'
       || host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1')) {
