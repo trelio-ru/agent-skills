@@ -664,6 +664,17 @@ test('a document that lacks TXT still opens visually and a long TXT returns a co
   assert.equal((await read('read-document-section', { offset: 9000, limit: 3 }, full)).text, '');
 });
 
+test('plain text pages carry the tab observed by the protected browser', async t => {
+  const tabId = 't.first', url = docUrl + '?tab=' + tabId;
+  const initial = '📄xyz';
+  const fixture = await docsFixture(t, { initial, targetReference: url });
+  const command = 'read-document-section';
+  const read = offset => executeWorkflow(command,
+    parseWorkflow(command, JSON.stringify({ url: 'synthetic_document_1234', tabId, offset, limit: 2 })), fixture.perform);
+  assert.deepEqual(await read(0), { text: '📄x', offset: 0, nextOffset: 2, representation: 'plain_text_export', tabId, url });
+  assert.deepEqual(await read(2), { text: 'yz', offset: 2, nextOffset: null, representation: 'plain_text_export', tabId, url });
+});
+
 test('a Drive resource key survives navigation without becoming part of the editor identity', async t => {
   const decorated = docUrl + '?resourcekey=0-synthetic#heading=h.fixture';
   const fake = await docsFixture(t, { targetReference: decorated, title: 'a'.repeat(200) });

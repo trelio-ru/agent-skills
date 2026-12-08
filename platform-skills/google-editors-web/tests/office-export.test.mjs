@@ -895,6 +895,75 @@ test('CSV MIME and TSV export the physical first tab while legacy CSV follows th
   }
 });
 
+test('an exact document tab provides the paragraph containing a UTF-16 export index', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-document-tab-range-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'fixture.docx');
+  const archive = fixtureArchive({
+    'word/document.xml': '<w:document><w:body>'
+      + '<w:p><w:r><w:t>A😀</w:t></w:r></w:p>'
+      + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table text does not shift the paragraph sequence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+      + '<w:p/><w:p><w:r><w:t>last</w:t></w:r></w:p></w:body></w:document>',
+  });
+  await writeFile(filePath, archive);
+  const id = 'synthetic_doc_tab_book', tabId = 't.check', command = 'read-document-structure';
+  const base = `https://docs.google.com/document/d/${id}/edit`;
+  const url = base + '?tab=' + tabId;
+  const mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const parse = (input = {}, tool = command) => parseWorkflow(tool, JSON.stringify({ url: id, tabId, ...input }));
+  const spec = parse({ url: base + '?resourcekey=synthetic#heading=h.check' });
+  assert.equal(spec.url, url);
+  assert.equal(spec.navigationUrl, url + '&resourcekey=synthetic#heading=h.check');
+  assert.throws(() => parse({ url: base + '?tab=t.other' }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => parse({ tabId: 'other' }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => parse({ exportedIndexWithin: 0, paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ exportedIndexWithin: -1 }), { code: 'EDITORS_SPEC_INVALID' });
+
+  function run(spec, tool = command, { wrongTab = false, changeAfter = false } = {}) {
+    let menu = 0, frameId = 0, downloaded = false;
+    const label = ['File', 'Download', 'Microsoft Word (.docx)'];
+    const perform = async (op, args) => {
+      const current = { state: 'ready', sessionId: 'doc-tab', title: 'Fixture',
+        documentReference: wrongTab || downloaded && changeAfter ? base + '?tab=t.other' : url,
+        nextControlsOffset: null, scanLimited: false };
+      if (op === 'navigate') {
+        assert.equal(args.url, spec.navigationUrl ?? url);
+        return current;
+      }
+      if (op === 'read-text') return { ...current, frameId: String(++frameId),
+        controls: [{ role: 'menuitem', label: label[menu], x: menu + 1, y: 1 }] };
+      assert.equal(args.frameId, String(frameId));
+      assert.equal(args.x, menu + 1);
+      if (op === 'click') { menu++; return current; }
+      assert.equal(op, 'download-attachment');
+      assert.equal(menu, 2);
+      assert.equal(downloaded, false);
+      assert.equal(args.internalOfficeExport, 'docx');
+      downloaded = true;
+      return { ...current, kind: 'trelio.browser-file/v1', filePath, mimeType, sizeBytes: archive.length,
+        sha256: createHash('sha256').update(archive).digest('hex'), expiresAt: Date.now() + 10_000 };
+    };
+    return executeWorkflow(tool, spec, perform, { internalOfficeExports: true });
+  }
+  const paragraphs = [
+    { kind: 'paragraph', text: 'A😀', offset: 0, endOffset: 3, paragraph: 1 },
+    { kind: 'paragraph', text: '', offset: 4, endOffset: 4, paragraph: 2 },
+    { kind: 'paragraph', text: 'last', offset: 5, endOffset: 9, paragraph: 3 },
+  ];
+  const envelope = { representation: 'docx_export', offsetUnit: 'utf16_paragraph_text', tabId, url, nextOffset: null };
+  assert.deepEqual(await run({ ...spec, view: 'text' }), { ...envelope, items: paragraphs });
+  for (const [exportedIndexWithin, paragraph] of [[2, 0], [3, 0], [4, 1], [5, 2], [9, 2]]) {
+    assert.deepEqual(await run(parse({ exportedIndexWithin })), { ...envelope, items: [paragraphs[paragraph]] });
+  }
+  await assert.rejects(run(parse({ exportedIndexWithin: 10 })), { code: 'EDITORS_RANGE_INVALID' });
+  const find = 'find-exported-document-range';
+  assert.deepEqual(await run(parse({ search: 'last' }, find), find), {
+    ...envelope, items: [{ paragraph: 3, startOffset: 5, endOffset: 9 }],
+  });
+  await assert.rejects(run(spec, command, { wrongTab: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(run(spec, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+});
+
 test('DOCX structure keeps UTF-16 paragraph locations and nested merged tables separate', () => {
   const archive = fixtureArchive({ 'word/document.xml': '<w:document><w:body>'
     + '<w:p><w:r><w:t>Start 🧪</w:t></w:r></w:p>'

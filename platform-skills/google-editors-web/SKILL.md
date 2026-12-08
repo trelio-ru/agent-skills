@@ -14,8 +14,8 @@ metadata:
 
 Для чтения Google Документа по точной ссылке начни с `read-document` и host-селектора `--local-guest`:
 `["read-document","--spec","{\"url\":\"<точная ссылка>\"}","--local-guest"]`.
-Селектор действует и при наличии привязок. Если ответ содержит `nextOffset`,
-передай его как `offset` в `read-document-section` с той же ссылкой и селектором.
+Гостевой режим действует и при привязках. `tabId` задаёт вкладку.
+Передавай `nextOffset` как `offset` в `read-document-section` с теми же ссылкой и селекторами.
 Если TXT-выгрузка отсутствует в интерфейсе Google, чтение возвращает
 видимую страницу браузера. Продолжай через `read-document-section` с той же
 ссылкой и селектором, передавая `view: "next"` или `view: "previous"` в `spec`.
@@ -60,10 +60,10 @@ metadata:
   Для обеих команд `sheet` фильтрует лист.
 - `read-sheet-cells` принимает `sheet` и `range` или `ranges` с именами листов.
   `includeAnnotations` — заметки и ссылки, `includeValidation` — правила, `includeFormatting` — оформление.
-- `read-document-structure` возвращает блоки текста и вложенные таблицы
-  из DOCX. `view` принимает `blocks`, `text` или `tables`. `paragraph` задаёт
-  номер абзаца от единицы. `find-exported-document-range` ищет `search` в
-  абзацах и возвращает смещения UTF-16 в выгрузке.
+- `read-document-structure` читает DOCX по ссылке или ID и `tabId`.
+  `view` принимает `blocks`, `text` или `tables`. Абзац задают `paragraph`
+  от 1 или `exportedIndexWithin` в UTF-16 выгрузки.
+  `find-exported-document-range` ищет `search` по тем же смещениям.
 - `read-presentation-structure` принимает `slides`, `outline`, `tables` и
   `elements`. Слайд задают `url`, `slideId` или позиция `slide`.
   `includeSlideIds` даёт ссылки на слайды. `exportId` относится к PPTX.

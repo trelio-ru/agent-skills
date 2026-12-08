@@ -100,6 +100,7 @@ const downloadFormats = {
 const sheetPdfPapers = ['A3', 'A4', 'A5', 'letter', 'legal', 'tabloid'];
 const sheetPdfOrientations = ['portrait', 'landscape'];
 const nativeFileId = /^[A-Za-z0-9_-]{12,180}$/u;
+const nativeDocumentTabId = /^t\.[A-Za-z0-9_-]{1,80}$/u;
 
 export class EditorFailure extends Error {
   constructor(code, stage = 'preflight', outcome = 'not_dispatched', browser) {
@@ -160,7 +161,7 @@ export function editorLink(value, requiredKind) {
   url.search = '';
   url.hash = '';
   if (kind === 'document') {
-    if (tab !== undefined && !/^t\.[A-Za-z0-9_-]{1,80}$/u.test(tab)) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    if (tab !== undefined && !nativeDocumentTabId.test(tab)) throw new EditorFailure('EDITORS_TARGET_INVALID');
     if (tab !== undefined) url.searchParams.set('tab', tab);
   } else if (tab !== undefined) {
     if (!/^\d{1,14}$/u.test(tab)) throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -343,6 +344,7 @@ const officeStructuralReads = [
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts', 'read-sheet-cells',
 ];
+const documentTabReads = ['read-document', 'read-document-section', 'read-document-structure', 'find-exported-document-range'];
 const editorCopyCommands = ['copy-document', 'copy-file', 'create-presentation-from-template'];
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original',
@@ -510,7 +512,10 @@ export function parseWorkflow(name, raw) {
   }
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
+  const documentTabRead = documentTabReads.includes(name);
   const optional = ['title'];
+  if (documentTabRead) optional.push('tabId');
+  if (name === 'read-document-structure') optional.push('exportedIndexWithin');
   if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
@@ -544,6 +549,13 @@ export function parseWorkflow(name, raw) {
   if (required.includes('search') && !literalText(spec.search, 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (Object.hasOwn(spec, 'tabId') && (typeof spec.tabId !== 'string' || !nativeDocumentTabId.test(spec.tabId))) {
+    throw new EditorFailure('EDITORS_TARGET_INVALID');
+  }
+  if (Object.hasOwn(spec, 'exportedIndexWithin') && (!Number.isSafeInteger(spec.exportedIndexWithin) || spec.exportedIndexWithin < 0
+      || Object.hasOwn(spec, 'paragraph') || spec.view === 'tables')) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (name === 'read-sheet-cells' && invalidSheetCellOptions(spec)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
@@ -613,7 +625,7 @@ export function parseWorkflow(name, raw) {
     'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
   // These typed source IDs already identify an editor kind. Convert them to
   // native editor links and let the host verify the opened document as usual.
-  const sourceKind = { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
+  const sourceKind = documentTabRead ? 'document' : { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
     'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-format-rules': 'spreadsheets', 'read-workbook-charts': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
@@ -624,7 +636,16 @@ export function parseWorkflow(name, raw) {
   }
   const source = sourceKind && rawId ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit`
     : (driveFileVersionCommands.includes(name) || name === 'move-drive-file') && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
-  const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
+  let link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
+  if (documentTabRead && spec.tabId !== undefined) {
+    const linkedTab = new URL(link.url).searchParams.get('tab');
+    // A selector supplied separately cannot silently override the tab in
+    // the user's link. Keep resource keys and in-document anchors for navigation.
+    if (linkedTab !== null && linkedTab !== spec.tabId) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    const address = new URL(link.navigationUrl ?? link.url);
+    address.searchParams.set('tab', spec.tabId);
+    link = editorLink(address.href, 'document');
+  }
   if (name === 'read-drive-metadata') return driveMetadataSpec(link, spec.title);
   if (name === 'trash-drive-file') {
     if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -3936,6 +3957,13 @@ async function readWorkbookSheetReferences(editor, spec, archive) {
   return { representation: 'xlsx_export', items: page.items, nextOffset: next < sheets.length ? next : null };
 }
 
+function documentTabEvidence(editor) {
+  const tabId = new URL(editor.url).searchParams.get('tab');
+  // editor.url comes from the live document verification, including
+  // read-back after the download. Bare URLs do not imply a tab ID.
+  return tabId === null ? {} : { tabId, url: editor.url };
+}
+
 async function readOfficeStructure(name, editor, spec) {
   if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') {
     const archive = await officeExport(editor, 'xlsx');
@@ -3965,12 +3993,19 @@ async function readOfficeStructure(name, editor, spec) {
     paragraphs.push(item);
     return item;
   });
-  const result = name === 'find-exported-document-range' ? documentMatches(paragraphs, spec.search)
-    : spec.paragraph !== undefined ? paragraphs.filter(item => item.paragraph === spec.paragraph)
-    : spec.view === 'tables' ? blocks.filter(block => block.kind === 'table')
-    : spec.view === 'text' ? paragraphs : blocks;
-  if (spec.paragraph !== undefined && !result.length) throw new EditorFailure('EDITORS_RANGE_INVALID');
-  return { representation: 'docx_export', offsetUnit: 'utf16_paragraph_text',
+  const { paragraph, exportedIndexWithin, view } = spec;
+  let result;
+  if (name === 'find-exported-document-range') result = documentMatches(paragraphs, spec.search);
+  else if (paragraph !== undefined || exportedIndexWithin !== undefined) {
+    // The exported sequence places one separator after every top-level
+    // paragraph. Its offset belongs to that paragraph, including empty ones.
+    // These offsets exclude table cells and are not Google Docs body indices.
+    const selected = paragraphs.find(item => paragraph !== undefined ? item.paragraph === paragraph
+      : item.offset <= exportedIndexWithin && exportedIndexWithin <= item.endOffset);
+    if (!selected) throw new EditorFailure('EDITORS_RANGE_INVALID');
+    result = [selected];
+  } else result = view === 'tables' ? blocks.filter(block => block.kind === 'table') : view === 'text' ? paragraphs : blocks;
+  return { representation: 'docx_export', offsetUnit: 'utf16_paragraph_text', ...documentTabEvidence(editor),
     ...pageExport(result, spec.offset) };
 }
 
@@ -3981,11 +4016,12 @@ async function readDirectDocument(name, editor, spec) {
     const presentation = name === 'read-presentation';
     const document = presentation ? selectExportedSlideText(await officeExport(editor, 'pptx')) : await exportDocumentText(editor);
     const representation = presentation ? 'pptx_slide_text' : 'plain_text_export';
+    const target = presentation ? {} : documentTabEvidence(editor);
     if ((name === 'read-document' || presentation && spec.offset === undefined && spec.limit === undefined)
         && Buffer.byteLength(JSON.stringify(document)) <= 14_000) {
-      return { text: document, representation };
+      return { text: document, representation, ...target };
     }
-    return documentSection(document, spec.offset ?? 0, spec.limit ?? Infinity, representation);
+    return { ...documentSection(document, spec.offset ?? 0, spec.limit ?? Infinity, representation), ...target };
   } catch (error) {
     // This is a viewport, never a substitute for an arbitrary character
     // offset, an original file, or an explicit access/browser refusal.
