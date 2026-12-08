@@ -1,6 +1,6 @@
 import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
-import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata,
+import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, isAbsolute } from 'node:path';
@@ -356,10 +356,36 @@ const sheetSearchBounds = { maximumCells: 50_000 };
 const sheetSearchColumn = /^([A-Za-z]{1,3})$/u;
 const positiveInteger = value => Number.isSafeInteger(value) && value >= 1;
 
-function sheetSearchName(value) {
+function unquoteSheetName(value) {
   if (!literalText(value, 1024)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const quoted = /^'((?:[^']|'')+)'$/u.exec(value);
   return quoted ? quoted[1].replaceAll("''", "'") : value;
+}
+
+function qualifiedSheetRange(value) {
+  if (typeof value !== 'string') throw new EditorFailure('EDITORS_RANGE_INVALID');
+  // Inside a quoted name both ! and doubled apostrophes belong to the name.
+  const match = /^('(?:[^']|'')+'|[^'!]+)!(.+)$/u.exec(value);
+  return match?.[0] === value ? { sheet: unquoteSheetName(match[1]), range: match[2] } : null;
+}
+
+function parseSheetCellRanges(spec) {
+  const { url, title, ranges, offset, includeAnnotations } = spec;
+  if (Object.keys(spec).some(key => !['url', 'title', 'ranges', 'offset', 'includeAnnotations'].includes(key))
+      || typeof url !== 'string' || (title !== undefined && typeof title !== 'string')
+      || !Array.isArray(ranges) || !ranges.length || (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))
+      || (includeAnnotations !== undefined && typeof includeAnnotations !== 'boolean')) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const link = editorLink(nativeFileId.test(url) ? `${EDITORS}/spreadsheets/d/${url}/edit` : url, 'spreadsheets');
+  const targets = ranges.map(value => {
+    const qualified = qualifiedSheetRange(value);
+    if (!qualified) throw new EditorFailure('EDITORS_RANGE_INVALID');
+    // Use the ordinary sheet-cell rectangle bound for every requested area.
+    parseRange(qualified.range);
+    return qualified;
+  });
+  return { ...link, title, ranges: targets, offset, includeAnnotations };
 }
 
 function parseSheetSearchSpec(spec) {
@@ -375,7 +401,7 @@ function parseSheetSearchSpec(spec) {
   }
   const link = editorLink(url == null ? asUrl(id) : isId(url) ? asUrl(url) : url, 'spreadsheets');
   if (id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
-  let sheet = name == null ? null : sheetSearchName(name);
+  let sheet = name == null ? null : unquoteSheetName(name);
   let range = spec.range;
   if (range == null) {
     const { start_column: startColumn = 'A', start_row: startRow = 1, end_column: endColumn, end_row: endRow } = spec;
@@ -383,15 +409,10 @@ function parseSheetSearchSpec(spec) {
         || ![startRow, endRow].every(positiveInteger)) throw new EditorFailure('EDITORS_RANGE_INVALID');
     range = `${startColumn}${startRow}:${endColumn}${endRow}`;
   } else {
-    if (typeof range !== 'string') throw new EditorFailure('EDITORS_RANGE_INVALID');
-    // Quoted A1 names can contain both ! and doubled apostrophes. Only a
-    // separator outside that name belongs to the range.
-    const qualified = /^('(?:[^']|'')+'|[^'!]+)!(.+)$/u.exec(range);
+    const qualified = qualifiedSheetRange(range);
     if (qualified) {
-      const qualifiedSheet = sheetSearchName(qualified[1]);
-      if (sheet !== null && sheet !== qualifiedSheet) throw new EditorFailure('EDITORS_TARGET_INVALID');
-      sheet = qualifiedSheet;
-      range = qualified[2];
+      if (sheet !== null && sheet !== qualified.sheet) throw new EditorFailure('EDITORS_TARGET_INVALID');
+      ({ sheet, range } = qualified);
     }
   }
   const { startRow, startColumn, endColumn } = parseRange(range, sheetSearchBounds);
@@ -427,6 +448,7 @@ export function parseWorkflow(name, raw) {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'export-file') return parseExportSpec(spec);
   if (name === 'search-sheet-rows') return parseSheetSearchSpec(spec);
+  if (name === 'read-sheet-cells' && Object.hasOwn(spec, 'ranges')) return parseSheetCellRanges(spec);
   if (name === 'read-drive-profile') {
     if (Object.keys(spec).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { kind: 'drive-profile', url: DRIVE + '/drive/my-drive', collection: true };
@@ -3767,6 +3789,10 @@ async function readPresentationStructure(editor, spec) {
 async function readOfficeStructure(name, editor, spec) {
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
     const archive = await officeExport(editor, 'xlsx');
+    if (spec.ranges) {
+      const items = exportedSheetCellRanges(archive, spec.ranges, { includeAnnotations: spec.includeAnnotations });
+      return { representation: 'xlsx_export', rangeCount: spec.ranges.length, ...pageExport(items, spec.offset) };
+    }
     const items = name === 'read-workbook-structure' ? exportedWorkbookMetadata(archive)
       : exportedSheetCells(archive, spec.sheet, spec.range, { includeAnnotations: spec.includeAnnotations });
     return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),

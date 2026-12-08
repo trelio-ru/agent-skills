@@ -207,14 +207,47 @@ function worksheetCellAnnotations(read, part, worksheet, bounds) {
   return annotations;
 }
 
-export function* exportedSheetCells(archive, sheetName, range, { includeAnnotations = false, ...rangeOptions } = {}) {
+function readWorksheet(read, part) {
+  const worksheet = first(read(part), 'worksheet');
+  if (!worksheet) invalid();
+  return worksheet;
+}
+
+export function* exportedSheetCells(archive, sheetName, range, options) {
   const read = openOfficeParts(archive);
   const sheet = workbookSheets(read).find(candidate => candidate.name === sheetName);
   if (!sheet) invalid();
-  const worksheet = first(read(sheet.part), 'worksheet');
-  if (!worksheet) invalid();
+  yield* sheetCells(read, sheet.part, readWorksheet(read, sheet.part), range, options);
+}
+
+export function* exportedSheetCellRanges(archive, ranges, options) {
+  const read = openOfficeParts(archive);
+  const partsByName = new Map(workbookSheets(read).map(sheet => [sheet.name, sheet.part]));
+  // Resolve the complete batch to exact names from the same exported workbook
+  // before yielding a page. An unknown sheet cannot become an empty range.
+  if (ranges.some(({ sheet }) => !partsByName.has(sheet))) throw Error('EDITORS_TARGET_UNVERIFIED');
+  let previousPart, worksheet;
+  for (const [index, { sheet, range }] of ranges.entries()) {
+    const part = partsByName.get(sheet);
+    // Adjacent areas on one tab reuse its decoded worksheet. Keep only the
+    // current part so a large batch cannot hold every inflated tab in memory.
+    if (part !== previousPart) {
+      worksheet = readWorksheet(read, part);
+      previousPart = part;
+    }
+    const position = { rangeIndex: index + 1, sheet, range };
+    let hasCells = false;
+    for (const cell of sheetCells(read, part, worksheet, range, options)) {
+      hasCells = true;
+      yield { ...position, ...cell };
+    }
+    if (!hasCells) yield { ...position, empty: true };
+  }
+}
+
+function* sheetCells(read, part, worksheet, range, { includeAnnotations = false, ...rangeOptions } = {}) {
   const bounds = parseRange(range, rangeOptions);
-  const annotations = includeAnnotations ? worksheetCellAnnotations(read, sheet.part, worksheet, bounds) : undefined;
+  const annotations = includeAnnotations ? worksheetCellAnnotations(read, part, worksheet, bounds) : undefined;
   const annotatedEntries = includeAnnotations ? [] : undefined;
   const strings = new Map();
   let stringTable;

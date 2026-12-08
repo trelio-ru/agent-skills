@@ -446,6 +446,62 @@ test('XLSX annotation reads bind relationships to the selected sheet and include
   assert.throws(() => [...exportedSheetCells(broken, 'Notes', 'A2:C3', options)], /EDITORS_OFFICE_EXPORT_INVALID/u);
 });
 
+test('batch cell reads page ordered ranges from one exact workbook download at a time', async t => {
+  const text = 'a'.repeat(8000), otherText = 'b'.repeat(7500);
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Notes" r:id="note"/><sheet name="O&apos;Reilly!" r:id="other"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="note" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/>'
+      + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row></sheetData></worksheet>`,
+    'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="1"><c r="B1" t="inlineStr"><is><t>${otherText}</t></is></c></row></sheetData></worksheet>`,
+  });
+  const target = 'synthetic_range_book';
+  const ranges = ['Notes!A1', "'O''Reilly!'!B1:B1", 'Notes!Z10', 'Notes!A1'];
+  const parse = (input = {}) => parseWorkflow('read-sheet-cells', JSON.stringify({ url: target, ranges, ...input }));
+  assert.throws(() => parse({ ranges: ['A1:B1'] }), /EDITORS_RANGE_INVALID/u);
+  assert.throws(() => parse({ sheet: 'Notes' }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse({ ranges: ['Notes!A1:AZ999'] }), /EDITORS_RANGE_INVALID/u);
+  const directory = await mkdtemp(join(tmpdir(), 'editor-sheet-batch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'fixture.xlsx');
+  await writeFile(filePath, archive);
+  const url = `https://docs.google.com/spreadsheets/d/${target}/edit`;
+  const ready = { state: 'ready', reason: 'none', sessionId: 'fixture', documentReference: url + '#gid=8',
+    title: 'Fixture - Google Sheets', kind: 'trelio.browser-text/v1', scanLimited: false, nextControlsOffset: null };
+  let menu = 0, downloads = 0;
+  const item = index => ({ label: ['File', 'Download', 'Microsoft Excel (.xlsx)'][index], role: 'menuitem', x: index + 10, y: 1 });
+  const perform = async (op, args) => {
+    if (op === 'navigate') {
+      assert.equal(args.url, url);
+      return ready;
+    }
+    if (op === 'read-text') return { ...ready, frameId: String(menu), controls: [item(menu)] };
+    assert.equal(args.frameId, String(menu));
+    assert.equal(args.x, item(menu).x);
+    if (op === 'click') { menu++; return ready; }
+    assert.equal(op, 'download-attachment');
+    assert.equal(menu, 2);
+    menu = 0;
+    downloads++;
+    return { ...ready, kind: 'trelio.browser-file/v1', expiresAt: Date.now() + 10_000, filePath, sizeBytes: archive.length,
+      sha256: createHash('sha256').update(archive).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+  };
+  const run = input => executeWorkflow('read-sheet-cells', parse(input), perform);
+  const first = await run();
+  assert.deepEqual(first, { representation: 'xlsx_export', rangeCount: 4, nextOffset: 1,
+    items: [{ rangeIndex: 1, sheet: 'Notes', range: 'A1', cell: 'A1', value: text }] });
+  const second = await run({ offset: first.nextOffset });
+  assert.deepEqual(second, { representation: 'xlsx_export', rangeCount: 4, nextOffset: 3, items: [
+    { rangeIndex: 2, sheet: "O'Reilly!", range: 'B1:B1', cell: 'B1', value: otherText },
+    { rangeIndex: 3, sheet: 'Notes', range: 'Z10', empty: true },
+  ] });
+  assert.deepEqual(await run({ offset: second.nextOffset }), { representation: 'xlsx_export', rangeCount: 4, nextOffset: null,
+    items: [{ rangeIndex: 4, sheet: 'Notes', range: 'A1', cell: 'A1', value: text }] });
+  assert.equal(downloads, 3);
+  await assert.rejects(run({ ranges: [...ranges, 'Missing!A1'] }), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(downloads, 4);
+});
+
 test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editor-delimited-first-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
