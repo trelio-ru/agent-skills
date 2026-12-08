@@ -727,10 +727,14 @@ function presentationRelatedPart(read, source, type, path) {
   return 'ppt/' + match[1];
 }
 
+function slideLayoutPart(read, slidePart) {
+  return presentationRelatedPart(read, slidePart, 'slideLayout',
+    /^(?:\.\.\/|\/ppt\/)(slideLayouts\/slideLayout[1-9]\d*\.xml)$/u);
+}
+
 function slideLayoutPlaceholderTypes(read, slidePart) {
   try {
-    const part = presentationRelatedPart(read, slidePart, 'slideLayout',
-      /^(?:\.\.\/|\/ppt\/)(slideLayouts\/slideLayout[1-9]\d*\.xml)$/u);
+    const part = slideLayoutPart(read, slidePart);
     return part && placeholderTypes(slideShapeTree(read(part), 'p:sldLayout'));
   } catch {
     // The layout is an optional source for the title role. A missing or
@@ -794,6 +798,65 @@ const transformInteger = value => /^[-+]?\d+$/u.test(value ?? '') && Number.isSa
 const drawingBoolean = value => ['1', 'true'].includes(value) ? true : ['0', 'false'].includes(value) ? false : undefined;
 const drawingOffset = node => definedProperties([['x', transformInteger(node?.attributes.x)], ['y', transformInteger(node?.attributes.y)]]);
 const drawingSize = node => definedProperties([['width', transformInteger(node?.attributes.cx)], ['height', transformInteger(node?.attributes.cy)]]);
+
+const backgroundFillKinds = {
+  'a:noFill': 'none', 'a:solidFill': 'solid', 'a:gradFill': 'gradient',
+  'a:blipFill': 'picture', 'a:pattFill': 'pattern', 'a:grpFill': 'group',
+};
+
+function declaredSlideBackground(root) {
+  const surface = first(root.inner, 'p:cSld');
+  const background = surface && first(surface.inner, 'p:bg');
+  if (!background) return undefined;
+  const reference = first(background.inner, 'p:bgRef');
+  if (reference) return { kind: 'themeReference', index: integer(reference.attributes.idx, null) };
+  const properties = first(background.inner, 'p:bgPr');
+  const fill = children(properties?.inner ?? '').find(node => Object.hasOwn(backgroundFillKinds, node.name));
+  if (!fill) return { kind: 'unknown' };
+  const result = { kind: backgroundFillKinds[fill.name] };
+  if (result.kind === 'solid') {
+    const [color] = children(fill.inner);
+    const value = color?.attributes.val;
+    if (color?.name === 'a:srgbClr' && /^[0-9a-f]{6}$/iu.test(value ?? '')) {
+      result.baseColor = { rgb: '#' + value.toUpperCase() };
+    } else if (color?.name === 'a:schemeClr' && /^[A-Za-z0-9]+$/u.test(value ?? '')) {
+      result.baseColor = { theme: value };
+    }
+    // The exported base color is evidence even when a tint, opacity or
+    // theme mapping means another color will be displayed.
+    if (result.baseColor && children(color.inner).length) result.hasColorTransforms = true;
+  }
+  return result;
+}
+
+function exportedSlideBackground(read, slidePart, slide) {
+  const own = declaredSlideBackground(slide);
+  if (own) return { source: 'slide', ...own };
+  const layoutPart = slideLayoutPart(read, slidePart);
+  if (!layoutPart) return null;
+  const layout = first(read(layoutPart), 'p:sldLayout');
+  if (!layout) invalid();
+  const layoutBackground = declaredSlideBackground(layout);
+  if (layoutBackground) return { source: 'layout', ...layoutBackground };
+  // Follow the slide's own layout and that layout's master. A declaration,
+  // including explicit noFill, takes precedence over every ancestor.
+  const masterPart = presentationRelatedPart(read, layoutPart, 'slideMaster',
+    /^(?:\.\.\/|\/ppt\/)(slideMasters\/slideMaster[1-9]\d*\.xml)$/u);
+  if (!masterPart) return null;
+  const master = first(read(masterPart), 'p:sldMaster');
+  if (!master) invalid();
+  const masterBackground = declaredSlideBackground(master);
+  return masterBackground ? { source: 'master', ...masterBackground } : null;
+}
+
+function exportedSlideProperties(read, slidePart, xml) {
+  const slide = first(xml, 'p:sld');
+  if (!slide) invalid();
+  // PresentationML defaults show to true. A present attribute that the
+  // parser cannot interpret gives no evidence that the slide is visible.
+  const show = slide.attributes.show === undefined ? true : drawingBoolean(slide.attributes.show);
+  return { isSkipped: show === undefined ? null : !show, background: exportedSlideBackground(read, slidePart, slide) };
+}
 
 function slideTransform(node) {
   if (!node) return undefined;
@@ -870,6 +933,10 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
     const xml = read(file);
     if (view === 'elements') {
       yield* exportedSlideElements(slideShapeTree(xml, 'p:sld'), index + 1);
+      continue;
+    }
+    if (view === 'properties') {
+      yield { slide: index + 1, ...exportedSlideProperties(read, file, xml) };
       continue;
     }
     const paragraphs = [...xml.matchAll(/<a:p(?=[\s>])[^<>]*>([\s\S]*?)<\/a:p>/gu)].map(match => slideText(match[1]));

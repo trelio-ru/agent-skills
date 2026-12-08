@@ -311,7 +311,7 @@ test('native slide links map to PPTX positions only while the browser order is u
     'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
       + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
     'ppt/slides/slide2.xml': '<p:sld><a:p><a:t>First</a:t></a:p></p:sld>',
-    'ppt/slides/slide1.xml': '<p:sld><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/></p:nvSpPr>'
+    'ppt/slides/slide1.xml': '<p:sld show="0"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/></p:nvSpPr>'
       + '<p:txBody><a:p><a:r><a:t>Body comes first</a:t></a:r></a:p></p:txBody></p:sp>'
       + '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Heading"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
       + '<p:txBody><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
@@ -359,6 +359,10 @@ test('native slide links map to PPTX positions only while the browser order is u
     items: [{ slide: 2, title: 'Second', slideId: 'second', url }],
     pageSize: { width: { magnitude: 12192000, unit: 'EMU' }, height: { magnitude: 6858000, unit: 'EMU' } },
   });
+  await rewriteFixture();
+  assert.deepEqual((await read({ view: 'properties' })).items, [
+    { slide: 2, isSkipped: true, background: null, slideId: 'second', url },
+  ]);
   await rewriteFixture();
   assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'elements' }), perform), {
     representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: null, items: [
@@ -1109,6 +1113,48 @@ test('DOCX structure keeps UTF-16 paragraph locations and nested merged tables s
     }]]] }, { column: 3, columnSpan: 1, text: 'Tail', verticalMerge: 'continue' }]] },
     { kind: 'paragraph', text: 'Finish', offset: 9, endOffset: 15 },
   ]);
+});
+
+test('PPTX slide properties keep declared backgrounds, inheritance and hidden slides distinct', () => {
+  const slideIds = [6, 4, 1, 7, 3, 5];
+  const surface = (root, background, attrs = '') => `<p:${root}${attrs}><p:cSld>${background}</p:cSld></p:${root}>`;
+  const fill = body => '<p:bg><p:bgPr>' + body + '</p:bgPr></p:bg>';
+  const link = (type, part) => `<Relationships><Relationship Id="linked" Type="ooxml/${type}" Target="${part}"/></Relationships>`;
+  const files = {
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst>' + slideIds.map(id => `<p:sldId r:id="r${id}"/>`).join('')
+      + '</p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships>' + slideIds.map(id =>
+      `<Relationship Id="r${id}" Type="ooxml/slide" Target="slides/slide${id}.xml"/>`).join('') + '</Relationships>',
+    'ppt/slides/slide6.xml': surface('sld', fill('<a:noFill/>'), ' show="false"'),
+    'ppt/slides/_rels/slide6.xml.rels': link('slideLayout', 'https://example.invalid/blocked.xml'),
+    'ppt/slides/slide4.xml': surface('sld', '', ' show="1"'),
+    'ppt/slides/_rels/slide4.xml.rels': link('slideLayout', '../slideLayouts/slideLayout2.xml'),
+    'ppt/slideLayouts/slideLayout2.xml': surface('sldLayout', fill('<a:solidFill><a:schemeClr val="accent1"><a:tint val="15000"/>'
+      + '</a:schemeClr></a:solidFill>')),
+    'ppt/slides/slide1.xml': surface('sld', ''),
+    'ppt/slides/_rels/slide1.xml.rels': link('slideLayout', '../slideLayouts/slideLayout5.xml'),
+    'ppt/slideLayouts/slideLayout5.xml': surface('sldLayout', ''),
+    'ppt/slideLayouts/_rels/slideLayout5.xml.rels': link('slideMaster', '/ppt/slideMasters/slideMaster4.xml'),
+    'ppt/slideMasters/slideMaster4.xml': surface('sldMaster', fill('<a:solidFill><a:srgbClr val="123abc"/></a:solidFill>')),
+    'ppt/slides/slide7.xml': surface('sld', '<p:bg><p:bgRef idx="1002"/></p:bg>'),
+    'ppt/slides/slide3.xml': surface('sld', fill('<a:blipFill><a:blip r:link="external"/></a:blipFill>')),
+    'ppt/slides/slide5.xml': surface('sld', '', ' show="unrecognized"'),
+  };
+  const read = slide => [...exportedPresentationStructure(fixtureArchive(files), slide, 'properties')];
+  const expected = [
+    { slide: 1, isSkipped: true, background: { source: 'slide', kind: 'none' } },
+    { slide: 2, isSkipped: false, background: { source: 'layout', kind: 'solid',
+      baseColor: { theme: 'accent1' }, hasColorTransforms: true } },
+    { slide: 3, isSkipped: false, background: { source: 'master', kind: 'solid', baseColor: { rgb: '#123ABC' } } },
+    { slide: 4, isSkipped: false, background: { source: 'slide', kind: 'themeReference', index: 1002 } },
+    { slide: 5, isSkipped: false, background: { source: 'slide', kind: 'picture' } },
+    { slide: 6, isSkipped: null, background: null },
+  ];
+  assert.deepEqual(read(), expected);
+  assert.deepEqual(read(3), [expected[2]]);
+  files['ppt/slideLayouts/_rels/slideLayout5.xml.rels'] = link('slideMaster', '../../outside.xml');
+  assert.throws(() => read(3), /EDITORS_OFFICE_EXPORT_INVALID/u);
+  assert.deepEqual(read(2), [expected[1]]);
 });
 
 test('PPTX speaker notes use only the linked notes body and never copy master text', () => {

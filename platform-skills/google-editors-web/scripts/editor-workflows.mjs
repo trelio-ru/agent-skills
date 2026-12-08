@@ -609,7 +609,8 @@ export function parseWorkflow(name, raw) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (structural) {
-    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables'] : ['slides', 'outline', 'tables', 'elements', 'notes'];
+    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables']
+      : ['slides', 'outline', 'tables', 'elements', 'notes', 'properties'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
       || ['slide', 'paragraph'].some(key => Object.hasOwn(spec, key) && (!Number.isSafeInteger(spec[key]) || spec[key] < 1))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
