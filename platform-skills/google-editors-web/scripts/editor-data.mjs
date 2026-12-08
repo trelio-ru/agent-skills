@@ -93,8 +93,8 @@ export async function readTextExport(receipt, mimeType, sessionId) {
 
 /** Keep physical positions and cell text. In particular, embedded CR/LF,
  * quoted commas and leading zeroes must never move a subsequent cell. */
-export function sliceCsv(text, range) {
-  const { startColumn, startRow, endColumn, endRow } = parseRange(range);
+export function sliceCsv(text, range, options) {
+  const { startColumn, startRow, endColumn, endRow } = parseRange(range, options);
   if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_TEXT_EXPORT_BYTES || text.includes('\0')) {
     throw new Error('EDITORS_CSV_INVALID');
   }

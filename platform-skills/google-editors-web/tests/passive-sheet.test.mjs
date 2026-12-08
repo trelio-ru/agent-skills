@@ -14,7 +14,7 @@ const csv = 'header,value\r\n001,"12,4"\r\nprivate-outside-the-range,x\r\n';
 // Reproduce only the browser's native contract. The fixture has no filesystem
 // API for inline transport. An uncertain click or stale file receipt cannot
 // be mistaken for the selected cells.
-function sheetBrowser({ csvText, address, downloadKind, replySession, changedAfter, expectedInline = true }) {
+function sheetBrowser({ csvText, address, downloadKind, replySession, changedAfter, expectedInline = true, targetSheet, targetAddress }) {
   let view = 'sheet', frame = 0, received = 0;
   const base = { state: 'ready', reason: 'none', sessionId: 'fixture-session', kind: 'trelio.browser-text/v1',
     title: 'Fixture - Google Sheets', documentReference: address, scanLimited: false, nextControlsOffset: null };
@@ -23,9 +23,24 @@ function sheetBrowser({ csvText, address, downloadKind, replySession, changedAft
     if (op === 'read-text') {
       const item = view === 'sheet' ? { label: 'File', x: 1 } : view === 'file'
         ? { label: 'Download ►', x: 2 } : { label: 'Comma-separated values (.csv)', x: 3 };
-      return { ...base, frameId: String(++frame), controls: [{ role: 'menuitem', y: 1, ...item }] };
+      const controls = [];
+      if (view === 'sheets') controls.push({ role: 'menuitem', label: targetSheet, x: 5, y: 1 });
+      else controls.push({ role: 'menuitem', y: 1, ...item });
+      if (targetSheet && view === 'sheet') controls.push(
+        { role: 'button', label: 'All sheets', x: 4, y: 1 },
+        ...(base.documentReference === targetAddress ? [{ role: 'option', label: targetSheet, selected: true }] : []));
+      return { ...base, frameId: String(++frame), controls };
     }
     if (args.frameId !== String(frame)) throw Error('stale fixture frame');
+    if (targetSheet && op === 'click' && view === 'sheet' && args.x === 4) {
+      view = 'sheets';
+      return base;
+    }
+    if (targetSheet && op === 'click' && view === 'sheets' && args.x === 5) {
+      view = 'sheet';
+      base.documentReference = targetAddress;
+      return base;
+    }
     if (op === 'click' && (view === 'sheet' && args.x === 1 || view === 'file' && args.x === 2)) {
       view = view === 'sheet' ? 'file' : 'formats';
       return base;
@@ -86,6 +101,46 @@ test('a bare spreadsheet link binds the active gid and does not require the disp
   assert.equal(position.navigationUrl, url);
 });
 
+test('row search scans the whole rectangle and projects cells in requested order after selecting the named sheet', async () => {
+  const command = 'search-sheet-rows';
+  const targetAddress = url.replace('gid=12', 'gid=13');
+  const base = { spreadsheet_url: url, spreadsheet_id: 'synthetic_spreadsheet', query: 'статус',
+    sheet_name: "'Test! O''Reilly'", range: "'Test! O''Reilly'!B2:D902", include_header_row: true,
+    return_columns: ['D', 'B'], max_matching_rows: 1 };
+  const csvText = 'skip\nunused,Код,статус,Примечание\nunused,001,До СТАТУСа,"A,B\r\nC"\n'
+    + '\n'.repeat(898) + 'unused,002,статус,конец\n';
+  const input = parseWorkflow(command, JSON.stringify(base));
+  const browser = sheetBrowser({ ...normal, csvText, targetAddress, targetSheet: "Test! O'Reilly" });
+  assert.deepEqual(await executeWorkflow(command, input, browser.perform), {
+    url: targetAddress, sheet: "Test! O'Reilly", range: 'B2:D902', representation: 'displayed_values', columns: ['D','B'],
+    includedHeaderRow: 2, matchingRows: 2, rows: [
+      { row: 2, values: ['Примечание','Код'] }, { row: 3, values: ['A,B\r\nC','001'] },
+    ],
+  });
+  assert.equal(browser.received(), 1);
+  const wrongTab = sheetBrowser({ ...normal, csvText, targetAddress, targetSheet: "Test! O'Reilly", changedAfter: url });
+  await assert.rejects(executeWorkflow(command, input, wrongTab.perform), /EDITORS_TARGET_UNVERIFIED/);
+});
+
+test('row search honors relative legacy projection, explicit bounds and the scan cap', async () => {
+  const name = 'search-sheet-rows';
+  const bounded = { spreadsheet_url: url, query: '12,4', start_column: 'B', end_column: 'B', end_row: 3,
+    header_row: null, column_numbers: [1], max_rows: 1 };
+  const parsed = parseWorkflow(name, JSON.stringify(bounded));
+  assert.deepEqual(await executeWorkflow(name, parsed, sheetBrowser(normal).perform), {
+    url, sheet: null, range: 'B1:B3', representation: 'displayed_values', columns: ['B'],
+    includedHeaderRow: null, matchingRows: 1, rows: [{ row: 2, values: ['12,4'] }],
+  });
+  const bounds = { spreadsheet_url: 'synthetic_spreadsheet', range: 'A1:J5000', query: 'test' };
+  assert.equal(parseWorkflow(name, JSON.stringify(bounds)).id, 'synthetic_spreadsheet');
+  for (const [invalid, code] of [
+    [{ ...bounds, range: 'A1:J5001' }, 'EDITORS_RANGE_INVALID'],
+    [{ ...bounded, column_numbers: [2] }, 'EDITORS_RANGE_INVALID'],
+    [{ ...bounds, range: 'Another!A1:B5', sheet_name: 'Target' }, 'EDITORS_TARGET_INVALID'],
+    [{ ...bounds, spreadsheet_id: 'different_spreadsheet' }, 'EDITORS_TARGET_INVALID'],
+  ]) assert.throws(() => parseWorkflow(name, JSON.stringify(invalid)), new RegExp(code));
+});
+
 test('the packaged CLI exposes only declared passive commands and never returns the inline transfer or its other rows', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'trelio-editors-passive-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -101,7 +156,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.equal(descriptor.schemaVersion, 3);
   assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !['setup','show-login','disconnect'].includes(c)).sort());
   assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
-    ['commands','guides','doctor','export-slide-thumbnail','inspect-file','select-sheet','read-sheet-range','find-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
+    ['commands','guides','doctor','export-slide-thumbnail','inspect-file','select-sheet','read-sheet-range','find-sheet-rows','search-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
       'read-drive-profile','list-shared-drives',
       'read-presentation-structure','read-workbook-structure','read-sheet-cells','list-drive-folder-items','list-drive-folder-page','resolve-drive-folder-item','download-drive-original','read-file-comments','list-file-revisions','select-file-revision','read-drive-metadata','search-drive','recent-drive-files','list-drive-file-versions','fetch-drive-file-version'].sort());
 
@@ -114,7 +169,17 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   await writeFile(host, markers + "\nexport const VISUAL_INLINE_TEXT_API='trelio.browser-inline-text/v1';\n" + sheetBrowser.toString()
     + '\nexport const runVisualSession=({operation,args})=>browser.perform(operation,args);\nconst browser=sheetBrowser(' + JSON.stringify(normal) + ');');
   const env = file => ({ TRELIO_VISUAL_SESSION_MODULE_URL: pathToFileURL(file).href, TRELIO_SKILL_ID: 'google-editors-web' });
+  const inputModule = join(directory, 'protected-input.mjs');
+  await writeFile(inputModule, 'export const readSkillInput = async input => input;');
   const before = await readdir(directory);
+  const search = ['search-sheet-rows', '--input-stdin'];
+  const searchInput = { spreadsheet_url: url, range: 'A2:B2', query: '001', header_row: null, return_columns: ['B'] };
+  assert.equal((await runEditors(search, env(oldHost), searchInput)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.equal((await runEditors(['search-sheet-rows', '--spec', JSON.stringify(searchInput)], env(host))).code, 'EDITORS_COMMAND_INVALID');
+  const searchOutput = await runEditors(search, { ...env(host), TRELIO_BROWSER_SESSION_MODULE_URL: pathToFileURL(inputModule).href }, searchInput);
+  assert.equal(searchOutput.state, 'ready');
+  assert.deepEqual(searchOutput.rows, [{ row: 2, values: ['12,4'] }]);
+  assert.ok(!JSON.stringify(searchOutput).includes(searchInput.query));
   const tsv = ['export-file', '--spec', JSON.stringify({ url, mime_type: 'text/tab-separated-values' })];
   assert.equal((await runEditors(tsv, env(oldHost))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   const epub = ['export-file', '--spec', JSON.stringify({ id: 'synthetic_document_1234', format: 'epub' })];

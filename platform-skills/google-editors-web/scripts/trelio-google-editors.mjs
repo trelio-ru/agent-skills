@@ -35,7 +35,7 @@ signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
-const privateInputCommands = [...clipboardCommands, 'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision'];
+const privateInputCommands = [...clipboardCommands, 'search-sheet-rows', 'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
@@ -50,7 +50,7 @@ const commands = Object.freeze({
 });
 
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
-  'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows',
+  'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
@@ -177,7 +177,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && (!slideReference || host.VISUAL_GOOGLE_SLIDE_MAP_API !== 'trelio.visual-google-slide-map/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (['read-sheet-range', 'find-sheet-rows', ...clipboardCommands].includes(operation)
+    if (['read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', ...clipboardCommands].includes(operation)
         && host.VISUAL_INLINE_TEXT_API !== 'trelio.browser-inline-text/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }

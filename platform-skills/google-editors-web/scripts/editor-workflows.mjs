@@ -251,7 +251,7 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
 }
 
 export const workflowCommands = Object.freeze([
-  'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
+  'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'show-document-tabs', 'copy-document',
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
@@ -352,11 +352,81 @@ function literalText(value, limit, allowEmpty = false) {
     && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 
+const sheetSearchBounds = { maximumCells: 50_000 };
+const sheetSearchColumn = /^([A-Za-z]{1,3})$/u;
+const positiveInteger = value => Number.isSafeInteger(value) && value >= 1;
+
+function sheetSearchName(value) {
+  if (!literalText(value, 1024)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const quoted = /^'((?:[^']|'')+)'$/u.exec(value);
+  return quoted ? quoted[1].replaceAll("''", "'") : value;
+}
+
+function parseSheetSearchSpec(spec) {
+  const fields = ['spreadsheet_id', 'spreadsheet_url', 'sheet_name', 'range', 'start_column', 'start_row', 'end_column', 'end_row',
+    'query', 'header_row', 'include_header_row', 'return_columns', 'column_numbers', 'max_columns', 'max_matching_rows', 'max_rows'];
+  const { spreadsheet_id: id, spreadsheet_url: url, sheet_name: name, query } = spec;
+  const isId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{12,180}$/u.test(value);
+  const asUrl = id => `${EDITORS}/spreadsheets/d/${id}/edit`;
+  if (Object.keys(spec).some(key => !fields.includes(key)) || typeof query !== 'string'
+      || !query.length || !query.isWellFormed() || query.includes('\0')
+      || (id != null && !isId(id)) || (url != null && typeof url !== 'string') || (id == null && url == null)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const link = editorLink(url == null ? asUrl(id) : isId(url) ? asUrl(url) : url, 'spreadsheets');
+  if (id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  let sheet = name == null ? null : sheetSearchName(name);
+  let range = spec.range;
+  if (range == null) {
+    const { start_column: startColumn = 'A', start_row: startRow = 1, end_column: endColumn, end_row: endRow } = spec;
+    if (![startColumn, endColumn].every(column => typeof column === 'string' && sheetSearchColumn.test(column))
+        || ![startRow, endRow].every(positiveInteger)) throw new EditorFailure('EDITORS_RANGE_INVALID');
+    range = `${startColumn}${startRow}:${endColumn}${endRow}`;
+  } else {
+    if (typeof range !== 'string') throw new EditorFailure('EDITORS_RANGE_INVALID');
+    // Quoted A1 names can contain both ! and doubled apostrophes. Only a
+    // separator outside that name belongs to the range.
+    const qualified = /^('(?:[^']|'')+'|[^'!]+)!(.+)$/u.exec(range);
+    if (qualified) {
+      const qualifiedSheet = sheetSearchName(qualified[1]);
+      if (sheet !== null && sheet !== qualifiedSheet) throw new EditorFailure('EDITORS_TARGET_INVALID');
+      sheet = qualifiedSheet;
+      range = qualified[2];
+    }
+  }
+  const { startRow, startColumn, endColumn } = parseRange(range, sheetSearchBounds);
+  const { header_row: headerRow = startRow, include_header_row: includeHeader = false,
+    return_columns: letters, column_numbers: offsets, max_columns: maxColumns = 100 } = spec;
+  const maxMatches = spec.max_matching_rows ?? spec.max_rows ?? 100;
+  const width = endColumn - startColumn + 1;
+  if ((headerRow !== null && !positiveInteger(headerRow)) || typeof includeHeader !== 'boolean'
+      || !positiveInteger(maxColumns) || !positiveInteger(maxMatches) || (letters != null && offsets != null)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  let projection;
+  if (letters != null) {
+    if (!Array.isArray(letters)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    projection = letters.map(column => {
+      if (typeof column !== 'string' || !sheetSearchColumn.test(column)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+      return parseRange(`${column}1`).startColumn - startColumn;
+    });
+  } else if (offsets != null) {
+    if (!Array.isArray(offsets) || !offsets.every(positiveInteger)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    projection = offsets.map(column => column - 1);
+  } else {
+    projection = Array.from({ length: Math.min(width, maxColumns) }, (_, index) => index);
+  }
+  if (projection.some(index => index < 0 || index >= width)) throw new EditorFailure('EDITORS_RANGE_INVALID');
+  return { ...link, sheet, range, startRow, query, headerRow, includeHeader, maxMatches, projection,
+    columns: projection.map(index => lettersForColumn(startColumn + index)) };
+}
+
 export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'export-file') return parseExportSpec(spec);
+  if (name === 'search-sheet-rows') return parseSheetSearchSpec(spec);
   if (name === 'read-drive-profile') {
     if (Object.keys(spec).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { kind: 'drive-profile', url: DRIVE + '/drive/my-drive', collection: true };
@@ -2330,6 +2400,72 @@ async function exportSheetPdf(editor, layout) {
   return receipt;
 }
 
+async function selectSheetForRead(editor, sheet) {
+  editor.requireActiveSheet();
+  let selected = sheet === null ? null : await selectSheet(editor, sheet, { allowMissingMenuItem: true });
+  if (!selected) {
+    const tabs = exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
+    const target = sheet === null ? tabs[0] : tabs.find(tab => displayText(tab.name) === sheet);
+    if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    // All sheets exposes visible tabs only. Unhiding a physical first tab
+    // would mutate a workbook during a read.
+    if (target.state !== 'visible') {
+      throw new EditorFailure(sheet === null ? 'EDITORS_FIRST_SHEET_HIDDEN' : 'EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    const label = displayText(target.name);
+    if (tabs.filter(tab => displayText(tab.name) === label).length !== 1) {
+      throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    }
+    const others = tabs.filter(tab => tab !== target && tab.state === 'visible').map(tab => displayText(tab.name));
+    if (sheet === null && others.length) selected = await selectSheet(editor, label, { allowMissingMenuItem: true });
+    if (!selected && others.length) {
+      // A native All sheets menu can omit the active tab and expose its
+      // button without a selected flag. Prove the omission against the full
+      // set of other visible tabs from the same verified workbook.
+      const offered = await listSheetMenuNames(editor);
+      if (offered.length !== others.length || !others.every(name => offered.includes(name))) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+    }
+    sheet = label;
+  }
+  if (selected) {
+    editor.url = selected.url;
+    editor.navigationUrl = undefined;
+  }
+  return sheet;
+}
+
+async function searchSheetRows(editor, spec) {
+  let sheet = spec.sheet;
+  if (sheet !== null || !new URL(spec.url).hash) {
+    editor.stage = 'sheet_search_target';
+    sheet = await selectSheetForRead(editor, sheet);
+  }
+  editor.requireActiveSheet();
+  editor.stage = 'sheet_search_values';
+  const csv = await download(editor, 'csv', { inlineCsv: true });
+  const values = sliceCsv(csv.text, spec.range, sheetSearchBounds);
+  const query = spec.query.toLowerCase();
+  const rows = [];
+  let matchingRows = 0;
+  const project = (row, cells) => ({ row, values: spec.projection.map(index => cells[index]) });
+  const header = values[spec.headerRow === null ? -1 : spec.headerRow - spec.startRow];
+  if (spec.includeHeader && header) rows.push(project(spec.headerRow, header));
+  for (const [offset, cells] of values.entries()) {
+    const row = spec.startRow + offset;
+    if (row === spec.headerRow || !cells.some(value => value.toLowerCase().includes(query))) continue;
+    // A match in a non-returned column still counts. The result limit only
+    // limits payload size, so keep counting through the end of the range.
+    matchingRows++;
+    if (matchingRows <= spec.maxMatches) rows.push(project(row, cells));
+  }
+  const result = { url: editor.url, sheet, range: spec.range, representation: 'displayed_values', columns: spec.columns,
+    includedHeaderRow: spec.includeHeader && header ? spec.headerRow : null, matchingRows, rows };
+  if (Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+  return result;
+}
+
 async function exportFile(editor, sheetPdfExport) {
   editor.stage = 'export_target';
   const opened = await editor.reopen();
@@ -2353,33 +2489,7 @@ async function exportFile(editor, sheetPdfExport) {
   }
   if (editor.spec.firstSheet) {
     editor.stage = `${format}_first_sheet`;
-    const tabs = exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
-    const [first] = tabs;
-    // All sheets offers visible tabs. A hidden physical first tab cannot be
-    // opened by that read-only action, and unhiding would change the workbook.
-    if (!first) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-    if (first.state !== 'visible') throw new EditorFailure('EDITORS_FIRST_SHEET_HIDDEN', editor.stage);
-    const label = displayText(first.name);
-    if (tabs.filter(tab => displayText(tab.name) === label).length !== 1) {
-      throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
-    }
-    const others = tabs.slice(1).filter(tab => tab.state === 'visible').map(tab => displayText(tab.name));
-    editor.requireActiveSheet();
-    if (others.length) {
-      const selected = await selectSheet(editor, label, { allowMissingMenuItem: true });
-      if (selected) {
-        editor.url = selected.url;
-        editor.navigationUrl = undefined;
-      } else {
-        // All sheets can omit the active tab and expose its tab button
-        // without a selected flag. Prove that omission by reconciling the
-        // entire native menu with the other visible tabs in this workbook.
-        const offered = await listSheetMenuNames(editor);
-        if (offered.length !== others.length || !others.every(name => offered.includes(name))) {
-          throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-        }
-      }
-    }
+    await selectSheetForRead(editor, null);
   }
   editor.stage = 'export_menu';
   return download(editor, format);
@@ -3766,6 +3876,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'read-drive-metadata') return openDriveMetadata(editor, driveFolderDetails);
   if (name === 'export-file') return exportFile(editor, sheetPdfExport);
   const opened = editor.verifyTitle(await editor.reopen());
+  if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
   if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
