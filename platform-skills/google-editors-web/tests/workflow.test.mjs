@@ -2180,6 +2180,104 @@ test('comments read the exact editor panel and group replies before issuing a bo
   assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
+test('ordinary Drive comments use the exact preview and read only proved comment cards', async () => {
+  const command = 'read-file-comments';
+  const id = 'synthetic_drive_pdf_1234';
+  const url = `https://drive.google.com/file/d/${id}/view`;
+  const entry = `https://drive.google.com/open?id=${id}`;
+  const cards = ['Current comment', 'Resolved comment'].map((text, index) => ({
+    role: 'listitem', itemTop: 20 + index * 80, x: 510, y: 120 + index * 80,
+    label: index ? 'Статус комментария: Решено. Автор: Reviewer. Ответов: 0.'
+      : 'Comment status: Open. Author: Reviewer. Replies: 1.',
+    itemText: 'Reviewer\n13:05\n' + text + (index ? '' : '\nOther reviewer\n13:20\nReply'),
+  }));
+  const fixture = ({ shown = false, foreign = false, unproved = false, limited = false, unrelated = false } = {}) => {
+    let view = 'preview', count = 0;
+    const operations = [];
+    async function perform(operation, args) {
+      const state = { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Sample.pdf – Google Drive',
+        sessionId: 'native-preview', documentReference: foreign ? url.replace(id, 'synthetic_other_file') : url,
+        scanLimited: false, nextControlsOffset: null };
+      if (operation === 'navigate') {
+        assert.ok([url, entry].includes(args.url));
+        return state;
+      }
+      if (operation === 'read-text') {
+        if (args.controlView === 'list-items') {
+          assert.ok(shown);
+          assert.equal(view, 'preview');
+          assert.equal(args.controlQuery, ':');
+          const itemList = cards.map((card, index) => index === 0 && limited ? { ...card, itemTextLimited: true } : card);
+          if (unrelated) itemList.push({ ...cards[0], label: 'Details: Other', itemTop: 180 });
+          return { ...state, controls: unproved ? [] : itemList, frameId: String(++count),
+            ...(!unproved && { listViewport: { top: 0, remaining: 0, height: 300 } }) };
+        }
+        if (args.controlMatch) {
+          assert.equal(args.controlMatch.role, view === 'menu' ? 'menuitem' : 'button');
+          assert.ok(args.controlMatch.labels.includes(view === 'menu'
+            ? (shown ? 'Скрыть комментарии' : 'Показать комментарии') : 'Другие действия'));
+        } else if (view === 'menu') {
+          assert.equal(args.controlQuery, 'Скрыть комментарии');
+        }
+        return { ...state, frameId: String(++count), controls: view === 'menu'
+          ? [{ role: 'menuitem', label: shown ? 'Скрыть комментарии' : 'Показать комментарии', x: 320, y: 40 }]
+          : [{ role: 'button', label: 'Другие действия', x: 300, y: 20 }] };
+      }
+      assert.equal(args.frameId, String(count));
+      if (operation === 'click' && view === 'preview') {
+        assert.equal(args.x, 300);
+        operations.push('more');
+        view = 'menu';
+      } else if (operation === 'click' && view === 'menu' && !shown) {
+        assert.equal(args.x, 320);
+        operations.push('show');
+        shown = true;
+        view = 'preview';
+      } else {
+        assert.equal(operation, 'key');
+        assert.equal(args.key, 'Escape');
+        assert.ok(shown && view === 'menu');
+        operations.push('dismiss_menu');
+        view = 'preview';
+      }
+      return state;
+    }
+    return { perform, operations };
+  };
+  const run = (input, config) => {
+    const view = fixture(config);
+    return { ...view, result: executeWorkflow(command, parser(command, input), view.perform, { controlMatchEnabled: true }) };
+  };
+  const firstView = run({ id, page_size: 1 });
+  const first = await firstView.result;
+  assert.equal(first.url, url);
+  assert.equal(first.kind, 'drive-file');
+  assert.equal(first.items[0].comment.text, 'Current comment');
+  assert.equal(first.items[0].replies[0].text, 'Reply');
+  assert.deepEqual(firstView.operations, ['more', 'show']);
+  const nextView = run({ url, id, page_token: first.nextCursor }, { shown: true });
+  const next = await nextView.result;
+  assert.equal(next.items[0].state, 'Решено');
+  assert.equal(next.items[0].comment.text, 'Resolved comment');
+  assert.equal(next.nextCursor, null);
+  assert.deepEqual(nextView.operations, ['more', 'dismiss_menu']);
+  const foreign = run({ id }, { foreign: true });
+  await assert.rejects(foreign.result, /EDITORS_TARGET_UNVERIFIED/u);
+  assert.deepEqual(foreign.operations, []);
+  await assert.rejects(run({ url }, { unproved: true }).result, /EDITORS_UI_UNSUPPORTED/u);
+  await assert.rejects(run({ url }, { unrelated: true }).result, /EDITORS_UI_UNSUPPORTED/u);
+  await assert.rejects(run({ url, page_token: first.nextCursor }, { shown: true, limited: true }).result,
+    /EDITORS_TARGET_UNVERIFIED/u);
+  const oldHost = fixture();
+  await assert.rejects(executeWorkflow(command, parser(command, { url }), oldHost.perform), /EDITORS_HOST_UPGRADE_REQUIRED/u);
+  assert.deepEqual(oldHost.operations, []);
+  assert.throws(() => parser(command, { id: 'synthetic_other_file', url }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parser(command, { id, page_size: 1, limit: 2 }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parser(command, { id, limit: 21 }), /EDITORS_SPEC_INVALID/u);
+  assert.equal(parser(command, { id, page_size: 100 }).limit, 20);
+  assert.throws(() => parser(command, { id, include_deleted: true }), /EDITORS_UI_UNSUPPORTED/u);
+});
+
 test('Sheets comment batch binds one publication click to the selected cell and verifies the entire discussion delta', async () => {
   const command = 'bulk-update-file-comments';
   const url = 'https://docs.google.com/spreadsheets/d/syntheticSheet123456/edit#gid=17';

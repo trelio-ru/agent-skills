@@ -115,8 +115,8 @@ metadata:
 - `export-file` для всех вкладок Документа принимает `documentTabScope: "all"`.
 - Версии файла Диска — `list-drive-file-versions`, `fetch-drive-file-version`,
   `upload-drive-file-version`.
-- `read-file-comments` читает карточки обсуждений Документов, Таблиц и
-  Презентаций. Для продолжения передай `nextCursor` в той же сессии.
+- `read-file-comments` читает обсуждения по `url` или `id`.
+  Для продолжения передай `nextCursor` в той же сессии.
 - `bulk-update-file-comments` для Sheets: `parameters.skillInput` с `url` или
   `id` и до 20 `comments:[{content,sheet_cell_range:"'Лист 1'!C7"}]`.
   Одна ячейка и одна строка до 512 символов. Сверка — `read-file-comments`.

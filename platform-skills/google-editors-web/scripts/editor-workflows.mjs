@@ -279,6 +279,26 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
   return { ...options, id: link?.id ?? id, url: open.href, openByDriveId: true };
 }
 
+function parseFileComments({ url, id, title, page_size: pageSize, page_token: pageToken, include_deleted: includeDeleted,
+  limit = pageSize, cursor = pageToken ?? undefined, ...extra }) {
+  if (Object.keys(extra).length || url == null && id == null || url != null && typeof url !== 'string'
+    || id != null && (typeof id !== 'string' || !nativeFileId.test(id)) || title !== undefined && typeof title !== 'string'
+    || pageSize !== undefined && limit !== pageSize || pageToken != null && cursor !== pageToken
+    || limit !== undefined && (!positiveInteger(limit) || pageSize === undefined && limit > 20)
+    || cursor !== undefined && (typeof cursor !== 'string' || !pageCursorPattern.test(cursor))
+    || includeDeleted !== undefined && typeof includeDeleted !== 'boolean') {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (includeDeleted) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'file_comments');
+  // The connector supplies a maximum, so a larger page_size can continue
+  // with the browser's cursor. The legacy limit keeps its declared bounds.
+  const options = { title, limit: limit === undefined ? undefined : Math.min(limit, 20), cursor };
+  if (url == null) return { ...options, id, url: `${DRIVE}/open?id=${id}`, openByDriveId: true };
+  const link = editorLink(url);
+  if (link.kind === 'drive-folder' || id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  return { ...options, ...link };
+}
+
 export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'replace-document-text-batch', 'delete-document-range',
   'insert-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
@@ -315,7 +335,6 @@ const fields = {
   'upload-drive-file-version': ['file', 'folderUrl'],
   'list-drive-file-versions': ['folderUrl', 'cursor', 'limit'],
   'fetch-drive-file-version': ['folderUrl', 'revisionRef', 'view', 'offset', 'limit'],
-  'read-file-comments': ['cursor', 'limit'],
   'list-file-revisions': ['cursor', 'limit'],
   'select-file-revision': ['revisionRef'],
   'export-slide-thumbnail': [],
@@ -582,6 +601,7 @@ export function parseWorkflow(name, raw) {
     return { ...spec, ...link };
   }
   if (name === 'export-file') return parseExportSpec(spec);
+  if (name === 'read-file-comments') return parseFileComments(spec);
   if (name === 'read-sheet-range') return parseSheetRangeRead(spec);
   if (name === 'bulk-update-file-comments') return parseSheetCommentBatch(spec);
   if (name === 'search-sheet-rows') return parseSheetSearchSpec(spec);
@@ -688,7 +708,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'duplicate-sheet-in-new-spreadsheet') optional.push('newSheetName');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
-  if (['list-drive-folder-page', 'read-file-comments', 'list-file-revisions'].includes(name)) optional.push('limit', 'cursor');
+  if (['list-drive-folder-page', 'list-file-revisions'].includes(name)) optional.push('limit', 'cursor');
   if (name === 'list-drive-folder-page') optional.push('includeLinks', 'includeDetails');
   if (['upload-drive-file', 'import-office-file', 'convert-office-file'].includes(name)) optional.push('newTitle');
   if (name === 'find-sheet-rows') optional.push('sheet');
@@ -943,7 +963,7 @@ export function parseWorkflow(name, raw) {
   }
   const revisionReference = name === 'select-file-revision' || name === 'copy-file-revision';
   if (name === 'list-file-revisions' && link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
-  if (name === 'read-file-comments' || revisionReference) {
+  if (revisionReference) {
     if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
     if (Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
       || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))) {
@@ -3652,6 +3672,9 @@ async function readDriveFolder(editor, opened, offset = 0) {
 
 const discussionToolbar = /^(?:Show all comments(?:\s.*)?|Показать все комментарии(?: Новых комментариев: \d+)?)$/u;
 const discussionLabels = ['Статус комментария:', 'Comment status:'];
+const showDriveComments = ['Показать комментарии', 'Show comments column'];
+const hideDriveComments = ['Скрыть комментарии', 'Hide comments column'];
+const driveDiscussionCardLabel = /^(?:(?:Comments|Комментарии)\. )?(?:Comment status|Статус комментария): /u;
 const discussionScopes = {
   document: ['Все вкладки', 'All tabs'],
   spreadsheets: ['Все листы', 'All sheets'],
@@ -3709,28 +3732,89 @@ async function toggleFileDiscussion(editor) {
   await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label });
 }
 
+async function openDriveDiscussion(editor) {
+  if (!editor.controlMatchEnabled) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
+  const control = async (role, labels) => {
+    // Keep the host's exact control identity on the input frame. A menu
+    // redraw between observation and the click must not send another action.
+    const frame = await editor.observe({ controlMatch: { role, labels } });
+    const item = frame.controls[0];
+    if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length !== 1
+      || item.role !== role || !labels.includes(item.label)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    return { frame, item };
+  };
+  const more = await control('button', ['More actions', 'More options', 'More', 'Другие действия', 'Ещё']);
+  await editor.click(more);
+  const action = await control('menuitem', [...showDriveComments, ...hideDriveComments]);
+  // The opposite native action proves that the column is already shown.
+  // Dismiss only the menu in that case, leaving the comments themselves alone.
+  if (hideDriveComments.includes(action.item.label)) {
+    // A marked frame admits only its marked click. Use a fresh ordinary
+    // frame of this same open menu for the non-mutating dismissal.
+    const menu = await editor.control(hideDriveComments, 'menuitem', action.item.label);
+    await editor.call('key', { frameId: menu.frame.frameId, key: 'Escape' });
+  } else {
+    await editor.click(action);
+  }
+}
+
+async function readFileCommentsFromTarget(editor, spec) {
+  const opened = await editor.reopen();
+  if (spec.openByDriveId) {
+    // The resolver checked the exact ID before discovering the native route.
+    // Pin that session and the resolved file for all following observations.
+    spec = parseFileComments({ url: opened.documentReference, title: spec.title, limit: spec.limit, cursor: spec.cursor });
+    const resolved = new Editor(editor.perform, spec, editor.platform);
+    resolved.controlMatchEnabled = editor.controlMatchEnabled;
+    resolved.pinSession(opened);
+    resolved.verifyTarget(opened);
+    editor = resolved;
+  }
+  return readFileComments(editor, editor.verifyTitle(opened), spec);
+}
+
 async function readFileComments(editor, opened, spec) {
   editor.stage = 'file_comments';
   let pane = opened;
-  if (!discussionPanel(pane, spec.kind)) {
-    await toggleFileDiscussion(editor);
-    pane = await editor.observe();
+  const drivePreview = spec.kind === 'drive-file';
+  let controlQuery;
+  if (drivePreview) {
+    await openDriveDiscussion(editor);
+    // Both known card label formats have a colon. Read one native list
+    // instead of choosing a language from the independent toolbar.
+    controlQuery = ':';
+  } else {
+    if (!discussionPanel(pane, spec.kind)) {
+      await toggleFileDiscussion(editor);
+      pane = await editor.observe();
+    }
+    if (pane.scanLimited || !discussionPanel(pane, spec.kind)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    controlQuery = pane.text.split('\n').includes('Все комментарии') ? discussionLabels[0] : discussionLabels[1];
   }
-  if (pane.scanLimited || !discussionPanel(pane, spec.kind)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
   const after = cursor ? Number(cursor[1]) : 0;
   const target = after + (spec.limit ?? 10);
-  const controlQuery = pane.text.split('\n').includes('Все комментарии') ? discussionLabels[0] : discussionLabels[1];
-  const observeCards = controlOffset => editor.observe({ controlView: 'list-items', controlQuery,
-    ...(controlOffset === undefined ? {} : { controlOffset }) });
+  const observeCards = async controlOffset => {
+    const frame = await editor.observe({ controlView: 'list-items', controlQuery,
+      ...(controlOffset === undefined ? {} : { controlOffset }) });
+    // Only list items with native status labels can supply preview evidence.
+    // A broad match from an unrelated list or no match does not describe the
+    // comments column. The common pager still verifies the viewport.
+    if (drivePreview && (!frame.controls.length || frame.controls.some(item => item.role !== 'listitem'
+      || !driveDiscussionCardLabel.test(item.label)))) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    }
+    return frame;
+  };
   const frame = await observeCards();
-  if (!frame.controls.length && !frame.scanLimited && !cursor
+  if (!drivePreview && !frame.controls.length && !frame.scanLimited && !cursor
     && /^(?:Start a discussion|Начните обсуждение)$/mu.test(pane.text)) {
     return { kind: spec.kind, url: editor.url, items: [], nextCursor: null };
   }
   const { ordered, moreInPanel } = await readSidePanelCards(editor, observeCards, frame, target);
   const prefixHash = count => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url,
-    ordered.slice(0, count).map(({ label, itemText }) => [label, itemText])])).digest('base64url');
+    ordered.slice(0, count).map(({ label, itemText, itemTextLimited }) => drivePreview
+      ? [label, itemText, itemTextLimited === true] : [label, itemText])])).digest('base64url');
   if (cursor && (after >= ordered.length || prefixHash(after) !== cursor[2])) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
@@ -3966,7 +4050,8 @@ async function readSidePanelCards(editor, observeCards, initialFrame, target, { 
     }
     for (const [top, item] of visible) {
       const prior = cards.get(top);
-      if (prior && (prior.label !== item.label || prior.itemText !== item.itemText || prior.current !== item.current)) {
+      if (prior && (prior.label !== item.label || prior.itemText !== item.itemText || prior.current !== item.current
+        || (prior.itemTextLimited === true) !== (item.itemTextLimited === true))) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
       cards.set(top, item);
@@ -5626,6 +5711,7 @@ export async function executeWorkflow(name, spec, perform, {
     return downloadDriveOriginal(editor);
   }
   if (name === 'read-drive-metadata') return spec.view === 'access' ? readVisibleDriveAccess(editor) : openDriveMetadata(editor, driveFolderDetails);
+  if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
   if (name === 'export-file') return exportFile(editor, sheetPdfExport);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
@@ -5634,7 +5720,6 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
   if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
   if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
-  if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
   if (name === 'import-office-file') return importOfficeFile(editor, opened, spec);
   if (name === 'convert-office-file') return convertOfficeFile(editor, spec);
