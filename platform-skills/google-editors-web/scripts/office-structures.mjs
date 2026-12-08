@@ -35,6 +35,7 @@ function children(fragment) {
 
 const nodes = (fragment, name) => children(fragment).filter(item => item.name === name);
 const first = (fragment, name) => nodes(fragment, name)[0];
+const localName = name => name.slice(name.lastIndexOf(':') + 1);
 const textOf = node => node ? decodeXml(node.inner) : '';
 const integer = (value, fallback = 0) => {
   if (value === undefined) return fallback;
@@ -206,23 +207,60 @@ function worksheetIntersection(reference, bounds) {
   return top <= bottom && left <= right ? { top, bottom, left, right } : null;
 }
 
+const threadedCommentRelationship = 'http://schemas.microsoft.com/office/2017/10/relationships/threadedComment';
+const threadedCommentNamespace = 'http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments';
+const uuid = '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}';
+const nativeThreadId = new RegExp('^(?:\\{(' + uuid + ')\\}|(' + uuid + '))$', 'u');
+const legacyThreadAuthor = new RegExp('^tc=\\{(' + uuid + ')\\}$', 'u');
+
+function worksheetAnnotationTarget(part, relationship) {
+  // Both relationships are internal OOXML parts. An external hyperlink can
+  // be returned as data, but cannot supply a worksheet note or thread.
+  const { Target: name, TargetMode: mode } = relationship;
+  if (!name || (mode && mode !== 'Internal')) invalid();
+  const target = name.startsWith('/') ? name.slice(1) : posix.join(posix.dirname(part), name);
+  if (!/^xl\/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.xml$/u.test(target)) invalid();
+  return target;
+}
+
+function worksheetThreadKeys(read, part, relationship, bounds) {
+  const xml = read(worksheetAnnotationTarget(part, relationship));
+  const namespaceMatches = (node, scope = node) => {
+    const colon = node.name.indexOf(':');
+    const key = colon < 0 ? 'xmlns' : 'xmlns:' + node.name.slice(0, colon);
+    return (node.attributes[key] ?? scope.attributes[key]) === threadedCommentNamespace;
+  };
+  const root = children(xml).find(node => localName(node.name) === 'ThreadedComments' && namespaceMatches(node));
+  if (!root) invalid();
+  const keys = new Set();
+  for (const node of children(root.inner)) {
+    if (localName(node.name) !== 'threadedComment' || !namespaceMatches(node, root)) continue;
+    const match = nativeThreadId.exec(node.attributes.id ?? '');
+    if (!match) continue;
+    const { startRow: row, startColumn: column, endRow, endColumn } = parseRange(node.attributes.ref);
+    if (row !== endRow || column !== endColumn) invalid();
+    if (row < bounds.startRow || row > bounds.endRow || column < bounds.startColumn || column > bounds.endColumn) continue;
+    keys.add(row + ':' + column + ':' + (match[1] ?? match[2]).toLowerCase());
+  }
+  return keys;
+}
+
 function worksheetCellAnnotations(read, part, worksheet, bounds, { includeHyperlinks }) {
   const annotations = new Map();
   const links = includeHyperlinks ? nodes(first(worksheet.inner, 'hyperlinks')?.inner ?? '', 'hyperlink') : [];
   const relationshipPart = posix.join(posix.dirname(part), '_rels', posix.basename(part) + '.rels');
   const relationships = new Map();
-  let commentsPart;
+  let commentsPart, threadRelationship;
   if (read.has(relationshipPart)) {
     const root = first(read(relationshipPart), 'Relationships');
     if (!root) invalid();
     for (const { attributes: relation } of nodes(root.inner, 'Relationship')) {
       if (relation.Type?.endsWith('/comments')) {
-        // A worksheet's legacy cell notes live in one related XML part.
-        // Resolve its package path; never resolve a URL or a host file.
-        if (commentsPart || !relation.Target || (relation.TargetMode && relation.TargetMode !== 'Internal')) invalid();
-        const target = relation.Target.startsWith('/') ? relation.Target.slice(1) : posix.join(posix.dirname(part), relation.Target);
-        if (!/^xl\/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.xml$/u.test(target)) invalid();
-        commentsPart = target;
+        if (commentsPart) invalid();
+        commentsPart = worksheetAnnotationTarget(part, relation);
+      } else if (relation.Type === threadedCommentRelationship) {
+        if (threadRelationship) invalid();
+        threadRelationship = relation;
       } else if (includeHyperlinks && relation.Type?.endsWith('/hyperlink')) {
         if (!relation.Id || relationships.has(relation.Id)) invalid();
         relationships.set(relation.Id, relation);
@@ -240,10 +278,22 @@ function worksheetCellAnnotations(read, part, worksheet, bounds, { includeHyperl
     const comments = first(read(commentsPart), 'comments');
     const list = comments && first(comments.inner, 'commentList');
     if (!list) invalid();
+    let authors, threadKeys;
     for (const { attributes, inner } of nodes(list.inner, 'comment')) {
       const { startRow: row, startColumn: column, endRow, endColumn } = parseRange(attributes.ref);
       if (row !== endRow || column !== endColumn) invalid();
       if (row < bounds.startRow || row > bounds.endRow || column < bounds.startColumn || column > bounds.endColumn) continue;
+      if (threadRelationship && /^\d+$/u.test(attributes.authorId ?? '')) {
+        authors ??= nodes(first(comments.inner, 'authors')?.inner ?? '', 'author');
+        const id = legacyThreadAuthor.exec(textOf(authors[Number(attributes.authorId)]))?.[1];
+        if (id) {
+          // A legacy compatibility record belongs to a discussion only when
+          // this worksheet's thread has both its author UUID and exact cell.
+          // User-authored notes can have the same address or placeholder text.
+          threadKeys ??= worksheetThreadKeys(read, part, threadRelationship, bounds);
+          if (threadKeys.has(row + ':' + column + ':' + id.toLowerCase())) continue;
+        }
+      }
       const text = first(inner, 'text');
       if (!text) invalid();
       // A rich note has text runs. Phonetic readings and their properties
@@ -629,7 +679,6 @@ const slideText = xml => flatText(xml, 'a:t', { 'a:br': '\n', 'a:tab': '\t' });
 const paragraphRuns = (body, name, read) => nodes(body, name).map(item => read(item.inner)).join('\n');
 
 // Office may use different namespace prefixes for the same chart elements.
-const localName = name => name.slice(name.lastIndexOf(':') + 1);
 const chartChildren = (element, name) => children(element?.inner ?? '')
   .filter(node => name === undefined || localName(node.name) === name);
 const chartChild = (element, ...path) => path.reduce((parent, name) => chartChildren(parent, name)[0], element);

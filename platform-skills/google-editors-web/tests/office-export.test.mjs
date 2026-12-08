@@ -1531,6 +1531,70 @@ test('XLSX annotation reads bind relationships to the selected sheet and include
   assert.throws(() => [...exportedSheetCells(broken, 'Notes', 'A2:C3', options)], /EDITORS_OFFICE_EXPORT_INVALID/u);
 });
 
+const threadRelationshipType = 'http://schemas.microsoft.com/office/2017/10/relationships/threadedComment';
+const threadNamespace = 'http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments';
+const threadUuid = 'aaaa0000-0000-4000-8000-012345abcdef';
+const differentThreadUuid = 'bbbb0000-0000-4000-8000-012345abcdef';
+
+test('XLSX legacy placeholders require the same worksheet, cell and threaded author UUID', () => {
+  const thread = (ref, id, prefix = '') => '<' + prefix + 'threadedComment ref="' + ref + '" id="' + id + '"/>';
+  const legacy = (ref, authorId, note) => '<comment ref="' + ref + '" authorId="' + authorId + '"><text><t>'
+    + note + '</t></text></comment>';
+  const comments = (...records) => '<comments><authors><author>tc={' + threadUuid + '}</author><author>QA author</author>'
+    + '<author>TC={' + threadUuid + '}</author></authors><commentList>' + records.join('') + '</commentList></comments>';
+  const relationships = (number, threadTarget = '../threadedComments/thread' + number + '.xml') => '<Relationships>'
+    + '<Relationship Id="legacy" Type="ooxml/comments" Target="../comments' + number + '.xml"/>'
+    + '<Relationship Id="threads" Type="' + threadRelationshipType + '" Target="' + threadTarget + '"/></Relationships>';
+  const files = {
+    'xl/workbook.xml': '<workbook><sheets><sheet name="One" r:id="main"/><sheet name="Two" r:id="adjacent"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
+      + '<Relationship Id="adjacent" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>5</v></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet2.xml': '<worksheet><sheetData/></worksheet>',
+    'xl/worksheets/_rels/sheet1.xml.rels': relationships(1),
+    'xl/worksheets/_rels/sheet2.xml.rels': relationships(2, '/xl/threadedComments/thread2.xml'),
+    'xl/comments1.xml': comments(
+      legacy('A1', 0, 'Arbitrary fallback text'),
+      legacy('B2', 1, 'Real note at a cell with a thread'),
+      legacy('C2', 1, '[Threaded comment]'),
+      legacy('D2', 0, 'Same UUID at another address'),
+      legacy('E2', 0, 'Different thread at the same address'),
+      legacy('F2', 2, 'Similar author marker'),
+    ),
+    'xl/comments2.xml': comments(legacy('A1', 0, 'Same UUID and address, different worksheet')),
+    'xl/threadedComments/thread1.xml': '<tc:ThreadedComments xmlns:tc="' + threadNamespace + '">'
+      + thread('A1', '{' + threadUuid.toUpperCase() + '}', 'tc:') + thread('B2', '{' + threadUuid + '}', 'tc:')
+      + thread('E2', '{' + differentThreadUuid + '}', 'tc:') + thread('F2', '{' + threadUuid + '}', 'tc:')
+      + '</tc:ThreadedComments>',
+    'xl/threadedComments/thread2.xml': '<ThreadedComments xmlns="' + threadNamespace + '">'
+      + thread('A1', '{' + differentThreadUuid + '}') + '</ThreadedComments>',
+  };
+  const archive = fixtureArchive(files);
+  const options = { includeAnnotations: true };
+  assert.deepEqual([...exportedSheetCells(archive, 'One', 'A1:F2', options)], [
+    { cell: 'A1', value: 5 },
+    { cell: 'B2', note: 'Real note at a cell with a thread' },
+    { cell: 'C2', note: '[Threaded comment]' },
+    { cell: 'D2', note: 'Same UUID at another address' },
+    { cell: 'E2', note: 'Different thread at the same address' },
+    { cell: 'F2', note: 'Similar author marker' },
+  ]);
+  assert.deepEqual([...exportedSheetCells(archive, 'Two', 'A1', options)], [
+    { cell: 'A1', note: 'Same UUID and address, different worksheet' },
+  ]);
+  const areas = [{ sheet: 'One', range: 'A1' }, { sheet: 'Two', range: 'A1' }];
+  assert.deepEqual([...exportedSheetCellRanges(archive, areas, { cellFields: new Set(['note']) })], [
+    { rangeIndex: 1, sheet: 'One', range: 'A1', empty: true },
+    { rangeIndex: 2, sheet: 'Two', range: 'A1', cell: 'A1', note: 'Same UUID and address, different worksheet' },
+  ]);
+
+  const unsafe = fixtureArchive({ ...files, 'xl/worksheets/_rels/sheet1.xml.rels': relationships(1, '../outside/../../foreign.xml') });
+  assert.deepEqual([...exportedSheetCells(unsafe, 'One', 'B2', options)], [
+    { cell: 'B2', note: 'Real note at a cell with a thread' },
+  ], 'a normal author does not need the thread part');
+  assert.throws(() => [...exportedSheetCells(unsafe, 'One', 'A1', options)], /EDITORS_OFFICE_EXPORT_INVALID/u);
+});
+
 test('the packaged Sheets CellData mask selects entered values and notes before pagination', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editor-sheet-cell-mask-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -1558,11 +1622,16 @@ test('the packaged Sheets CellData mask selects entered values and notes before 
     'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="B2"><v>10</v></c></row>'
       + '<row r="8"><c r="H8"><f t="shared" si="9"/><v>17</v></c><c r="I8" t="e"><v>#N/A</v></c></row></sheetData></worksheet>',
     'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships><Relationship Id="legacy" Type="ooxml/comments" Target="../comments1.xml"/>'
-      + '<Relationship Id="web" Type="ooxml/hyperlink" Target="https://example.test/guide" TargetMode="External"/></Relationships>',
+      + '<Relationship Id="web" Type="ooxml/hyperlink" Target="https://example.test/guide" TargetMode="External"/>'
+      + '<Relationship Id="thread" Type="' + threadRelationshipType + '" Target="../threadedComments/thread1.xml"/></Relationships>',
     'xl/worksheets/_rels/sheet2.xml.rels': '<Relationships><Relationship Id="legacy" Type="ooxml/comments" Target="../comments2.xml"/></Relationships>',
-    'xl/comments1.xml': '<comments><commentList><comment ref="B2"><text><t>First tab</t></text></comment>'
+    'xl/comments1.xml': '<comments><authors><author>Test author</author><author>tc={' + threadUuid + '}</author></authors>'
+      + '<commentList><comment ref="B2" authorId="0"><text><t>First tab</t></text></comment>'
+      + '<comment ref="D2" authorId="1"><text><t>[Threaded comment]</t></text></comment>'
       + '<comment ref="C4"><text><t>Note on array follower</t></text></comment>'
       + '<comment ref="D4"><text><t>Note on empty cell</t></text></comment></commentList></comments>',
+    'xl/threadedComments/thread1.xml': '<ThreadedComments xmlns="' + threadNamespace + '"><threadedComment ref="D2" id="{'
+      + threadUuid + '}"/></ThreadedComments>',
     'xl/comments2.xml': '<comments><commentList><comment ref="B2"><text><t>Second tab</t></text></comment>'
       + '<comment ref="H8"><text><t>Unresolved mask-independent note</t></text></comment></commentList></comments>',
   });
@@ -1635,10 +1704,11 @@ test('the packaged Sheets CellData mask selects entered values and notes before 
   }
   assert.equal((await run({ ...input, spreadsheet_id: 'synthetic_wrong_cells_book' })).code, 'EDITORS_TARGET_INVALID');
   assert.equal(nav.length, beforeInvalid, 'invalid masks and conflicting identities fail before a browser read');
-  const legacy = await run({ url, ranges: ["'O''Reilly'!B2"], includeAnnotations: true });
-  assert.deepEqual(legacy, { ...envelope, rangeCount: 1, items: [
+  const legacy = await run({ url, ranges: ["'O''Reilly'!B2", "'O''Reilly'!D2"], includeAnnotations: true });
+  assert.deepEqual(legacy, { ...envelope, rangeCount: 2, items: [
     { rangeIndex: 1, sheet: "O'Reilly", range: 'B2', cell: 'B2', formula: '=A2+1', value: 5,
       note: 'First tab', hyperlink: { target: 'https://example.test/guide' } },
+    { rangeIndex: 2, sheet: "O'Reilly", range: 'D2', cell: 'D2', value: '001' },
   ] });
 });
 
