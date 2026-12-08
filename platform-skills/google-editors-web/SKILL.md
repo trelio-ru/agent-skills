@@ -88,7 +88,8 @@ metadata:
 - `read-drive-profile` без параметров читает имя и адрес текущего аккаунта.
 - `rename-file` принимает `{url, newTitle, title?}`. Для обычного файла
   Диска команда проверяет сохранённое имя по прежнему ID.
-- `move-drive-file` перемещает файл между двумя точными папками.
+- `move-drive-file` принимает `{url, sourceFolderUrl, destinationFolderUrl}`.
+  Источник может быть `root`.
 - `trash-drive-file {url, folderUrl?}` отправляет точный файл в Корзину.
 - `create-document`, `create-spreadsheet` и `create-presentation` принимают
   `{title, folderUrl?}`. По ссылке на папку команда создаёт файл из её меню

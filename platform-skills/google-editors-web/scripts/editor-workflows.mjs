@@ -800,7 +800,12 @@ export function parseWorkflow(name, raw) {
   }
   if (name === 'move-drive-file') {
     if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
-    return { ...driveMetadataSpec(link, spec.title), sourceFolder: editorLink(spec.sourceFolderUrl, 'drive-folder'),
+    // My Drive has no folder ID. Its source observations use the same
+    // exact page attestation as an ordinary listing of the personal root.
+    const sourceFolder = [myDrive, 'root'].includes(spec.sourceFolderUrl)
+      ? { kind: 'drive-folder', url: myDrive, collection: true }
+      : editorLink(spec.sourceFolderUrl, 'drive-folder');
+    return { ...driveMetadataSpec(link, spec.title), sourceFolder,
       destinationFolder: editorLink(spec.destinationFolderUrl, 'drive-folder') };
   }
   if (name === 'copy-file' || name === 'create-presentation-from-template') {
@@ -3686,21 +3691,45 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
       frame = await editor.observe({ controlView });
     }
   }
-  const count = frame.rowViewport?.rowCount;
-  if (count === undefined || frame.rowViewport.busy || after && after >= count) {
+  let count = frame.rowViewport?.rowCount;
+  const lazyRoot = folder && spec.collection === true;
+  if (count === undefined || frame.rowViewport.busy || !lazyRoot && after && after >= count) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   // Resume from the top and recheck the ordered prefix. Virtualized lists
   // can keep their previous scroll position and item names are not unique.
-  while (frame.rowViewport.top > 0) frame = await scrollDriveRows(editor, frame, -Math.min(1600, frame.rowViewport.top), controlView);
-  const prefix = createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, count]));
-  const target = Math.min(count, after + (spec.limit ?? 20));
+  const rewind = async start => {
+    while (start.rowViewport.top > 0) start = await scrollDriveRows(editor, start, -Math.min(1600, start.rowViewport.top), controlView);
+    return start;
+  };
+  frame = await rewind(frame);
+  const countedPrefix = () => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, count]));
+  const pagePrefix = () => lazyRoot ? createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url])) : countedPrefix();
+  let prefix = pagePrefix();
+  let legacyPrefix = lazyRoot && cursor ? countedPrefix() : null;
+  const requestedEnd = after + (spec.limit ?? 20);
+  let target = Math.min(count, requestedEnd);
   let nextIndex = 1;
   const items = [];
   const consumed = [];
-  while (nextIndex <= target) {
-    if (frame.scanLimited || frame.rowViewport?.rowCount !== count || frame.rowViewport.busy) {
+  for (;;) {
+    const observedCount = frame.rowViewport?.rowCount;
+    if (frame.scanLimited || observedCount === undefined || frame.rowViewport.busy) {
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    if (observedCount !== count) {
+      if (!lazyRoot || observedCount < count) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      // My Drive mounts another batch near the end. Growth alone does not
+      // prove that rows were appended. Return to the top and match every
+      // consumed position before using the enlarged native list or its end.
+      count = observedCount;
+      target = Math.min(count, requestedEnd);
+      nextIndex = 1;
+      items.length = 0;
+      prefix = pagePrefix();
+      legacyPrefix = cursor ? countedPrefix() : null;
+      frame = await rewind(frame);
+      continue;
     }
     // Drive can expose an unindexed column header as a row. The sequence
     // and declared row count below still detect missing indexed records.
@@ -3723,28 +3752,30 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
       previous = rowIndex;
-      if (rowIndex < nextIndex) {
-        if (consumed[rowIndex - 1] !== label) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-        continue;
-      }
-      consumed.push(label);
-      prefix.update(JSON.stringify([rowIndex, label]));
-      if (rowIndex === after && cursor[2] !== prefix.copy().digest('base64url')) {
+      if (rowIndex <= consumed.length && consumed[rowIndex - 1] !== label) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
+      if (rowIndex < nextIndex) continue;
+      if (rowIndex > target) break;
+      if (rowIndex > consumed.length) consumed.push(label);
+      const entry = JSON.stringify([rowIndex, label]);
+      prefix.update(entry);
+      legacyPrefix?.update(entry);
+      if (rowIndex === after && cursor[2] !== prefix.copy().digest('base64url')
+        && cursor[2] !== legacyPrefix?.copy().digest('base64url')) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       if (rowIndex > after) items.push({ name: label, rowIndex,
         ...(spec.includeDetails === true ? { properties: visibleDriveRowProperties(cells ?? []) } : {}) });
       nextIndex++;
       if (rowIndex === target) break;
     }
-    if (nextIndex <= target) {
-      // Half a viewport keeps overlapping rows for continuity even when
-      // Google drops the offscreen DOM. Its declared count is the end fence.
-      const { remaining, height } = frame.rowViewport;
-      if (!remaining) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-      frame = await scrollDriveRows(editor, frame, Math.max(1, Math.min(1600, remaining, Math.floor(height / 2))), controlView);
-    }
+    // Seeing the last mounted row is not evidence that My Drive is at its
+    // end. Reach the bottom to allow the native list to mount more rows.
+    const { remaining, height } = frame.rowViewport;
+    if (nextIndex > target && (!lazyRoot || target < count || !remaining)) break;
+    if (!remaining) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    frame = await scrollDriveRows(editor, frame, Math.max(1, Math.min(1600, remaining, Math.floor(height / 2))), controlView);
   }
+  if (after && after >= count) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const nextCursor = target < count ? `${target}.${prefix.digest('base64url')}` : null;
   // Keep the original cheap page for callers who only need names. On a
   // linked page, every URL comes from the same native single-row selection

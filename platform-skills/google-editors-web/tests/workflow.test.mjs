@@ -2390,6 +2390,53 @@ test('a Drive empty state needs the exact folder page and expires an old cursor'
   assert.ok(calls.every(operation => ['navigate', 'read-text'].includes(operation)));
 });
 
+test('My Drive mounts more rows at the bottom and revalidates the prefix before paging', async () => {
+  const command = 'list-drive-folder-page';
+  const url = 'https://drive.google.com/drive/my-drive';
+  const names = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'];
+  let position = 0, mounted = 3, replacePrefix = false, didGrow = false, selected = 0;
+  const perform = async (operation, args) => {
+    if (operation === 'navigate') {
+      assert.equal(args.url, url);
+      position = 0;
+      mounted = 3;
+      didGrow = false;
+    } else if (operation === 'read-text') assert.equal(args.expectedPageUrl, url);
+    if (operation === 'scroll') {
+      assert.equal(args.frameId, 'root-page-' + position);
+      position += Math.sign(args.deltaY);
+      if (position === 2 && mounted === 3) {
+        mounted = names.length;
+        didGrow = true;
+      }
+    }
+    if (operation === 'click') selected++;
+    const readingRows = args.controlView === 'rows';
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', pageVerified: true,
+      frameId: 'root-page-' + position, title: 'My Drive – Google Drive', text: '',
+      scanLimited: false, nextControlsOffset: null,
+      ...(readingRows ? { rowViewport: { top: position * 40, remaining: (mounted - 1 - position) * 40, height: 80, rowCount: mounted },
+        controls: names.slice(0, mounted).map((label, index) => ({
+          role: 'row', label: replacePrefix && didGrow && index === 0 ? 'Replaced before the overlap' : label,
+          rowIndex: index + 1, x: 10, y: (index + 1) * 10,
+        })).slice(position, position + 2) }
+        : { controls: [{ role: 'radio', label: 'List', checked: true, x: 2, y: 1 }] }) };
+  };
+  const run = input => executeWorkflow(command, parser(command, { url: 'root', ...input }), perform);
+  const first = await run({ limit: 3 });
+  assert.equal(first.rowCount, 6, 'the last mounted row is not the physical end');
+  assert.deepEqual(first.items.map(item => item.name), names.slice(0, 3));
+  assert.match(first.nextCursor, /^3\./u);
+  const later = await run({ limit: 4, cursor: first.nextCursor });
+  assert.equal(later.rowCount, 6);
+  assert.deepEqual(later.items.map(item => item.name), names.slice(3));
+  assert.equal(later.nextCursor, null);
+  assert.equal(position, 5, 'the final names-only page reached the bottom');
+  replacePrefix = true;
+  await assert.rejects(run({ limit: 5 }), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(selected, 0, 'a changed prefix stops before selecting any file');
+});
+
 test('renaming an original Drive file pins its viewer and saves its own native dialog once', async () => {
   const command = 'rename-file';
   const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
@@ -2440,8 +2487,15 @@ test('moving an editor file binds its viewer and both exact folders', () => {
   assert.equal(spec.url, 'https://drive.google.com/file/d/synthetic_sheet_1234/view');
   assert.equal(spec.sourceFolder.url, folderUrl);
   assert.equal(spec.destinationFolder.url, destinationFolderUrl);
+  const myDrive = 'https://drive.google.com/drive/my-drive';
+  for (const sourceFolderUrl of ['root', myDrive]) {
+    assert.deepEqual(parser(command, { url: sheetUrl, sourceFolderUrl, destinationFolderUrl }).sourceFolder,
+      { kind: 'drive-folder', url: myDrive, collection: true });
+  }
   assert.throws(() => parser(command, { url: sheetUrl, destinationFolderUrl }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parser(command, { url: sheetUrl, sourceFolderUrl: sheetUrl, destinationFolderUrl }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parser(command, { url: sheetUrl, sourceFolderUrl: myDrive + '?authuser=1', destinationFolderUrl }),
+    /EDITORS_TARGET_INVALID/u);
 });
 
 test('ordinary Drive metadata is read from the exact visible properties pane only', async () => {
