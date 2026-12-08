@@ -82,6 +82,51 @@ test('editor exports resolve Drive IDs and MIME types without losing the source 
   }
 });
 
+test('Google Docs and Sheets select the archive menu item and require a ZIP receipt', async () => {
+  const command = 'export-file';
+  const mimeType = 'application/zip';
+  for (const [url, russian, delivered] of [[docUrl, true, mimeType], [sheetUrl, false, mimeType], [sheetUrl, false, 'text/html']]) {
+    const request = russian ? { url, format: 'zip' } : { url, mime_type: mimeType };
+    const spec = parseWorkflow(command, JSON.stringify(request));
+    assert.equal(spec.format, 'zip');
+    let view = 'editor', downloads = 0;
+    const frame = { state: 'ready', sessionId: 'private', title: 'Fixture', documentReference: url,
+      nextControlsOffset: null, scanLimited: false, frameId: 'fresh' };
+    const control = (label, x) => ({ label, x, y: 1, role: 'menuitem' });
+    const menus = {
+      editor: [control(russian ? 'Файл' : 'File', 1)],
+      file: [control(russian ? 'Скачать' : 'Download', 2)],
+      formats: [control(russian ? 'Веб-страница (HTML)' : 'Web page (.html)', 3),
+        control(russian ? 'Веб-страница (H TML, ZIP-архив)' : 'Web page (.html, zipped)', 4)],
+    };
+    const output = executeWorkflow(command, spec, async (op, args) => {
+      if (op === 'navigate') { assert.equal(args.url, url); return frame; }
+      if (op === 'read-text') return { ...frame, controls: menus[view].filter(item => !args.controlQuery
+        || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
+      if (op === 'click') {
+        assert.equal(args.x, view === 'editor' ? 1 : 2);
+        view = view === 'editor' ? 'file' : 'formats';
+        return frame;
+      }
+      // The plain HTML item can coexist with the downloadable archive. Only
+      // the archive coordinates authorize a file without navigating away.
+      assert.equal(op, 'download-attachment');
+      assert.equal(args.x, 4);
+      downloads++;
+      view = 'editor';
+      return { ...frame, kind: 'trelio.browser-file/v1', mimeType: delivered };
+    });
+    if (delivered === mimeType) assert.equal((await output).mimeType, mimeType);
+    else await assert.rejects(output, { code: 'EDITORS_EXPORT_UNVERIFIED' });
+    assert.equal(downloads, 1);
+  }
+  assert.throws(() => parseWorkflow(command, JSON.stringify({ url: docUrl, mime_type: 'text/html' })),
+    { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseWorkflow(command, JSON.stringify({
+    url: 'https://docs.google.com/presentation/d/synthetic_deck_1234/edit', mime_type: mimeType,
+  })), { code: 'EDITORS_SPEC_INVALID' });
+});
+
 test('Sheets PDF exports the workbook with its verified native paper and orientation', async () => {
   const command = 'export-file';
   const input = { url: sheetUrl, format: 'pdf', print_layout: { paper_size: 'A5', orientation: 'portrait' } };

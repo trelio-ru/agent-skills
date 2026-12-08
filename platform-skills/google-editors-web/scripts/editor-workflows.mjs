@@ -88,6 +88,10 @@ const downloadFormats = {
   odt: { kind: 'document', mime: 'application/vnd.oasis.opendocument.text', label: /\(\.?odt\)/iu, query: ['ODT', 'ODT'] },
   ods: { kind: 'spreadsheets', mime: 'application/vnd.oasis.opendocument.spreadsheet', label: /\(\.ods\)/iu, query: ['.ods', '.ods'] },
   odp: { kind: 'presentation', mime: 'application/vnd.oasis.opendocument.presentation', label: /\(\.odp\)/iu, query: ['.odp', '.odp'] },
+  // The download menu returns a ZIP with its HTML and assets. A link to an
+  // ordinary HTML page cannot stand in for the archive's file receipt.
+  zip: { kinds: ['document', 'spreadsheets'], mime: 'application/zip',
+    label: /HTML.*ZIP/iu, query: [['HTML', 'zipped'], ['HTML', 'ZIP']] },
   pdf: { kinds: ['document', 'presentation', 'spreadsheets'], mime: 'application/pdf', label: /PDF/iu, query: ['Document', 'Документ'] },
 };
 
