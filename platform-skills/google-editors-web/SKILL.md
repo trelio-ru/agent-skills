@@ -137,6 +137,3 @@ metadata:
 - `write-sheet-range`: `{url, sheet, range, rows}`. Одна вставка строк, чисел
   и `true`/`false`. `""` очищает ячейку. Сверяются значения и типы.
 - `write-sheet-formula`: `{url, sheet, cell, formula}`. Сверка формулы по XLSX.
-- `insert-sheet-rows`: `{url, sheet, beforeRow, rowCount}`. Вставляет пустые
-  строки перед указанной строкой с нумерацией от единицы. Сверяет ячейки
-  и формулы всей книги по XLSX.
