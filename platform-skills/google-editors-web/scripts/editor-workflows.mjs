@@ -12,6 +12,7 @@ import { createHash, randomUUID } from 'node:crypto';
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
 const myDrive = DRIVE + '/drive/my-drive';
+const driveTrash = DRIVE + '/drive/trash';
 const officeImport = Object.freeze({
   docx: { kind: 'document', convert: ['Save as Google Docs', 'Сохранить как документ Google'], types: ['Google Docs', 'Google Документы'] },
   xlsx: { kind: 'spreadsheets', convert: ['Save as Google Sheets', 'Сохранить как таблицу Google'], types: ['Google Sheets', 'Google Таблицы'] },
@@ -593,10 +594,14 @@ export function parseWorkflow(name, raw) {
     // the Drive API cannot bypass the later file, session and history check.
     spec = { url, ...(limit === undefined ? {} : { limit }), ...(cursor == null ? {} : { cursor }) };
   }
-  if (name === 'read-drive-metadata' && spec.view === 'access') {
+  if (name === 'read-drive-metadata' && ['access', 'trash'].includes(spec.view)) {
     if (Object.keys(spec).some(key => !['url', 'view', 'title'].includes(key)) || typeof spec.url !== 'string'
       || (Object.hasOwn(spec, 'title') && typeof spec.title !== 'string')) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const link = editorLink(spec.url);
+    if (spec.view === 'trash') {
+      if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+      return { ...driveMetadataSpec(link, spec.title), view: spec.view };
+    }
     if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
     return { ...spec, ...link };
   }
@@ -1242,17 +1247,16 @@ class Editor {
   }
 
   async observeNavigation(frame) {
-    if (this.spec.kind === 'drive-shared-drives') {
-      // Google may commit the catalogue with its first account slot in the
-      // address. The skill recognizes both public routes, then asks Chromium
-      // to bind every row and later click to the one actually opened.
+    if (['drive-shared-drives', 'drive-trash'].includes(this.spec.kind)) {
+      // These collections can commit with the first account slot in the
+      // address. Pin row observations to the actual verified public route.
       const actual = frame?.pageUrl ?? (await this.call('read-text', { includeControls: false })).pageUrl;
-      const slotZero = new URL('/drive/u/0/shared-drives', DRIVE).href;
+      const slotZero = this.url.replace(`${DRIVE}/drive/`, `${DRIVE}/drive/u/0/`);
       if (actual !== undefined && actual !== this.url && actual !== slotZero) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
       }
-      // An older host can omit the public address. Its exact-page observation
-      // still has to attest the canonical route before a row can be used.
+      // Without a public address the host still has to attest the canonical
+      // page before any row or input can be used.
       this.collectionPageUrl = actual ?? this.url;
     }
     return this.observe();
@@ -4291,6 +4295,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
     // A prior cursor cannot be resumed against a now-empty folder.
     const emptyText = folder ? /^(?:Drop files here|Перетащите файлы сюда)[.!]?$/miu
       : spec.kind === 'drive-shared-drives' ? /^(?:No shared drives|Нет общих дисков)[.!]?$/miu
+        : spec.kind === 'drive-trash' ? /^(?:Trash is empty|Your trash is empty|Bin is empty|Your bin is empty|Корзина пуста)[.!]?$/miu
         : /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu;
     const until = performance.now() + 6_000;
     while (pendingRows(frame) && performance.now() < until) {
@@ -4559,16 +4564,67 @@ function driveViewerShowsTrash(frame, title) {
 const driveTrashButtonLabels = ['Отправить в корзину', 'Переместить в корзину', 'Move to trash', 'Move to bin']
   .flatMap(label => [label, `${label} Delete`]);
 
-async function trashDriveFile(viewer, spec, selectedControlMatch) {
-  viewer.stage = 'drive_trash_viewer';
+async function readDriveViewerTrashState(viewer) {
   // The committed viewer address can arrive before either its File menu or
   // its read-only Trash banner. Wait for one of those two resolved states.
   const opened = viewer.verifyTitle(await waitForDriveObservation(viewer, await viewer.reopen(), view =>
     driveViewerShowsTrash(view, visibleEditorTitle(view.title, 'drive-file'))
     || view.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label))));
   const title = visibleEditorTitle(opened.title, 'drive-file');
+  return { title, trashed: driveViewerShowsTrash(opened, title) };
+}
+
+async function readDriveTrashTarget(viewer, spec, selectedControlMatch) {
+  viewer.stage = 'drive_trash_viewer';
+  if (!selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', viewer.stage);
+  const { title, trashed } = await readDriveViewerTrashState(viewer);
+  if (!trashed) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', viewer.stage);
+
+  const collection = { kind: 'drive-trash', url: driveTrash, collection: true };
+  const list = new Editor(viewer.perform, collection, viewer.platform);
+  list.sessionId = viewer.sessionId;
+  const start = await list.reopen();
+  const requiredSelection = { role: 'row', attribute: 'data-id', value: spec.id };
+  const permanentLabels = ['Delete forever', 'Удалить навсегда'];
+  const action = async (role, labels) => {
+    const frame = await list.observe({ controlMatch: { role, labels, requiredSelection } });
+    const item = frame.controls[0];
+    if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length > 1) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
+    }
+    return item?.role === role && labels.includes(item.label) ? { frame, item } : null;
+  };
+  let cursor;
+  do {
+    const page = await driveOrderedPage(list, start, { ...collection, cursor }, { includeLinks: false });
+    for (const { name, rowIndex } of page.items) {
+      if (name !== title) continue;
+      list.stage = 'drive_trash_selection';
+      await selectDriveRow(list, name, rowIndex, page.rowCount);
+      // The title only finds candidates. A protected exact observation must
+      // prove the one selected ID and its individual action. Never click it
+      // from a read, and never describe the whole-trash command as that action.
+      if (!await action('button', permanentLabels)) {
+        const more = await action('button', ['More actions', 'Другие действия']);
+        if (!more) continue;
+        await list.click(more);
+        if (!await action('menuitem', permanentLabels)) {
+          throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
+        }
+      }
+      return { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title,
+        trashed: true, permanentDeleteControl: 'visible' };
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_trash_selection');
+}
+
+async function trashDriveFile(viewer, spec, selectedControlMatch) {
+  viewer.stage = 'drive_trash_viewer';
+  const { title, trashed } = await readDriveViewerTrashState(viewer);
   const reference = { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title, trashed: true };
-  if (driveViewerShowsTrash(opened, title)) return { ...reference, outcome: 'unchanged' };
+  if (trashed) return { ...reference, outcome: 'unchanged' };
 
   // The viewer names the exact file, but the Trash action lives in Drive's
   // list. Names locate candidates only. Chromium exposes the button only
@@ -5696,6 +5752,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'upload-drive-file-version') return uploadDriveFileVersion(editor, spec);
   if (name === 'move-drive-file') return moveDriveFile(editor, spec);
   if (name === 'trash-drive-file') return trashDriveFile(editor, spec, selectedControlMatch);
+  if (name === 'read-drive-metadata' && spec.view === 'trash') return readDriveTrashTarget(editor, spec, selectedControlMatch);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {

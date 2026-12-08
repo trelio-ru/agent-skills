@@ -452,6 +452,84 @@ test('Trash workflow uses the exact file viewer and leaves an already trashed fi
     trashed: true, outcome: 'unchanged' });
 });
 
+test('Trash preflight reads the individual action for an exact ID among duplicate names', async () => {
+  const command = 'read-drive-metadata';
+  const id = 'synthetic_document_1234';
+  const viewer = `https://drive.google.com/file/d/${id}/view`;
+  const trash = 'https://drive.google.com/drive/trash';
+  const activeTrash = 'https://drive.google.com/drive/u/0/trash';
+  const spec = parser(command, { url: docUrl, view: 'trash' });
+  assert.equal(spec.url, viewer);
+  assert.throws(() => parser(command, { url: 'https://drive.google.com/drive/folders/synthetic_folder_1234', view: 'trash' }),
+    /EDITORS_TARGET_INVALID/u);
+  const fixture = ({ menuOnly = false, foreign = false, noAction = false, liveFile = false } = {}) => {
+    let stage = 'viewer', selected, menuOpen = false, nonce = 0;
+    const calls = [];
+    async function perform(op, args) {
+      if (op === 'navigate') {
+        assert.equal(args.url, stage === 'viewer' && !calls.length ? viewer : trash);
+        stage = args.url === viewer ? 'viewer' : 'trash';
+      }
+      const state = { state: 'ready', sessionId: 'native-trash', frameId: String(++nonce), scanLimited: false,
+        nextControlsOffset: null, controls: [], text: '' };
+      if (stage === 'viewer') {
+        calls.push(op);
+        return { ...state, documentReference: viewer, title: 'Fixture', text: liveFile ? 'Fixture' : 'Файл находится в корзине.',
+          controls: liveFile ? [{ role: 'menuitem', label: 'Файл' }] : [] };
+      }
+      const list = { ...state, pageUrl: foreign ? 'https://drive.google.com/drive/shared-drives' : activeTrash, pageVerified: true };
+      if (op === 'navigate') return list;
+      if (op === 'click') {
+        assert.equal(args.frameId, String(nonce - 1));
+        if (args.x === 95) {
+          assert.ok(menuOnly && selected === 2);
+          menuOpen = true;
+          calls.push('more');
+        } else {
+          assert.ok(args.x === 1 || args.x === 2, 'preflight must never press any deletion control');
+          selected = args.x;
+          calls.push(`select:${selected}`);
+        }
+        return list;
+      }
+      assert.equal(op, 'read-text');
+      assert.equal(args.expectedPageUrl, activeTrash);
+      if (args.controlView === 'rows') {
+        return { ...list, rowViewport: { top: 0, remaining: 0, height: 300, rowCount: 2 },
+          controls: [1, 2].map(rowIndex => ({ role: 'row', label: 'Fixture', rowIndex,
+            x: rowIndex, y: 30, selected: selected === rowIndex })) };
+      }
+      if (!args.controlMatch) return list;
+      assert.deepEqual(args.controlMatch.requiredSelection, { role: 'row', attribute: 'data-id', value: id });
+      if (selected !== 2 || noAction) return list;
+      const { role, labels } = args.controlMatch;
+      assert.ok(!labels.some(label => /empty|очистить/iu.test(label)));
+      const choice = (label, x) => ({ ...list, controls: [{ role, label, x, y: 50 }] });
+      if (!menuOnly && role === 'button' && labels.includes('Delete forever')) return choice('Delete forever', 900);
+      if (menuOnly && role === 'button' && labels.includes('More actions')) return choice('More actions', 95);
+      if (menuOpen && role === 'menuitem' && labels.includes('Delete forever')) return choice('Delete forever', 900);
+      return list;
+    }
+    return { calls, perform };
+  };
+  const run = ({ capability = true, ...scenario } = {}) => {
+    const f = fixture(scenario);
+    return { ...f, result: executeWorkflow(command, spec, f.perform, { selectedControlMatch: capability }) };
+  };
+  for (const menuOnly of [false, true]) {
+    const f = run({ menuOnly });
+    assert.deepEqual(await f.result, { kind: 'document', url: docUrl, id, title: 'Fixture',
+      trashed: true, permanentDeleteControl: 'visible' });
+    assert.deepEqual(f.calls, ['navigate', 'read-text', 'select:1', 'select:2', ...(menuOnly ? ['more'] : [])]);
+  }
+  for (const scenario of [{ foreign: true }, { noAction: true }, { liveFile: true }]) {
+    await assert.rejects(run(scenario).result, /EDITORS_TARGET_UNVERIFIED/u);
+  }
+  const old = run({ capability: false });
+  await assert.rejects(old.result, /EDITORS_HOST_UPGRADE_REQUIRED/u);
+  assert.deepEqual(old.calls, []);
+});
+
 test('Drive profile reads the current account link in the exact private page without input', async () => {
   const command = 'read-drive-profile';
   const { spec } = parseCommand([command]);
