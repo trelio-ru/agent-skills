@@ -15,7 +15,7 @@ const cloudOrigin = 'https://cloud.consultant.ru';
 const loginOrigin = 'https://login.consultant.ru';
 const manifest = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
 
-async function fixture(t) {
+async function fixture(t, { unlabelledTextboxes = true } = {}) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'trelio-search-test-')));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const host = path.join(dir, 'visual.mjs');
@@ -24,6 +24,7 @@ async function fixture(t) {
     export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
     export const VISUAL_SEMANTIC_CONTROLS_API = 'trelio.visual-semantic-controls/v1';
     export const VISUAL_AUTHENTICATION_DOCUMENT_API = 'trelio.protected-browser-auth-document/v1';
+    ${unlabelledTextboxes ? "export const VISUAL_UNLABELLED_TEXTBOXES_API = 'trelio.visual-unlabelled-textboxes/v1';" : ''}
     export function runVisualSession({env,...input}) { return input; }
   `);
   await fs.writeFile(path.join(dir, 'trelio-workspace.mjs'), `
@@ -144,6 +145,21 @@ test('manual and protected login use the same signed account and keep credential
   assert.deepEqual(await run(['setup'], env), { ...opened, operation: 'setup' });
 });
 
+test('only the dedicated search-controls read requests coordinates of unlabelled native fields', async t => {
+  const { env } = await fixture(t);
+  const discovery = await run(['read-search-controls', '--controlOffset', '40'], env);
+  const ordinary = await run(['read-text'], env);
+  assert.deepEqual(discovery, { ...ordinary, args: { includeUnlabelledTextboxes: true, controlOffset: 40 } });
+  assert.deepEqual(ordinary.args, {});
+  assert.ok(Object.hasOwn((await run(['commands'], env)).commands, 'read-search-controls'));
+  await assert.rejects(run(['read-search-controls', '--selector', 'input'], env), /MANAGED_SEARCH_INVALID_INPUT/u);
+
+  const legacy = await fixture(t, { unlabelledTextboxes: false });
+  await assert.rejects(run(['read-search-controls'], legacy.env), /MANAGED_SEARCH_HOST_UPGRADE_REQUIRED/u);
+  assert.equal((await run(['read-text'], legacy.env)).operation, 'read-text');
+  assert.equal((await run(['screenshot'], legacy.env)).operation, 'screenshot');
+});
+
 test('rejects client overrides and unpaced Enter, while the exact package can discover accounts', async () => {
   for (const args of [['key','--frameId','fresh','--key','Enter'], ['open','--presentation','windowed'],
     ['submit','--frameId','fresh','--x','25'],
@@ -192,9 +208,10 @@ test("skill keeps onboarding, browser handoff, workspace evidence, export and fa
     /`read-text --query` filters lines in the current rendered snapshot/u,
     /`read-text --controlQuery` filters visible control labels/u,
     /`nextOffset` is null, switch to an unfiltered `read-text` in the same tab/u,
-    /`Оглавление`, click it yourself through the skill/u,
-    /`Найти`\. Verify that the in-document search field opened/u,
-    /Verify its number, the requested clauses\s+and the applicable edition from the document itself/u,
+    /`Оглавление`, open it with the skill using the\s+control's coordinates and `frameId`/u,
+    /Use `read-search-controls` to locate the textbox beside the search button\s+in the active panel/u,
+    /Activate\s+`Найти` only after entering the query/u,
+    /Read the article after navigation and verify its number, requested clauses\s+and applicable edition from the document itself/u,
     /will\*\*[\s\S]*Продолжить работу[\s\S]*not logout/u,
     /`download-original --frameId --x --y`/u,
     /Download\s+autonomously/u,

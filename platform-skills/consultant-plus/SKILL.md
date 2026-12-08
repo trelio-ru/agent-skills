@@ -95,18 +95,26 @@ ConsultantPlus or opens an article. If the filtered text is empty and
 Do not repeat the empty filter while the page is unchanged. A new `frameId`
 alone does not mean the page changed.
 
-1. If the snapshot shows `Оглавление`, click it yourself through the skill with
-   its coordinates and `frameId`. Read the updated contents, expand the relevant
-   section if needed, and click the entry for the requested article. Use a fresh
-   screenshot when the snapshot does not locate the relevant control or entry.
-   Read the article after navigation. Verify its number, the requested clauses
-   and the applicable edition from the document itself.
-2. If the contents do not lead to the provision, click the document toolbar's
-   `Найти`. Verify that the in-document search field opened before focusing it
-   and entering the number through `type-text` with `parameters.browserText`.
-   Submit once on a fresh frame, inspect the match, and verify the article text.
-   If the document has no usable search, use the skill's verified search page
-   with the exact act and provision and inspect the resulting document.
+1. If the snapshot shows `Оглавление`, open it with the skill using the
+   control's coordinates and `frameId`. Select the requested provision if its
+   entry is visible. Expand the relevant section or search within the contents
+   when its entry is still hidden. The contents and the document toolbar can
+   each contain a field and a button named `Найти`.
+2. Use `read-search-controls` to locate the textbox beside the search button
+   in the active panel. An empty `label` is normal. Button and textbox
+   coordinates come from the same observation. Follow `nextControlsOffset`
+   when the relevant controls are on a later page. If the host lacks this
+   read, locate the field with a fresh skill screenshot.
+3. Focus the observed field. Read back the focus where available, then enter
+   the provision through `type-text` with `parameters.browserText`. Activate
+   `Найти` only after entering the query. Use `submit` once on a fresh frame,
+   inspect the result and open the matching entry. If the contents do not lead
+   to the provision, try the document toolbar's search field the same way.
+   Search for the exact act and provision on the skill's verified search page
+   if both document routes fail.
+
+Read the article after navigation and verify its number, requested clauses
+and applicable edition from the document itself.
 
 Use the same signed browser and account throughout. Perform these ordinary
 navigation and reading steps yourself. If the page stays unchanged after an

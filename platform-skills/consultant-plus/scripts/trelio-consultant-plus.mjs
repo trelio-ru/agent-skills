@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'consultant-plus';
-const RUNTIME_VERSION = '1.2.1';
+const RUNTIME_VERSION = '1.2.2';
 const MINIMUM_HOST_VERSION = '3.38.16';
 const HOME = 'https://cloud.consultant.ru/';
 const cloudOrigin = new URL(HOME).origin;
@@ -45,6 +45,7 @@ const commands = {
   'credentials-setup': {}, 'credentials-status': {}, authenticate: {}, 'credentials-forget': {},
   'download-original': { frameId: 'string', x: 'number', y: 'number' },
   'read-text': { query: 'string?', offset: 'number?', controlQuery: 'string?', controlOffset: 'number?' },
+  'read-search-controls': { controlOffset: 'number?' },
   screenshot: {}, click: { frameId: 'string', x: 'number', y: 'number' },
   scroll: { frameId: 'string', x: 'number', y: 'number', deltaY: 'number' },
   'type-text': { frameId: 'string', inputFile: 'string?' },
@@ -108,6 +109,15 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
     if (operation === 'open') operation = 'navigate';
   } else if (operation === 'download-original') {
     operation = 'download-attachment';
+  } else if (operation === 'read-search-controls') {
+    // The toolbar and a document panel may each have a search button. Keep
+    // buttons and visible form fields in the same observation, including
+    // native fields without a label. The host never exports their values.
+    if (host.VISUAL_UNLABELLED_TEXTBOXES_API !== 'trelio.visual-unlabelled-textboxes/v1') {
+      throw new Error('MANAGED_SEARCH_HOST_UPGRADE_REQUIRED');
+    }
+    operation = 'read-text';
+    args = { ...args, includeUnlabelledTextboxes: true };
   } else if (operation === 'type-text') {
     // The typed MCP action pipes the query to this process after checking the
     // signed opt-in. Keep the older file option for existing local callers.
