@@ -1778,7 +1778,6 @@ test('ordinary Drive metadata is read from the exact visible properties pane onl
   const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
   const spec = parser(command, { url });
   assert.equal(parser(command, { url: 'synthetic_original_1234' }).url, url);
-  assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
   let menu = false, panel = false, wrongViewer = false, opens = 0, panelReads = 0;
   const perform = async (op, args) => {
     const frame = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
@@ -1823,6 +1822,57 @@ test('editor metadata uses the exact Drive viewer and returns the original whole
   };
   assert.deepEqual(await executeWorkflow(command, spec, perform), { kind: 'spreadsheets', id: 'synthetic_sheet_1234', name: 'Book',
     url: 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit', properties: { typeDisplay: 'Google Sheets' } });
+});
+
+test('folder metadata comes from its own pane even when a child folder has the same name', async () => {
+  const command = 'read-drive-metadata';
+  const spec = parser(command, { url: folderUrl, title: 'Folder' });
+  let open = false, selected = false, staleAfterOpen = false, toggles = 0;
+  const perform = async (op, args) => {
+    const frame = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
+      title: 'Folder - Google Drive', documentReference: folderUrl, nextControlsOffset: null, nextOffset: null, scanLimited: false };
+    if (op === 'navigate') {
+      assert.equal(args.url, folderUrl);
+      return { ...frame, title: 'Google Drive', text: '', controls: [] };
+    }
+    if (op === 'click') {
+      assert.equal(args.expectedButtonLabel, 'View details (Alt+V, then D)');
+      assert.equal(args.x, 40);
+      if (staleAfterOpen) {
+        open = true;
+        toggles++;
+        return { state: 'error', sessionId: 'private', reason: 'stale_frame' };
+      }
+      open = ++toggles === 2;
+    }
+    if (args.embeddedTextPath) {
+      assert.equal(args.embeddedTextPath, '/odp/embed');
+      assert.equal(args.includeControls, false);
+      assert.equal(open, true);
+      return { ...frame, embeddedTextPath: '/odp/embed', controls: [], text: 'Folder details\nType\nGoogle Drive folder\nLocation\nParent' };
+    }
+    if (args.controlView === 'rows') {
+      assert.equal(args.query, 'Details');
+      return { ...frame, text: 'Folder\nDetails\nActivity', controls: [
+        { role: 'row', label: 'Folder', rowIndex: 1, selected, x: 60, y: 30 },
+      ] };
+    }
+    const label = open ? 'Hide details' : 'View details (Alt+V, then D)';
+    return { ...frame, text: '', controls: args.controlQuery === 'details' ? [
+      { role: 'button', label, x: 40, y: 10 },
+    ] : [] };
+  };
+  const result = await executeWorkflow(command, spec, perform);
+  assert.deepEqual(result, { kind: 'drive-folder', url: folderUrl, id: 'synthetic_folder_1234', name: 'Folder',
+    properties: { typeDisplay: 'Google Drive folder', location: 'Parent' } });
+  selected = true;
+  await assert.rejects(executeWorkflow(command, spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(toggles, 2, 'retry only after a click that left the pane closed');
+  selected = false;
+  open = false;
+  staleAfterOpen = true;
+  assert.deepEqual(await executeWorkflow(command, spec, perform), result);
+  assert.equal(toggles, 3, 'a stale response cannot toggle an already open pane');
 });
 
 test('original Drive files use the exact viewer and a fresh Download control after a stale frame', async () => {

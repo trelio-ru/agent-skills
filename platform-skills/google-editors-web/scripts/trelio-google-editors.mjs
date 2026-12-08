@@ -206,13 +206,14 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     // The policy stays the same for every command in one signed owner session.
-    // Drive shares the properties frame across the two supported viewer routes.
+    // Drive uses the same read-only properties frame on exact viewer and
+    // folder routes. Search results and the account home get no panel grant.
     const sessionReferences = referenceRoutes.map(route => {
       if (revisionHistory && route.origin === 'https://docs.google.com' && route.suffix === '/edit') {
         route = { ...route, readGoogleRevisions: true };
       }
       if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: 'slide' };
-      if (embeddedText && route.origin === 'https://drive.google.com' && route.suffix === '/view') {
+      if (embeddedText && route.origin === 'https://drive.google.com' && (route.suffix === '/view' || route.prefix.endsWith('/folders/'))) {
         return { ...route, readPanelPaths: [drivePropertiesPath] };
       }
       if (embeddedInput && route.prefix === '/spreadsheets/d/') {
@@ -226,6 +227,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'rename-file' && parsed.spec.kind === 'drive-file'
+      && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'read-drive-metadata' && parsed.spec.kind === 'drive-folder'
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'duplicate-sheet-in-new-spreadsheet' && (host.VISUAL_ALT_SHIFT_S_API !== 'trelio.visual-alt-shift-s/v1'
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1'

@@ -394,8 +394,7 @@ export function parseWorkflow(name, raw) {
     : (driveFileVersionCommands.includes(name) || name === 'read-drive-metadata') && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
   const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
   if (name === 'read-drive-metadata') {
-    if (link.kind === 'drive-file') return { ...spec, ...link };
-    if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+    if (link.kind === 'drive-file' || link.kind === 'drive-folder') return { ...spec, ...link };
     // Google opens the same file ID in its native Drive viewer. Its
     // properties belong to the whole file even when the editor link points
     // to a tab, cell or slide. Keep only the resource key for navigation.
@@ -928,9 +927,10 @@ function visibleDriveRowProperties(cells) {
   return properties;
 }
 
-function visibleDriveProperties(text) {
+function visibleDriveProperties(text, folder) {
   const lines = text.split('\n');
-  const heading = lines.findIndex(label => ['Сведения о файле', 'File details'].includes(label));
+  const headings = folder ? ['Сведения о папке', 'Folder details'] : ['Сведения о файле', 'File details'];
+  const heading = lines.findIndex(label => headings.includes(label));
   if (heading < 0) return null;
   const properties = {};
   for (let index = heading + 1; index + 1 < lines.length; index++) {
@@ -949,8 +949,64 @@ function visibleDriveProperties(text) {
   return properties.typeDisplay ? properties : null;
 }
 
+const showDriveDetails = /^(?:View details|Show details|Посмотреть сведения)(?: \([^\n]*\))?$/u;
+const hideDriveDetails = /^(?:Hide details|Скрыть сведения)(?: \([^\n]*\))?$/u;
+
+async function findDriveFolderDetails(editor) {
+  const until = performance.now() + 6_000;
+  do {
+    for (const query of ['сведения', 'details']) {
+      const toggle = await editor.control(label => showDriveDetails.test(label) || hideDriveDetails.test(label),
+        'button', query, undefined, true);
+      if (toggle.item) return toggle;
+    }
+    await delay(180);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function openDriveFolderDetails(editor) {
+  let toggle = await findDriveFolderDetails(editor);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (hideDriveDetails.test(toggle.item.label)) return;
+    const { frame, item } = toggle;
+    // Drive inserts toolbar buttons as the folder loads. The host resolves
+    // this label again after its pacing pause so a shifted button is safe.
+    const clicked = await editor.perform('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label });
+    if (clicked?.state === 'error' && clicked.reason === 'stale_frame') {
+      editor.pinSession(clicked);
+    } else {
+      const opened = editor.verifyTarget(editor.acceptReady('click', clicked));
+      if (opened.controls.some(item => item.role === 'button' && hideDriveDetails.test(item.label))) return;
+    }
+    // The label may be outside the default response page. Sample the live
+    // toggle before retrying instead of turning an open pane back off.
+    toggle = await findDriveFolderDetails(editor);
+  }
+  if (!hideDriveDetails.test(toggle.item.label)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function verifiedFolderDetailsName(editor, panel) {
+  const name = visibleEditorTitle(panel.title, 'drive-folder');
+  if (!name) return null;
+  const query = panel.text.split('\n').includes('Сведения о папке') ? 'Свойства' : 'Details';
+  const shell = await editor.observe({ controlView: 'rows', query });
+  // The pane can describe a child folder while the top URL stays on its
+  // parent. Its title and absence of a selected child must corroborate the
+  // metadata panel's exact parent reference before returning any properties.
+  if (shell.controls.some(row => row.selected === true)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const lines = shell.text.split('\n');
+  if (visibleEditorTitle(shell.title, 'drive-folder') !== name
+    || !lines.some((line, index) => line === name && (
+      lines[index + 1] === 'Свойства' && lines[index + 2] === 'Действия'
+      || lines[index + 1] === 'Details' && lines[index + 2] === 'Activity'))) return null;
+  editor.verifyTitle(shell);
+  return name;
+}
+
 async function readDriveMetadata(editor, opened) {
   editor.stage = 'drive_properties';
+  const folder = editor.spec.kind === 'drive-folder';
   const readPanel = async () => {
     const frame = await editor.perform('read-text', { embeddedTextPath: drivePropertiesPath, includeControls: false });
     if (frame?.state === 'error' && frame.reason === 'stale_frame') {
@@ -959,8 +1015,10 @@ async function readDriveMetadata(editor, opened) {
     }
     return editor.verifyTarget(editor.acceptReady('read-text', frame));
   };
-  let panel = await readPanel();
-  if (!panel && !/^(?:Панель свойств развернута\.|Details panel expanded\.?)$/mu.test(opened.text)) {
+  let panel = folder ? null : await readPanel();
+  if (folder) {
+    await openDriveFolderDetails(editor);
+  } else if (!panel && !/^(?:Панель свойств развернута\.|Details panel expanded\.?)$/mu.test(opened.text)) {
     await waitForDriveObservation(editor, opened, frame => frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)));
     await editor.click(await editor.localized(UI.file, 'menuitem'));
     let action;
@@ -971,14 +1029,15 @@ async function readDriveMetadata(editor, opened) {
     if (!action?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
     await editor.click(action);
   }
-  const until = performance.now() + 6_000;
+  const until = performance.now() + (folder ? 12_000 : 6_000);
   do {
     if (!panel) panel = await readPanel();
     if (panel?.embeddedTextPath === drivePropertiesPath && !panel.scanLimited && panel.nextOffset === null) {
-      const properties = visibleDriveProperties(panel.text);
+      const properties = visibleDriveProperties(panel.text, folder);
       if (properties) {
-        const target = editor.spec.metadataTarget ?? { kind: 'drive-file', url: editor.url };
-        return { ...target, id: editor.spec.id, name: visibleEditorTitle(panel.title, 'drive-file'), properties };
+        const name = folder ? await verifiedFolderDetailsName(editor, panel) : visibleEditorTitle(panel.title, 'drive-file');
+        const target = editor.spec.metadataTarget ?? { kind: editor.spec.kind, url: editor.url };
+        if (!folder || name) return { ...target, id: editor.spec.id, name, properties };
       }
     }
     panel = null;
@@ -2965,6 +3024,11 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
       editor.verifyTitle(await editor.reopen());
     }
     return downloadDriveOriginal(editor);
+  }
+  if (name === 'read-drive-metadata' && spec.kind === 'drive-folder') {
+    // The title of the folder is sometimes still generic at first paint.
+    // The properties read checks the loaded page and its native pane together.
+    return readDriveMetadata(editor, await editor.reopen());
   }
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
