@@ -5,6 +5,7 @@ import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocu
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { translateFormulaAfterRowInsertion } from './xlsx-formula-translation.mjs';
 import { basename, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -21,6 +22,8 @@ export const driveMovePickerPath = '/picker/minpick/main';
 export const sheetPickerPath = '/picker';
 const UI = Object.freeze({
   edit: ['Edit', 'Правка'],
+  insert: ['Insert', 'Вставка'],
+  insertRows: ['Rows', 'Строки'],
   findReplace: ['Find and replace', 'Найти и заменить'],
   find: ['Find', 'Найти'],
   replacement: ['Replace with', 'Заменить на'],
@@ -68,6 +71,7 @@ const UI = Object.freeze({
 const editorMenuMarkers = Object.freeze({
   file: { role: 'menuitem', id: 'docs-file-menu' },
   edit: { role: 'menuitem', id: 'docs-edit-menu' },
+  insert: { role: 'menuitem', id: 'docs-insert-menu' },
   download: { role: 'menuitem', descendantClass: 'docs-icon-editors-ia-download' },
 });
 
@@ -268,6 +272,7 @@ export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'replace-document-text-batch', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'show-document-tabs', 'copy-document',
+  'insert-sheet-rows',
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'insert-presentation-slides',
@@ -327,6 +332,7 @@ const fields = {
   'append-sheet-rows': ['sheet', 'rows', 'column'],
   'write-sheet-range': ['sheet', 'range', 'rows'],
   'write-sheet-formula': ['sheet', 'cell', 'formula'],
+  'insert-sheet-rows': ['sheet', 'beforeRow', 'rowCount'],
   'show-document-tabs': [],
   'copy-document': ['newTitle', 'destination'],
   'copy-file': ['newTitle', 'destination'],
@@ -673,7 +679,7 @@ export function parseWorkflow(name, raw) {
   // native editor links and let the host verify the opened document as usual.
   const sourceKind = documentTabScoped ? 'document' : { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
     'insert-presentation-slides': 'presentation',
-    'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets',
+    'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets', 'insert-sheet-rows': 'spreadsheets',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-format-rules': 'spreadsheets', 'read-workbook-charts': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
   if (name === 'read-drive-metadata' && rawId) {
@@ -797,6 +803,16 @@ export function parseWorkflow(name, raw) {
       navigation.hash = 'slide=id.' + slideId;
       return { ...spec, ...link, slideId, navigationUrl: navigation.href, slideReference: `${link.url}#slide=id.${slideId}` };
     }
+  }
+  if (name === 'insert-sheet-rows') {
+    const { beforeRow, rowCount } = spec;
+    if (!Number.isSafeInteger(beforeRow) || beforeRow < 1 || !Number.isSafeInteger(rowCount) || rowCount < 1) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const lastRow = beforeRow + rowCount - 1;
+    const address = rowCount === 1 ? 'A' + beforeRow : 'A' + beforeRow + ':A' + lastRow;
+    parseRange(address, { maximumCells: Infinity });
+    return { ...spec, ...link, address, lastRow };
   }
   if (name === 'write-sheet-formula') {
     if (typeof spec.cell !== 'string' || !/^\$?[A-Za-z]{1,3}\$?[1-9]\d{0,7}$/u.test(spec.cell)
@@ -1961,7 +1977,7 @@ async function selectSheetWriteAddress(editor, address, stage) {
   await editor.call('key', { frameId: filled.frameId, key: 'Enter' });
   const destination = await editor.observe({ checks: [nameBox] });
   if (!matchedField(destination, nameBox)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-  return destination;
+  return { frame: destination, check: nameBox };
 }
 
 async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle) {
@@ -1972,7 +1988,7 @@ async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle) {
   const range = `${start}:${end}`;
   const address = selectRectangle && start !== end ? range : start;
   const table = sheetClipboardTable(spec.rows);
-  const destination = await selectSheetWriteAddress(editor, address, stage);
+  const { frame: destination } = await selectSheetWriteAddress(editor, address, stage);
 
   // Selecting an A1 address only moves the cursor. Paste is the first
   // possible write. Read the resulting rectangle even if its reply was lost.
@@ -2040,6 +2056,90 @@ async function appendSheetRows(editor, spec) {
   return { ...result, rowsAdded: spec.rows.length };
 }
 
+function rowInsertionSnapshot(archive, sheetName, insertion) {
+  const tabs = exportedWorkbookTabOrder(archive);
+  if (!tabs.some(tab => tab.name === sheetName && !tab.chartSheet)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'insert_rows_baseline');
+  // The range limits only the sparse XLSX iteration. Never allocate a full
+  // grid or use visible/CSV values, which lose formula and literal types.
+  const ranges = tabs.filter(tab => !tab.chartSheet).map(tab => ({ sheet: tab.name, range: 'A1:ZZZ10000000' }));
+  const current = createHash('sha256').update(JSON.stringify(tabs) + '\n');
+  const expected = insertion && current.copy();
+  for (const { sheet, cell, formula, error, value } of exportedSheetCellRanges(archive, ranges, { maximumCells: Infinity })) {
+    if (formula === undefined && value === undefined) continue;
+    // Formula caches can change when Sheets recalculates. Prove the expression
+    // instead, and retain the original value and type for all literal cells.
+    const type = formula !== undefined ? 'formula' : error ? 'error' : 'value';
+    const entry = [sheet, cell, type, formula !== undefined ? formula : value];
+    current.update(JSON.stringify(entry) + '\n');
+    if (!insertion) continue;
+    const { beforeRow, rowCount } = insertion;
+    if (sheet === sheetName) {
+      const { startRow, startColumn } = parseRange(cell);
+      if (startRow >= beforeRow) entry[1] = lettersForColumn(startColumn) + (startRow + rowCount);
+    }
+    if (type === 'formula') {
+      entry[3] = formula && translateFormulaAfterRowInsertion(formula, sheet, sheetName, beforeRow, rowCount);
+      if (!entry[3]) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'insert_rows_baseline');
+    }
+    expected.update(JSON.stringify(entry) + '\n');
+  }
+  return { current: current.digest('hex'), expected: expected?.digest('hex') };
+}
+
+function insertAboveLabels(count) {
+  if (count === 1) return ['Insert 1 row above', 'Insert one row above', 'Insert row above', 'Вставить 1 строку выше', 'Вставить строку выше'];
+  const rows = { one: 'строку', few: 'строки', many: 'строк' }[new Intl.PluralRules('ru').select(count)];
+  return ['Insert ' + count + ' rows above', 'Вставить ' + count + ' ' + rows + ' выше',
+    'Insert ' + new Intl.NumberFormat('en').format(count) + ' rows above',
+    'Вставить ' + new Intl.NumberFormat('ru').format(count) + ' ' + rows + ' выше'];
+}
+
+async function insertSheetRows(editor, spec) {
+  editor.stage = 'insert_rows_target';
+  await selectExactSheet(editor, spec);
+  editor.stage = 'insert_rows_baseline';
+  let baseline;
+  try { baseline = rowInsertionSnapshot(await officeExport(editor, 'xlsx'), spec.sheet, spec); }
+  catch (error) {
+    if (error instanceof EditorFailure) throw error;
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
+  // A sparse export cannot confirm that purely empty trailing grid space grew.
+  // Require an observable change before dispatching the native write.
+  if (baseline.current === baseline.expected) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+
+  const { check } = await selectSheetWriteAddress(editor, spec.address, 'insert_rows');
+  editor.stage = 'insert_rows_menu';
+  const insert = await editor.menuControl('insert', () => editor.localized(UI.insert, 'menuitem'));
+  await editor.click(insert);
+  const russian = insert.item.label.startsWith(UI.insert[1]);
+  const rows = UI.insertRows[Number(russian)];
+  await editor.click(await editor.control(label => label.replace(/\s*[►▸›]$/u, '') === rows, 'menuitem', rows));
+
+  // Verify the exact selected address and the requested count in the same
+  // frame that supplies the mutating click. "Below" is a different write.
+  const labels = insertAboveLabels(spec.rowCount).map(displayText);
+  const frame = await editor.observe({ controlQuery: russian ? 'выше' : 'above', checks: [check] });
+  if (!matchedField(frame, check)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const actions = frame.controls.filter(item => item.role === 'menuitem' && labels.includes(displayText(item.label)));
+  if (frame.scanLimited || frame.nextControlsOffset !== null || actions.length !== 1) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+
+  editor.stage = 'insert_rows_readback';
+  const range = spec.beforeRow + ':' + spec.lastRow;
+  let dispatchFailure;
+  try {
+    // Even when Chromium loses the click response, only inspect the export.
+    try { await editor.click({ frame, item: actions[0] }); } catch (error) { dispatchFailure = error; }
+    const after = rowInsertionSnapshot(await officeExport(editor, 'xlsx'), spec.sheet);
+    if (after.current !== baseline.expected) throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+    return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range, rowsInserted: spec.rowCount, verification: 'xlsx_workbook_cells' };
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser ?? dispatchFailure?.browser), { range });
+  }
+}
+
 async function checkUnmergedSheetWrite(editor, spec) {
   // Sheets handles a merged region as one cell. Refuse an address inside
   // that region so a write cannot land at a different anchor.
@@ -2070,7 +2170,7 @@ async function writeSheetFormula(editor, spec) {
   await selectExactSheet(editor, spec);
   editor.stage = 'formula_baseline';
   await checkUnmergedSheetWrite(editor, spec);
-  const destination = await selectSheetWriteAddress(editor, spec.cell, 'formula');
+  const { frame: destination } = await selectSheetWriteAddress(editor, spec.cell, 'formula');
   // A single untyped HTML cell lets native Google Sheets Paste interpret the
   // formula. The literal range writer explicitly marks its strings as text.
   const html = '<table><tbody><tr><td>' + escapeClipboardHtml(spec.formula) + '</td></tr></tbody></table>';
@@ -4551,6 +4651,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'select-sheet') return selectSheet(editor, spec.sheet);
   if (name === 'show-document-tabs') return showDocumentTabs(editor);
   if (name === 'append-sheet-rows') return appendSheetRows(editor, spec);
+  if (name === 'insert-sheet-rows') return insertSheetRows(editor, spec);
   if (name === 'write-sheet-range') return writeSheetRange(editor, spec);
   if (name === 'write-sheet-formula') return writeSheetFormula(editor, spec);
   if (name === 'create-drive-folder') return createDriveFolder(editor, spec);

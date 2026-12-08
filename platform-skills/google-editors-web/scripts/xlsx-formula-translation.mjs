@@ -12,7 +12,7 @@ const endOfName = String.raw`(?![\p{L}\p{M}\p{N}_.\\$])`;
 const token = new RegExp([
   String.raw`"(?:[^"]|"")*"`,
   String.raw`(?<ambiguousSheetRange>[\p{L}\p{M}\p{N}_.]+:[\p{L}\p{M}\p{N}_.]+!)`,
-  String.raw`(?:'(?:[^']|'')+'|[\p{L}\p{M}\p{N}_.]+)!`,
+  String.raw`(?<sheet>'(?:[^']|'')+'|[\p{L}\p{M}\p{N}_.]+)!`,
   String.raw`#[A-Z\d_/]+[!?]?`,
   String.raw`(?<columns>\$?[A-Za-z]{1,3}\s*:\s*\$?[A-Za-z]{1,3})` + endOfName,
   String.raw`(?<rows>\$?[1-9]\d*\s*:\s*\$?[1-9]\d*)` + endOfName,
@@ -74,6 +74,55 @@ export function translateSharedFormula(source, columnOffset, rowOffset) {
       } else if (original.includes('$')) return null;
     }
     result += translated;
+  }
+  return end === source.length ? result : null;
+}
+
+/** Adjust A1 references to the sheet whose rows are inserted. Copying a
+ * shared formula leaves absolute references fixed. A structural insertion
+ * moves the referenced address even when that reference is absolute. */
+export function translateFormulaAfterRowInsertion(source, formulaSheet, targetSheet, beforeRow, rowCount) {
+  const isTargetSheet = sheet => sheet.toLowerCase() === targetSheet.toLowerCase();
+  const moveRow = digits => shiftedRow(digits, Number(digits) >= beforeRow ? rowCount : 0);
+  let end = 0, result = '';
+  let explicitSheet, previousReference, rangeSheet;
+  for (const match of source.matchAll(token)) {
+    const [original] = match;
+    const { ambiguousSheetRange, columns, rows, name, sheet } = match.groups;
+    end += original.length;
+    if (ambiguousSheetRange) return null;
+    if (sheet) {
+      explicitSheet = sheet.startsWith("'") ? sheet.slice(1, -1).replaceAll("''", "'") : sheet;
+    } else if (original === ':') {
+      // In Other!A1:B4, B4 belongs to Other unless it has its own qualifier.
+      rangeSheet = previousReference;
+      previousReference = undefined;
+    } else if (original.trim()) {
+      const currentSheet = explicitSheet ?? rangeSheet ?? formulaSheet;
+      const reference = name && !/^\s*\(/u.test(source.slice(end)) && cellReference.exec(original);
+      if (isTargetSheet(currentSheet) && rows) {
+        const [from, colon, to] = original.split(/(\s*:\s*)/u);
+        const moveEndpoint = endpoint => {
+          const [, absolute, coordinate] = wholeAxis.exec(endpoint);
+          const moved = moveRow(coordinate);
+          return moved === null ? null : absolute + moved;
+        };
+        const start = moveEndpoint(from), finish = moveEndpoint(to);
+        if (start === null || finish === null) return null;
+        result += start + colon + finish;
+      } else if (isTargetSheet(currentSheet) && reference && columnIndex(reference[2]) <= MAX_COLUMN) {
+        const row = moveRow(reference[4]);
+        if (row === null) return null;
+        result += reference[1] + reference[2] + reference[3] + row;
+      } else {
+        if (name?.includes('$') && !reference) return null;
+        result += original;
+      }
+      previousReference = reference || rows || columns ? currentSheet : undefined;
+      explicitSheet = rangeSheet = undefined;
+      continue;
+    }
+    result += original;
   }
   return end === source.length ? result : null;
 }

@@ -8,6 +8,7 @@ import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
+import { translateFormulaAfterRowInsertion } from '../scripts/xlsx-formula-translation.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
@@ -145,6 +146,150 @@ test('a Sheets formula is pasted once at the verified cell and checked as a form
   const merged = fixture();
   await assert.rejects(merged.run({ cell: 'B4' }), { code: 'EDITORS_RANGE_MERGED', outcome: 'not_dispatched' });
   assert.deepEqual(merged.state, { pastes: 0, downloads: 1 });
+});
+
+test('a Sheets row insertion preserves literals and projects all workbook formula references', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'row-insertion-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const url = 'https://docs.google.com/spreadsheets/d/synthetic_row_insert_1234/edit#gid=194';
+  const operation = 'insert-sheet-rows';
+  const input = { url, sheet: 'Data rows', beforeRow: 3, rowCount: 2 };
+  const parse = change => parseWorkflow(operation, JSON.stringify({ ...input, ...change }));
+  assert.equal(parse().address, 'A3:A4');
+  assert.equal(parse({ rowCount: 1 }).address, 'A3');
+  assert.equal(parse({ url: 'synthetic_row_insert_1234' }).url, url.replace('#gid=194', ''));
+  for (const change of [{ beforeRow: 0 }, { rowCount: -1 }, { rowCount: '2' }, { rowCount: 1.5 }]) {
+    assert.throws(() => parse(change), { code: 'EDITORS_SPEC_INVALID' });
+  }
+  assert.throws(() => parseCommand([operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
+  assert.equal((await runEditors([operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
+    'EDITORS_GUEST_READ_ONLY');
+
+  function fixture({ loseClick = false, changeAddress = false, wrongControl = false, alterNeighbor = false,
+    alterFormula = false, nothingMoves = false, noMutation = false, russian = false, wrongSheet = false } = {}) {
+    const state = { writes: 0, downloads: 0 };
+    const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
+    let address = 'A1', selectedAddress, frameId, serial = 0, menu = 'editor';
+    const perform = async (op, args) => {
+      if (op === 'navigate') return identity;
+      if (op === 'read-text') {
+        frameId = 'insert-rows-' + ++serial;
+        const controls = [];
+        const control = (label, role, x, extra = {}) => controls.push({ label, role, x, y: 1, ...extra });
+        if (menu === 'editor') {
+          control('File', 'menuitem', 0);
+          control('Data rows', 'option', 1, { selected: true });
+          control('Sheet address', 'textbox', 2);
+          control(russian ? 'Вставка' : 'Insert', 'menuitem', 3);
+        }
+        if (menu === 'file') control('Download ►', 'menuitem', 4);
+        if (menu === 'download') control('Microsoft Excel (.xlsx)', 'menuitem', 5);
+        if (menu === 'insert') control(russian ? 'Строки ►' : 'Rows ►', 'menuitem', 6);
+        if (menu === 'rows') {
+          control(wrongControl ? 'Insert 1 row above' : russian ? 'Вставить 2 строки выше' : 'Insert 2 rows above', 'menuitem', 7);
+          control('Insert 2 rows below', 'menuitem', 8);
+        }
+        return { ...identity, frameId, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
+          documentReference: wrongSheet && menu === 'rows' ? url.replace('#gid=194', '#gid=195') : url,
+          scanLimited: false, nextControlsOffset: null,
+          controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.label === 'Sheet address' && check.values.includes(address) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, frameId);
+      frameId = undefined;
+      if (op === 'click') {
+        if (args.x === 0) menu = 'file';
+        if (args.x === 4) menu = 'download';
+        if (args.x === 3) menu = 'insert';
+        if (args.x === 6) {
+          menu = 'rows';
+          if (changeAddress) address = 'A4:A5';
+        }
+        if (args.x === 7) {
+          assert.equal(menu, 'rows');
+          assert.equal(selectedAddress, 'A3:A4');
+          assert.equal(address, selectedAddress);
+          menu = 'editor';
+          state.writes += 1;
+          if (loseClick) return { ...identity, state: 'error', reason: 'response_lost' };
+        }
+        assert.notEqual(args.x, 8, 'inserting rows below would change a different range');
+        return identity;
+      }
+      if (op === 'key') {
+        if (args.key === 'Control+A') return identity;
+        assert.equal(args.key, 'Enter');
+        selectedAddress = address;
+        return identity;
+      }
+      if (op === 'type-text') {
+        address = args.text;
+        return identity;
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      state.downloads += 1;
+      const applied = state.writes && !noMutation;
+      const first = applied ? 5 : 3, second = first + 1;
+      const data = nothingMoves ? '' : '<row><c r="D1"><f>SUM(A3:A4)+Summary!$C$3</f><v>12</v></c></row>'
+        .replace('A3:A4', 'A' + first + ':A' + second)
+        + '<row r="' + first + '"><c r="A' + first + '"><v>7</v></c><c r="B' + first
+        + '"><f>$A$' + (applied && alterFormula ? 3 : first) + '*2</f><v>14</v></c><c r="C' + first
+        + '" t="b"><v>1</v></c><c r="D' + first + '" t="str"><f>CONCAT("A3",A' + first
+        + ')</f><v>A37</v></c></row><row r="' + second + '"><c r="A' + second + '" t="inlineStr"><is><t>001</t></is></c></row>';
+      const neighbor = '<c r="C3"><v>' + (applied && alterNeighbor ? '19' : '5') + '</v></c>'
+        + (nothingMoves ? '' : '<c r="D3"><f>\'Data rows\'!$A$' + first + ':A' + second + '</f></c>');
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Data rows" r:id="main"/><sheet name="Summary" r:id="summary"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="summary" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>header</t></is></c></row>'
+          + data + '</sheetData></worksheet>',
+        'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="3">' + neighbor + '</row></sheetData></worksheet>',
+      });
+      const filePath = join(directory, 'fixture.xlsx');
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    };
+    return { state, run: () => executeWorkflow(operation, parse(), perform, { platform: 'linux' }) };
+  }
+
+  for (const options of [{}, { loseClick: true }, { russian: true }]) {
+    const browser = fixture(options);
+    assert.deepEqual(await browser.run(), {
+      outcome: 'verified', sheet: 'Data rows', url, range: '3:4', rowsInserted: 2, verification: 'xlsx_workbook_cells',
+    });
+    assert.deepEqual(browser.state, { writes: 1, downloads: 2 });
+  }
+  for (const options of [{ alterNeighbor: true }, { alterFormula: true }, { noMutation: true }]) {
+    const browser = fixture(options);
+    await assert.rejects(browser.run(), { code: 'EDITORS_ACTION_UNKNOWN', range: '3:4', outcome: 'unknown' });
+    assert.deepEqual(browser.state, { writes: 1, downloads: 2 });
+  }
+  for (const [options, code] of [
+    [{ changeAddress: true }, 'EDITORS_TARGET_UNVERIFIED'],
+    [{ wrongSheet: true }, 'EDITORS_TARGET_UNVERIFIED'],
+    [{ wrongControl: true }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ nothingMoves: true }, 'EDITORS_EXPORT_UNVERIFIED'],
+  ]) {
+    const browser = fixture(options);
+    await assert.rejects(browser.run(), { code, outcome: 'not_dispatched' });
+    assert.deepEqual(browser.state, { writes: 0, downloads: 1 });
+  }
+});
+
+test('row insertion follows relative, absolute and qualified references without rewriting quoted text', () => {
+  const adjust = (formula, current = 'Data rows') => translateFormulaAfterRowInsertion(formula, current, 'Data rows', 3, 2);
+  assert.equal(adjust('=SUM($A$1:B4)+$3:$4+LOG10(A4)+N("A4")'), '=SUM($A$1:B6)+$5:$6+LOG10(A6)+N("A4")');
+  assert.equal(adjust('=LOG10 (A4)'), '=LOG10 (A6)');
+  assert.equal(adjust('=SUM(\'Data rows\'!$A$3:B4, Book!B3:B4)+C4', 'Summary'),
+    '=SUM(\'Data rows\'!$A$5:B6, Book!B3:B4)+C4');
+  assert.equal(adjust('=SUM(A:A)'), '=SUM(A:A)');
+  assert.equal(adjust('=SUM(Orders[@Amount])'), null);
 });
 
 test('exact workbook sheet relationship and physical range preserve exported formulas', () => {
