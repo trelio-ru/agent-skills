@@ -113,7 +113,7 @@ PPTX всей презентации. Если есть `nextOffset`, повто
 
 `copy-document` получает `url` и `newTitle`, копирует документ целиком через меню «Файл», даже если ссылка открывает вкладку. Место по умолчанию — «Мой диск». Команда сверяет папку и выключенные флажки переноса доступа и комментариев. После клика проверяет заголовок и новую ссылку. Для копии одной вкладки или выбора другой папки используй соответствующие видимые команды. `show-document-tabs` раскрывает боковую панель вкладок.
 
-`export-file`: `url` или `id`, `format` или `mime_type`, `title?`. Sheets: `xlsx`, `ods`, `pdf`, `zip` всей книги. `csv` — текущий лист. `text/csv` и `tsv` — первый. Docs: `txt`, `docx`, `odt`, `pdf`, `md`, `rtf`, `zip`. Сверь файл и получателей.
+`export-file`: `url` или `id`, `format` или `mime_type`, `title?`. Sheets: `xlsx`, `ods`, `pdf`, `zip` всей книги. `csv` — текущий лист. `text/csv` и `tsv` — первый. Docs: `txt`, `docx`, `odt`, `pdf`, `md`, `rtf`, `zip`, `epub`. Сверь файл и получателей.
 Для PDF Таблиц необязательный `print_layout` задаёт `orientation: portrait | landscape` и `paper_size: A3 | A4 | A5 | letter | legal | tabloid`.
 
 `read-sheet-formulas` получает `sheet` и `range`, ищет точное имя листа в XLSX и возвращает формулы для физических ячеек в представлении Excel. Формула без собственного текста получает `null` и `complete: false`. `read-document-outline` читает стили заголовков из DOCX. `read-document-section` принимает `offset` от нуля и положительный `limit` в символах Unicode. Ответ ограничен размером транспорта. Продолжай по `nextOffset` до `null`. Если Google отключил выгрузку, используй `view`.

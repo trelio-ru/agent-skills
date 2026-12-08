@@ -127,6 +127,54 @@ test('Google Docs and Sheets select the archive menu item and require a ZIP rece
   })), { code: 'EDITORS_SPEC_INVALID' });
 });
 
+test('EPUB opens the exact Google document and checks the publication receipt', async () => {
+  const command = 'export-file';
+  const mimeType = 'application/epub+zip';
+  const id = 'synthetic_document_1234';
+  for (const [request, delivered] of [
+    [{ url: docUrl, format: 'epub' }, mimeType],
+    [{ id, mime_type: mimeType }, mimeType],
+    [{ id, mime_type: mimeType }, 'application/zip'],
+  ]) {
+    const russian = Boolean(request.id);
+    const spec = parseWorkflow(command, JSON.stringify(request));
+    assert.equal(spec.format, 'epub');
+    let view = 'editor', downloads = 0;
+    const frame = { state: 'ready', sessionId: 'private', title: 'Fixture', documentReference: docUrl,
+      nextControlsOffset: null, scanLimited: false, frameId: 'fresh' };
+    const control = (label, x) => ({ label, x, y: 1, role: 'menuitem' });
+    const menus = {
+      editor: [control(russian ? 'Файл' : 'File', 1)],
+      file: [control(russian ? 'Скачать' : 'Download', 2)],
+      formats: [control(russian ? 'Веб-страница (HTML, ZIP)' : 'Web page (.html, zipped)', 3),
+        control(russian ? 'Публикация в формате E PUB' : 'EPUB Publication (.epub)', 4)],
+    };
+    const output = executeWorkflow(command, spec, async (op, args) => {
+      if (op === 'navigate') {
+        assert.equal(args.url, russian ? 'https://drive.google.com/open?id=' + id : docUrl);
+        return frame;
+      }
+      if (op === 'read-text') return { ...frame, controls: menus[view].filter(item => !args.controlQuery
+        || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
+      if (op === 'click') {
+        assert.equal(args.x, view === 'editor' ? 1 : 2);
+        view = view === 'editor' ? 'file' : 'formats';
+        return frame;
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(args.x, 4);
+      downloads++;
+      view = 'editor';
+      return { ...frame, kind: 'trelio.browser-file/v1', mimeType: delivered };
+    });
+    if (delivered === mimeType) assert.equal((await output).mimeType, mimeType);
+    else await assert.rejects(output, { code: 'EDITORS_EXPORT_UNVERIFIED' });
+    assert.equal(downloads, 1);
+  }
+  assert.throws(() => parseWorkflow(command, JSON.stringify({ url: sheetUrl, mime_type: mimeType })),
+    { code: 'EDITORS_SPEC_INVALID' });
+});
+
 test('Sheets PDF exports the workbook with its verified native paper and orientation', async () => {
   const command = 'export-file';
   const input = { url: sheetUrl, format: 'pdf', print_layout: { paper_size: 'A5', orientation: 'portrait' } };

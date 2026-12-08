@@ -80,6 +80,8 @@ const downloadFormats = {
   // The text style name groups TXT and RTF in Russian, where the shortcut
   // breaks the RTF token into separate rendered text fragments.
   rtf: { kind: 'document', mime: 'application/rtf', label: /RTF/iu, query: ['Rich', 'Текст в формате'] },
+  epub: { kind: 'document', mime: 'application/epub+zip', label: /EPUB/iu,
+    query: [['EPUB', 'Publication'], ['EPUB', 'Публикация', 'Формат']] },
   pptx: { kind: 'presentation', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     label: /PPTX/iu, query: ['Microsoft', 'Microsoft'] },
   slide_png: { kind: 'presentation', mime: 'image/png', label: /PNG/iu, query: ['current slide', 'текущий слайд'] },

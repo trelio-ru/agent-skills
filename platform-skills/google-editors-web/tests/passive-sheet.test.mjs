@@ -117,6 +117,8 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   const before = await readdir(directory);
   const tsv = ['export-file', '--spec', JSON.stringify({ url, mime_type: 'text/tab-separated-values' })];
   assert.equal((await runEditors(tsv, env(oldHost))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  const epub = ['export-file', '--spec', JSON.stringify({ id: 'synthetic_document_1234', format: 'epub' })];
+  assert.equal((await runEditors(epub, env(oldHost))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   for (const [name, input, key, expected] of [
     ['read-sheet-range', spec, 'values', [['001','12,4']]],
     ['find-sheet-rows', { ...spec, column: 1, value: '001' }, 'matches', [{ row: 2, values: ['001','12,4'] }]],

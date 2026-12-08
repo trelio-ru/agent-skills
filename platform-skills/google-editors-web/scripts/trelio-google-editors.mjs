@@ -272,6 +272,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && host.VISUAL_TSV_ATTACHMENT_API !== 'trelio.visual-tsv-attachment/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
+    if (operation === 'export-file' && parsed.spec.format === 'epub'
+      && host.VISUAL_EPUB_ATTACHMENT_API !== 'trelio.visual-epub-attachment/v1') {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     const sheetPdfExport = originalAttachment && host.VISUAL_SHEETS_PDF_EXPORT_API === 'trelio.visual-sheets-pdf-export/v1';
     if (driveRowCommands.includes(operation) && (!rowControls || operation === 'resolve-drive-folder-item' && !captureCopyLink)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
