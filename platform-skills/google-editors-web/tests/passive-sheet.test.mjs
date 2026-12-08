@@ -187,7 +187,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   const descriptor = JSON.parse(await readFile(join(directory,'trelio-assistant-execution.json'),'utf8'));
   const catalog = await runEditors(['commands'], {});
   assert.equal(descriptor.schemaVersion, 3);
-  const manualOnly = new Set(['setup', 'show-login', 'open-manual', 'disconnect']);
+  const manualOnly = new Set(['setup', 'show-login', 'open-manual', 'disconnect', 'bulk-update-file-comments']);
   assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !manualOnly.has(c)).sort());
   assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
     ['commands','guides','doctor','export-slide-thumbnail','inspect-file','select-sheet','read-sheet-range','find-sheet-rows','search-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
@@ -214,6 +214,13 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.equal(searchOutput.state, 'ready');
   assert.deepEqual(searchOutput.rows, [{ row: 2, values: ['12,4'] }]);
   assert.ok(!JSON.stringify(searchOutput).includes(searchInput.query));
+  const comment = ['bulk-update-file-comments', '--input-stdin'];
+  const commentInput = { url, comments: [{ content: 'synthetic comment', sheet_cell_range: 'Example!A2' }] };
+  const signedInput = JSON.parse(await readFile(join(directory, 'trelio-skill-input.json'), 'utf8'));
+  assert.ok(signedInput.commands.some(({ prefix, kind }) => prefix.length === 1 && prefix[0] === comment[0] && kind === 'json'));
+  assert.equal((await runEditors(comment, { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.equal((await runEditors(comment, env(oldHost), commentInput)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.equal((await runEditors([comment[0], '--spec', JSON.stringify(commentInput)], env(host))).code, 'EDITORS_COMMAND_INVALID');
   const tsv = ['export-file', '--spec', JSON.stringify({ url, mime_type: 'text/tab-separated-values' })];
   assert.equal((await runEditors(tsv, env(oldHost))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   const epub = ['export-file', '--spec', JSON.stringify({ id: 'synthetic_document_1234', format: 'epub' })];

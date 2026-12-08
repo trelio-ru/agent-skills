@@ -119,6 +119,10 @@ metadata:
   `upload-drive-file-version`.
 - `read-file-comments` читает карточки обсуждений Документов, Таблиц и
   Презентаций. Для продолжения передай `nextCursor` в той же сессии.
+- `bulk-update-file-comments` создаёт комментарии к отдельным ячейкам Sheets.
+  В `parameters.skillInput` передай `url` или `id` и до 20 `comments:
+  [{content, sheet_cell_range: "'Лист 1'!C7"}]`. Текст однострочный, до 512
+  символов. При неизвестном исходе используй `read-file-comments`.
 - История редакторов — `list-file-revisions`, `select-file-revision`.
 - `create-drive-folder` принимает `{name, parent_folder?}` или `{newTitle, url?}`.
   Родитель — ссылка, ID папки или `root`. Если он опущен или равен `null`,
