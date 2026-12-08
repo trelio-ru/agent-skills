@@ -7,7 +7,7 @@ import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata,
+import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
 
 // Assemble minimal synthetic directory/local records with real raw Deflate.
@@ -67,6 +67,13 @@ test('append 680 rows below a formula with an empty display result and verify th
     'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c><c r="A3"><f>""</f><v></v></c><c r="A52" s="1"/></row></sheetData><mergeCells><mergeCell ref="A52:B52"/></mergeCells></worksheet>',
   });
   await writeFile(filePath, bytes);
+  const chartTabPath = join(directory, 'chart-tab.xlsx');
+  const chartTabBytes = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="chart"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="chart" Type="ooxml/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>',
+    'xl/chartsheets/sheet1.xml': '<chartsheet/>',
+  });
+  await writeFile(chartTabPath, chartTabBytes);
   const afterPath = join(directory, 'after-write.xlsx');
   let afterCells = '<c r="B1" t="inlineStr"><is><t>001</t></is></c><c r="C1" t="inlineStr"><is><t>=literal</t></is></c>'
     + '<c r="B2" t="inlineStr"><is><t>new</t></is></c>';
@@ -79,7 +86,7 @@ test('append 680 rows below a formula with an empty display result and verify th
   const otherSheet = ['other tab'];
   let menu = 'editor', coordinate = 'A1', selected = 'A1', frameId, serial = 0, writes = 0;
   let loseResult = false, changeTarget = false, justOverwrote = false;
-  let typedWrite = false;
+  let typedWrite = false, chartTab = false;
   const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
   async function perform(operation, args) {
     if (operation === 'navigate') return identity;
@@ -120,7 +127,7 @@ test('append 680 rows below a formula with an empty display result and verify th
       menu = 'editor';
       if (args.inlineMimeType) return { ...identity, reason: 'none', kind: 'trelio.browser-inline-text/v1',
         mimeType: 'text/csv', text: committed.join('\n') + '\n' };
-      let archive = bytes, receiptPath = filePath;
+      let archive = chartTab ? chartTabBytes : bytes, receiptPath = chartTab ? chartTabPath : filePath;
       if (justOverwrote) {
         justOverwrote = false;
         archive = fixtureArchive({
@@ -221,6 +228,10 @@ test('append 680 rows below a formula with an empty display result and verify th
     await assert.rejects(writeRange(typed), { code: 'EDITORS_ACTION_UNKNOWN', range: 'B1:C2', outcome: 'unknown' });
   }
   assert.equal(writes, 7, 'a persisted value of the wrong type never triggers another paste');
+
+  chartTab = true;
+  await assert.rejects(writeRange(typed), { code: 'EDITORS_TARGET_UNVERIFIED', stage: 'range_baseline', outcome: 'not_dispatched' });
+  assert.equal(writes, 7, 'a chart-only tab cannot receive a rectangle paste');
 });
 
 test('exported heading style joins styled runs without including ordinary paragraphs', () => {
@@ -653,6 +664,51 @@ test('chart reading follows the selected drawing chain and rejects external char
   assert.throws(() => [...exportedWorkbookCharts(external)], /EDITORS_OFFICE_EXPORT_INVALID/u);
 });
 
+test('mixed workbooks retain chart tabs in order and leave grid reads on worksheets', () => {
+  const archive = fixtureArchive({
+    ...chartDrawingFixture(),
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Full page" r:id="chart"/>'
+      + '<sheet name="Notes" r:id="sheet"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="chart" Type="ooxml/chartsheet" Target="chartsheets/sheet9.xml"/>'
+      + '<Relationship Id="sheet" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/chartsheets/sheet9.xml': '<chartsheet><drawing r:id="picture"/></chartsheet>',
+    'xl/chartsheets/_rels/sheet9.xml.rels': '<Relationships><Relationship Id="picture" Type="ooxml/drawing" Target="../drawings/drawing2.xml"/></Relationships>',
+    'xl/drawings/drawing2.xml': '<xdr:wsDr><xdr:absoluteAnchor><xdr:pos x="12" y="34"/><xdr:ext cx="500" cy="900"/>'
+      + '<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="31" name="Full page chart"/></xdr:nvGraphicFramePr>'
+      + '<a:graphic><a:graphicData><c:chart r:id="pie"/></a:graphicData></a:graphic>'
+      + '</xdr:graphicFrame></xdr:absoluteAnchor></xdr:wsDr>',
+    'xl/drawings/_rels/drawing2.xml.rels': '<Relationships><Relationship Id="pie" Type="ooxml/chart" Target="../charts/chart1.xml"/></Relationships>',
+    'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="B2"><v>12</v></c></row></sheetData>'
+      + '<conditionalFormatting sqref="B2"><cfRule type="cellIs" priority="1" operator="greaterThan"><formula>10</formula></cfRule></conditionalFormatting>'
+      + '<drawing r:id="drawing"/></worksheet>',
+  });
+
+  assert.deepEqual(exportedWorkbookTabOrder(archive), [
+    { name: 'Full page', state: 'visible', chartSheet: true }, { name: 'Notes', state: 'visible' },
+  ]);
+  assert.deepEqual([...exportedWorkbookMetadata(archive)], [
+    { name: 'Full page', index: 0, state: 'visible', chartSheet: true },
+    { name: 'Notes', index: 1, state: 'visible', usedRange: 'B2', frozenRows: 0, frozenColumns: 0, mergedRanges: [] },
+  ]);
+  const [standalone, ...embedded] = exportedWorkbookCharts(archive);
+  assert.deepEqual(standalone, {
+    sheet: 'Full page', sheetIndex: 0, chartSheet: true, exportId: '31', exportName: 'Full page chart',
+    title: 'Monthly', titleReference: 'Notes!$B$1',
+    anchor: { type: 'absoluteAnchor', positionEmu: { x: '12', y: '34' }, sizeEmu: { cx: '500', cy: '900' } },
+    plots: [{ type: 'pieChart', series: [] }],
+  });
+  assert.deepEqual(embedded.map(({ sheet, sheetIndex, exportId }) => ({ sheet, sheetIndex, exportId })), [
+    { sheet: 'Notes', sheetIndex: 1, exportId: '31' }, { sheet: 'Notes', sheetIndex: 1, exportId: '32' },
+  ]);
+  assert.deepEqual([...exportedWorkbookCharts(archive, 'Full page')], [standalone]);
+  assert.deepEqual([...exportedWorkbookFormatRules(archive)].map(({ sheetIndex }) => sheetIndex), [1]);
+  assert.deepEqual([...exportedWorkbookFormatRules(archive, 'Full page')], []);
+  assert.deepEqual([...exportedSheetCells(archive, 'Notes', 'B2')], [{ cell: 'B2', value: 12 }]);
+  assert.throws(() => [...exportedSheetCells(archive, 'Full page', 'B2')], /EDITORS_OFFICE_EXPORT_INVALID/u);
+  assert.throws(() => [...exportedSheetCellRanges(archive, [{ sheet: 'Notes', range: 'B2' }, { sheet: 'Full page', range: 'B2' }])],
+    /EDITORS_TARGET_UNVERIFIED/u);
+});
+
 test('batch cell reads page ordered ranges from one exact workbook download at a time', async t => {
   const text = 'a'.repeat(8000), otherText = 'b'.repeat(7500);
   const archive = fixtureArchive({
@@ -857,13 +913,14 @@ test('CSV MIME and TSV export the physical first tab while legacy CSV follows th
   const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   const first = 'First physical sheet', second = 'Selected sheet';
   for (const { request, openedUrl = secondUrl, firstState = 'visible', secondState = 'visible',
-    currentMenuLabel = second, wanted = ['xlsx', firstUrl], errorCode, russian = false } of [
+    currentMenuLabel = second, wanted = ['xlsx', firstUrl], errorCode, russian = false, firstIsChart = false } of [
     { request: { mime_type: 'text/csv' } },
     { request: { mime_type: 'text/csv' }, openedUrl: firstUrl },
     { request: { mime_type: 'text/csv' }, openedUrl: firstUrl, currentMenuLabel: 'Unexpected sheet',
       wanted: ['xlsx'], errorCode: 'EDITORS_TARGET_UNVERIFIED' },
     { request: { format: 'csv' }, wanted: [secondUrl] },
     { request: { mime_type: 'text/csv' }, firstState: 'hidden', wanted: ['xlsx'], errorCode: 'EDITORS_FIRST_SHEET_HIDDEN' },
+    { request: { mime_type: 'text/csv' }, firstIsChart: true, wanted: ['xlsx'], errorCode: 'EDITORS_TARGET_UNVERIFIED' },
     { request: { mime_type: 'text/csv' }, openedUrl: firstUrl, secondState: 'hidden' },
     { request: { mime_type: 'text/tab-separated-values' } },
     { request: { format: 'tsv' }, russian: true },
@@ -873,7 +930,10 @@ test('CSV MIME and TSV export the physical first tab while legacy CSV follows th
     const expectedMime = tsv ? 'text/tab-separated-values' : 'text/csv';
     const archive = fixtureArchive({
       'xl/workbook.xml': `<workbook><sheets><sheet name="${first}" r:id="main" state="${firstState}"/><sheet name="${second}" r:id="other" state="${secondState}"/></sheets></workbook>`,
-      'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+      'xl/_rels/workbook.xml.rels': '<Relationships>' + (firstIsChart
+        ? '<Relationship Id="main" Type="ooxml/chartsheet" Target="chartsheets/sheet2.xml"/>'
+        : '<Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/>')
+        + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
     });
     const filename = join(directory, 'internal.xlsx');
     let url = openedUrl, view = 'editor';

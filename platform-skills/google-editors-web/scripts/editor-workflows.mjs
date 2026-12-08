@@ -1964,7 +1964,7 @@ async function writeSheetRange(editor, spec) {
   for (const sheet of workbook) {
     if (sheet.name === spec.sheet) { target = sheet; break; }
   }
-  if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  if (!target || target.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const { bounds } = spec;
   for (const range of target.mergedRanges) {
     const merged = parseRange(range, { maximumCells: Infinity });
@@ -2557,6 +2557,9 @@ async function selectSheetForRead(editor, sheet, knownTabs) {
     if (target.state !== 'visible') {
       throw new EditorFailure(sheet === null ? 'EDITORS_FIRST_SHEET_HIDDEN' : 'EDITORS_TARGET_UNVERIFIED', editor.stage);
     }
+    // A delimited export cannot prove the first tab's cells if the workbook
+    // declares that tab as a standalone chart. Do not select another tab.
+    if (sheet === null && target.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     const label = displayText(target.name);
     if (tabs.filter(tab => displayText(tab.name) === label).length !== 1) {
       throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
@@ -3941,7 +3944,8 @@ async function readWorkbookSheetReferences(editor, spec, archive) {
     // Renames, reorder or visibility changes during navigation can otherwise
     // mix different workbook snapshots in one page of sheet references.
     const after = exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
-    if (after.length !== sheets.length || after.some((tab, index) => tab.name !== sheets[index].name || tab.state !== sheets[index].state)) {
+    if (after.length !== sheets.length || after.some((tab, index) => tab.name !== sheets[index].name
+        || tab.state !== sheets[index].state || tab.chartSheet !== sheets[index].chartSheet)) {
       throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
     }
   }

@@ -64,11 +64,15 @@ function flatText(fragment, textTag, breaks) {
   return text;
 }
 
-function byRelationship(read, relationshipPart, type, directory, pattern) {
-  const root = first(read(relationshipPart), 'Relationships');
+function relationshipRecords(read, part) {
+  const root = first(read(part), 'Relationships');
   if (!root) invalid();
+  return nodes(root.inner, 'Relationship');
+}
+
+function byRelationship(records, type, directory, pattern) {
   const links = new Map();
-  for (const { attributes: link } of nodes(root.inner, 'Relationship')) {
+  for (const { attributes: link } of records) {
     if (!link.Type?.endsWith('/' + type)) continue;
     if (!link.Id || links.has(link.Id) || link.TargetMode || !pattern.test(link.Target ?? '')) invalid();
     const target = link.Target.replace(/^\//u, '');
@@ -81,21 +85,26 @@ function workbookSheets(read) {
   const workbook = first(read('xl/workbook.xml'), 'workbook');
   const sheets = workbook && first(workbook.inner, 'sheets');
   if (!sheets) invalid();
-  const links = byRelationship(read, 'xl/_rels/workbook.xml.rels', 'worksheet', 'xl',
-    /^\/?(?:xl\/)?worksheets\/sheet[1-9]\d*\.xml$/u);
+  const records = relationshipRecords(read, 'xl/_rels/workbook.xml.rels');
+  const grids = byRelationship(records, 'worksheet', 'xl', /^\/?(?:xl\/)?worksheets\/sheet[1-9]\d*\.xml$/u);
+  const charts = byRelationship(records, 'chartsheet', 'xl', /^\/?(?:xl\/)?chartsheets\/sheet[1-9]\d*\.xml$/u);
   const names = new Set();
   return nodes(sheets.inner, 'sheet').map(({ attributes: sheet }, index) => {
-    const part = links.get(sheet['r:id']);
-    if (!part || !sheet.name || names.has(sheet.name)) invalid();
+    const id = sheet['r:id'];
+    const gridPart = grids.get(id), chartPart = charts.get(id);
+    const part = gridPart ?? chartPart;
+    if (!part || gridPart && chartPart || !sheet.name || names.has(sheet.name)) invalid();
     names.add(sheet.name);
-    return { name: sheet.name, index, state: sheet.state ?? 'visible', part };
+    // Chart tabs occupy positions in the same workbook order and have their
+    // own drawing, but they do not represent a worksheet cell grid.
+    return { name: sheet.name, index, state: sheet.state ?? 'visible', part, ...(chartPart && { chartSheet: true }) };
   });
 }
 
 // Sheet order and visibility live in the workbook part. Selecting the first
 // tab does not need to parse any worksheet cells or infer a Google gid.
 export function exportedWorkbookTabOrder(archive) {
-  return workbookSheets(openOfficeParts(archive)).map(({ name, state }) => ({ name, state }));
+  return workbookSheets(openOfficeParts(archive)).map(({ name, state, chartSheet }) => ({ name, state, ...(chartSheet && { chartSheet }) }));
 }
 
 function boundingWorksheetRange(sheetData, mergedRanges) {
@@ -125,8 +134,11 @@ function boundingWorksheetRange(sheetData, mergedRanges) {
 export function* exportedWorkbookMetadata(archive, { deriveUsedRange = true } = {}) {
   const read = openOfficeParts(archive);
   for (const { part, ...sheet } of workbookSheets(read)) {
-    const root = first(read(part), 'worksheet');
-    if (!root) invalid();
+    const root = readWorkbookSheet(read, part, sheet.chartSheet);
+    if (sheet.chartSheet) {
+      yield sheet;
+      continue;
+    }
     const sections = children(root.inner);
     const viewport = first(sections.find(section => section.name === 'sheetViews')?.inner ?? '', 'sheetView');
     const pane = viewport && first(viewport.inner, 'pane');
@@ -251,22 +263,22 @@ function* worksheetValidationRules(worksheet, bounds) {
   }
 }
 
-function readWorksheet(read, part) {
-  const worksheet = first(read(part), 'worksheet');
-  if (!worksheet) invalid();
-  return worksheet;
+function readWorkbookSheet(read, part, chartSheet = false) {
+  const root = first(read(part), chartSheet ? 'chartsheet' : 'worksheet');
+  if (!root) invalid();
+  return root;
 }
 
 export function* exportedSheetCells(archive, sheetName, range, options) {
   const read = openOfficeParts(archive);
   const sheet = workbookSheets(read).find(candidate => candidate.name === sheetName);
-  if (!sheet) invalid();
-  yield* sheetCells(read, sheet.part, readWorksheet(read, sheet.part), range, options);
+  if (!sheet || sheet.chartSheet) invalid();
+  yield* sheetCells(read, sheet.part, readWorkbookSheet(read, sheet.part), range, options);
 }
 
 export function* exportedSheetCellRanges(archive, ranges, options) {
   const read = openOfficeParts(archive);
-  const partsByName = new Map(workbookSheets(read).map(sheet => [sheet.name, sheet.part]));
+  const partsByName = new Map(workbookSheets(read).filter(sheet => !sheet.chartSheet).map(sheet => [sheet.name, sheet.part]));
   // Resolve the complete batch to exact names from the same exported workbook
   // before yielding a page. An unknown sheet cannot become an empty range.
   if (ranges.some(({ sheet }) => !partsByName.has(sheet))) throw Error('EDITORS_TARGET_UNVERIFIED');
@@ -276,7 +288,7 @@ export function* exportedSheetCellRanges(archive, ranges, options) {
     // Adjacent areas on one tab reuse its decoded worksheet. Keep only the
     // current part so a large batch cannot hold every inflated tab in memory.
     if (part !== previousPart) {
-      worksheet = readWorksheet(read, part);
+      worksheet = readWorkbookSheet(read, part);
       previousPart = part;
     }
     const position = { rangeIndex: index + 1, sheet, range };
@@ -382,8 +394,9 @@ export function* exportedWorkbookFormatRules(archive, sheetName) {
     }
     return styles[Number(id)];
   }
-  for (const { name: sheet, index: sheetIndex, part } of sheets) {
-    const worksheet = readWorksheet(read, part);
+  for (const { name: sheet, index: sheetIndex, part, chartSheet } of sheets) {
+    if (chartSheet) continue;
+    const worksheet = readWorkbookSheet(read, part);
     for (const group of conditionalGroups(worksheet)) {
       const extended = group.name === 'x14:conditionalFormatting';
       const prefix = extended ? 'x14:' : '';
@@ -588,8 +601,8 @@ export function* exportedWorkbookCharts(archive, sheetName) {
   const read = openOfficeParts(archive);
   const sheets = workbookSheets(read).filter(sheet => sheetName === undefined || sheetName === sheet.name);
   if (sheetName !== undefined && !sheets.length) throw Error('EDITORS_TARGET_UNVERIFIED');
-  for (const { name: sheet, index: sheetIndex, part } of sheets) {
-    const reference = chartChild(readWorksheet(read, part), 'drawing');
+  for (const { name: sheet, index: sheetIndex, part, chartSheet } of sheets) {
+    const reference = chartChild(readWorkbookSheet(read, part, chartSheet), 'drawing');
     if (!reference) continue;
     const drawingPart = chartRelatedPart(read, part, reference, 'drawing', 'xl/drawings');
     const drawing = chartChild({ inner: read(drawingPart) }, 'wsDr');
@@ -605,7 +618,7 @@ export function* exportedWorkbookCharts(archive, sheetName) {
       // These identifiers are scoped to this export and sheet. They cannot
       // address an embedded chart in Google Sheets.
       yield {
-        sheet, sheetIndex,
+        sheet, sheetIndex, ...(chartSheet && { chartSheet }),
         ...definedProperties([['exportId', properties?.attributes.id], ['exportName', properties?.attributes.name]]),
         ...chartTitle(chartChild(chart, 'title')),
         anchor: { type: localName(anchor.name), ...definedProperties([
@@ -794,7 +807,7 @@ function* exportedSlideElements(tree, slide, seen = new Set(), parentExportId) {
 
 export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {
   const read = openOfficeParts(archive);
-  const links = byRelationship(read, 'ppt/_rels/presentation.xml.rels', 'slide', 'ppt',
+  const links = byRelationship(relationshipRecords(read, 'ppt/_rels/presentation.xml.rels'), 'slide', 'ppt',
     /^\/?(?:ppt\/)?slides\/slide[1-9]\d*\.xml$/u);
   const main = first(read('ppt/presentation.xml'), 'p:presentation');
   const slideIds = nodes(first(main?.inner ?? '', 'p:sldIdLst')?.inner ?? '', 'p:sldId');
