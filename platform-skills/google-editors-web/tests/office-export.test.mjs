@@ -45,6 +45,78 @@ function fixtureArchive(files) {
   return Buffer.concat([...originals, directory, end]);
 }
 
+test('typed range reads select an exact XLSX tab and preserve formula text, scalar types and blanks', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-range-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const url = 'https://docs.google.com/spreadsheets/d/synthetic_range_1234/edit#gid=99';
+  const bytes = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="First" r:id="main"/><sheet name="Current" r:id="second"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="second" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A2"><v>99</v></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row><c r="A2"><v>7</v></c><c r="B2"><f>A2+3</f><v>10</v></c>'
+      + '<c r="C2" t="inlineStr"><is><t>001</t></is></c><c r="E2" t="b"><v>0</v></c>'
+      + '<c r="F2"><f>A2+4</f></c><c r="G2"><f t="shared" si="9"/><v>11</v></c></row></sheetData></worksheet>',
+  });
+  const filePath = join(directory, 'example.xlsx');
+  await writeFile(filePath, bytes);
+  const command = 'read-sheet-range';
+  const execute = (args, { showSelected = true, changeAfter = false } = {}) => {
+    let view = 'editor', serial = 0, address = url;
+    const identity = () => ({ state: 'ready', reason: 'none', sessionId: 'native-test', documentReference: address });
+    const controls = {
+      editor: [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'All sheets', role: 'button', x: 4 },
+        ...(showSelected ? [{ label: 'Current', role: 'option', selected: true }] : [])],
+      file: [{ label: 'Download ►', role: 'menuitem', x: 2 }],
+      download: [{ label: 'Microsoft Excel (.xlsx)', role: 'menuitem', x: 3 }],
+      tabs: [{ label: 'First', role: 'menuitem', x: 5 }],
+    };
+    const perform = async (op, params) => {
+      if (op === 'navigate') return identity();
+      if (op === 'read-text') return { ...identity(), frameId: String(++serial), kind: 'trelio.browser-text/v1',
+        title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null,
+        controls: controls[view].filter(item => !params.controlQuery || item.label.includes(params.controlQuery)).map(item => ({ ...item, y: 1 })) };
+      assert.equal(params.frameId, String(serial));
+      if (op === 'click') {
+        assert.ok(view === 'editor' && [1, 4].includes(params.x) || view === 'file' && params.x === 2);
+        view = { 1: 'file', 2: 'download', 4: 'tabs' }[params.x];
+        return identity();
+      }
+      if (op === 'key') {
+        assert.equal(view, 'tabs');
+        assert.equal(params.key, 'Escape');
+        view = 'editor';
+        return identity();
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(view, 'download');
+      assert.equal(params.x, 3);
+      assert.equal(params.inlineMimeType, undefined);
+      view = 'editor';
+      if (changeAfter) address = url.replace('gid=99', 'gid=40');
+      return { ...identity(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sha256: createHash('sha256').update(bytes).digest('hex') };
+    };
+    return executeWorkflow(command, parseWorkflow(command, JSON.stringify(args)), perform);
+  };
+  const named = { spreadsheet_url: url, sheet_name: 'Current', range: 'R2C1:R2C5' };
+  assert.deepEqual(await execute({ ...named, value_render_option: 'UNFORMATTED_VALUE' }), {
+    sheet: 'Current', range: 'A2:E2', representation: 'xlsx_values', values: [[7, 10, '001', '', false]],
+  });
+  const active = { spreadsheet_url: url, range: 'A2:E2', value_render_option: 'FORMULA' };
+  for (const showSelected of [true, false]) {
+    assert.deepEqual(await execute(active, { showSelected }), {
+      sheet: 'Current', range: 'A2:E2', representation: 'xlsx_formulas', values: [[7, '=A2+3', '001', '', false]],
+    });
+  }
+  assert.deepEqual((await execute({ ...active, spreadsheet_url: url.split('#')[0], range: 'A2' })).values, [[99]]);
+  assert.deepEqual((await execute({ ...active, url, spreadsheet_url: null, range: 'A2' })).values, [[7]]);
+  assert.deepEqual((await execute({ ...named, range: 'F2', value_render_option: 'FORMULA' })).values, [['=A2+4']]);
+  await assert.rejects(execute({ ...named, range: 'F2', value_render_option: 'UNFORMATTED_VALUE' }), /EDITORS_EXPORT_UNVERIFIED/u);
+  await assert.rejects(execute({ ...named, range: 'G2', value_render_option: 'FORMULA' }), /EDITORS_EXPORT_UNVERIFIED/u);
+  await assert.rejects(execute({ ...active, sheet_name: 'Unknown' }), /EDITORS_TARGET_UNVERIFIED/u);
+  await assert.rejects(execute(active, { changeAfter: true }), /EDITORS_TARGET_UNVERIFIED/u);
+});
+
 test('a Sheets formula is pasted once at the verified cell and checked as a formula in XLSX', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'formula-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

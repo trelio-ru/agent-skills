@@ -322,7 +322,6 @@ const fields = {
   'read-document': [],
   'read-document-outline': [],
   'read-document-section': ['offset', 'limit'],
-  'read-sheet-range': ['sheet', 'range'],
   'read-sheet-formulas': ['sheet', 'range'],
   'find-sheet-rows': ['sheet', 'range', 'column', 'value'],
   'rename-file': ['newTitle'],
@@ -397,6 +396,60 @@ function qualifiedSheetRange(value) {
   return match?.[0] === value ? { sheet: unquoteSheetName(match[1]), range: match[2] } : null;
 }
 
+function spreadsheetReadLink(id, url) {
+  const isId = value => typeof value === 'string' && nativeFileId.test(value);
+  if ((id != null && !isId(id)) || (url != null && typeof url !== 'string') || (id == null && url == null)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const source = url ?? id;
+  const link = editorLink(isId(source) ? `${EDITORS}/spreadsheets/d/${source}/edit` : source, 'spreadsheets');
+  if (id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  return link;
+}
+
+function sheetReadTarget(range, name) {
+  const sheet = name == null ? null : unquoteSheetName(name);
+  const qualified = qualifiedSheetRange(range);
+  if (!qualified) return { sheet, range };
+  if (sheet !== null && sheet !== qualified.sheet) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  return qualified;
+}
+
+function useSpreadsheetTabNavigation(link) {
+  if (!link.navigationUrl) return;
+  // Workflows get their range from the spec. Preserve the resource key and
+  // remove the share link's cell position, leaving the gid browser-verifiable.
+  const navigation = new URL(link.navigationUrl);
+  navigation.hash = new URL(link.url).hash;
+  link.navigationUrl = navigation.href;
+}
+
+function parseSheetRangeRead(spec) {
+  const { url, title, sheet, range, spreadsheet_id: id, spreadsheet_url: spreadsheetUrl,
+    sheet_name: name, value_render_option: renderOption } = spec;
+  if (Object.keys(spec).some(key => !['url', 'title', 'sheet', 'range', 'spreadsheet_id', 'spreadsheet_url',
+    'sheet_name', 'value_render_option'].includes(key))
+      || (url !== undefined && (typeof url !== 'string' || spreadsheetUrl != null))
+      || (title !== undefined && typeof title !== 'string') || (sheet !== undefined && !literalText(sheet, 100))
+      || (renderOption != null && !['FORMATTED_VALUE', 'UNFORMATTED_VALUE', 'FORMULA'].includes(renderOption))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const link = spreadsheetReadLink(id, url ?? spreadsheetUrl);
+  useSpreadsheetTabNavigation(link);
+  const target = sheetReadTarget(range, name);
+  // Convert absolute R1C1 to the same physical rectangle as the CSV and
+  // XLSX readers. Relative R1C1 would need an anchor which this command lacks.
+  const r1c1 = /^R([1-9]\d{0,7})C([1-9]\d{0,4})(?::R([1-9]\d{0,7})C([1-9]\d{0,4}))?$/iu.exec(target.range);
+  const a1 = r1c1?.[0] === target.range
+    ? lettersForColumn(Number(r1c1[2])) + r1c1[1]
+      + (r1c1[3] ? ':' + lettersForColumn(Number(r1c1[4])) + r1c1[3] : '')
+    : target.range;
+  parseRange(a1);
+  return { ...link, title, sheet, sheetName: target.sheet, range: a1,
+    renderOption: renderOption === 'FORMATTED_VALUE' ? undefined : renderOption ?? undefined,
+    firstSheet: url === undefined && !new URL(link.url).hash };
+}
+
 const sheetCellReadOptions = ['includeAnnotations', 'includeValidation', 'includeFormatting'];
 const invalidSheetCellOptions = spec => sheetCellReadOptions.some(key => Object.hasOwn(spec, key) && typeof spec[key] !== 'boolean');
 
@@ -423,29 +476,21 @@ function parseSheetSearchSpec(spec) {
   const fields = ['spreadsheet_id', 'spreadsheet_url', 'sheet_name', 'range', 'start_column', 'start_row', 'end_column', 'end_row',
     'query', 'header_row', 'include_header_row', 'return_columns', 'column_numbers', 'max_columns', 'max_matching_rows', 'max_rows'];
   const { spreadsheet_id: id, spreadsheet_url: url, sheet_name: name, query } = spec;
-  const isId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{12,180}$/u.test(value);
-  const asUrl = id => `${EDITORS}/spreadsheets/d/${id}/edit`;
   if (Object.keys(spec).some(key => !fields.includes(key)) || typeof query !== 'string'
-      || !query.length || !query.isWellFormed() || query.includes('\0')
-      || (id != null && !isId(id)) || (url != null && typeof url !== 'string') || (id == null && url == null)) {
+      || !query.length || !query.isWellFormed() || query.includes('\0')) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const link = editorLink(url == null ? asUrl(id) : isId(url) ? asUrl(url) : url, 'spreadsheets');
-  if (id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
-  let sheet = name == null ? null : unquoteSheetName(name);
+  const link = spreadsheetReadLink(id, url);
   let range = spec.range;
   if (range == null) {
     const { start_column: startColumn = 'A', start_row: startRow = 1, end_column: endColumn, end_row: endRow } = spec;
     if (![startColumn, endColumn].every(column => typeof column === 'string' && sheetSearchColumn.test(column))
         || ![startRow, endRow].every(positiveInteger)) throw new EditorFailure('EDITORS_RANGE_INVALID');
     range = `${startColumn}${startRow}:${endColumn}${endRow}`;
-  } else {
-    const qualified = qualifiedSheetRange(range);
-    if (qualified) {
-      if (sheet !== null && sheet !== qualified.sheet) throw new EditorFailure('EDITORS_TARGET_INVALID');
-      ({ sheet, range } = qualified);
-    }
   }
+  const target = sheetReadTarget(range, name);
+  const { sheet } = target;
+  range = target.range;
   const { startRow, startColumn, endColumn } = parseRange(range, sheetSearchBounds);
   const { header_row: headerRow = startRow, include_header_row: includeHeader = false,
     return_columns: letters, column_numbers: offsets, max_columns: maxColumns = 100 } = spec;
@@ -478,6 +523,7 @@ export function parseWorkflow(name, raw) {
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'export-file') return parseExportSpec(spec);
+  if (name === 'read-sheet-range') return parseSheetRangeRead(spec);
   if (name === 'search-sheet-rows') return parseSheetSearchSpec(spec);
   if (name === 'read-sheet-cells' && Object.hasOwn(spec, 'ranges')) return parseSheetCellRanges(spec);
   if (name === 'read-drive-profile') {
@@ -559,7 +605,7 @@ export function parseWorkflow(name, raw) {
   if (['list-drive-folder-page', 'read-file-comments', 'list-file-revisions'].includes(name)) optional.push('limit', 'cursor');
   if (name === 'list-drive-folder-page') optional.push('includeLinks', 'includeDetails');
   if (['upload-drive-file', 'import-office-file', 'convert-office-file'].includes(name)) optional.push('newTitle');
-  if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
+  if (name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
       || required.some(key => !Object.hasOwn(spec, key))
@@ -772,13 +818,7 @@ export function parseWorkflow(name, raw) {
       link.navigationUrl = navigation.href;
     }
   }
-  if (link.kind === 'spreadsheets' && link.navigationUrl) {
-    // Workflows get their range from the spec. Keep the gid on its own so
-    // Chromium can attest it even if the share link also points at a cell.
-    const navigation = new URL(link.navigationUrl);
-    navigation.hash = new URL(link.url).hash;
-    link.navigationUrl = navigation.href;
-  }
+  if (link.kind === 'spreadsheets') useSpreadsheetTabNavigation(link);
   if (name === 'export-slide-thumbnail') {
     const fragments = new URLSearchParams(new URL(spec.url).hash.slice(1)).getAll('slide');
     if (fragments.length !== 1 || !/^id\.[A-Za-z0-9_-]{1,120}$/u.test(fragments[0])) {
@@ -2930,6 +2970,79 @@ async function selectSheetForRead(editor, sheet, knownTabs) {
   return sheet;
 }
 
+async function activeExportedSheet(editor, tabs) {
+  const visible = tabs.filter(tab => tab.state === 'visible');
+  if (visible.length === 1) return visible[0];
+  const frame = await editor.observe();
+  const selected = visible.filter(tab => frame.controls.some(item => item.role === 'option'
+    && item.selected === true && item.label === displayText(tab.name)));
+  if (selected.length === 1 && !frame.scanLimited && frame.nextControlsOffset === null) return selected[0];
+  // Some Sheets layouts place only the other tabs in All sheets. Subtract
+  // its complete list from the exported visible tabs to verify the active gid.
+  const offered = await listSheetMenuNames(editor);
+  const missing = visible.filter(tab => !offered.includes(displayText(tab.name)));
+  if (missing.length === 1 && offered.length === visible.length - 1
+      && new Set(visible.map(tab => displayText(tab.name))).size === visible.length) return missing[0];
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
+async function readXlsxRange(editor, spec) {
+  const archive = await officeExport(editor, 'xlsx');
+  const tabs = exportedWorkbookTabOrder(archive);
+  // XLSX contains the whole verified book. Look up a requested title or the
+  // physical first tab directly in that snapshot. To use a supplied gid we
+  // need the browser's active tab, since Excel's sheetId is a different ID.
+  const tab = spec.sheetName !== null ? tabs.find(tab => tab.name === spec.sheetName)
+    : spec.firstSheet ? tabs[0] : await activeExportedSheet(editor, tabs);
+  if (spec.firstSheet && spec.sheetName === null && tab && tab.state !== 'visible') {
+    throw new EditorFailure('EDITORS_FIRST_SHEET_HIDDEN', editor.stage);
+  }
+  if (!tab || tab.state !== 'visible' || tab.chartSheet) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const { startRow, endRow, startColumn, endColumn } = parseRange(spec.range);
+  const values = Array.from({ length: endRow - startRow + 1 }, () => Array(endColumn - startColumn + 1).fill(''));
+  const formulas = spec.renderOption === 'FORMULA';
+  for (const cell of exportedSheetCells(archive, tab.name, spec.range)) {
+    const { startRow: row, startColumn: column } = parseRange(cell.cell);
+    // Missing formula text or cached result is unknown. A stored empty
+    // string and an unused cell keep their place as ordinary blank values.
+    const value = formulas && Object.hasOwn(cell, 'formula') ? cell.formula : cell.value;
+    if (Object.hasOwn(cell, 'formula') && value == null) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
+    values[row - startRow][column - startColumn] = value ?? '';
+  }
+  return { sheet: spec.sheet ?? tab.name, values, representation: formulas ? 'xlsx_formulas' : 'xlsx_values' };
+}
+
+async function readSheetRange(editor, spec, findRows) {
+  const typed = spec.renderOption !== undefined;
+  let sheet = spec.sheet;
+  if (!typed && (spec.sheetName != null || spec.firstSheet)) {
+    editor.stage = 'sheet_range_target';
+    const target = await selectSheetForRead(editor, spec.sheetName);
+    sheet ??= target;
+  }
+  editor.requireActiveSheet();
+  let values, representation = 'displayed_values';
+  if (typed) {
+    editor.stage = 'sheet_range_values';
+    ({ sheet, values, representation } = await readXlsxRange(editor, spec));
+  } else {
+    const csv = await download(editor, 'csv', { inlineCsv: true });
+    values = sliceCsv(csv.text, spec.range);
+  }
+  let result = values;
+  if (findRows) {
+    const { startColumn, startRow } = parseRange(spec.range);
+    result = values.flatMap((row, offset) =>
+      row[spec.column - startColumn] === spec.value ? [{ row: startRow + offset, values: row }] : []);
+  }
+  if (Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
+  return { sheet, range: spec.range, representation, [findRows ? 'matches' : 'values']: result };
+}
+
 async function searchSheetRows(editor, spec) {
   let sheet = spec.sheet;
   if (sheet !== null || !new URL(spec.url).hash) {
@@ -4633,6 +4746,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'export-file') return exportFile(editor, sheetPdfExport);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
+  if (name === 'read-sheet-range' || name === 'find-sheet-rows') return readSheetRange(editor, spec, name === 'find-sheet-rows');
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
   if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
@@ -4678,12 +4792,5 @@ export async function executeWorkflow(name, spec, perform, {
     await editor.closeFindDialog();
     return { count };
   }
-  editor.requireActiveSheet();
-  const csv = await download(editor, 'csv', { inlineCsv: true });
-  const values = sliceCsv(csv.text, spec.range);
-  const { startColumn, startRow } = parseRange(spec.range);
-  const result = name === 'find-sheet-rows' ? values.flatMap((row, offset) =>
-    row[spec.column - startColumn] === spec.value ? [{ row: startRow + offset, values: row }] : []) : values;
-  if (Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
-  return { sheet: spec.sheet, range: spec.range, representation: 'displayed_values', [name === 'find-sheet-rows' ? 'matches' : 'values']: result };
+  throw new EditorFailure('EDITORS_SPEC_INVALID');
 }

@@ -182,7 +182,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (operation === 'insert-presentation-slides' && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (['read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', ...clipboardCommands].includes(operation)
+    if ((operation === 'read-sheet-range' && parsed.spec.renderOption === undefined
+      || ['find-sheet-rows', 'search-sheet-rows', ...clipboardCommands].includes(operation))
         && host.VISUAL_INLINE_TEXT_API !== 'trelio.browser-inline-text/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }

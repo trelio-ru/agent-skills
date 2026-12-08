@@ -101,6 +101,39 @@ test('a bare spreadsheet link binds the active gid and does not require the disp
   assert.equal(position.navigationUrl, url);
 });
 
+test('range read routes quoted sheet names, A1 and absolute R1C1 through one exact CSV slice', async () => {
+  const command = 'read-sheet-range';
+  const targetAddress = url.replace('gid=12', 'gid=13');
+  const targetSheet = "Test! O'Reilly";
+  const spec = { spreadsheet_url: url, spreadsheet_id: 'synthetic_spreadsheet', sheet_name: "'Test! O''Reilly'" };
+  for (const [range, normalized] of [
+    ["'Test! O''Reilly'!r2c1:R2C2", 'A2:B2'],
+    ['A$2:$B2', 'A$2:$B2'],
+  ]) {
+    const browser = sheetBrowser({ ...normal, targetAddress, targetSheet });
+    const input = parseWorkflow(command, JSON.stringify({ ...spec, range, value_render_option: 'FORMATTED_VALUE' }));
+    assert.deepEqual(await executeWorkflow(command, input, browser.perform), {
+      sheet: targetSheet, range: normalized, representation: 'displayed_values', values: [['001', '12,4']],
+    });
+    assert.equal(browser.received(), 1);
+  }
+  const qualifiedOnly = parseWorkflow(command, JSON.stringify({ spreadsheet_url: url, range: "'Test! O''Reilly'!R2C1" }));
+  assert.equal(qualifiedOnly.sheetName, targetSheet);
+  const wrongTab = sheetBrowser({ ...normal, targetAddress, targetSheet, changedAfter: url });
+  await assert.rejects(executeWorkflow(command, qualifiedOnly, wrongTab.perform), /EDITORS_TARGET_UNVERIFIED/u);
+  const rawId = parseWorkflow(command, JSON.stringify({ spreadsheet_id: 'synthetic_spreadsheet', sheet_name: null, range: 'R2C2' }));
+  assert.equal(rawId.url, url.split('#')[0]);
+  assert.equal(rawId.firstSheet, true);
+  assert.equal(rawId.range, 'B2');
+  for (const [changes, code] of [
+    [{ range: 'Other!R2C1' }, /EDITORS_TARGET_INVALID/u],
+    [{ spreadsheet_id: 'different_spreadsheet', range: 'A2' }, /EDITORS_TARGET_INVALID/u],
+    [{ range: 'A2', value_render_option: 'RAW' }, /EDITORS_SPEC_INVALID/u],
+    ...['', 'R[1]C2', 'R0C1', 'R2C18279', 'R10000001C1', 'R3C1:R2C2',
+      'R2C2:A3', 'R1C1:R51C50', 'A:A'].map(range => [{ range }, /EDITORS_RANGE_INVALID/u]),
+  ]) assert.throws(() => parseWorkflow(command, JSON.stringify({ ...spec, ...changes })), code);
+});
+
 test('row search scans the whole rectangle and projects cells in requested order after selecting the named sheet', async () => {
   const command = 'search-sheet-rows';
   const targetAddress = url.replace('gid=12', 'gid=13');
