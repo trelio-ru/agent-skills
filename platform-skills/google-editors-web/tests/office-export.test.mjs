@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
@@ -346,6 +347,158 @@ test('a Sheets formula is pasted once at the verified cell and checked as a form
   const merged = fixture();
   await assert.rejects(merged.run({ cell: 'B4' }), { code: 'EDITORS_RANGE_MERGED', outcome: 'not_dispatched' });
   assert.deepEqual(merged.state, { pastes: 0, downloads: 1 });
+});
+
+test('the protected Sheets formula grid command checks every paste cell and the rest of the workbook', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'formula-grid-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const command = 'write-sheet-formulas';
+  const url = 'https://docs.google.com/spreadsheets/d/synthetic_formula_grid_1234/edit#gid=99';
+  const input = { url, sheet: 'Rows', range: '$b$2:$c$3',
+    formulas: [['=A2+$A$1', '=B2+1'], ['=A3+$A$1', '=IF(B3<40,"a&b","")']] };
+
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal(parseCommand([command, '--input-stdin']).inputStdin, true);
+  assert.equal((await runEditors([command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
+    'EDITORS_GUEST_READ_ONLY');
+
+  const fakeHost = join(directory, 'protected-host.mjs');
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
+  await writeFile(fakeHost, markers.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      export let runVisualSession;
+      export function useBrowser(perform) { runVisualSession = perform; }
+      export async function readSkillInput(stdin) {
+        let body = '';
+        for await (const chunk of stdin) body += chunk;
+        return JSON.parse(body);
+      }
+    `);
+  const hostUrl = pathToFileURL(fakeHost);
+  const host = await import(hostUrl.href);
+  const run = spec => runEditors([command, '--input-stdin'], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl.href,
+    TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl.href,
+  }, Readable.from([JSON.stringify(spec)]));
+  host.useBrowser(() => assert.fail('invalid private input must fail before Chromium'));
+  for (const formulas of [[], [['=1']], [['=1', '=2'], ['=3']], [[1, '=2'], ['=3', '=4']],
+    [['=1', ''], ['=3', '=4']], [['=1', '=\n2'], ['=3', '=4']]]) {
+    assert.equal((await run({ ...input, formulas })).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.equal((await run({ ...input, range: 'Other!B2:C3' })).code, 'EDITORS_RANGE_INVALID');
+
+  function fixture(mode) {
+    const counts = { pastes: 0, downloads: 0 };
+    const urlAfterSelect = mode === 'wrong_gid' ? url.replace('=99', '=9') : url;
+    const identity = { state: 'ready', sessionId: 'native-formula-grid', documentReference: url };
+    let address = 'A1', selectedAddress, frameId, serial = 0, menu = 'editor', selected = false;
+    const filePath = join(directory, mode + '.xlsx');
+    const perform = async ({ operation, args, tablePaste }) => {
+      assert.equal(tablePaste, true);
+      if (operation === 'navigate') return identity;
+      if (operation === 'read-text') {
+        frameId = 'formula-grid-' + ++serial;
+        const controls = [];
+        const control = (label, role, x) => controls.push({ label, role, x, y: 1 });
+        if (menu === 'editor') {
+          control('File', 'menuitem', 0);
+          control('Rows', 'button', 1);
+          control('Sheet address', 'textbox', 2);
+        }
+        if (menu === 'file') control('Download ►', 'menuitem', 4);
+        if (menu === 'download') control('Microsoft Excel (.xlsx)', 'menuitem', 5);
+        return { ...identity, documentReference: selected ? urlAfterSelect : url, frameId,
+          kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null,
+          controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.label === 'Sheet address' && check.values.includes(address) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, frameId);
+      frameId = undefined;
+      if (operation === 'click') {
+        if (args.x === 0) menu = 'file';
+        if (args.x === 1) selected = true;
+        if (args.x === 4) menu = 'download';
+        return identity;
+      }
+      if (operation === 'key') {
+        if (['Control+A', 'Meta+A'].includes(args.key)) return identity;
+        assert.equal(args.key, 'Enter');
+        selectedAddress = address;
+        if (mode === 'wrong_selection') address = 'B2:C4';
+        return identity;
+      }
+      if (operation === 'type-text') {
+        address = args.text;
+        return identity;
+      }
+      if (operation === 'paste-table') {
+        assert.equal(selectedAddress, 'B2:C3');
+        assert.equal(args.html, '<table><tbody><tr><td>=A2+$A$1</td><td>=B2+1</td></tr>'
+          + '<tr><td>=A3+$A$1</td><td>=IF(B3&lt;40,&quot;a&amp;b&quot;,&quot;&quot;)</td></tr></tbody></table>');
+        counts.pastes++;
+        if (mode === 'reply_lost') return { ...identity, state: 'error', reason: 'response_lost' };
+        return identity;
+      }
+      assert.equal(operation, 'download-attachment');
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      counts.downloads++;
+      if (mode === 'export_refused' && counts.downloads === 2) {
+        return { ...identity, state: 'error', reason: 'attachment_unsupported' };
+      }
+      const after = counts.pastes > 0 || mode === 'unchanged';
+      const b2 = '<c r="B2"><f t="shared" si="0" ref="B2:B3">A2+$A$1</f><v>11</v></c>';
+      const b3 = '<c r="B3"><f t="shared" si="0"/><v>12</v></c>';
+      const c2 = mode === 'written_literal' ? '<c r="C2" t="inlineStr"><is><t>=B2+1</t></is></c>'
+        : '<c r="C2"><f>B2+1</f><v>12</v></c>';
+      const c3 = mode === 'partial' ? '' : '<c r="C3" t="str"><f>IF(B3&lt;40,"a&amp;b","")</f><v>a&amp;b</v></c>';
+      const a2 = after && mode === 'outside_changed' ? '99' : '10';
+      const format = after && mode === 'outside_style' ? 1 : 0;
+      const neighbor = after && mode === 'neighbor_changed' ? '16' : '15';
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Neighbor" r:id="other"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
+          + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>1</v></c></row>'
+          + `<row><c r="A2" s="${format}"><v>${a2}</v></c>${after ? b2 + c2 : ''}<c r="D2"><f>B2+1</f><v>${after ? 12 : 1}</v></c></row>`
+          + `<row><c r="A3"><v>11</v></c>${after ? b3 + c3 : ''}</row></sheetData>`
+          + (mode === 'merged' ? '<mergeCells><mergeCell ref="A2:B2"/></mergeCells>' : '') + '</worksheet>',
+        'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row><c r="B2"><v>${neighbor}</v></c></row></sheetData></worksheet>`,
+        'xl/styles.xml': '<styleSheet><fonts><font/><font><b/></font></fonts>'
+          + '<cellXfs><xf numFmtId="0" fontId="0"/><xf numFmtId="0" fontId="1"/></cellXfs></styleSheet>',
+      });
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    };
+    return { counts, perform };
+  }
+
+  for (const mode of ['ok', 'reply_lost', 'export_refused', 'unchanged', 'written_literal', 'partial', 'outside_changed',
+    'outside_style', 'neighbor_changed', 'merged', 'wrong_selection', 'wrong_gid']) {
+    const { counts, perform } = fixture(mode);
+    host.useBrowser(perform);
+    const result = await run(input);
+    if (['ok', 'reply_lost', 'export_refused', 'unchanged'].includes(mode)) {
+      const unchanged = mode === 'unchanged';
+      assert.deepEqual(result, { schemaVersion: 1, state: 'ready', outcome: unchanged ? 'unchanged' : 'verified', sheet: 'Rows',
+        url, range: 'B2:C3', cellsWritten: unchanged ? 0 : 4, verification: 'xlsx_workbook_formulas' }, mode);
+      assert.deepEqual(counts, { pastes: unchanged ? 0 : 1, downloads: unchanged ? 1 : mode === 'export_refused' ? 3 : 2 }, mode);
+    } else if (['merged', 'wrong_selection', 'wrong_gid'].includes(mode)) {
+      assert.equal(result.outcome, 'not_dispatched', mode);
+      assert.equal(result.code, mode === 'merged' ? 'EDITORS_RANGE_MERGED' : 'EDITORS_TARGET_UNVERIFIED', mode);
+      assert.deepEqual(counts, { pastes: 0, downloads: mode === 'wrong_gid' ? 0 : 1 }, mode);
+    } else {
+      assert.equal(result.outcome, 'unknown', mode);
+      assert.equal(result.code, 'EDITORS_ACTION_UNKNOWN', mode);
+      assert.equal(result.stage, 'formulas_readback', mode);
+      assert.equal(result.range, 'B2:C3', mode);
+      assert.deepEqual(counts, { pastes: 1, downloads: 2 }, mode);
+    }
+  }
 });
 
 test('a Sheets bold toggle reconciles a lost click response without touching other cells', async t => {

@@ -344,7 +344,7 @@ export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'replace-document-text-batch', 'delete-document-range',
   'insert-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
-  'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'show-document-tabs', 'copy-document',
+  'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'write-sheet-formulas', 'show-document-tabs', 'copy-document',
   'insert-sheet-rows', 'insert-sheet-columns',
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
   'read-drive-folder', 'read-presentation', 'create-presentation',
@@ -404,6 +404,7 @@ const fields = {
   'append-sheet-rows': ['sheet', 'rows', 'column'],
   'write-sheet-range': ['sheet', 'range', 'rows'],
   'write-sheet-formula': ['sheet', 'cell', 'formula'],
+  'write-sheet-formulas': ['sheet', 'range', 'formulas'],
   'format-sheet-range': ['sheet', 'range', 'bold'],
   'insert-sheet-rows': ['sheet', 'beforeRow', 'rowCount'],
   'insert-sheet-columns': ['sheet', 'beforeColumn', 'columnCount'],
@@ -453,6 +454,10 @@ const pageCursorPattern = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
 function literalText(value, limit = Infinity, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
     && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
+function validSheetFormula(value) {
+  return literalText(value) && value.startsWith('=') && value.slice(1).trim().length > 0;
 }
 
 const sheetSearchBounds = { maximumCells: 50_000 };
@@ -1093,12 +1098,26 @@ export function parseWorkflow(name, raw) {
   }
   if (name === 'write-sheet-formula') {
     if (typeof spec.cell !== 'string' || !/^\$?[A-Za-z]{1,3}\$?[1-9]\d{0,7}$/u.test(spec.cell)
-        || !literalText(spec.formula) || !spec.formula.startsWith('=') || !spec.formula.slice(1).trim()) {
+        || !validSheetFormula(spec.formula)) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     const bounds = parseRange(spec.cell);
     const cell = lettersForColumn(bounds.startColumn) + bounds.startRow;
     return { ...spec, ...link, cell, bounds };
+  }
+  if (name === 'write-sheet-formulas') {
+    const bounds = parseRange(spec.range, { maximumCells: Infinity });
+    const { startRow, endRow, startColumn, endColumn } = bounds;
+    const { formulas } = spec;
+    // Match the native selection and clipboard dimensions before opening the
+    // browser. A paste with a differently sized selection can tile its data.
+    if (!Array.isArray(formulas) || formulas.length !== endRow - startRow + 1
+        || formulas.some(row => !Array.isArray(row) || row.length !== endColumn - startColumn + 1 || !row.every(validSheetFormula))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const start = lettersForColumn(startColumn) + startRow;
+    const end = lettersForColumn(endColumn) + endRow;
+    return { ...spec, ...link, bounds, address: start === end ? start : `${start}:${end}` };
   }
   if (name === 'format-sheet-range') {
     if (link.kind !== 'spreadsheets' || typeof spec.bold !== 'boolean') throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -1959,6 +1978,13 @@ function sheetClipboardTable(rows) {
   }).join('') + '</tr>').join('') + '</tbody></table></google-sheets-html-origin>';
 }
 
+function sheetFormulaTable(formulas) {
+  // Use native paste with untyped HTML and verify that Sheets interpreted
+  // each expression. The literal range writer explicitly marks its strings.
+  return '<table><tbody>' + formulas.map(row => '<tr>' + row.map(formula =>
+    '<td>' + escapeClipboardHtml(formula) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+}
+
 async function selectExactSheet(editor, spec) {
   // The rendered tab can be an ordinary button. The post-click document
   // reference confirms its gid, which must also match any caller-supplied gid.
@@ -2407,6 +2433,16 @@ function sheetInsertionSnapshot(archive, sheetName, stage, insertion) {
   return { current: current.digest('hex'), expected: expected?.digest('hex') };
 }
 
+async function sheetReadbackAfterWrite(editor) {
+  try { return await officeExport(editor, 'xlsx'); }
+  catch (error) {
+    if (error.browser?.operation !== 'download-attachment' || error.browser.reason !== 'attachment_unsupported') throw error;
+    // A native edit can succeed while the first XLSX response is refused.
+    // The second export rechecks the same gid and session without another write.
+    return officeExport(editor, 'xlsx');
+  }
+}
+
 function insertAboveLabels(count) {
   if (count === 1) return ['Insert 1 row above', 'Insert one row above', 'Insert row above',
     'Вставить 1 строку выше', 'Вставить строку выше', 'Вставить строку выше: 1'];
@@ -2476,15 +2512,7 @@ async function insertSheetGrid(editor, spec, axis) {
   try {
     // Even when Chromium loses the click response, only inspect the export.
     try { await editor.click({ frame, item: actions[0] }); } catch (error) { dispatchFailure = error; }
-    let archive;
-    try { archive = await officeExport(editor, 'xlsx'); }
-    catch (error) {
-      if (error.browser?.operation !== 'download-attachment' || error.browser.reason !== 'attachment_unsupported') throw error;
-      // A live insertion reached a rejected XLSX response. The native export
-      // rechecks the same gid and pinned session and validates the file again.
-      // Only repeat this read, never the insertion.
-      archive = await officeExport(editor, 'xlsx');
-    }
+    const archive = await sheetReadbackAfterWrite(editor);
     const after = sheetInsertionSnapshot(archive, spec.sheet, editor.stage);
     if (after.current !== baseline.expected) throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
     return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range,
@@ -2529,9 +2557,7 @@ async function writeSheetFormula(editor, spec) {
   editor.stage = 'formula_baseline';
   await checkUnmergedSheetWrite(editor, spec);
   const { frame: destination } = await selectSheetWriteAddress(editor, spec.cell, 'formula');
-  // A single untyped HTML cell lets native Google Sheets Paste interpret the
-  // formula. The literal range writer explicitly marks its strings as text.
-  const html = '<table><tbody><tr><td>' + escapeClipboardHtml(spec.formula) + '</td></tr></tbody></table>';
+  const html = sheetFormulaTable([[spec.formula]]);
   editor.stage = 'formula_readback';
   try {
     try { await editor.call('paste-table', { frameId: destination.frameId, html }); }
@@ -2547,15 +2573,79 @@ async function writeSheetFormula(editor, spec) {
   }
 }
 
-function sheetBoldSnapshot(archive, spec, stage) {
+function sheetWorkbookGrid(archive) {
   const tabs = exportedWorkbookTabOrder(archive);
+  // The range bounds sparse XLSX iteration. No empty spreadsheet grid is
+  // allocated and every real worksheet, including hidden ones, is covered.
   const ranges = tabs.filter(tab => !tab.chartSheet).map(tab => ({ sheet: tab.name, range: 'A1:ZZZ10000000' }));
+  const cells = exportedSheetCellRanges(archive, ranges, { maximumCells: Infinity, includeFormatting: true });
+  return { tabs, cells };
+}
+
+function sheetFormulaGridSnapshot(archive, spec, stage) {
+  const { tabs, cells } = sheetWorkbookGrid(archive);
+  const outside = createHash('sha256').update(JSON.stringify(tabs) + '\n');
+  const { startRow, endRow, startColumn, endColumn } = spec.bounds;
+  let matches = 0;
+  for (const { sheet, cell, formula, error, value, numberFormatId, numberFormat, format, empty } of cells) {
+    if (empty) continue;
+    if (sheet === spec.sheet) {
+      const { startRow: row, startColumn: column } = parseRange(cell);
+      if (row >= startRow && row <= endRow && column >= startColumn && column <= endColumn) {
+        if (formula === spec.formulas[row - startRow][column - startColumn]) matches++;
+        continue;
+      }
+    }
+    // A dependent formula's cached value can legitimately recalculate. An
+    // unresolved shared formula, however, cannot prove its text was preserved.
+    if (formula === null) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+    const content = formula === undefined ? ['value', value, error] : ['formula', formula];
+    outside.update(JSON.stringify([sheet, cell, content, numberFormat ?? numberFormatId, format]) + '\n');
+  }
+  return { outside: outside.digest('hex'), matches };
+}
+
+async function writeSheetFormulas(editor, spec) {
+  editor.stage = 'formulas_target';
+  await selectExactSheet(editor, spec);
+  editor.stage = 'formulas_baseline';
+  let baseline;
+  try {
+    const before = await officeExport(editor, 'xlsx');
+    checkUnmergedSheetRange(before, spec, editor.stage);
+    baseline = sheetFormulaGridSnapshot(before, spec, editor.stage);
+  } catch (error) {
+    if (error instanceof EditorFailure) throw error;
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
+  const cellsWritten = spec.formulas.length * spec.formulas[0].length;
+  const result = { sheet: spec.sheet, url: editor.url, range: spec.address, verification: 'xlsx_workbook_formulas' };
+  // The baseline already proves the requested state. Pasting over it could
+  // still rewrite the cells' formatting even when their formulas match.
+  if (baseline.matches === cellsWritten) return { ...result, outcome: 'unchanged', cellsWritten: 0 };
+  const html = sheetFormulaTable(spec.formulas);
+  const { frame: destination } = await selectSheetWriteAddress(editor, spec.address, 'formulas');
+  editor.stage = 'formulas_readback';
+  try {
+    try { await editor.call('paste-table', { frameId: destination.frameId, html }); }
+    catch { /* Reconcile after one native paste without replaying it. */ }
+    const after = sheetFormulaGridSnapshot(await sheetReadbackAfterWrite(editor), spec, editor.stage);
+    if (after.matches !== cellsWritten || after.outside !== baseline.outside) {
+      throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+    }
+    return { ...result, outcome: 'verified', cellsWritten };
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), { range: spec.address });
+  }
+}
+
+function sheetBoldSnapshot(archive, spec, stage) {
+  const { tabs, cells } = sheetWorkbookGrid(archive);
   const signature = createHash('sha256').update(JSON.stringify(tabs) + '\n');
   const { startRow, endRow, startColumn, endColumn } = spec.bounds;
   const expectedCells = (endRow - startRow + 1) * (endColumn - startColumn + 1);
   let selected = 0, bold = 0;
-  for (const { sheet, cell, formula, error, value, numberFormatId, numberFormat, format, empty }
-    of exportedSheetCellRanges(archive, ranges, { maximumCells: Infinity, includeFormatting: true })) {
+  for (const { sheet, cell, formula, error, value, numberFormatId, numberFormat, format, empty } of cells) {
     // The tab order already records worksheets without cell records.
     if (empty) continue;
     const coordinate = parseRange(cell);
@@ -5922,6 +6012,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'insert-sheet-columns') return insertSheetGrid(editor, spec, 'column');
   if (name === 'write-sheet-range') return writeSheetRange(editor, spec);
   if (name === 'write-sheet-formula') return writeSheetFormula(editor, spec);
+  if (name === 'write-sheet-formulas') return writeSheetFormulas(editor, spec);
   if (name === 'format-sheet-range') return formatSheetRange(editor, spec);
   if (name === 'open-sheet-import') {
     editor.requireActiveSheet();
