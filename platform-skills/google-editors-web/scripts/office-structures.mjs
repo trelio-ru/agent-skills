@@ -349,6 +349,65 @@ function drawingTables(xml) {
   return tables;
 }
 
+const isTitlePlaceholder = type => type === 'title' || type === 'ctrTitle';
+
+function* slidePlaceholders(xml, rootName) {
+  const root = first(xml, rootName);
+  const slide = root && first(root.inner, 'p:cSld');
+  const tree = slide && first(slide.inner, 'p:spTree');
+  for (const shape of nodes(tree?.inner ?? '', 'p:sp')) {
+    const metadata = first(shape.inner, 'p:nvSpPr');
+    const properties = metadata && first(metadata.inner, 'p:nvPr');
+    const marker = properties && first(properties.inner, 'p:ph');
+    if (marker) yield { ...marker.attributes, shape };
+  }
+}
+
+const placeholderIndex = (value = '0') => /^\d+$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
+
+function slideLayoutPlaceholderTypes(read, slidePart) {
+  const relationshipPart = posix.join(posix.dirname(slidePart), '_rels', posix.basename(slidePart) + '.rels');
+  if (!read.has(relationshipPart)) return undefined;
+  try {
+    const root = first(read(relationshipPart), 'Relationships');
+    const layouts = nodes(root?.inner ?? '', 'Relationship').filter(({ attributes }) => attributes.Type?.endsWith('/slideLayout'));
+    if (layouts.length !== 1) return undefined;
+    const { Target, TargetMode } = layouts[0].attributes;
+    const match = /^(?:\.\.\/|\/ppt\/)(slideLayouts\/slideLayout[1-9]\d*\.xml)$/u.exec(Target ?? '');
+    if (!match || (TargetMode && TargetMode !== 'Internal')) return undefined;
+    const part = 'ppt/' + match[1];
+    if (!read.has(part)) return undefined;
+    const types = new Map();
+    for (const { idx, type } of slidePlaceholders(read(part), 'p:sldLayout')) {
+      const index = placeholderIndex(idx);
+      if (index !== undefined) types.set(index, types.has(index) ? null : type);
+    }
+    return types;
+  } catch {
+    // The layout is an optional source for the title role. A missing or
+    // unreadable layout does not invalidate the slide's own text and tables.
+    return undefined;
+  }
+}
+
+function exportedSlideTitle(read, slidePart, xml) {
+  const candidates = [];
+  for (const { type, idx, shape } of slidePlaceholders(xml, 'p:sld')) {
+    if (type !== undefined && !isTitlePlaceholder(type)) continue;
+    const title = paragraphRuns(first(shape.inner, 'p:txBody')?.inner ?? '', 'a:p', slideText);
+    if (!title.trim()) continue;
+    if (isTitlePlaceholder(type)) return title;
+    const index = placeholderIndex(idx);
+    if (index !== undefined) candidates.push({ index, title });
+  }
+  if (!candidates.length) return undefined;
+  // When the slide omits the placeholder type, only a unique same-index
+  // placeholder in its own layout can establish the title role. The layout
+  // supplies the role only: its prompt text never becomes slide content.
+  const types = slideLayoutPlaceholderTypes(read, slidePart);
+  return candidates.find(({ index }) => isTitlePlaceholder(types?.get(index)))?.title;
+}
+
 export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {
   const read = openOfficeParts(archive);
   const links = byRelationship(read, 'ppt/_rels/presentation.xml.rels', 'slide', 'ppt',
@@ -364,7 +423,8 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
     if (!file) invalid();
     const xml = read(file);
     const paragraphs = [...xml.matchAll(/<a:p(?=[\s>])[^<>]*>([\s\S]*?)<\/a:p>/gu)].map(match => slideText(match[1]));
-    const header = { slide: index + 1, title: paragraphs.find(line => line.trim()) ?? '' };
+    const title = exportedSlideTitle(read, file, xml) ?? paragraphs.find(line => line.trim()) ?? '';
+    const header = { slide: index + 1, title };
     if (view === 'outline') yield header;
     else yield { ...header, ...(view !== 'tables' ? { text: paragraphs.join('\n') } : {}), tables: drawingTables(xml) };
   }

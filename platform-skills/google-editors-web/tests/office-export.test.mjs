@@ -261,7 +261,9 @@ test('native slide links map to PPTX positions only while the browser order is u
     'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
       + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
     'ppt/slides/slide2.xml': '<p:sld><a:p><a:t>First</a:t></a:p></p:sld>',
-    'ppt/slides/slide1.xml': '<p:sld><a:p><a:t>Second</a:t></a:p></p:sld>',
+    'ppt/slides/slide1.xml': '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Body comes first</a:t></a:r></a:p></p:txBody></p:sp>'
+      + '<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+      + '<p:txBody><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
   });
   await writeFile(filePath, bytes);
   const url = `${presentationUrl}#slide=id.second`;
@@ -543,6 +545,50 @@ test('DOCX structure keeps UTF-16 paragraph locations and nested merged tables s
     }]]] }, { column: 3, columnSpan: 1, text: 'Tail', verticalMerge: 'continue' }]] },
     { kind: 'paragraph', text: 'Finish', offset: 9, endOffset: 15 },
   ]);
+});
+
+test('PPTX titles prefer the slide placeholder, including a unique same-index layout role', () => {
+  const paragraph = text => `<a:p><a:r><a:t>${text}</a:t></a:r></a:p>`;
+  const box = (placeholder, ...lines) => '<p:sp><p:nvSpPr><p:cNvPr/><p:cNvSpPr/><p:nvPr>'
+    + (placeholder === null ? '' : `<p:ph ${placeholder}/>`)
+    + '</p:nvPr></p:nvSpPr><p:txBody>' + lines.map(paragraph).join('') + '</p:txBody></p:sp>';
+  const slideData = (...boxes) => '<p:cSld><p:spTree>' + boxes.join('') + '</p:spTree></p:cSld>';
+  const ordinary = box(null, 'Первый текстовый блок');
+  const layoutXml = '<p:sldLayout>' + slideData(box('type="ctrTitle" idx="7"', 'Подсказка макета'),
+    box('type="body" idx="3"')) + '</p:sldLayout>';
+  const relation = (target, mode = 'Internal') => '<Relationships><Relationship Id="layout" Type="ooxml/slideLayout"'
+    + ` Target="${target}" TargetMode="${mode}"/></Relationships>`;
+  const linkedLayout = relation('../slideLayouts/slideLayout6.xml');
+  const slideIds = [4, 2, 1, 3, 5];
+  const files = {
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst>' + slideIds.map(index => `<p:sldId r:id="s${index}"/>`).join('')
+      + '</p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships>' + slideIds.map(index =>
+      `<Relationship Id="s${index}" Type="ooxml/slide" Target="slides/slide${index}.xml"/>`).join('') + '</Relationships>',
+    'ppt/slides/slide4.xml': '<p:sld>' + slideData(ordinary, box('type="subTitle"', 'Подзаголовок'),
+      box('type="title"', 'Точный &amp; заголовок', 'Вторая строка')) + '</p:sld>',
+    'ppt/slides/slide2.xml': '<p:sld>' + slideData(ordinary, box('idx="3"', 'Текст макета'),
+      box('idx="07"', 'Заголовок по макету')) + '</p:sld>',
+    'ppt/slides/slide1.xml': '<p:sld>' + slideData(ordinary, box('type="title"', ''),
+      box('type="body" idx="7"', 'Явный тип обычного текста')) + '</p:sld>',
+    'ppt/slides/slide3.xml': '<p:sld>' + slideData(ordinary, box('idx="7"', 'Ссылка с внешним режимом')) + '</p:sld>',
+    'ppt/slides/slide5.xml': '<p:sld>' + slideData(ordinary, box('idx="7"', 'Две роли для одного поля')) + '</p:sld>',
+    'ppt/slides/_rels/slide2.xml.rels': linkedLayout,
+    'ppt/slides/_rels/slide1.xml.rels': linkedLayout,
+    'ppt/slides/_rels/slide3.xml.rels': relation('/ppt/slideLayouts/slideLayout6.xml', 'External'),
+    'ppt/slides/_rels/slide5.xml.rels': relation('/ppt/slideLayouts/slideLayout7.xml'),
+    'ppt/slideLayouts/slideLayout6.xml': layoutXml,
+    'ppt/slideLayouts/slideLayout7.xml': '<p:sldLayout>' + slideData(box('type="ctrTitle" idx="7"'),
+      box('type="body" idx="7"')) + '</p:sldLayout>',
+  };
+  const archive = fixtureArchive(files);
+  assert.deepEqual([...exportedPresentationStructure(archive, undefined, 'outline')], [
+    { slide: 1, title: 'Точный & заголовок\nВторая строка' }, { slide: 2, title: 'Заголовок по макету' },
+    ...[3, 4, 5].map(slide => ({ slide, title: 'Первый текстовый блок' })),
+  ]);
+  const [detail] = exportedPresentationStructure(archive, 2, 'slides');
+  assert.deepEqual(detail, { slide: 2, title: 'Заголовок по макету', tables: [],
+    text: 'Первый текстовый блок\nТекст макета\nЗаголовок по макету' });
 });
 
 test('PPTX table reading follows presentation order and keeps merge coordinates', () => {
