@@ -1887,6 +1887,7 @@ test('a Drive collection reports an empty result only after the expected page sh
 test('ordinary Drive versions select the exact ID, read an older row, and verify one upload by count and bytes', async t => {
   const fileId = 'revision_file_exact_01';
   const original = `https://drive.google.com/file/d/${fileId}/view`;
+  const openById = `https://drive.google.com/open?id=${fileId}`;
   const unrelated = 'https://drive.google.com/file/d/revision_file_decoy_01/view';
   const name = 'Version 1';
   const directory = await mkdtemp(join(tmpdir(), 'editor-drive-revision-'));
@@ -1907,7 +1908,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
     const sessionId = 'synthetic-drive-session';
     const ready = { state: 'ready', sessionId };
     if (operation === 'navigate') {
-      page = new URL(args.url);
+      page = new URL(args.url === openById ? original : args.url);
       if (page.pathname === '/drive/search') assert.equal(page.searchParams.get('q'), `title:"${name}"`);
       else assert.equal(page.href, original);
       menu = 0;
@@ -1987,17 +1988,22 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
       controls, scanLimited: false, nextOffset: null, nextControlsOffset: null,
       ...(rows ? { rowViewport: { rowCount: 2, top: 0, remaining: 0, height: 100 } } : {}) };
   }
-  const list = (options = {}) => executeWorkflow('list-drive-file-versions',
-    parser('list-drive-file-versions', { url: fileId, limit: 1, ...options }), perform);
+  // The new whole-file entry point must produce a reference accepted by
+  // the existing original-version reader within the same protected session.
+  const list = (options = {}) => executeWorkflow('list-file-revisions',
+    parser('list-file-revisions', { fileId, pageSize: 1, ...options }), perform, { driveCollectionControls: true });
+  const legacy = await executeWorkflow('list-drive-file-versions',
+    parser('list-drive-file-versions', { url: fileId, limit: 1 }), perform);
   const first = await list();
+  assert.deepEqual(first, legacy);
   assert.equal(first.url, original);
   assert.equal(first.items[0].displayedAuthor, 'QA Editor');
-  const second = await list({ cursor: first.nextCursor, limit: 2 });
+  const second = await list({ pageToken: first.nextCursor, pageSize: 2 });
   assert.equal(second.items[0].revisionRef, first.previousRevisionRef);
   const oldest = second.items[1];
   assert.equal(oldest.displayedVersion, '1');
   assert.equal(second.nextCursor, null);
-  assert.deepEqual(targets, [1, 2, 1, 2]);
+  assert.deepEqual(targets, [1, 2, 1, 2, 1, 2]);
 
   const fetch = () => executeWorkflow('fetch-drive-file-version',
     parser('fetch-drive-file-version', { url: fileId, revisionRef: oldest.revisionRef }), perform);
@@ -2023,7 +2029,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   assert.deepEqual(result, { kind: 'drive-file', id: fileId, name, url: original, outcome: 'verified', sizeBytes: bytes.length, sha256 });
   await assert.rejects(readFile(saved), { code: 'ENOENT' });
   assert.equal(uploads, 1);
-  await assert.rejects(list({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  await assert.rejects(list({ pageToken: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
   await assert.rejects(fetch(), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(oldDownloads, 1, 'a stale revision reference cannot download a different version');
   wrongBytes = true;
