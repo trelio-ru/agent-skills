@@ -278,11 +278,12 @@ export function parseWorkflow(name, raw) {
   }
   if (driveCollectionCommands.includes(name)) {
     const search = name === 'search-drive';
-    const fields = search ? ['query', 'limit', 'cursor'] : ['limit', 'cursor'];
+    const fields = search ? ['query', 'limit', 'cursor', 'includeDetails'] : ['limit', 'cursor', 'includeDetails'];
     if (Object.keys(spec).some(key => !fields.includes(key))
       || search && (!literalText(spec.query, 300) || !spec.query.trim())
       || Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
-      || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))) {
+      || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))
+      || Object.hasOwn(spec, 'includeDetails') && typeof spec.includeDetails !== 'boolean') {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     const page = new URL(search ? '/drive/search' : '/drive/recent', DRIVE);
@@ -314,7 +315,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
   if (['list-drive-folder-page', 'read-file-comments', 'list-file-revisions'].includes(name)) optional.push('limit', 'cursor');
-  if (name === 'list-drive-folder-page') optional.push('includeLinks');
+  if (name === 'list-drive-folder-page') optional.push('includeLinks', 'includeDetails');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -351,7 +352,8 @@ export function parseWorkflow(name, raw) {
   if (name === 'list-drive-folder-page' && (Object.hasOwn(spec, 'limit')
     && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 100)
     || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))
-    || Object.hasOwn(spec, 'includeLinks') && typeof spec.includeLinks !== 'boolean')) {
+    || Object.hasOwn(spec, 'includeLinks') && typeof spec.includeLinks !== 'boolean'
+    || Object.hasOwn(spec, 'includeDetails') && typeof spec.includeDetails !== 'boolean')) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   const myDrive = DRIVE + '/drive/my-drive';
@@ -884,6 +886,38 @@ const drivePropertyNames = {
   'Открыто': 'openedDisplay', 'Opened': 'openedDisplay',
 };
 
+function addExactDriveSize(properties) {
+  // The list can use compact byte units. Decimal KB/MB labels and rounded
+  // sizes remain display text. A plain integer with a byte unit is exact.
+  const bytes = /^(\d+) (?:байт(?:а|ов)?|bytes?|Б|B)$/u.exec(properties.sizeDisplay ?? '');
+  if (bytes && Number.isSafeInteger(Number(bytes[1]))) properties.sizeBytes = Number(bytes[1]);
+}
+
+const driveListPropertyNames = {
+  ...drivePropertyNames,
+  'Дата изменения': 'modifiedDisplay', 'Date modified': 'modifiedDisplay', 'Last modified': 'modifiedDisplay',
+  'Размер файла': 'sizeDisplay', 'File size': 'sizeDisplay',
+};
+
+function visibleDriveRowProperties(cells) {
+  const properties = {}, repeated = new Set();
+  for (const { label, value } of cells) {
+    if (!Object.hasOwn(driveListPropertyNames, label) || /^(?:[-–—]|(?:Загрузка|Loading)(?:…|\.{3})?)$/u.test(value)) continue;
+    const field = driveListPropertyNames[label];
+    if (repeated.has(field)) continue;
+    if (Object.hasOwn(properties, field)) {
+      // Some layouts can repeat or alias a heading. Retain the fields that
+      // have a single source column, so we never choose between two values.
+      delete properties[field];
+      repeated.add(field);
+      continue;
+    }
+    properties[field] = value;
+  }
+  addExactDriveSize(properties);
+  return properties;
+}
+
 function visibleDriveProperties(text) {
   const lines = text.split('\n');
   const heading = lines.findIndex(label => ['Сведения о файле', 'File details'].includes(label));
@@ -901,8 +935,7 @@ function visibleDriveProperties(text) {
   }
   // The viewer may round sizes or display a localized file type. Keep those
   // native strings, and represent bytes only when the UI prints them exactly.
-  const bytes = /^(\d+) (?:байт(?:а|ов)?|bytes?)$/u.exec(properties.sizeDisplay ?? '');
-  if (bytes && Number.isSafeInteger(Number(bytes[1]))) properties.sizeBytes = Number(bytes[1]);
+  addExactDriveSize(properties);
   return properties.typeDisplay ? properties : null;
 }
 
@@ -2215,7 +2248,7 @@ async function openDriveList(editor, opened, allowMissing = false) {
   if (list.item && list.item.checked !== true) await editor.click(list);
 }
 
-async function scrollDriveRows(editor, frame, deltaY) {
+async function scrollDriveRows(editor, frame, deltaY, controlView = 'rows') {
   const { controls, rowViewport } = frame;
   const row = controls[Math.floor(controls.length / 2)];
   if (!row) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
@@ -2225,7 +2258,7 @@ async function scrollDriveRows(editor, frame, deltaY) {
   // after the input promise settles.
   const until = performance.now() + 2_000;
   do {
-    const next = await editor.observe({ controlView: 'rows' });
+    const next = await editor.observe({ controlView });
     if (next.rowViewport && !next.rowViewport.busy && next.rowViewport.top !== rowViewport.top) return next;
     await delay(80);
   } while (performance.now() < until);
@@ -2240,7 +2273,8 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
   if (folder) await openDriveList(editor, opened, true);
   const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
   const after = cursor ? Number(cursor[1]) : 0;
-  let frame = await editor.observe({ controlView: 'rows' });
+  const controlView = spec.includeDetails === true ? 'row-details' : 'rows';
+  let frame = await editor.observe({ controlView });
   const pendingRows = value => value.rowViewport?.rowCount === undefined || value.rowViewport.busy;
   if (pendingRows(frame)) {
     // Drive mounts lists after navigation and omits the row viewport for
@@ -2259,7 +2293,19 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
       const list = state.controls.filter(item => item.role === 'radio' && UI.driveList.includes(item.label));
       if (list.length === 1 && list[0].checked === false) await editor.click({ frame: state, item: list[0] });
       await delay(180);
-      frame = await editor.observe({ controlView: 'rows' });
+      frame = await editor.observe({ controlView });
+    }
+  }
+  if (spec.includeDetails === true && !pendingRows(frame) && frame.rowViewport.rowCount > 0
+    && !opened.controls.some(control => /^(?:Hide details|Скрыть сведения)(?: \(.*\))?$/u.test(control.label))) {
+    // On a cold open Drive can display the dated/sized rows before it
+    // mounts the Owner column. Give that column a bounded chance to appear
+    // in the full list. Compact layouts still return the values they show.
+    const hasOwner = value => value.controls.some(row => row.cells?.some(cell => ['Owner', 'Владелец'].includes(cell.label)));
+    const until = performance.now() + 6_000;
+    while ((!hasOwner(frame) || pendingRows(frame)) && performance.now() < until) {
+      await delay(240);
+      frame = await editor.observe({ controlView });
     }
   }
   const count = frame.rowViewport?.rowCount;
@@ -2268,7 +2314,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
   }
   // Resume from the top and recheck the ordered prefix. Virtualized lists
   // can keep their previous scroll position and item names are not unique.
-  while (frame.rowViewport.top > 0) frame = await scrollDriveRows(editor, frame, -Math.min(1600, frame.rowViewport.top));
+  while (frame.rowViewport.top > 0) frame = await scrollDriveRows(editor, frame, -Math.min(1600, frame.rowViewport.top), controlView);
   const prefix = createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, count]));
   const target = Math.min(count, after + (spec.limit ?? 20));
   let nextIndex = 1;
@@ -2286,7 +2332,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
     // All of them must still describe the same scroll position and list size.
     const top = frame.rowViewport.top;
     while (frame.nextControlsOffset !== null) {
-      frame = await editor.observe({ controlView: 'rows', controlOffset: frame.nextControlsOffset });
+      frame = await editor.observe({ controlView, controlOffset: frame.nextControlsOffset });
       if (frame.scanLimited || frame.rowViewport?.top !== top || frame.rowViewport.rowCount !== count || frame.rowViewport.busy) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
@@ -2294,7 +2340,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
     }
     visible.sort((a, b) => a.rowIndex - b.rowIndex);
     let previous = 0;
-    for (const { rowIndex, label } of visible) {
+    for (const { rowIndex, label, cells } of visible) {
       if (!Number.isInteger(rowIndex) || rowIndex <= previous || rowIndex > count || rowIndex > nextIndex) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
@@ -2308,7 +2354,8 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
       if (rowIndex === after && cursor[2] !== prefix.copy().digest('base64url')) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
-      if (rowIndex > after) items.push({ name: label, rowIndex });
+      if (rowIndex > after) items.push({ name: label, rowIndex,
+        ...(spec.includeDetails === true ? { properties: visibleDriveRowProperties(cells ?? []) } : {}) });
       nextIndex++;
       if (rowIndex === target) break;
     }
@@ -2317,7 +2364,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
       // Google drops the offscreen DOM. Its declared count is the end fence.
       const { remaining, height } = frame.rowViewport;
       if (!remaining) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-      frame = await scrollDriveRows(editor, frame, Math.max(1, Math.min(1600, remaining, Math.floor(height / 2))));
+      frame = await scrollDriveRows(editor, frame, Math.max(1, Math.min(1600, remaining, Math.floor(height / 2))), controlView);
     }
   }
   const nextCursor = target < count ? `${target}.${prefix.digest('base64url')}` : null;
@@ -2330,7 +2377,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
     for (const [index, { name, rowIndex }] of items.entries()) {
       if (reopenEachRow) await reopenList();
       try {
-        items[index] = await driveRowReference(editor, name, rowIndex, count);
+        items[index] = { ...items[index], ...await driveRowReference(editor, name, rowIndex, count) };
       } catch (error) {
         if (reopenEachRow || error.browser?.reason !== 'clipboard_empty') throw error;
         // Drive can report a copied link without sending another clipboard
@@ -2339,7 +2386,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
         // The rest of this page request uses one fresh list per row.
         reopenEachRow = true;
         await reopenList();
-        items[index] = await driveRowReference(editor, name, rowIndex, count);
+        items[index] = { ...items[index], ...await driveRowReference(editor, name, rowIndex, count) };
       }
     }
   }

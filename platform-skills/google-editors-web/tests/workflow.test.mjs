@@ -1619,13 +1619,19 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
   const names = ['Duplicate', prefixName, 'Third', 'Fourth', 'Fifth', 'Sixth'];
   const refs = names.map((_, index) => index === 5 ? docUrl : `https://drive.google.com/file/d/synthetic_drive_row_${index}/view`);
   const captures = [];
-  let document = 0, preparedCopy = false;
+  let document = 0, preparedCopy = false, omitFirstOwnerColumn = false;
   const nextFrame = args => ({
     state: 'ready', kind: 'trelio.browser-text/v1', title: 'Folder – Google Drive', sessionId,
     frameId: 'viewport-' + position, documentReference: folderUrl, text: '', scanLimited: false, nextControlsOffset: null,
-    ...(args.controlView === 'rows' ? { rowViewport: { top: position * 40, remaining: (3 - position) * 40, height: 80, rowCount: 6 },
+    ...(['rows', 'row-details'].includes(args.controlView) ? { rowViewport: { top: position * 40, remaining: (3 - position) * 40, height: 80, rowCount: 6 },
       controls: names.map((label, index) => ({ rowIndex: index + 1, label: index === 1 ? prefixName : label, role: 'row',
-        x: 10, y: (index + 1) * 10, selected: selected === index + 1 }))
+        x: 10, y: (index + 1) * 10, selected: selected === index + 1,
+        ...(args.controlView === 'row-details' ? { cells: [
+          { column: 2, label: 'Owner', value: index === 0 ? 'First owner' : 'Second owner' },
+          { column: 3, label: 'Дата изменения', value: '12 дек.' },
+          { column: 4, label: 'File size', value: index === 0 ? '7 B' : '1 KB' },
+          { column: 5, label: 'Unrecognized', value: 'not a file property' },
+        ].filter(cell => !args.omitOwnerColumn || cell.label !== 'Owner') } : {}) }))
         .slice(position, position + 3).filter(row => (!omit || row.rowIndex !== 4)
           && (!args.controlQuery || row.label === args.controlQuery)) }
       : { controls: [{ role: 'radio', label: 'List', checked: true, x: 2, y: 1 },
@@ -1648,6 +1654,10 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
       preparedCopy = true;
       return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: refs[selected - 1] };
     }
+    if (args.controlView === 'row-details' && omitFirstOwnerColumn) {
+      omitFirstOwnerColumn = false;
+      return nextFrame({ ...args, omitOwnerColumn: true });
+    }
     return nextFrame(args);
   }
   const run = (input = {}) => executeWorkflow(command, parser(command, { url: folderUrl, limit: 4, ...input }), perform);
@@ -1669,6 +1679,12 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
   assert.deepEqual(captures.map(copy => copy.row), [1, 2, 2, 3, 4, 5, 6, 6]);
   assert.equal(captures[1].document, captures[0].document);
   assert.notEqual(captures[2].document, captures[1].document, 'retry observes a newly opened, verified list');
+  omitFirstOwnerColumn = true;
+  const detailed = await run({ limit: 2, includeDetails: true, includeLinks: true });
+  assert.deepEqual(detailed.items.map(({ url, properties }) => ({ url, ...properties })), [
+    { url: refs[0], ownerDisplay: 'First owner', modifiedDisplay: '12 дек.', sizeDisplay: '7 B', sizeBytes: 7 },
+    { url: refs[1], ownerDisplay: 'Second owner', modifiedDisplay: '12 дек.', sizeDisplay: '1 KB' },
+  ]);
   prefixName = 'Moved';
   await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
   prefixName = 'Duplicate';

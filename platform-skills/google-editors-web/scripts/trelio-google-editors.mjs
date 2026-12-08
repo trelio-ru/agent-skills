@@ -254,6 +254,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       || parsed.spec.includeLinks && !captureCopyLink)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
+    if (parsed.spec?.includeDetails && host.VISUAL_ROW_DETAILS_API !== 'trelio.visual-row-details/v1') {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (parsed.spec?.folder && (!rowControls || !captureCopyLink
       || host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');

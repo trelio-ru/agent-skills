@@ -71,6 +71,7 @@ metadata:
   начни чтение заново.
 - `list-drive-folder-page` читает папку Диска или `root` («Мой диск»).
   Передай `includeLinks: true` для типов, ID и ссылок всех строк страницы.
+  `includeDetails: true` читает видимые свойства в списке.
   Продолжай с `nextCursor` в той же папке и сессии.
   `resolve-drive-folder-item` получает ссылку одной строки по имени и позиции.
 - `search-drive` выполняет запрос в поиске Диска. `recent-drive-files`
