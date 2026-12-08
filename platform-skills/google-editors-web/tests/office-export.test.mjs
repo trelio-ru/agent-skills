@@ -60,7 +60,7 @@ test('a Sheets formula is pasted once at the verified cell and checked as a form
   assert.equal((await runEditors([operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
     'EDITORS_GUEST_READ_ONLY');
 
-  function fixture({ losePaste = false, changeAddress = false, literal = false } = {}) {
+  function fixture({ losePaste = false, changeAddress = false, literal = false, shared = false } = {}) {
     const state = { pastes: 0, downloads: 0 };
     const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
     let sheetAddress = 'A1', selectedAddress, frameId, serial = 0, menu = 'editor';
@@ -113,11 +113,13 @@ test('a Sheets formula is pasted once at the verified cell and checked as a form
       menu = 'editor';
       state.downloads += 1;
       const enteredCell = literal ? '<c r="B2" t="inlineStr"><is><t>=A2+3</t></is></c>'
-        : '<c r="B2"><f>A2+3</f><v>10</v></c>';
+        : shared ? '<c r="B2"><f t="shared" si="0"/><v>10</v></c>'
+          : '<c r="B2"><f>A2+3</f><v>10</v></c>';
+      const master = shared ? '<row><c r="B1"><f t="shared" si="0" ref="B1:B2">A1+3</f></c></row>' : '';
       const bytes = fixtureArchive({
         'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/></sheets></workbook>',
         'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-        'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row><c r="A2"><v>7</v></c>${state.pastes ? enteredCell : ''}</row></sheetData><mergeCells><mergeCell ref="A4:B4"/></mergeCells></worksheet>`,
+        'xl/worksheets/sheet1.xml': `<worksheet><sheetData>${master}<row><c r="A2"><v>7</v></c>${state.pastes ? enteredCell : ''}</row></sheetData><mergeCells><mergeCell ref="A4:B4"/></mergeCells></worksheet>`,
       });
       const filePath = join(directory, 'fixture.xlsx');
       await writeFile(filePath, bytes);
@@ -128,7 +130,7 @@ test('a Sheets formula is pasted once at the verified cell and checked as a form
     return { state, run: change => executeWorkflow(operation, parse(change), perform, { platform: 'linux' }) };
   }
 
-  for (const options of [{}, { losePaste: true }]) {
+  for (const options of [{}, { losePaste: true }, { shared: true, losePaste: true }]) {
     const browser = fixture(options);
     assert.deepEqual(await browser.run(), { outcome: 'verified', sheet: 'Rows', url, cell: 'B2', verification: 'xlsx_formulas' });
     assert.deepEqual(browser.state, { pastes: 1, downloads: 2 });
@@ -159,6 +161,44 @@ test('exact workbook sheet relationship and physical range preserve exported for
   assert.throws(() => selectExportedFormulas(fixtureArchive(files), 'Other', 'A1'), /EDITORS_OFFICE_EXPORT_INVALID/u);
   files['xl/_rels/workbook.xml.rels'] = '<Relationships><Relationship Id="sheet1" Type="ooxml/worksheet" Target="../outside.xml"/></Relationships>';
   assert.throws(() => selectExportedFormulas(fixtureArchive(files), 'Parts & stock', 'A1'), /EDITORS_OFFICE_EXPORT_INVALID/u);
+});
+
+test('both XLSX readers recover shared formulas from the exact worksheet outside the requested slice', () => {
+  const expression = `IF(A1=1E-5,LOG10($B1+C$2+$D$4),"A1""B2")+'O''Brien'!D3+A1!F4+SUM(A:$C,$1:3,B2:C3)+Итого_A1`;
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="rows"/><sheet name="Other" r:id="other"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rows" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': `<worksheet><sheetData>
+      <row r="2"><c r="B2"><f t="shared" si="0" ref="B2:D4">${expression}</f></c></row>
+      <row r="3"><c r="B3"><f t="shared" si="1" ref="B3:C3">Sales[A1]</f></c><c r="C3"><f t="shared" si="1"/><v>8</v></c></row>
+      <row r="4"><c r="B4"><f>3+5</f><v>8</v></c><c r="C4"><f t="shared" si="2"/><v>8</v></c>
+        <c r="D4"><f t="shared" si="0">9</f><v>8</v></c><c r="E4"><f t="shared" si="0"/><v>8</v></c></row>
+      <row r="5"><c r="B5"><f t="shared" si="3" ref="B5:C5">7+1</f></c><c r="C5"><f t="shared" si="3"/><v>8</v></c></row>
+      <row r="6"><c r="B6"><f t="shared" si="3" ref="B6:C6">6+2</f></c></row>
+    </sheetData></worksheet>`,
+    'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row><c r="B4"><f t="shared" si="2" ref="B4:C4">7+1</f></c></row></sheetData></worksheet>',
+  });
+  const formula = `=IF(C3=1E-5,LOG10($B3+E$2+$D$4),"A1""B2")+'O''Brien'!F5+A1!H6+SUM(C:$C,$1:5,D4:E5)+Итого_A1`;
+  assert.deepEqual(selectExportedFormulas(archive, 'Rows', 'D4'), {
+    cells: [{ cell: 'D4', formula }], complete: true, representation: 'xlsx_formulas',
+  });
+  const cells = [
+    { cell: 'C3', formula: null },          // Unhandled structured reference.
+    { cell: 'B4', formula: '=3+5' },        // Ordinary formula inside the shared rectangle.
+    { cell: 'C4', formula: null },          // Its index only has a master on another sheet.
+    { cell: 'D4', formula },
+    { cell: 'E4', formula: null },          // Outside the declared rectangle.
+    { cell: 'C5', formula: null },          // Duplicate master.
+  ];
+  assert.deepEqual(selectExportedFormulas(archive, 'Rows', 'B3:E5'), {
+    cells: [
+      { cell: 'B3', formula: '=Sales[A1]' },
+      ...cells.slice(0, -1),
+      { cell: 'B5', formula: '=7+1' },
+      cells.at(-1),
+    ], complete: false, representation: 'xlsx_formulas',
+  });
+  assert.deepEqual([...exportedSheetCells(archive, 'Rows', 'C4:E4')], cells.slice(2, 5).map(cell => ({ ...cell, value: 8 })));
 });
 
 test('named ranges preserve workbook and sheet scopes without reading grid parts or evaluating formulas', () => {

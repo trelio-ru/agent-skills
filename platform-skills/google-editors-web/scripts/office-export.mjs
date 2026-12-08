@@ -1,10 +1,14 @@
 import { posix } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { parseRange } from './editor-data.mjs';
+import { translateSharedFormula } from './xlsx-formula-translation.mjs';
 
 const MAX_PART_BYTES = 8 * 1024 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 const fail = () => { throw new Error('EDITORS_OFFICE_EXPORT_INVALID'); };
+const worksheetAddress = /^[A-Z]{1,3}[1-9]\d{0,7}$/u;
+const worksheetCell = /<c(?=\s|>)([^<>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu;
+const cellFormula = /<f(?=\s|>)([^<>]*?)(?:\/>|>([^<>]*)<\/f>)/gu;
 
 /** Read a few fixed OOXML parts in memory. The host has already checked
  * the archive and the caller checked the original receipt, digest and type.
@@ -95,7 +99,7 @@ function exportedWorksheet(archive, sheetName) {
 export function lastExportedSheetRow(archive, sheetName) {
   let lastRow = 0;
   const xml = exportedWorksheet(archive, sheetName);
-  for (const [, attr, content] of xml.matchAll(/<c(?=\s|>)([^<>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu)) {
+  for (const [, attr, content] of xml.matchAll(worksheetCell)) {
     if (!/<(?:f|v|is)(?=\s|\/|>)/u.test(content ?? '')) continue;
     const { startRow } = parseRange(attributes(attr).r);
     lastRow = Math.max(lastRow, startRow);
@@ -103,25 +107,85 @@ export function lastExportedSheetRow(archive, sheetName) {
   return lastRow;
 }
 
+function sharedIndex(value) {
+  if (!/^\d{1,10}$/u.test(value ?? '')) return undefined;
+  const index = Number(value);
+  return index <= 0xffffffff ? index : undefined;
+}
+
+function inside(bounds, column, row) {
+  return column >= bounds.startColumn && column <= bounds.endColumn && row >= bounds.startRow && row <= bounds.endRow;
+}
+
+function sharedFormulaMasters(rows) {
+  const masters = new Map();
+  for (const [, cellAttributes, content] of rows.matchAll(worksheetCell)) {
+    const formulas = [...(content ?? '').matchAll(cellFormula)];
+    for (const [, formulaAttributes, text] of formulas) {
+      const { t, si, ref } = attributes(formulaAttributes);
+      const index = sharedIndex(si);
+      if (t !== 'shared' || index === undefined || ref === undefined) continue;
+      // A repeated or broken master makes this group ambiguous. Keep the
+      // marker so a later valid-looking master cannot silently replace it.
+      const { r: address } = attributes(cellAttributes);
+      if (masters.has(index) || formulas.length !== 1 || !text || !worksheetAddress.test(address ?? '')) {
+        masters.set(index, null);
+        continue;
+      }
+      let coordinates, bounds;
+      try {
+        coordinates = parseRange(address);
+        bounds = parseRange(ref, { maximumCells: Infinity });
+      } catch (error) {
+        if (error.message !== 'EDITORS_RANGE_INVALID') throw error;
+      }
+      const column = coordinates?.startColumn;
+      const row = coordinates?.startRow;
+      masters.set(index, bounds && coordinates && inside(bounds, column, row)
+        ? { bounds, column, row, text: decodeXml(text) } : null);
+    }
+  }
+  return masters;
+}
+
+/** Index masters only when a follower needs one. Google may place the master
+ * outside the requested slice. Each worksheet has its own shared indices. */
+export function worksheetFormulaReader(rows) {
+  let masters;
+  return (column, row, formulaAttributes, text) => {
+    if (formulaAttributes.t !== 'shared') return text ? '=' + text : null;
+    const index = sharedIndex(formulaAttributes.si);
+    if (index === undefined) return null;
+    if (formulaAttributes.ref !== undefined) return text ? '=' + text : null;
+    masters ??= sharedFormulaMasters(rows);
+    const master = masters.get(index);
+    if (!master || !inside(master.bounds, column, row)) return null;
+    // The specification makes even text on a follower subordinate to the
+    // master. Cached values are never used as evidence of a formula string.
+    const translated = translateSharedFormula(master.text, column - master.column, row - master.row);
+    return translated === null ? null : '=' + translated;
+  };
+}
+
 export function selectExportedFormulas(archive, sheetName, range) {
   const bounds = parseRange(range);
   const xml = exportedWorksheet(archive, sheetName);
+  const rows = /<sheetData(?=\s|>)[^<>]*>([\s\S]*?)<\/sheetData>/u.exec(xml)?.[1] ?? '';
+  const readFormula = worksheetFormulaReader(rows);
   const cells = [];
   const seen = new Set();
-  for (const [, attr, content] of xml.matchAll(/<c(?=\s|>)([^<>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gu)) {
+  for (const [, attr, content] of rows.matchAll(worksheetCell)) {
     const { r: address } = attributes(attr);
-    if (!/^[A-Z]{1,3}[1-9]\d{0,7}$/u.test(address || '')) fail();
+    if (!worksheetAddress.test(address ?? '')) fail();
     const { startColumn: column, startRow: row } = parseRange(address);
-    if (row < bounds.startRow || row > bounds.endRow || column < bounds.startColumn || column > bounds.endColumn) continue;
+    if (!inside(bounds, column, row)) continue;
     if (seen.has(address)) fail();
     seen.add(address);
-    const formulas = [...(content || '').matchAll(/<f(?=\s|>)([^<>]*?)(?:\/>|>([^<>]*)<\/f>)/gu)];
+    const formulas = [...(content ?? '').matchAll(cellFormula)];
     if (formulas.length > 1) fail();
     if (!formulas.length) continue;
-    // Excel can leave a shared follower without its own formula text. Its
-    // presence is evidence of a formula; only actual exported text is shown.
-    const text = formulas[0][2];
-    cells.push({ cell: address, formula: text ? '=' + decodeXml(text) : null });
+    const [, formulaAttributes, text] = formulas[0];
+    cells.push({ cell: address, formula: readFormula(column, row, attributes(formulaAttributes), text && decodeXml(text)) });
   }
   if (Buffer.byteLength(JSON.stringify(cells)) > 14_000) throw new Error('EDITORS_RESULT_TOO_LARGE');
   return { cells, complete: cells.every(cell => cell.formula !== null), representation: 'xlsx_formulas' };

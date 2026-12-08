@@ -31,6 +31,7 @@
       { "source": "scripts/editor-data.mjs", "path": "editor-data.mjs", "mode": 420 },
       { "source": "scripts/office-structures.mjs", "path": "office-structures.mjs", "mode": 420 },
       { "source": "scripts/office-export.mjs", "path": "office-export.mjs", "mode": 420 },
+      { "source": "scripts/xlsx-formula-translation.mjs", "path": "xlsx-formula-translation.mjs", "mode": 420 },
       { "source": "scripts/instruction-guides/workflow.md", "path": "instruction-guides/workflow.md", "mode": 420 },
       { "source": "scripts/instruction-guides/visual-editing.md", "path": "instruction-guides/visual-editing.md", "mode": 420 }
     ]

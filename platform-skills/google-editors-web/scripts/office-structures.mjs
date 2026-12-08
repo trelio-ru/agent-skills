@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { lettersForColumn, parseRange } from './editor-data.mjs';
-import { openOfficeParts, xmlAttributes, decodeXml } from './office-export.mjs';
+import { openOfficeParts, xmlAttributes, decodeXml, worksheetFormulaReader } from './office-export.mjs';
 
 const invalid = () => { throw Error('EDITORS_OFFICE_EXPORT_INVALID'); };
 const tag = /<\/?([A-Za-z_][\w:.-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>/gu;
@@ -522,6 +522,7 @@ function* sheetCells(read, part, worksheet, range, {
   }
   const seen = new Set();
   const rows = first(worksheet.inner, 'sheetData')?.inner ?? '';
+  const readFormula = worksheetFormulaReader(rows);
   for (const row of nodes(rows, 'row')) {
     const rowIndex = integer(row.attributes.r);
     if (rowIndex && (rowIndex < bounds.startRow || rowIndex > bounds.endRow)) continue;
@@ -535,7 +536,7 @@ function* sheetCells(read, part, worksheet, range, {
       const entry = { cell: address, ...annotations?.get(address) };
       annotations?.delete(address);
       const formula = first(cell.inner, 'f');
-      if (formula) entry.formula = formula.inner ? '=' + textOf(formula) : null;
+      if (formula) entry.formula = readFormula(startColumn, startRow, formula.attributes, textOf(formula));
       const raw = first(cell.inner, 'v');
       const type = cell.attributes.t ?? 'n';
       if (type === 'inlineStr') entry.value = flatText(first(cell.inner, 'is')?.inner ?? '', 't', {});
