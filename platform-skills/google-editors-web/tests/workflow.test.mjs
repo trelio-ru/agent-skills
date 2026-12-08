@@ -794,6 +794,26 @@ test('delete-document-range uses UTF-16 in one exact tab and verifies both nativ
   ]) assert.throws(() => parseWorkflow(command, JSON.stringify(invalid)), /EDITORS_(?:SPEC|TARGET)_INVALID/u);
 });
 
+test('delete-document-range counts each preceding paragraph and preserves later boundaries', async t => {
+  const command = 'delete-document-range', url = docUrl + '?tab=t.fixture';
+  const expectedText = 'CUTME';
+  for (const [initial, range, expected] of [
+    // The first paragraph has 9 UTF-16 units, including the two-unit symbol.
+    ['𝄞 before\npre CUTME tail\nkeep after', { startIndex: 15, endIndex: 20 }, '𝄞 before\npre  tail\nkeep after'],
+    // The blank preceding paragraph occupies one unit and the target's
+    // terminating newline is exactly at endIndex, outside the deletion.
+    ['a\n\nCUTME\nafter', { startIndex: 4, endIndex: 9 }, 'a\n\n\nafter'],
+  ]) {
+    const fake = await docsFixture(t, { initial, targetReference: url, openedReference: url, searchScope: 'All Tabs',
+      neighbor: 'CUTME in another tab', internalText: true, exportDocx: text => plainWordFixture(text) });
+    const spec = parseWorkflow(command, JSON.stringify({ url, range, expectedText }));
+    assert.deepEqual(await executeWorkflow(command, spec, fake.perform, { temporaryDownloads: true }), {
+      outcome: 'verified', tabId: 't.fixture', url, range, deletedCodeUnits: 5, verification: 'fresh_text_and_docx_export',
+    });
+    assert.deepEqual(fake.state(), { document: expected, writes: 1, navigations: 0, exports: 4 });
+  }
+});
+
 test('delete-document-range stops before the edit for uncertain indexing or selection', async t => {
   const command = 'delete-document-range', url = docUrl + '?tab=t.fixture';
   const run = (range, expectedText, fixture) => executeWorkflow(command,
@@ -803,7 +823,11 @@ test('delete-document-range stops before the edit for uncertain indexing or sele
 
   for (const [options, startIndex, expectedText, code] of [
     [{ initial: 'CUTME CUTME' }, 1, 'CUTME', 'EDITORS_TARGET_AMBIGUOUS'],
-    [{ initial: 'intro\nCUTME' }, 7, 'CUTME', 'EDITORS_RANGE_INVALID'],
+    [{ initial: 'intro CUTME\nCUTME tail' }, 13, 'CUTME', 'EDITORS_TARGET_AMBIGUOUS'],
+    [{ initial: 'intro\nCUTME tail' }, 5, 'CUTME', 'EDITORS_RANGE_INVALID'],
+    [{ initial: 'intro\nCUTME tail' }, 6, 'CUTME', 'EDITORS_RANGE_INVALID'],
+    [{ initial: 'intro\nCUTME tail' }, 22, 'CUTME', 'EDITORS_RANGE_INVALID'],
+    [{ initial: 'intro\na\u0301 keep' }, 7, 'a', 'EDITORS_RANGE_INVALID'],
     [{ initial: 'a\u0301 keep' }, 1, 'a', 'EDITORS_RANGE_INVALID'],
     [{ initial: 'CUTME' }, 1, 'OTHER', 'EDITORS_RANGE_INVALID'],
     [{ initial: 'CUTME' }, 1, 'CUTME', 'EDITORS_UI_UNSUPPORTED'],
@@ -822,13 +846,13 @@ test('delete-document-range stops before the edit for uncertain indexing or sele
 
 test('delete-document-range reconciles a late DOCX mismatch without replaying the click', async t => {
   const command = 'delete-document-range', url = docUrl + '?tab=t.fixture';
-  const initial = 'CUTME tail\nkeep second';
+  const initial = 'keep first\nCUTME tail';
   const fake = await docsFixture(t, { initial, targetReference: url, openedReference: url, searchScope: 'Current Tab',
     exportDocx: (text, writes) => plainWordFixture(writes ? initial : text) });
-  const spec = parseWorkflow(command, JSON.stringify({ url, range: { startIndex: 1, endIndex: 6 }, expectedText: 'CUTME' }));
+  const spec = parseWorkflow(command, JSON.stringify({ url, range: { startIndex: 12, endIndex: 17 }, expectedText: 'CUTME' }));
   await assert.rejects(executeWorkflow(command, spec, fake.perform),
     { code: 'EDITORS_ACTION_UNKNOWN', stage: 'readback', outcome: 'unknown' });
-  assert.deepEqual(fake.state(), { document: ' tail\nkeep second', writes: 1, navigations: 0, exports: 4 });
+  assert.deepEqual(fake.state(), { document: 'keep first\n tail', writes: 1, navigations: 0, exports: 4 });
 });
 
 test('viewer without Download returns the visible page and can scroll the same document', async t => {
