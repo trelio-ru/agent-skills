@@ -47,7 +47,7 @@ signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
-const privateInputCommands = [...clipboardCommands, 'write-sheet-formula', 'insert-sheet-rows', 'replace-document-text-batch', 'search-sheet-rows',
+const privateInputCommands = [...clipboardCommands, 'write-sheet-formula', 'insert-sheet-rows', 'bulk-update-file-comments', 'replace-document-text-batch', 'search-sheet-rows',
   'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
@@ -213,7 +213,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (parsed.inputStdin) {
       // These edits use the protected Sheets address field supported by the
       // same host generation as native table paste.
-      if ((clipboardCommands.includes(operation) || ['write-sheet-formula', 'insert-sheet-rows'].includes(operation)) && !tablePaste) {
+      if ((clipboardCommands.includes(operation) || ['write-sheet-formula', 'insert-sheet-rows', 'bulk-update-file-comments'].includes(operation)) && !tablePaste) {
         throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
       }
       let input;
@@ -262,7 +262,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       return route;
     });
     const rowControls = host.VISUAL_ROW_CONTROLS_API === 'trelio.visual-row-controls/v1';
-    if (operation === 'read-file-comments' && (host.VISUAL_LIST_ITEMS_API !== 'trelio.visual-list-items/v1'
+    if (['read-file-comments', 'bulk-update-file-comments'].includes(operation) && (host.VISUAL_LIST_ITEMS_API !== 'trelio.visual-list-items/v1'
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
