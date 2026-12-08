@@ -35,7 +35,8 @@ signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
-const privateInputCommands = [...clipboardCommands, 'search-sheet-rows', 'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision'];
+const privateInputCommands = [...clipboardCommands, 'replace-document-text-batch', 'search-sheet-rows',
+  'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
@@ -343,7 +344,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     // errors never expose a URL, cell contents, file paths or provider stack.
     if (error instanceof EditorFailure) return { ...failure(code, error.outcome, error.stage),
       ...(error.range ? { range: error.range } : {}), ...(error.reference ? { reference: error.reference } : {}),
-      ...(error.browser ? { browser: error.browser } : {}), ...(error.copy ? { copy: error.copy } : {}) };
+      ...(error.browser ? { browser: error.browser } : {}), ...(error.copy ? { copy: error.copy } : {}),
+      ...(error.batch ? { batch: error.batch } : {}) };
     return failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight');
   }
 }

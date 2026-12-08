@@ -257,7 +257,7 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
 }
 
 export const workflowCommands = Object.freeze([
-  'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
+  'inspect-file', 'find-document-text', 'replace-document-text', 'replace-document-text-batch', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'show-document-tabs', 'copy-document',
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
@@ -303,6 +303,7 @@ const fields = {
   'create-drive-folder': ['newTitle'],
   'find-document-text': ['search'],
   'replace-document-text': ['search', 'replacement'],
+  'replace-document-text-batch': ['replacements'],
   'read-document': [],
   'read-document-outline': [],
   'read-document-section': ['offset', 'limit'],
@@ -346,7 +347,8 @@ const officeStructuralReads = [
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts', 'read-sheet-cells',
 ];
-const documentTabReads = ['read-document', 'read-document-section', 'read-document-structure', 'find-exported-document-range'];
+const documentTabCommands = ['read-document', 'read-document-section', 'read-document-structure',
+  'find-exported-document-range', 'replace-document-text-batch'];
 const editorCopyCommands = ['copy-document', 'copy-file', 'create-presentation-from-template'];
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original',
@@ -514,9 +516,9 @@ export function parseWorkflow(name, raw) {
   }
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
-  const documentTabRead = documentTabReads.includes(name);
+  const documentTabScoped = documentTabCommands.includes(name);
   const optional = ['title'];
-  if (documentTabRead) optional.push('tabId');
+  if (documentTabScoped) optional.push('tabId');
   if (name === 'read-document-structure') optional.push('exportedIndexWithin');
   if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
@@ -550,6 +552,11 @@ export function parseWorkflow(name, raw) {
   // units. Preserve literal spaces and let a blank replacement delete text.
   if (required.includes('search') && !literalText(spec.search, 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'replace-document-text-batch' && (!Array.isArray(spec.replacements) || !spec.replacements.length
+      || spec.replacements.some(step => !step || Object.keys(step).length !== 2
+        || !literalText(step.search, 512) || !literalText(step.replacement, 512, true)))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(spec, 'tabId') && (typeof spec.tabId !== 'string' || !nativeDocumentTabId.test(spec.tabId))) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -641,7 +648,7 @@ export function parseWorkflow(name, raw) {
     'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
   // These typed source IDs already identify an editor kind. Convert them to
   // native editor links and let the host verify the opened document as usual.
-  const sourceKind = documentTabRead ? 'document' : { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
+  const sourceKind = documentTabScoped ? 'document' : { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
     'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-format-rules': 'spreadsheets', 'read-workbook-charts': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
@@ -653,7 +660,7 @@ export function parseWorkflow(name, raw) {
   const source = sourceKind && rawId ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit`
     : (driveFileVersionCommands.includes(name) || name === 'move-drive-file') && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
   let link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
-  if (documentTabRead && spec.tabId !== undefined) {
+  if (documentTabScoped && spec.tabId !== undefined) {
     const linkedTab = new URL(link.url).searchParams.get('tab');
     // A selector supplied separately cannot silently override the tab in
     // the user's link. Keep resource keys and in-document anchors for navigation.
@@ -2292,25 +2299,55 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
   }
 }
 
-async function replaceDocument(editor, spec) {
-  // Compare a fresh Google export before opening the modal. Checking only
-  // the new phrase after saving could miss a second or an adjacent edit.
-  editor.stage = 'baseline_export';
-  const before = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
-  const at = before.indexOf(spec.search);
-  if (at < 0 || before.indexOf(spec.search, at + 1) !== -1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
-  // Exact full-text read-back identifies this edit even when the replacement
-  // already exists elsewhere or contains the original text.
-  if (spec.search === spec.replacement) return { outcome: 'verified', replacementCount: 0, originalCount: 1, verification: 'fresh_text_export' };
-  const expected = before.slice(0, at) + spec.replacement + before.slice(at + spec.search.length);
+function expectedDocumentReplacement(before, { search, replacement }, stage) {
+  const at = before.indexOf(search);
+  if (at < 0 || before.indexOf(search, at + 1) !== -1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', stage);
+  return search === replacement ? before : before.slice(0, at) + replacement + before.slice(at + search.length);
+}
+
+const docsCurrentSearchTab = /^(?:Current Tab|This Tab|Текущая вкладка|Эта вкладка)$/iu;
+const docsAllSearchTabs = /^(?:All Tabs|Все вкладки)$/iu;
+const docsSelectedSearchScope = item => ['button', 'combobox', 'select'].includes(item.role)
+  || item.role === 'option' && item.selected === true || item.role === 'radio' && item.checked === true;
+
+function documentSearchScope(frame) {
+  if (frame.scanLimited || frame.nextControlsOffset !== null) return undefined;
+  const controls = frame.controls.filter(item => docsSelectedSearchScope(item)
+    && (docsCurrentSearchTab.test(item.label) || docsAllSearchTabs.test(item.label)));
+  if (controls.length === 1) return controls[0];
+}
+
+async function restrictDocumentSearchToTab(editor) {
+  const frame = await editor.observe();
+  const scope = documentSearchScope(frame);
+  if (!scope) throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
+  if (docsCurrentSearchTab.test(scope.label)) return;
+  let menu = frame;
+  if (scope.role !== 'radio') {
+    await editor.click({ frame, item: scope });
+    menu = await editor.observe();
+  }
+  const choices = menu.controls.filter(item => ['menuitem', 'option', 'radio'].includes(item.role)
+    && docsCurrentSearchTab.test(item.label));
+  if (menu.scanLimited || menu.nextControlsOffset !== null || choices.length !== 1) {
+    throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
+  }
+  await editor.click({ frame: menu, item: choices[0] });
+}
+
+async function applyDocumentReplacement(editor, spec, before, expected, requireCurrentTab = false) {
   editor.stage = 'replace_dialog';
   await editor.openFindDialog();
+  if (requireCurrentTab) await restrictDocumentSearchToTab(editor);
   const search = await editor.setField(UI.find, spec.search, 'search');
   const replacement = await editor.setField(UI.replacement, spec.replacement, 'replacement');
   // Use one frame for the input check, mode, count and final button. Its token
   // is consumed on dispatch, so no other observations may intervene.
   const result = await editor.count([search, replacement]);
   if (result.count !== 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
+  if (requireCurrentTab && !docsCurrentSearchTab.test(documentSearchScope(result.frame)?.label ?? '')) {
+    throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
+  }
   const buttons = result.frame.controls.filter(item => item.role === 'button' && UI.replace.includes(item.label));
   if (buttons.length !== 1) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
   // The final click never gets another attempt. Even a failed observation
@@ -2326,7 +2363,7 @@ async function replaceDocument(editor, spec) {
     const waits = [250, 750, 1500];
     for (let attempt = 0; attempt <= waits.length; attempt++) {
       const after = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
-      if (after === expected) return { outcome: 'verified', replacementCount: 1, originalCount: after.split(spec.search).length - 1, verification: 'fresh_text_export' };
+      if (after === expected) return after;
       // An exact copy of the baseline can be a lagging export. A third
       // version is evidence of a different edit and must never be ignored.
       if (after !== before || attempt === waits.length) break;
@@ -2336,6 +2373,50 @@ async function replaceDocument(editor, spec) {
   } catch {
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
   }
+}
+
+async function replaceDocument(editor, spec) {
+  // Compare a fresh Google export before opening the modal. Checking only
+  // the new phrase after saving could miss a second or an adjacent edit.
+  editor.stage = 'baseline_export';
+  const before = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+  const expected = expectedDocumentReplacement(before, spec);
+  if (before === expected) return { outcome: 'verified', replacementCount: 0, originalCount: 1, verification: 'fresh_text_export' };
+  const after = await applyDocumentReplacement(editor, spec, before, expected);
+  return { outcome: 'verified', replacementCount: 1, originalCount: after.split(spec.search).length - 1, verification: 'fresh_text_export' };
+}
+
+async function replaceDocumentBatch(editor, spec) {
+  if (!new URL(editor.url).searchParams.has('tab')) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  editor.stage = 'baseline_export';
+  let before = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+  const report = { requested: spec.replacements.length, verified: 0, replacementsApplied: 0 };
+  const stopped = (error, index) => {
+    const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
+    const outcome = report.replacementsApplied && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome;
+    return Object.assign(new EditorFailure(cause.code, cause.stage, outcome, cause.browser),
+      { batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
+  };
+  // Simulate the ordered edits before dispatching any of them. A later
+  // operation can refer to an earlier replacement or make a match ambiguous.
+  // Keep only the working text rather than a full snapshot for each step.
+  let simulated = before;
+  for (const [index, edit] of spec.replacements.entries()) {
+    try { simulated = expectedDocumentReplacement(simulated, edit, 'batch_preflight'); }
+    catch (error) { throw stopped(error, index); }
+  }
+  for (const [index, edit] of spec.replacements.entries()) {
+    const expected = expectedDocumentReplacement(before, edit, 'batch_preflight');
+    if (expected !== before) {
+      try { before = await applyDocumentReplacement(editor, edit, before, expected, true); }
+      catch (error) { throw stopped(error, index); }
+      report.replacementsApplied++;
+    }
+    // The verified export is already the baseline for the next operation.
+    // A failed operation leaves its successors undispatched.
+    report.verified++;
+  }
+  return { outcome: 'verified', ...documentTabEvidence(editor), batch: report, verification: 'fresh_text_export' };
 }
 
 async function openDownloadControl(editor, format) {
@@ -4124,9 +4205,9 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (name === 'list-shared-drives') return listSharedDrives(editor);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
-  if (name === 'replace-document-text') {
+  if (name === 'replace-document-text' || name === 'replace-document-text-batch') {
     await editor.openExactEditor();
-    return replaceDocument(editor, spec);
+    return name === 'replace-document-text-batch' ? replaceDocumentBatch(editor, spec) : replaceDocument(editor, spec);
   }
   if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
     spec.kind === 'spreadsheets' && driveCollectionControls);

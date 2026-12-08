@@ -462,7 +462,7 @@ test('validate the exact editor URL and command before touching the host', async
 async function docsFixture(t, { errorAfterClick = false, persistWrite = true, initial = 'first marker', title = 'Fixture', fieldMismatch = false,
   unexpectedEdit = '', createPage = false, copyWithSharing = false, openedReference = null, targetReference = docUrl,
   blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false,
-  copyFolder = 'My Drive' } = {}) {
+  copyFolder = 'My Drive', searchScope, neighbor, resetScopeBeforeStep, unrelatedEditAt = 1 } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'fixture.txt');
@@ -513,17 +513,28 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       });
     }
     let text = '';
+    if (page === 'scope-menu') {
+      control('option', 'Current Tab', () => { searchScope = 'Current Tab'; page = 'dialog'; });
+      control('option', 'All Tabs', () => { searchScope = 'All Tabs'; page = 'dialog'; });
+    }
     if (page === 'dialog') {
       for (const label of ['Find', 'Replace with']) control('textbox', label, () => { field = label; });
       for (const label of Object.keys(toggles)) control('checkbox', label, () => { toggles[label] = !toggles[label]; }, toggles[label]);
+      if (searchScope) {
+        if (args.checks && writes + 1 === resetScopeBeforeStep) searchScope = 'All Tabs';
+        control('combobox', searchScope, () => { page = 'scope-menu'; });
+      }
       if (fields.Find) {
-        const count = document.split(fields.Find).length - 1;
+        const content = searchScope === 'All Tabs' && neighbor !== undefined ? document + '\n' + neighbor : document;
+        const count = content.split(fields.Find).length - 1;
         text = (count === 0 ? '0' : '1') + ' of ' + count;
         if (count) {
           control('button', 'Replace', () => {
             writes += 1;
-            if (persistWrite) document = document.replace(fields.Find, () => fields['Replace with']) + unexpectedEdit;
-            if (errorAfterClick) return { state: 'error', reason: 'browser_process_lost' };
+            if (persistWrite) {
+              document = document.replace(fields.Find, () => fields['Replace with']) + (writes === unrelatedEditAt ? unexpectedEdit : '');
+            }
+            if (errorAfterClick === true || errorAfterClick === writes) return { state: 'error', reason: 'browser_process_lost' };
           });
           control('button', 'Replace all', () => { throw Error('bulk replace is forbidden'); });
         }
@@ -631,6 +642,71 @@ test('a literal replacement can delete text, preserve whitespace, or contain exi
     assert.equal(fake.state().document, expected);
     assert.equal(fake.state().writes, writes);
   }
+});
+
+test('ordered document edits select the current tab and reuse each complete read-back', async t => {
+  const command = 'replace-document-text-batch';
+  const tabId = 't.fixture', targetReference = docUrl + '?tab=' + tabId;
+  const replacements = [
+    { search: 'Alpha', replacement: 'Alpha and Beta' },
+    { search: ' and Beta', replacement: '' },
+    { search: 'Gamma', replacement: 'Delta' },
+    { search: 'Delta', replacement: 'Delta' },
+  ];
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify({ url: targetReference, replacements })]),
+    /EDITORS_COMMAND_INVALID/u);
+  assert.equal(parseCommand([command, '--input-stdin']).inputStdin, true);
+  assert.equal((await runEditors([command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  for (const invalid of [[], [null], [{ search: 'Alpha', replacement: 'x', title: 'other' }], [{ search: '', replacement: 'x' }]]) {
+    assert.throws(() => parseWorkflow(command, JSON.stringify({ url: targetReference, replacements: invalid })), /EDITORS_SPEC_INVALID/u);
+  }
+  const spec = parseWorkflow(command, JSON.stringify({ url: new URL(docUrl).pathname.split('/')[3], tabId, replacements }));
+  assert.equal(spec.url, targetReference);
+  const fake = await docsFixture(t, { initial: 'Alpha | Gamma', targetReference, openedReference: targetReference,
+    searchScope: 'All Tabs', neighbor: 'Alpha | Gamma', errorAfterClick: 2 });
+  assert.deepEqual(await executeWorkflow(command, spec, fake.perform), {
+    outcome: 'verified', tabId, url: targetReference, verification: 'fresh_text_export',
+    batch: { requested: 4, verified: 4, replacementsApplied: 3 },
+  });
+  assert.deepEqual(fake.state(), { document: 'Alpha | Delta', writes: 3, navigations: 0, exports: 4 });
+});
+
+test('a document batch rejects a bad plan before editing and never replays or continues after an uncertain step', async t => {
+  const command = 'replace-document-text-batch', url = docUrl + '?tab=t.fixture';
+  const edits = [
+    { search: 'Alpha', replacement: 'Beta' },
+    { search: 'Gamma', replacement: 'Delta' },
+    { search: 'Beta', replacement: 'Epsilon' },
+  ];
+  const run = (fixture, replacements, target = url) => executeWorkflow(command,
+    parseWorkflow(command, JSON.stringify({ url: target, replacements })), fixture.perform);
+  const fixture = options => docsFixture(t,
+    { initial: 'Alpha | Gamma', targetReference: url, openedReference: url, searchScope: 'Current Tab', ...options });
+
+  const bad = await fixture();
+  await assert.rejects(run(bad, [edits[0], { search: 'Alpha', replacement: 'Z' }]), {
+    code: 'EDITORS_TARGET_AMBIGUOUS', stage: 'batch_preflight', outcome: 'not_dispatched',
+    batch: { requested: 2, verified: 0, replacementsApplied: 0, stoppedAt: 2, stepOutcome: 'not_dispatched' },
+  });
+  assert.equal(bad.state().writes, 0);
+
+  const noTab = await fixture({ targetReference: docUrl, openedReference: docUrl });
+  await assert.rejects(run(noTab, edits, docUrl), { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
+  assert.equal(noTab.state().writes, 0);
+
+  const wrongScope = await fixture({ resetScopeBeforeStep: 2 });
+  await assert.rejects(run(wrongScope, edits), {
+    code: 'EDITORS_FIND_MODE_UNVERIFIED', stage: 'replace_dialog', outcome: 'partial',
+    batch: { requested: 3, verified: 1, replacementsApplied: 1, stoppedAt: 2, stepOutcome: 'not_dispatched' },
+  });
+  assert.deepEqual(wrongScope.state(), { document: 'Beta | Gamma', writes: 1, navigations: 0, exports: 2 });
+
+  const concurrent = await fixture({ unrelatedEditAt: 2, unexpectedEdit: ' | concurrent update' });
+  await assert.rejects(run(concurrent, edits), {
+    code: 'EDITORS_ACTION_UNKNOWN', stage: 'readback', outcome: 'unknown',
+    batch: { requested: 3, verified: 1, replacementsApplied: 1, stoppedAt: 2, stepOutcome: 'unknown' },
+  });
+  assert.deepEqual(concurrent.state(), { document: 'Beta | Delta | concurrent update', writes: 2, navigations: 0, exports: 3 });
 });
 
 test('viewer without Download returns the visible page and can scroll the same document', async t => {

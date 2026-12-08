@@ -1,1 +1,1 @@
-{"schemaVersion":1,"commands":[{"prefix":["append-sheet-rows"],"kind":"json"},{"prefix":["write-sheet-range"],"kind":"json"},{"prefix":["upload-drive-file"],"kind":"json"},{"prefix":["upload-drive-file-version"],"kind":"json"}]}
+{"schemaVersion":1,"commands":[{"prefix":["append-sheet-rows"],"kind":"json"},{"prefix":["write-sheet-range"],"kind":"json"},{"prefix":["replace-document-text-batch"],"kind":"json"},{"prefix":["upload-drive-file"],"kind":"json"},{"prefix":["upload-drive-file-version"],"kind":"json"}]}
