@@ -4,17 +4,45 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'consultant-plus';
-// The common external navigation and file mode is enabled by default here.
-const MINIMUM_HOST_VERSION = '3.36.7';
+const RUNTIME_VERSION = '1.2.0';
+const MINIMUM_HOST_VERSION = '3.38.16';
 const HOME = 'https://cloud.consultant.ru/';
-const origins = [new URL(HOME).origin];
+const cloudOrigin = new URL(HOME).origin;
+const loginOrigin = 'https://login.consultant.ru';
+const origins = [cloudOrigin, loginOrigin];
 const domains = ['consultant.ru'];
+
+// An expired cloud session redirects to the vendor's exact login origin.
+// Its ordinary POST preserves the vendor-supplied returnUrl query. Keep
+// credentials in the host vault and let the existing form handle submission;
+// no alternate sign-in endpoint or caller-supplied selector is needed.
+const authentication = {
+  steps: [{
+    id: 'consultant-password',
+    origin: loginOrigin,
+    documentPath: '/',
+    challenge: 'form#w0.form_login',
+    fields: { login: '#loginform-login', password: '#loginform-password' },
+    submit: '#buttonLogin',
+    // The form normally keeps the license section hidden. A visible
+    // agreement needs the person's decision before any protected input.
+    manual: ['.login-form__confirmTOU-wrapper', 'input[autocomplete="one-time-code" i]'],
+  }],
+  success: [{
+    origin: cloudOrigin,
+    documentPath: '/cloud/cgi/online.cgi',
+    // The Cloud CGI also serves the redirect and error pages. A visible
+    // search field from the actual application distinguishes its workspace.
+    selector: 'input.x-search-box__input.x-page-components-search-panel__filter',
+  }],
+};
 
 // Lifecycle, ordinary navigation and paced submissions belong to the host.
 // This adapter fixes the sign-in entry point and presents the skill commands.
 const commands = {
   doctor: {}, status: {}, wait: {}, ready: {}, 'show-login': {}, close: {},
   open: {}, setup: {}, navigate: { url: 'string' },
+  'credentials-setup': {}, 'credentials-status': {}, authenticate: {}, 'credentials-forget': {},
   'download-original': { frameId: 'string', x: 'number', y: 'number' },
   'read-text': { query: 'string?', offset: 'number?', controlQuery: 'string?', controlOffset: 'number?' },
   screenshot: {}, click: { frameId: 'string', x: 'number', y: 'number' },
@@ -63,14 +91,17 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
   if (argv.length === 1 && argv[0] === '__trelio_accounts_import') return { schemaVersion: 1, accounts: [] };
   if (argv.length === 1 && argv[0] === 'commands') return { schemaVersion: 1, commands };
   let { operation, args } = parse(argv);
-  if (operation === 'doctor') return { schemaVersion: 1,
-    hostVisualAvailable: Boolean(env.TRELIO_VISUAL_SESSION_MODULE_URL), minimumHostVersion: MINIMUM_HOST_VERSION };
+  if (operation === 'doctor') return {
+    schemaVersion: 1, runtimeVersion: RUNTIME_VERSION, minimumHostVersion: MINIMUM_HOST_VERSION,
+    hostVisualAvailable: Boolean(env.TRELIO_VISUAL_SESSION_MODULE_URL),
+  };
   const hostUrl = new URL(env.TRELIO_VISUAL_SESSION_MODULE_URL || 'about:blank');
   if (hostUrl.protocol !== 'file:' || env.TRELIO_SKILL_ID !== SKILL_ID) throw new Error('MANAGED_SEARCH_HOST_REQUIRED');
   const host = await import(hostUrl);
   if (host.VISUAL_PRESENTATION_API !== 'trelio.visual-presentation/v1'
     || host.VISUAL_ATTACHMENT_FILE_API !== 'trelio.visual-attachment-file/v1'
     || host.VISUAL_SEMANTIC_CONTROLS_API !== 'trelio.visual-semantic-controls/v1'
+    || host.VISUAL_AUTHENTICATION_DOCUMENT_API !== 'trelio.protected-browser-auth-document/v1'
     || typeof host.runVisualSession !== 'function') throw new Error('MANAGED_SEARCH_HOST_UPGRADE_REQUIRED');
   if (operation === 'open' || operation === 'setup') {
     args = { url: HOME };
@@ -89,11 +120,11 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
   } else if (operation === 'answer-ready') {
     operation = 'request-ready';
   }
-  // Keep the explicit-file export mode for first-party originals, including
-  // on older supported host versions.
+  // The added origin is for sign-in. Original-file exports still belong
+  // exclusively to Cloud, and every command uses the selected account.
   return host.runVisualSession({ origins, domains, observationMode: 'text',
     presentation: 'hidden', semanticControls: true, attachmentDownloads: true,
-    attachmentFilePolicy: { origins }, operation, args, env });
+    attachmentFilePolicy: { origins: [cloudOrigin] }, authentication, operation, args, env });
 }
 
 if (process.argv[1] && await fs.realpath(process.argv[1]) === await fs.realpath(fileURLToPath(import.meta.url))) {

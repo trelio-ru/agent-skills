@@ -25,16 +25,30 @@ needs a fresh bounded read before diagnosing access. A warning that work **will*
 end with `Продолжить работу` is a normal continuation, not logout. Use a fresh
 text control or screenshot, click the exact continuation once, then read again.
 
-Use `setup` for confirmed login, passkey, code, CAPTCHA, subscription or terms
-requiring the user. It opens this skill's own visible window. With a live manual
-window, `show-login` brings it forward. The user completes protected input.
-Never request, receive, store or inspect login/password, OTP, cookies, profile
-files or session tokens. Do not solve CAPTCHA or accept terms. During manual
-input use status or wait only. When the user reports completion, use `ready`,
-then `open` and verify the live search. Keep routine work headless. If the user
-says they have no access, do not keep asking. A missing local runtime or lost
-transport does not mean they lack a subscription. Keep the original scope and
-wait for explicit selection of an independent public legal source.
+Use the working session first. When a fresh observation shows the standard
+login form at `https://login.consultant.ru/`, use `credentials-status` for the
+same account. If it returns `saved_unverified`, call `authenticate` on that
+tab. If it returns `not_configured`, offer to save login and password by
+opening `credentials-setup`. Its local window explains storage and lets the
+user save or cancel. Follow the same setup with `status` or `wait`. After
+`saved_unverified`, call `authenticate` on the same login tab, then verify the
+working search or document. Use empty arguments for these actions apart from
+any host account selector. They never take login, password or a code as input
+from the agent. Use `credentials-forget` only on a direct request to delete the
+saved login and password. It leaves the browser session available.
+
+Use `setup` for requested manual sign-in, declined saving, or a step requiring
+the user, such as CAPTCHA, subscription, or license terms. It opens this skill's
+own visible window. With a live manual window, `show-login` brings it forward.
+The user completes protected input. Never request, receive, store or inspect
+login/password, OTP, cookies, profile files or session tokens. Do not solve
+CAPTCHA or accept terms. During protected entry use `status` or `wait`. When
+manual input completes, use `ready`, then `open` and verify the live search.
+If automatic sign-in needs manual input or the outcome is unclear, use this
+handoff without a second password submission. Do not prompt to replace saved
+credentials on a network or transport error. Keep routine work headless. If
+the user says they have no access, do not keep asking. Keep the original scope
+and wait for explicit selection of an independent public legal source.
 
 `read-text` gives bounded text and controls. Read continuation offsets as
 needed. Use a fresh `screenshot` where the UI needs visual inspection. Coordinate

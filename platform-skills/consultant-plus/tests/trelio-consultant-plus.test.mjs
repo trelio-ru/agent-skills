@@ -11,6 +11,8 @@ import { run } from '../scripts/trelio-consultant-plus.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const skillId = 'consultant-plus';
+const cloudOrigin = 'https://cloud.consultant.ru';
+const loginOrigin = 'https://login.consultant.ru';
 const manifest = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
 
 async function fixture(t) {
@@ -21,6 +23,7 @@ async function fixture(t) {
     export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
     export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
     export const VISUAL_SEMANTIC_CONTROLS_API = 'trelio.visual-semantic-controls/v1';
+    export const VISUAL_AUTHENTICATION_DOCUMENT_API = 'trelio.protected-browser-auth-document/v1';
     export function runVisualSession({env,...input}) { return input; }
   `);
   await fs.writeFile(path.join(dir, 'trelio-workspace.mjs'), `
@@ -102,6 +105,35 @@ test('signed provider preserves shared headless, paced search, manual handoff an
     /MANAGED_SEARCH_INVALID_INPUT/);
 });
 
+test('manual and protected login use the same signed account and keep credential delivery on the login page', async t => {
+  const { env } = await fixture(t);
+  const opened = await run(['open'], env);
+  assert.deepEqual(opened.origins, [cloudOrigin, loginOrigin]);
+  assert.deepEqual(opened.attachmentFilePolicy, { origins: [cloudOrigin] });
+
+  const [passwordStep] = opened.authentication.steps;
+  assert.equal(opened.authentication.steps.length, 1);
+  assert.equal(passwordStep.origin, loginOrigin);
+  assert.equal(passwordStep.documentPath, '/');
+  assert.equal(passwordStep.challenge, 'form#w0.form_login');
+  assert.deepEqual(passwordStep.fields, { login: '#loginform-login', password: '#loginform-password' });
+  assert.equal(passwordStep.submit, '#buttonLogin');
+  assert.ok(passwordStep.manual.includes('.login-form__confirmTOU-wrapper'));
+  const [workingPage] = opened.authentication.success;
+  assert.equal(workingPage.origin, cloudOrigin);
+  assert.equal(workingPage.documentPath, '/cloud/cgi/online.cgi');
+  assert.match(workingPage.selector, /x-search-box__input/u);
+
+  // The host keeps one recipe across the browser and credential commands.
+  // An empty-argument CLI cannot carry secrets or choose a destination.
+  for (const command of ['credentials-setup', 'credentials-status', 'authenticate', 'credentials-forget']) {
+    assert.deepEqual((await run([command], env)), { ...opened, operation: command, args: {} });
+    await assert.rejects(run([command, '--password', 'synthetic-password'], env), /MANAGED_SEARCH_INVALID_INPUT/u);
+    await assert.rejects(run([command, '--url', 'https://other.example.test/'], env), /MANAGED_SEARCH_INVALID_INPUT/u);
+  }
+  assert.deepEqual(await run(['setup'], env), { ...opened, operation: 'setup' });
+});
+
 test('rejects client overrides and unpaced Enter, while the exact package can discover accounts', async () => {
   for (const args of [['key','--frameId','fresh','--key','Enter'], ['open','--presentation','windowed'],
     ['submit','--frameId','fresh','--x','25'],
@@ -109,7 +141,9 @@ test('rejects client overrides and unpaced Enter, while the exact package can di
     await assert.rejects(run(args, {}), /MANAGED_SEARCH_INVALID_INPUT/);
   }
   await assert.rejects(run(['open'],{}), /MANAGED_SEARCH_HOST_REQUIRED/);
-  assert.equal((await run(['doctor'],{})).minimumHostVersion,manifest.runtime.minimumHostVersion);
+  const doctor = await run(['doctor'], {});
+  assert.equal(doctor.minimumHostVersion, manifest.runtime.minimumHostVersion);
+  assert.equal(doctor.runtimeVersion, manifest.runtime.version);
   assert.equal((await run(['doctor'],{})).hostVisualAvailable,false);
   assert.deepEqual(await run(['__trelio_accounts_import'],new Proxy({},{
     get(){throw Error('account import must not consult the environment');}
@@ -139,6 +173,10 @@ test("skill keeps onboarding, browser handoff, workspace evidence, export and fa
     /`parameters\.browserText`/u,
     /delivers the query over stdin/u,
 
+    /Use the working session first/u,
+    /offer to save login and password by\s+opening `credentials-setup`/u,
+    /Use `setup` for requested manual sign-in, declined saving/u,
+    /handoff without a second password submission/u,
     /The user completes protected input/u,
     /Keep routine work headless/u,
     /will\*\*[\s\S]*Продолжить работу[\s\S]*not logout/u,

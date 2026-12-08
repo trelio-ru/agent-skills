@@ -2,21 +2,21 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "consultant-plus",
-    "version": "1.1.2",
-    "summary": "Если агент вызвал неизвестную команду, навык подсказывает, как посмотреть доступные команды и продолжить поиск в своём браузере.",
+    "version": "1.2.0",
+    "summary": "После истечения сессии можно войти вручную или сохранить логин и пароль на этом устройстве для автоматического повторного входа.",
     "routingSummary": "Research Russian law in the user's ConsultantPlus account, verify editions and preserve originals."
   },
   "connection": {
     "schemaVersion": 1,
     "intro": [
-      "Войдите в свой аккаунт КонсультантПлюс в отдельном видимом Chromium Trelio. После входа рабочий поиск и чтение идут без окна."
+      "Войдите вручную в отдельном окне Chromium Trelio или сохраните логин и пароль в защищённой локальной форме для повторного входа. Поиск и чтение после входа идут без окна."
     ],
     "configFields": [],
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.2",
-    "minimumHostVersion": "3.36.7",
+    "version": "1.2.0",
+    "minimumHostVersion": "3.38.16",
     "entrypoint": {
       "path": "trelio-consultant-plus.mjs",
       "interpreter": "node"
