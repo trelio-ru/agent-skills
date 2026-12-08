@@ -77,8 +77,11 @@ const downloadFormats = {
     label: /PPTX/iu, query: ['Microsoft', 'Microsoft'] },
   slide_png: { kind: 'presentation', mime: 'image/png', label: /PNG/iu, query: ['current slide', 'текущий слайд'] },
   docx: { kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', label: /DOCX/iu, query: ['Microsoft', 'Microsoft'] },
-  pdf: { kinds: ['document', 'presentation'], mime: 'application/pdf', label: /PDF/iu, query: ['Document', 'Документ'] },
+  pdf: { kinds: ['document', 'presentation', 'spreadsheets'], mime: 'application/pdf', label: /PDF/iu, query: ['Document', 'Документ'] },
 };
+
+const sheetPdfPapers = ['A3', 'A4', 'A5', 'letter', 'legal', 'tabloid'];
+const sheetPdfOrientations = ['portrait', 'landscape'];
 
 export class EditorFailure extends Error {
   constructor(code, stage = 'preflight', outcome = 'not_dispatched', browser) {
@@ -224,7 +227,7 @@ const fields = {
   'read-sheet-range': ['sheet', 'range'],
   'read-sheet-formulas': ['sheet', 'range'],
   'find-sheet-rows': ['sheet', 'range', 'column', 'value'],
-  'export-file': ['format'],
+  'export-file': ['format', 'print_layout'],
   'rename-file': ['newTitle'],
   'add-sheet': [],
   'select-sheet': ['sheet'],
@@ -331,6 +334,7 @@ export function parseWorkflow(name, raw) {
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const optional = ['title'];
+  if (name === 'export-file') optional.push('print_layout');
   if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
@@ -573,6 +577,12 @@ export function parseWorkflow(name, raw) {
   if (name === 'export-file' && (spec.format === 'slide_png' || !Object.hasOwn(downloadFormats, spec.format)
       || !(downloadFormats[spec.format].kinds ?? [downloadFormats[spec.format].kind]).includes(link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (name === 'export-file' && spec.print_layout != null) {
+    const layout = spec.print_layout;
+    if (spec.format !== 'pdf' || link.kind !== 'spreadsheets' || !layout || typeof layout !== 'object'
+      || Array.isArray(layout) || Object.keys(layout).length !== 2 || !sheetPdfPapers.includes(layout.paper_size)
+      || !sheetPdfOrientations.includes(layout.orientation)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (required.includes('range')) {
     const bounds = parseRange(spec.range);
@@ -2109,7 +2119,7 @@ async function replaceDocument(editor, spec) {
   }
 }
 
-async function download(editor, format, { inlineCsv = false, internalOfficeExport = false } = {}) {
+async function openDownloadControl(editor, format) {
   const file = await editor.localized(UI.file, 'menuitem', true);
   if (!file.item) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   await editor.click(file);
@@ -2128,7 +2138,8 @@ async function download(editor, format, { inlineCsv = false, internalOfficeExpor
   // (`Формат C SV` / `Текст в формате T XT`). Join whitespace only for the
   // type label, and still require one exact visible menu destination.
   const rule = downloadFormats[format];
-  const { frame, item } = await editor.control(label => rule.label.test(label.replace(/\s+/gu, '')), 'menuitem', rule.query[Number(russian)], undefined, true);
+  const query = format === 'pdf' && editor.spec.kind === 'spreadsheets' ? '.pdf' : rule.query[Number(russian)];
+  const { frame, item } = await editor.control(label => rule.label.test(label.replace(/\s+/gu, '')), 'menuitem', query, undefined, true);
   if (!item) {
     // Escape closes the submenu first and then its parent File menu. The
     // reader can still show the document when only this format is missing.
@@ -2137,6 +2148,11 @@ async function download(editor, format, { inlineCsv = false, internalOfficeExpor
     if (parent.item) await editor.call('key', { frameId: parent.frame.frameId, key: 'Escape' });
     throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   }
+  return { frame, item };
+}
+
+async function download(editor, format, { inlineCsv = false, internalOfficeExport = false } = {}) {
+  const { frame, item } = await openDownloadControl(editor, format);
   const source = editor.url;
   const result = await editor.perform('download-attachment', {
     frameId: frame.frameId, x: item.x, y: item.y, ...(inlineCsv ? { inlineMimeType: 'text/csv' } : {}),
@@ -2153,9 +2169,84 @@ async function download(editor, format, { inlineCsv = false, internalOfficeExpor
   // Compare canonical identities from the control and the read-back.
   // If a selector was previously absent, it cannot silently change here.
   const expectedKind = inlineCsv ? 'trelio.browser-inline-text/v1' : 'trelio.browser-file/v1';
-  if (editor.url !== source || receipt.kind !== expectedKind || receipt.mimeType !== rule.mime
+  if (editor.url !== source || receipt.kind !== expectedKind || receipt.mimeType !== downloadFormats[format].mime
       || inlineCsv && (receipt.reason !== 'none' || typeof receipt.text !== 'string' || !receipt.text.isWellFormed())) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED');
+  }
+  return receipt;
+}
+
+const sheetPrintUi = [
+  { heading: 'Print settings', scope: 'Export', workbook: 'Workbook', paper: 'Paper size', portrait: 'Portrait', landscape: 'Landscape' },
+  { heading: 'Настройки печати', scope: 'Экспорт', workbook: 'Книга', paper: 'Размер бумаги', portrait: 'Вертикальная', landscape: 'Горизонтальная' },
+];
+
+function sheetPrintOption(frame, caption, matches) {
+  const lines = frame.text.split('\n');
+  return lines.some((line, index) => line === caption && lines[index + 1] !== undefined && matches(lines[index + 1]));
+}
+
+function sheetPrintPaper(label) {
+  // The Russian menu uses Cyrillic А in some ISO names and shows local
+  // dimensions after the name. The semantic paper name is what we compare.
+  return label.split(' (')[0].replace(/^А/u, 'A').toLowerCase();
+}
+
+async function waitForSheetPrintSettings(editor, accepted) {
+  const until = performance.now() + 8_000;
+  do {
+    const frame = await editor.observe();
+    if (accepted(frame)) return frame;
+    await delay(150);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+}
+
+async function chooseSheetPrintOption(editor, caption, query, matches) {
+  await editor.click(await editor.localized([caption], 'option'));
+  await editor.click(await editor.control(matches, 'option', query));
+}
+
+async function exportSheetPdf(editor, layout) {
+  editor.stage = 'sheet_pdf_settings';
+  await editor.click(await openDownloadControl(editor, 'pdf'));
+  const settings = frame => sheetPrintUi.find(labels => frame.text.split('\n').includes(labels.heading));
+  let currentSettings = await waitForSheetPrintSettings(editor, settings);
+  const ui = settings(currentSettings);
+  const workbook = label => label === ui.workbook;
+  const hasWorkbookScope = frame => settings(frame) === ui && sheetPrintOption(frame, ui.scope, workbook);
+  if (!hasWorkbookScope(currentSettings)) {
+    // Export applies to the whole file even if Google opens its print form
+    // on the active tab. The site's default must not truncate the workbook.
+    await chooseSheetPrintOption(editor, ui.scope, ui.workbook, workbook);
+    currentSettings = await waitForSheetPrintSettings(editor, hasWorkbookScope);
+  }
+  const paperName = layout?.paper_size.toLowerCase();
+  const paper = label => sheetPrintPaper(label) === paperName;
+  if (layout && !sheetPrintOption(currentSettings, ui.paper, paper)) {
+    await chooseSheetPrintOption(editor, ui.paper, undefined, paper);
+  }
+  if (layout) {
+    const orientation = await editor.localized([ui[layout.orientation]], 'radio');
+    if (orientation.item.checked !== true) await editor.click(orientation);
+  }
+
+  const exportButtons = frame => frame.controls.filter(item => item.role === 'button' && item.label === ui.scope);
+  // Read the settings and the Export button from one exact workbook frame.
+  // Acknowledgements for individual choices do not establish this final state.
+  const frame = await waitForSheetPrintSettings(editor, current => !current.scanLimited && current.nextControlsOffset === null
+    && hasWorkbookScope(current)
+    && (!layout || sheetPrintOption(current, ui.paper, paper) && current.controls.some(item =>
+      item.role === 'radio' && item.label === ui[layout.orientation] && item.checked === true))
+    && exportButtons(current).length === 1);
+  const [button] = exportButtons(frame);
+  editor.stage = 'sheet_pdf_download';
+  const source = editor.url;
+  const receipt = await editor.call('download-attachment', { frameId: frame.frameId, x: button.x, y: button.y,
+    sheetPdfExport: true });
+  await editor.observe();
+  if (editor.url !== source || receipt.kind !== 'trelio.browser-file/v1' || receipt.mimeType !== downloadFormats.pdf.mime) {
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
   return receipt;
 }
@@ -3525,7 +3616,8 @@ export async function executeWorkflow(name, spec, perform, {
     await editor.click(await editor.localized(UI.importSheet, 'menuitem'));
     return { title: visibleEditorTitle(opened.title, spec.kind), url: editor.url, outcome: 'import_menu_selected' };
   }
-  if (name === 'export-file') return download(editor, spec.format);
+  if (name === 'export-file') return spec.kind === 'spreadsheets' && spec.format === 'pdf'
+    ? exportSheetPdf(editor, spec.print_layout) : download(editor, spec.format);
   if (name === 'read-document-outline') {
     return selectExportedHeadings(await officeExport(editor, 'docx'));
   }

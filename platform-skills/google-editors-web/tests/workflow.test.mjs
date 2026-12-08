@@ -13,6 +13,60 @@ const docUrl = 'https://docs.google.com/document/d/synthetic_document_1234/edit'
 const sheetUrl = 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit#gid=0';
 const docSpec = { url: docUrl, title: 'Fixture', search: 'first marker', replacement: 'second marker' };
 
+test('Sheets PDF exports the workbook with its verified native paper and orientation', async () => {
+  const command = 'export-file';
+  const input = { url: sheetUrl, format: 'pdf', print_layout: { paper_size: 'A5', orientation: 'portrait' } };
+  const spec = parseWorkflow(command, JSON.stringify(input));
+  assert.equal(parseWorkflow(command, JSON.stringify({ ...input, print_layout: null })).print_layout, null);
+  for (const mismatch of [{ url: docUrl }, { format: 'xlsx' }, { print_layout: { paper_size: 'A2', orientation: 'portrait' } }]) {
+    assert.throws(() => parseWorkflow(command, JSON.stringify({ ...input, ...mismatch })), /EDITORS_SPEC_INVALID/u);
+  }
+  const state = { state: 'ready', sessionId: 'private', title: 'Fixture', documentReference: sheetUrl,
+    scanLimited: false, nextControlsOffset: null };
+  const control = (role, label, x, fields = {}) => ({ role, label, x, y: 1, ...fields });
+  let view = 'workbook', scope = 'Текущий лист', paper = 'A4 (21,0 x 29,7 см)', vertical = false;
+  let downloads = 0;
+  const result = await executeWorkflow(command, spec, async (op, args) => {
+    if (op === 'navigate') return state;
+    if (op === 'click') {
+      switch (args.x) {
+        case 1: view = 'file'; break;
+        case 2: view = 'formats'; break;
+        case 3: view = 'settings'; break;
+        case 4: view = 'scope'; break;
+        case 5: scope = 'Книга'; view = 'settings'; break;
+        case 6: view = 'paper'; break;
+        case 7: paper = 'А5 (14,8 x 21 см)'; view = 'settings'; break;
+        case 8: vertical = true; break;
+        default: assert.fail('Unexpected click');
+      }
+      return state;
+    }
+    if (op === 'download-attachment') {
+      assert.deepEqual([args.x, args.sheetPdfExport, view, scope, paper, vertical],
+        [9, true, 'settings', 'Книга', 'А5 (14,8 x 21 см)', true]);
+      downloads++;
+      view = 'workbook';
+      return { ...state, kind: 'trelio.browser-file/v1', mimeType: 'application/pdf' };
+    }
+    assert.equal(op, 'read-text');
+    const controls = {
+      workbook: [control('menuitem', 'Файл', 1)],
+      file: [control('menuitem', 'Скачать ►', 2)],
+      formats: [control('menuitem', 'Формат P DF (.pdf)', 3)],
+      scope: [control('option', 'Книга', 5)],
+      paper: [control('option', 'А5 (14,8 x 21 см)', 7)],
+      settings: [control('option', 'Экспорт', 4), control('option', 'Размер бумаги', 6),
+        control('radio', 'Вертикальная', 8, { checked: vertical }), control('button', 'Экспорт', 9)],
+    }[view];
+    return { ...state, frameId: 'fresh', controls: controls.filter(item => !args.controlQuery
+      || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())),
+      text: view === 'settings' ? ['Настройки печати', 'Экспорт', 'Отмена', 'Экспорт', scope, 'Размер бумаги', paper].join('\n') : '' };
+  });
+  assert.equal(downloads, 1);
+  assert.equal(result.mimeType, 'application/pdf');
+});
+
 test('Trash workflow uses the exact file viewer and leaves an already trashed file alone', async () => {
   const command = 'trash-drive-file';
   const { spec } = parseCommand([command, '--spec', JSON.stringify({ url: docUrl })]);
