@@ -726,10 +726,13 @@ export function exportedDocumentStructure(archive) {
   return wordBlocks(documentBody(openOfficeParts(archive)));
 }
 
-// Unlike the presentation of DOCX blocks, an offset-based edit must prove
-// the complete plain paragraph sequence. A silently dropped table, drawing,
-// field or tracked edit can shift a provider's document positions.
 export function exportedPlainDocumentParagraphs(archive) {
+  return exportedPlainDocumentLayout(archive)?.map(paragraph => paragraph.text) ?? null;
+}
+
+// A positional edit needs the complete plain paragraph sequence. A dropped
+// table, field, drawing or tracked edit could shift the provider's indices.
+export function exportedPlainDocumentLayout(archive) {
   const blocks = children(documentBody(openOfficeParts(archive)));
   if (blocks.at(-1)?.name === 'w:sectPr') blocks.pop();
   if (!blocks.length) return null;
@@ -737,22 +740,30 @@ export function exportedPlainDocumentParagraphs(archive) {
   for (const paragraph of blocks) {
     if (paragraph.name !== 'w:p') return null;
     const runs = children(paragraph.inner);
-    if (runs[0]?.name === 'w:pPr' && children(runs.shift().inner)
-      .some(property => ['w:numPr', 'w:sectPr', 'w:pPrChange'].includes(property.name))) return null;
-    let text = '';
+    const paragraphProperties = runs[0]?.name === 'w:pPr' ? runs.shift().inner : '';
+    if (children(paragraphProperties).some(property => ['w:numPr', 'w:sectPr', 'w:pPrChange'].includes(property.name))) return null;
+    const chunks = [];
     for (const run of runs) {
       if (run.name !== 'w:r') return null;
       const content = children(run.inner);
-      if (content[0]?.name === 'w:rPr' && children(content.shift().inner)
-        .some(property => ['w:vanish', 'w:specVanish', 'w:webHidden', 'w:rPrChange'].includes(property.name))) return null;
+      const properties = content[0]?.name === 'w:rPr' ? content.shift().inner : '';
+      if (children(properties).some(property => ['w:vanish', 'w:specVanish', 'w:webHidden', 'w:rPrChange'].includes(property.name))) return null;
+      let text = '';
       for (const token of content) {
         if (token.name !== 'w:t' || token.inner.includes('<')) return null;
         text += textOf(token);
       }
+      if (!text) continue;
+      // Word can rewrite run boundaries during an export. Adjacent runs
+      // with the same direct properties represent a single styled span.
+      const last = chunks.at(-1);
+      if (last?.properties === properties) last.text += text;
+      else chunks.push({ text, properties });
     }
+    const text = chunks.map(chunk => chunk.text).join('');
     // A soft line break would look like a paragraph separator in TXT.
     if (!text.isWellFormed() || /[\u0000-\u001f\u007f]/u.test(text)) return null;
-    paragraphs.push(text);
+    paragraphs.push({ text, properties: paragraphProperties, chunks });
   }
   return paragraphs;
 }
