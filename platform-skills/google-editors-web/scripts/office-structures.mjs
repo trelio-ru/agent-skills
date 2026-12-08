@@ -693,8 +693,8 @@ function slideShapeTree(xml, rootName) {
   return slide && first(slide.inner, 'p:spTree');
 }
 
-function* slidePlaceholders(xml, rootName) {
-  for (const shape of nodes(slideShapeTree(xml, rootName)?.inner ?? '', 'p:sp')) {
+function* shapePlaceholders(tree) {
+  for (const shape of nodes(tree?.inner ?? '', 'p:sp')) {
     const metadata = first(shape.inner, 'p:nvSpPr');
     const properties = metadata && first(metadata.inner, 'p:nvPr');
     const marker = properties && first(properties.inner, 'p:ph');
@@ -703,25 +703,35 @@ function* slidePlaceholders(xml, rootName) {
 }
 
 const placeholderIndex = (value = '0') => /^\d+$/u.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
+const shapeText = shape => paragraphRuns(first(shape.inner, 'p:txBody')?.inner ?? '', 'a:p', slideText);
+
+function placeholderTypes(tree) {
+  const types = new Map();
+  for (const { idx, type } of shapePlaceholders(tree)) {
+    const index = placeholderIndex(idx);
+    if (index !== undefined) types.set(index, types.has(index) ? null : type);
+  }
+  return types;
+}
+
+function presentationRelatedPart(read, source, type, path) {
+  const relationshipPart = posix.join(posix.dirname(source), '_rels', posix.basename(source) + '.rels');
+  if (!read.has(relationshipPart)) return undefined;
+  const links = relationshipRecords(read, relationshipPart).filter(({ attributes }) => attributes.Type?.endsWith('/' + type));
+  if (!links.length) return undefined;
+  const { Target, TargetMode } = links[0].attributes;
+  const match = path.exec(Target ?? '');
+  // Resolve only the declared part in this export. Relationships never
+  // authorize reading a host path or fetching a linked presentation.
+  if (links.length !== 1 || !match || (TargetMode && TargetMode !== 'Internal')) invalid();
+  return 'ppt/' + match[1];
+}
 
 function slideLayoutPlaceholderTypes(read, slidePart) {
-  const relationshipPart = posix.join(posix.dirname(slidePart), '_rels', posix.basename(slidePart) + '.rels');
-  if (!read.has(relationshipPart)) return undefined;
   try {
-    const root = first(read(relationshipPart), 'Relationships');
-    const layouts = nodes(root?.inner ?? '', 'Relationship').filter(({ attributes }) => attributes.Type?.endsWith('/slideLayout'));
-    if (layouts.length !== 1) return undefined;
-    const { Target, TargetMode } = layouts[0].attributes;
-    const match = /^(?:\.\.\/|\/ppt\/)(slideLayouts\/slideLayout[1-9]\d*\.xml)$/u.exec(Target ?? '');
-    if (!match || (TargetMode && TargetMode !== 'Internal')) return undefined;
-    const part = 'ppt/' + match[1];
-    if (!read.has(part)) return undefined;
-    const types = new Map();
-    for (const { idx, type } of slidePlaceholders(read(part), 'p:sldLayout')) {
-      const index = placeholderIndex(idx);
-      if (index !== undefined) types.set(index, types.has(index) ? null : type);
-    }
-    return types;
+    const part = presentationRelatedPart(read, slidePart, 'slideLayout',
+      /^(?:\.\.\/|\/ppt\/)(slideLayouts\/slideLayout[1-9]\d*\.xml)$/u);
+    return part && placeholderTypes(slideShapeTree(read(part), 'p:sldLayout'));
   } catch {
     // The layout is an optional source for the title role. A missing or
     // unreadable layout does not invalidate the slide's own text and tables.
@@ -729,11 +739,36 @@ function slideLayoutPlaceholderTypes(read, slidePart) {
   }
 }
 
+function exportedSpeakerNotes(read, slidePart) {
+  const part = presentationRelatedPart(read, slidePart, 'notesSlide',
+    /^(?:\.\.\/|\/ppt\/)(notesSlides\/notesSlide[1-9]\d*\.xml)$/u);
+  if (!part) return '';
+  const tree = slideShapeTree(read(part), 'p:notes');
+  if (!tree) invalid();
+  const placeholders = [...shapePlaceholders(tree)];
+  const body = placeholders.find(item => item.type === 'body');
+  if (body) return shapeText(body.shape);
+  // A notes master can supply a missing role by placeholder index. Its
+  // sample text, as well as slide images, numbering and footers, stays out.
+  const untyped = placeholders.filter(item => item.type === undefined && shapeText(item.shape).trim());
+  if (!untyped.length) return '';
+  const master = presentationRelatedPart(read, part, 'notesMaster',
+    /^(?:\.\.\/|\/ppt\/)(notesMasters\/notesMaster[1-9]\d*\.xml)$/u);
+  if (!master) return null;
+  const masterTree = slideShapeTree(read(master), 'p:notesMaster');
+  if (!masterTree) invalid();
+  const types = placeholderTypes(masterTree);
+  const inherited = untyped.find(item => types.get(placeholderIndex(item.idx)) === 'body');
+  if (inherited) return shapeText(inherited.shape);
+  // A filled placeholder whose role is ambiguous cannot prove empty notes.
+  return untyped.some(item => types.get(placeholderIndex(item.idx)) == null) ? null : '';
+}
+
 function exportedSlideTitle(read, slidePart, xml) {
   const candidates = [];
-  for (const { type, idx, shape } of slidePlaceholders(xml, 'p:sld')) {
+  for (const { type, idx, shape } of shapePlaceholders(slideShapeTree(xml, 'p:sld'))) {
     if (type !== undefined && !isTitlePlaceholder(type)) continue;
-    const title = paragraphRuns(first(shape.inner, 'p:txBody')?.inner ?? '', 'a:p', slideText);
+    const title = shapeText(shape);
     if (!title.trim()) continue;
     if (isTitlePlaceholder(type)) return title;
     const index = placeholderIndex(idx);
@@ -827,6 +862,7 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
     const title = exportedSlideTitle(read, file, xml) ?? paragraphs.find(line => line.trim()) ?? '';
     const header = { slide: index + 1, title };
     if (view === 'outline') yield header;
+    else if (view === 'notes') yield { ...header, notesText: exportedSpeakerNotes(read, file) };
     else yield { ...header, ...(view !== 'tables' ? { text: paragraphs.join('\n') } : {}), tables: drawingTables(xml) };
   }
 }

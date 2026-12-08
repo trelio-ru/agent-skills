@@ -314,6 +314,11 @@ test('native slide links map to PPTX positions only while the browser order is u
       + '<p:txBody><a:p><a:r><a:t>Body comes first</a:t></a:r></a:p></p:txBody></p:sp>'
       + '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Heading"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
       + '<p:txBody><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+    'ppt/slides/_rels/slide1.xml.rels': '<Relationships><Relationship Id="notes" Type="ooxml/notesSlide" Target="../notesSlides/notesSlide7.xml"/></Relationships>',
+    'ppt/notesSlides/notesSlide7.xml': '<p:notes><p:cSld><p:spTree><p:sp><p:nvSpPr>'
+      + '<p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
+      + '<p:txBody><a:p><a:r><a:t>Confirm &amp; introduce</a:t></a:r></a:p><a:p><a:r><a:t>Questions</a:t></a:r></a:p></p:txBody>'
+      + '</p:sp></p:spTree></p:cSld></p:notes>',
   });
   await writeFile(filePath, bytes);
   const url = `${presentationUrl}#slide=id.second`;
@@ -354,9 +359,14 @@ test('native slide links map to PPTX positions only while the browser order is u
     ],
   });
   await rewriteFixture();
+  assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'notes' }), perform), {
+    representation: 'pptx_export', nextOffset: null,
+    items: [{ slide: 2, title: 'Second', slideId: 'second', url, notesText: 'Confirm & introduce\nQuestions' }],
+  });
+  await rewriteFixture();
   orderChanges = true;
   mapReads = 0;
-  await assert.rejects(read(), /EDITORS_EXPORT_UNVERIFIED/u);
+  await assert.rejects(executeWorkflow(command, parse({ url, view: 'notes' }), perform), /EDITORS_EXPORT_UNVERIFIED/u);
   await rewriteFixture();
   orderChanges = false;
   miscount = true;
@@ -1076,6 +1086,37 @@ test('DOCX structure keeps UTF-16 paragraph locations and nested merged tables s
     }]]] }, { column: 3, columnSpan: 1, text: 'Tail', verticalMerge: 'continue' }]] },
     { kind: 'paragraph', text: 'Finish', offset: 9, endOffset: 15 },
   ]);
+});
+
+test('PPTX speaker notes use only the linked notes body and never copy master text', () => {
+  const shape = (attrs, text) => `<p:sp><p:nvSpPr><p:nvPr><p:ph ${attrs}/></p:nvPr></p:nvSpPr>`
+    + `<p:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`;
+  const page = (root, shapes) => `<p:${root}><p:cSld><p:spTree>${shapes}</p:spTree></p:cSld></p:${root}>`;
+  const files = {
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="main"/><p:sldId r:id="other"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/slide" Target="slides/slide2.xml"/>'
+      + '<Relationship Id="other" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide2.xml': '<p:sld><a:p><a:t>First</a:t></a:p></p:sld>',
+    'ppt/slides/slide1.xml': '<p:sld><a:p><a:t>Empty</a:t></a:p></p:sld>',
+    'ppt/slides/_rels/slide2.xml.rels': '<Relationships><Relationship Id="notes" Type="ooxml/notesSlide" Target="/ppt/notesSlides/notesSlide3.xml"/></Relationships>',
+    'ppt/notesSlides/notesSlide2.xml': page('notes', shape('type="body"', 'Unrelated notes with matching number')),
+    'ppt/notesSlides/notesSlide3.xml': page('notes',
+      shape('idx="7"', 'Confirm results') + shape('type="sldNum" idx="2"', '1') + shape('type="ftr"', 'Confidential footer')),
+    'ppt/notesSlides/_rels/notesSlide3.xml.rels': '<Relationships><Relationship Id="master" Type="ooxml/notesMaster" Target="../notesMasters/notesMaster2.xml"/></Relationships>',
+    'ppt/notesMasters/notesMaster2.xml': page('notesMaster', shape('type="body" idx="7"', 'Click to edit master text')),
+  };
+  const expected = [{ slide: 1, title: 'First', notesText: 'Confirm results' }, { slide: 2, title: 'Empty', notesText: '' }];
+  const read = (slide, view = 'notes') => [...exportedPresentationStructure(fixtureArchive(files), slide, view)];
+  assert.deepEqual(read(), expected);
+  assert.deepEqual(read(2), [expected[1]]);
+  assert.deepEqual(read(1, 'outline'), [{ slide: 1, title: 'First' }]);
+  delete files['ppt/notesSlides/_rels/notesSlide3.xml.rels'];
+  assert.deepEqual(read(1), [{ ...expected[0], notesText: null }]);
+  files['ppt/slides/_rels/slide2.xml.rels'] = '<Relationships><Relationship Id="notes" Type="ooxml/notesSlide" '
+    + 'Target="https://example.invalid/Notes.xml" TargetMode="External"/></Relationships>';
+  assert.throws(() => read(1), /EDITORS_OFFICE_EXPORT_INVALID/u);
+  assert.deepEqual(read(1, 'outline'), [{ slide: 1, title: 'First' }]);
+  assert.deepEqual(read(2), [expected[1]]);
 });
 
 test('PPTX titles prefer the slide placeholder, including a unique same-index layout role', () => {
