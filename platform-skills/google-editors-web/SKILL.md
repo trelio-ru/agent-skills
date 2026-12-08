@@ -58,8 +58,8 @@ metadata:
 - `read-workbook-charts` читает встроенные диаграммы и отдельные вкладки XLSX.
   `exportId` локален для выгрузки. В обеих командах `sheet` фильтрует лист.
 - `read-sheet-cells` — `sheet` + `range` или `ranges` с листами.
-  `cell_fields` для `ranges` — `userEnteredValue`, `note`.
-  Без маски — `includeAnnotations`, `includeValidation`, `includeFormatting`.
+  `cell_fields`: `userEnteredValue,userEnteredFormat` по умолчанию коннектора;
+  отдельно доступна `note`. Старые флаги: `includeAnnotations`, `includeValidation`, `includeFormatting`.
 - `read-document-structure` читает DOCX по ссылке или ID и `tabId`.
   Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
   Абзац задаёт `paragraph` либо `exportedIndexWithin`. Для точной вкладки

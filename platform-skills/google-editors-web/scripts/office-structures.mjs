@@ -370,9 +370,10 @@ export function* exportedSheetCells(archive, sheetName, range, options) {
 }
 
 function selectedCellData(item, fields) {
-  const { cell, note, formula, error, value } = item;
+  const { cell, note, formula, error, value, userEnteredFormat } = item;
   const result = { cell };
   if (fields.has('note') && note !== undefined) result.note = note;
+  if (fields.has('userEnteredFormat') && userEnteredFormat) result.userEnteredFormat = userEnteredFormat;
   if (fields.has('userEnteredValue')) {
     if (typeof formula === 'string') result.userEnteredValue = { formulaValue: formula };
     // An unresolved shared expression or an error cache cannot establish
@@ -527,29 +528,118 @@ export function* exportedWorkbookFormatRules(archive, sheetName) {
   }
 }
 
-function xlsxFormatting(stylesheet, records) {
+const sheetHorizontalAlign = new Map([['left', 'LEFT'], ['center', 'CENTER'], ['right', 'RIGHT']]);
+const sheetVerticalAlign = new Map([['top', 'TOP'], ['center', 'MIDDLE'], ['bottom', 'BOTTOM']]);
+const sheetBorderStyles = new Map([['thin', 'SOLID'], ['medium', 'SOLID_MEDIUM'], ['thick', 'SOLID_THICK'],
+  ['dotted', 'DOTTED'], ['dashed', 'DASHED'], ['double', 'DOUBLE']]);
+// These standard OOXML built-ins have a known category. A custom format
+// contributes its recorded pattern without inferring a category or locale.
+const sheetNumberTypes = new Map([[1, 'NUMBER'], [2, 'NUMBER'], [3, 'NUMBER'], [4, 'NUMBER'],
+  [9, 'PERCENT'], [10, 'PERCENT'], [11, 'SCIENTIFIC'], [14, 'DATE'], [15, 'DATE'], [16, 'DATE'], [17, 'DATE'],
+  [18, 'TIME'], [19, 'TIME'], [20, 'TIME'], [21, 'TIME'], [22, 'DATE_TIME'], [49, 'TEXT']]);
+
+function sheetColorStyle(color) {
+  const opaqueRgb = !color?.tint && /^FF([a-f0-9]{6})$/iu.exec(color?.rgb ?? '');
+  if (!opaqueRgb) return undefined;
+  const rgb = opaqueRgb[1];
+  return { rgbColor: Object.fromEntries(['red', 'green', 'blue'].map((channel, index) =>
+    [channel, Number.parseInt(rgb.slice(index * 2, index * 2 + 2), 16) / 255])) };
+}
+
+function sheetCellFormat(format, numberFormat) {
+  const { font, fill, borders, alignment } = format ?? {};
+  const borderFormats = borders && definedProperties(['top', 'bottom', 'left', 'right'].map(side => {
+    const style = sheetBorderStyles.get(borders[side]?.style);
+    const colorStyle = sheetColorStyle(borders[side]?.color);
+    return [side, style && { style, ...(colorStyle && { colorStyle }) }];
+  }));
+  const fontSize = Number(font?.size);
+  const underline = font?.underline === 'single' ? true : font?.underline === 'none' ? false : undefined;
+  const textFormat = font && definedProperties([
+    ['fontFamily', font.name], ['fontSize', Number.isSafeInteger(fontSize) && fontSize > 0 ? fontSize : undefined],
+    ['bold', font.bold], ['italic', font.italic], ['strikethrough', font.strike],
+    ['underline', underline], ['foregroundColorStyle', sheetColorStyle(font.color)],
+  ]);
+  return definedProperties([
+    ['numberFormat', numberFormat], ['textFormat', textFormat],
+    ['backgroundColorStyle', fill?.patternType === 'solid' ? sheetColorStyle(fill.foreground) : undefined],
+    ['borders', borderFormats], ['horizontalAlignment', sheetHorizontalAlign.get(alignment?.horizontal)],
+    ['verticalAlignment', sheetVerticalAlign.get(alignment?.vertical)],
+    ['wrapStrategy', ['1', 'true'].includes(alignment?.wrapText) ? 'WRAP' : undefined],
+  ]);
+}
+
+function sheetFormatOverrides(format, defaults) {
+  // The XF can repeat the entire font/border record when a single property
+  // changes. Compare these fields individually, keeping colors atomic.
+  const differs = (value, inherited) => !inherited.some(entry => JSON.stringify(entry) === JSON.stringify(value));
+  return definedProperties(Object.entries(format ?? {}).map(([key, value]) => {
+    const inherited = defaults.map(base => base?.[key]);
+    if (key === 'textFormat' || key === 'borders') {
+      return [key, definedProperties(Object.entries(value).filter(([field, entry]) =>
+        differs(entry, inherited.map(base => base?.[field]))))];
+    }
+    return [key, differs(value, inherited) ? value : undefined];
+  }));
+}
+
+function xlsxFormatting(stylesheet, records, formatCodes) {
   const styleParts = stylesheet?.inner ?? '';
   const fonts = nodes(first(styleParts, 'fonts')?.inner ?? '', 'font');
   const fills = nodes(first(styleParts, 'fills')?.inner ?? '', 'fill');
   const borders = nodes(first(styleParts, 'borders')?.inner ?? '', 'border');
   const cached = new Map();
-  const linked = (catalog, reference, apply) => !explicitFalse(apply) && /^\d+$/u.test(reference ?? '') ? catalog[Number(reference)] : undefined;
-  return index => {
-    if (cached.has(index)) return cached.get(index);
-    const { attributes, inner } = records[index];
+  const referenced = (catalog, reference) => /^\d+$/u.test(reference ?? '') ? catalog[Number(reference)] : undefined;
+  function readFormat(record, honorApply) {
+    const { attributes, inner } = record;
+    const applied = key => !honorApply || !explicitFalse(attributes[key]);
     // These are fields recorded by the export, including unresolved theme
     // colors. Do not invent a default style or evaluate named/conditional
     // formatting and do not report an explicitly disabled override.
-    const alignment = explicitFalse(attributes.applyAlignment) ? undefined : worksheetAlignment(first(inner, 'alignment'));
-    const format = definedProperties([
-      ['font', worksheetFont(linked(fonts, attributes.fontId, attributes.applyFont))],
-      ['fill', worksheetFill(linked(fills, attributes.fillId, attributes.applyFill))],
-      ['borders', worksheetBorders(linked(borders, attributes.borderId, attributes.applyBorder))],
-      ['alignment', alignment],
+    return definedProperties([
+      ['font', applied('applyFont') ? worksheetFont(referenced(fonts, attributes.fontId)) : undefined],
+      ['fill', applied('applyFill') ? worksheetFill(referenced(fills, attributes.fillId)) : undefined],
+      ['borders', applied('applyBorder') ? worksheetBorders(referenced(borders, attributes.borderId)) : undefined],
+      ['alignment', applied('applyAlignment') ? worksheetAlignment(first(inner, 'alignment')) : undefined],
     ]);
-    cached.set(index, format);
-    return format;
-  };
+  }
+  function style(index) {
+    if (!cached.has(index)) cached.set(index, readFormat(records[index], true));
+    return cached.get(index);
+  }
+  const enteredFormats = new Map();
+  const inheritedFormats = new Map();
+  let baseRecords;
+  function projection(record, honorApply) {
+    const { numFmtId, applyNumberFormat } = record.attributes;
+    const id = integer(numFmtId, -1);
+    const pattern = formatCodes.get(id);
+    const type = pattern === undefined ? sheetNumberTypes.get(id) : undefined;
+    const numberFormat = honorApply && explicitFalse(applyNumberFormat) ? undefined
+      : definedProperties([['type', type], ['pattern', pattern]]);
+    return sheetCellFormat(readFormat(record, honorApply), numberFormat);
+  }
+  function inheritedFormat(record) {
+    if (!record) return undefined;
+    if (!inheritedFormats.has(record)) inheritedFormats.set(record, projection(record, false));
+    return inheritedFormats.get(record);
+  }
+  function entered(index, formula, rowStyle, columnStyle) {
+    const record = records[index];
+    if (index <= 0 || !record) return undefined;
+    baseRecords ??= nodes(first(styleParts, 'cellStyleXfs')?.inner ?? '', 'xf');
+    const { xfId } = record.attributes;
+    const base = xfId === undefined ? records[0] : referenced(baseRecords, xfId);
+    if (!base) return undefined;
+    if (!enteredFormats.has(record)) enteredFormats.set(record, projection(record, true));
+    const overrides = sheetFormatOverrides(enteredFormats.get(record),
+      [base, records[0], records[rowStyle], records[columnStyle]].map(inheritedFormat));
+    // When Google materializes a formula's inferred number format into the
+    // file, the cell XF cannot establish which number format was entered.
+    if (formula && overrides) delete overrides.numberFormat;
+    return overrides && Object.keys(overrides).length ? overrides : undefined;
+  }
+  return { style, entered };
 }
 
 function arrayFormulaFollowers(rows, bounds) {
@@ -575,6 +665,19 @@ function arrayFormulaFollowers(rows, bounds) {
   return followers;
 }
 
+function worksheetColumnStyles(worksheet, { startColumn, endColumn }) {
+  const styles = new Map();
+  for (const { attributes } of nodes(first(worksheet.inner, 'cols')?.inner ?? '', 'col')) {
+    if (attributes.style === undefined) continue;
+    const start = Math.max(startColumn, integer(attributes.min));
+    const end = Math.min(endColumn, integer(attributes.max));
+    if (start > end) continue;
+    const style = integer(attributes.style);
+    for (let column = start; column <= end; column++) styles.set(column, style);
+  }
+  return styles;
+}
+
 function* sheetCells(read, part, worksheet, range, {
   includeAnnotations = false, includeValidation = false, includeFormatting = false, cellFields, ...rangeOptions
 } = {}) {
@@ -582,6 +685,9 @@ function* sheetCells(read, part, worksheet, range, {
   const includeNotes = cellFields ? cellFields.has('note') : includeAnnotations;
   const annotations = includeNotes ? worksheetCellAnnotations(read, part, worksheet, bounds, { includeHyperlinks: !cellFields }) : undefined;
   const annotatedEntries = annotations ? [] : undefined;
+  const includeValues = !cellFields || cellFields.has('userEnteredValue');
+  const includeEnteredFormat = cellFields?.has('userEnteredFormat');
+  const columnStyles = includeEnteredFormat ? worksheetColumnStyles(worksheet, bounds) : undefined;
   const strings = new Map();
   let stringTable;
   let styles, formatting;
@@ -591,7 +697,7 @@ function* sheetCells(read, part, worksheet, range, {
     if (!strings.has(index)) strings.set(index, flatText(stringTable[index].inner, 't', {}));
     return strings.get(index);
   }
-  function styleAt(index) {
+  function styleAt(index, formula, rowStyle, columnStyle) {
     if (!read.has('xl/styles.xml')) return undefined;
     if (!styles) {
       const root = first(read('xl/styles.xml'), 'styleSheet');
@@ -602,10 +708,11 @@ function* sheetCells(read, part, worksheet, range, {
         const numberFormatId = integer(attributes.numFmtId);
         return { numberFormatId, ...(formats.has(numberFormatId) ? { numberFormat: formats.get(numberFormatId) } : {}) };
       });
-      if (includeFormatting) formatting = xlsxFormatting(root, records);
+      if (includeFormatting || includeEnteredFormat) formatting = xlsxFormatting(root, records, formats);
     }
+    if (includeEnteredFormat) return formatting.entered(index, formula, rowStyle, columnStyle);
     const style = styles[index];
-    const format = style && formatting?.(index);
+    const format = style && formatting?.style(index);
     return format ? { ...style, format } : style;
   }
   const seen = new Set();
@@ -613,11 +720,13 @@ function* sheetCells(read, part, worksheet, range, {
   const readFormula = worksheetFormulaReader(rows);
   // A note-only mask can use the separate comments part directly, including
   // addresses with no worksheet cell record at all.
-  const includeValues = !cellFields || cellFields.has('userEnteredValue');
-  const followers = cellFields && includeValues ? arrayFormulaFollowers(rows, bounds) : undefined;
-  for (const row of includeValues ? nodes(rows, 'row') : []) {
+  const includeCellRecords = includeValues || includeEnteredFormat;
+  const followers = cellFields && includeCellRecords ? arrayFormulaFollowers(rows, bounds) : undefined;
+  for (const row of includeCellRecords ? nodes(rows, 'row') : []) {
     const rowIndex = integer(row.attributes.r);
     if (rowIndex && (rowIndex < bounds.startRow || rowIndex > bounds.endRow)) continue;
+    const rowStyle = includeEnteredFormat && ['1', 'true'].includes(row.attributes.customFormat)
+      ? integer(row.attributes.s, -1) : undefined;
     for (const cell of nodes(row.inner, 'c')) {
       const address = cell.attributes.r;
       const { startRow, startColumn } = parseRange(address);
@@ -626,31 +735,38 @@ function* sheetCells(read, part, worksheet, range, {
       if (seen.has(address)) invalid();
       seen.add(address);
       const formula = first(cell.inner, 'f');
-      if (!formula && followers?.has(address)) continue;
+      const follower = !formula && followers?.has(address);
       const entry = { cell: address, ...annotations?.get(address) };
       annotations?.delete(address);
-      if (formula) entry.formula = readFormula(startColumn, startRow, formula.attributes, textOf(formula));
-      const raw = first(cell.inner, 'v');
-      const type = cell.attributes.t ?? 'n';
-      if (type === 'inlineStr') entry.value = flatText(first(cell.inner, 'is')?.inner ?? '', 't', {});
-      else if (raw?.inner) {
-        const value = textOf(raw);
-        if (type === 's') entry.value = sharedString(integer(value));
-        else if (type === 'b') {
-          if (!['0', '1'].includes(value)) invalid();
-          entry.value = value === '1';
-        } else if (type === 'n') {
-          const numeric = Number(value);
-          if (!Number.isFinite(numeric)) invalid();
-          entry.value = numeric;
-        } else {
-          entry.value = value;
-          if (type === 'e') entry.error = true;
+      if (includeValues && !follower) {
+        if (formula) entry.formula = readFormula(startColumn, startRow, formula.attributes, textOf(formula));
+        const raw = first(cell.inner, 'v');
+        const type = cell.attributes.t ?? 'n';
+        if (type === 'inlineStr') entry.value = flatText(first(cell.inner, 'is')?.inner ?? '', 't', {});
+        else if (raw?.inner) {
+          const value = textOf(raw);
+          if (type === 's') entry.value = sharedString(integer(value));
+          else if (type === 'b') {
+            if (!['0', '1'].includes(value)) invalid();
+            entry.value = value === '1';
+          } else if (type === 'n') {
+            const numeric = Number(value);
+            if (!Number.isFinite(numeric)) invalid();
+            entry.value = numeric;
+          } else {
+            entry.value = value;
+            if (type === 'e') entry.error = true;
+          }
+        } else if (type === 'str' && raw) entry.value = '';
+      }
+      if (cell.attributes.s !== undefined) {
+        if (includeEnteredFormat) {
+          const format = styleAt(integer(cell.attributes.s, -1), formula || follower, rowStyle, columnStyles.get(startColumn));
+          if (format) entry.userEnteredFormat = format;
+        } else if (!cellFields) {
+          const format = styleAt(integer(cell.attributes.s));
+          if (format) Object.assign(entry, format);
         }
-      } else if (type === 'str' && raw) entry.value = '';
-      if (!cellFields && cell.attributes.s !== undefined) {
-        const format = styleAt(integer(cell.attributes.s));
-        if (format) Object.assign(entry, format);
       }
       if (Object.keys(entry).length === 1) continue;
       if (annotatedEntries) annotatedEntries.push({ row: startRow, column: startColumn, entry });

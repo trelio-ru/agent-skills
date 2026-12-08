@@ -2028,7 +2028,7 @@ test('XLSX legacy placeholders require the same worksheet, cell and threaded aut
   assert.throws(() => [...exportedSheetCells(unsafe, 'One', 'A1', options)], /EDITORS_OFFICE_EXPORT_INVALID/u);
 });
 
-test('the packaged Sheets CellData mask selects entered values and notes before pagination', async t => {
+test('the packaged Sheets CellData mask selects entered values, formats and notes before pagination', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editor-sheet-cell-mask-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
@@ -2045,12 +2045,30 @@ test('the packaged Sheets CellData mask selects entered values and notes before 
     'xl/workbook.xml': '<workbook><sheets><sheet name="O&apos;Reilly" r:id="main"/><sheet name="Adjacent" r:id="other"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
       + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
-    'xl/worksheets/sheet1.xml': '<worksheet><sheetData>'
+    'xl/styles.xml': '<styleSheet><numFmts><numFmt numFmtId="171" formatCode="0.000"/></numFmts>'
+      + '<fonts><font><name val="Arial"/><sz val="11"/></font><font><name val="Arial"/><sz val="11"/><b/></font>'
+      + '<font><name val="Arial"/><sz val="11"/><b/><i/></font></fonts>'
+      + '<fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid">'
+      + '<fgColor rgb="FFFF0000"/></patternFill></fill></fills>'
+      + '<borders><border/><border><bottom style="thin"><color rgb="FF000000"/></bottom></border></borders>'
+      + '<cellStyleXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/><xf numFmtId="0" fontId="1"/></cellStyleXfs>'
+      + '<cellXfs><xf xfId="0" numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
+      + '<xf xfId="0" numFmtId="171" fontId="1" fillId="1" borderId="1">'
+      + '<alignment horizontal="center" vertical="top" wrapText="1"/></xf>'
+      + '<xf xfId="0" numFmtId="14" fontId="1"/>'
+      + '<xf xfId="1" numFmtId="0" fontId="2"/>'
+      + '<xf xfId="0" numFmtId="14" fontId="1" fillId="1" borderId="1" applyNumberFormat="false" applyFont="0"'
+      + ' applyAlignment="false" applyBorder="0" applyFill="0"><alignment horizontal="center"/></xf>'
+      + '<xf xfId="0" numFmtId="9"/></cellXfs></styleSheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><cols><col min="5" max="5" style="1"/></cols><sheetData>'
       + '<row r="1"><c r="B1"><f t="shared" si="0" ref="B1:B2">A1+1</f><v>4</v></c></row>'
-      + '<row r="2"><c r="B2"><f t="shared" si="0"/><v>5</v></c><c r="C2" t="b"><v>0</v></c>'
+      + '<row r="2"><c r="B2" s="2"><f t="shared" si="0"/><v>5</v></c><c r="C2" t="b"><v>0</v></c>'
       + '<c r="D2" t="inlineStr"><is><t>001</t></is></c></row>'
       + '<row r="3"><c r="B3"><v>7</v></c><c r="C3"><f t="array" ref="C3:C4">TRANSPOSE({1,2})</f><v>1</v></c></row>'
-      + '<row r="4"><c r="C4"><v>2</v></c></row></sheetData>'
+      + '<row r="4"><c r="C4" s="2"><v>2</v></c><c r="D4" s="1"/><c r="E4" s="1"/></row>'
+      + '<row r="5" s="1" customFormat="1"><c r="A5" s="1"/><c r="B5" s="3"/></row>'
+      + '<row r="6"><c r="A6" s="0"/><c r="B6" s="4"/><c r="C6" s="5"/></row></sheetData>'
+      + '<conditionalFormatting sqref="D2"><cfRule type="expression" dxfId="0"><formula>TRUE</formula></cfRule></conditionalFormatting>'
       + '<hyperlinks><hyperlink ref="B2" r:id="web"/></hyperlinks></worksheet>',
     'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="B2"><v>10</v></c></row>'
       + '<row r="8"><c r="H8"><f t="shared" si="9"/><v>17</v></c><c r="I8" t="e"><v>#N/A</v></c></row></sheetData></worksheet>',
@@ -2128,11 +2146,42 @@ test('the packaged Sheets CellData mask selects entered values and notes before 
       { rangeIndex: 2, sheet: 'Adjacent', range: 'H8:I8', cell: 'H8', note: 'Unresolved mask-independent note' },
     ],
   });
+  const bold = { textFormat: { bold: true } };
+  const red = { rgbColor: { red: 1, green: 0, blue: 0 } };
+  const styled = { textFormat: { bold: true }, backgroundColorStyle: red,
+    horizontalAlignment: 'CENTER', verticalAlignment: 'TOP', wrapStrategy: 'WRAP',
+    borders: { bottom: { style: 'SOLID', colorStyle: { rgbColor: { red: 0, green: 0, blue: 0 } } } },
+    numberFormat: { pattern: '0.000' } };
+  const formatsExpected = [
+    { cell: 'B2', userEnteredFormat: bold },
+    { cell: 'C4', userEnteredFormat: bold },
+    { cell: 'D4', userEnteredFormat: styled },
+  ].map(item => ({ rangeIndex: 1, sheet: "O'Reilly", range: 'B2:E4', ...item })).concat([
+    { rangeIndex: 2, sheet: "O'Reilly", range: 'A5:C6', cell: 'B5', userEnteredFormat: { textFormat: { italic: true } } },
+    { rangeIndex: 2, sheet: "O'Reilly", range: 'A5:C6', cell: 'C6', userEnteredFormat: { numberFormat: { type: 'PERCENT' } } },
+    { rangeIndex: 3, sheet: 'Adjacent', range: 'B2', empty: true },
+    { rangeIndex: 4, sheet: 'Adjacent', range: 'H8:I8', empty: true },
+  ]);
+  assert.deepEqual(await run({ spreadsheet_id: id, ranges: ["'O''Reilly'!B2:E4", "'O''Reilly'!A5:C6", 'Adjacent!B2', 'Adjacent!H8:I8'],
+    cell_fields: 'userEnteredFormat' }), { ...envelope, rangeCount: 4, items: formatsExpected });
+  const formatByCell = new Map(formatsExpected.slice(0, 3).map(item => [item.cell, item.userEnteredFormat]));
+  const combined = expected.map(item => item.rangeIndex === 1 && formatByCell.has(item.cell)
+    ? { ...item, userEnteredFormat: formatByCell.get(item.cell) } : item);
+  assert.deepEqual(await run({ ...input, cell_fields: 'userEnteredFormat, note, userEnteredValue' }),
+    { ...envelope, rangeCount: 3, items: combined });
+  const defaultItems = combined.flatMap(({ note, ...item }) =>
+    item.userEnteredValue || item.userEnteredFormat || item.empty ? [item] : []);
+  const defaultResult = { ...envelope, rangeCount: 3, items: defaultItems };
+  const { cell_fields, ...omittedMask } = input;
+  assert.deepEqual(await run(omittedMask), defaultResult);
+  assert.deepEqual(await run({ spreadsheet_url: input.spreadsheet_url, ranges: input.ranges }), defaultResult);
+  assert.deepEqual(await run({ spreadsheet_id: id, ranges: input.ranges, cell_fields: null }), defaultResult);
+  assert.deepEqual(await run({ url, ranges: input.ranges, cell_fields: null }), defaultResult);
   for (const cell of ['H8', 'I8']) {
     assert.equal((await run({ ...input, ranges: ['Adjacent!' + cell] })).code, 'EDITORS_EXPORT_UNVERIFIED');
   }
   const beforeInvalid = nav.length;
-  for (const cell_fields of [null, '', 'note,', 'format', 'userEnteredFormat(textFormat)', ['note']]) {
+  for (const cell_fields of ['', 'note,', 'format', 'userEnteredFormat(textFormat)', ['note']]) {
     assert.equal((await run({ ...input, cell_fields })).code, 'EDITORS_SPEC_INVALID');
   }
   assert.equal((await run({ ...input, spreadsheet_id: 'synthetic_wrong_cells_book' })).code, 'EDITORS_TARGET_INVALID');
@@ -2140,9 +2189,10 @@ test('the packaged Sheets CellData mask selects entered values and notes before 
   const legacy = await run({ url, ranges: ["'O''Reilly'!B2", "'O''Reilly'!D2"], includeAnnotations: true });
   assert.deepEqual(legacy, { ...envelope, rangeCount: 2, items: [
     { rangeIndex: 1, sheet: "O'Reilly", range: 'B2', cell: 'B2', formula: '=A2+1', value: 5,
-      note: 'First tab', hyperlink: { target: 'https://example.test/guide' } },
+      note: 'First tab', hyperlink: { target: 'https://example.test/guide' }, numberFormatId: 14 },
     { rangeIndex: 2, sheet: "O'Reilly", range: 'D2', cell: 'D2', value: '001' },
   ] });
+  assert.deepEqual(await run({ spreadsheet_id: id, ranges: ["'O''Reilly'!B2", "'O''Reilly'!D2"], includeAnnotations: true }), legacy);
 });
 
 test('XLSX cell formatting preserves selected style records, theme colors and explicit overrides', () => {

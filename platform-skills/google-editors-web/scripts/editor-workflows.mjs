@@ -600,11 +600,17 @@ function parseSheetCellRanges(spec) {
   }
   const link = spreadsheetLink(id, url ?? spreadsheetUrl);
   let cellFields;
-  if (Object.hasOwn(spec, 'cell_fields')) {
+  // The omitted mask uses connector defaults for the connector call shape.
+  // A legacy URL or any explicit legacy option still selects the XLSX result.
+  const legacyOptions = sheetCellReadOptions.some(key => Object.hasOwn(spec, key));
+  if (Object.hasOwn(spec, 'cell_fields') || (!legacyOptions && (id != null || spreadsheetUrl != null))) {
     // Accept the fields that the native XLSX can substantiate. Silently
     // ignoring another field would return a successful but incomplete result.
-    const fields = typeof mask === 'string' ? mask.split(',').map(field => field.trim()) : [];
-    if (!fields.length || fields.some(field => field !== 'userEnteredValue' && field !== 'note')) {
+    const defaults = ['userEnteredValue', 'userEnteredFormat'];
+    const supported = [...defaults, 'note'];
+    const fields = mask == null ? defaults
+      : typeof mask === 'string' ? mask.split(',').map(field => field.trim()) : [];
+    if (!fields.length || fields.some(field => !supported.includes(field))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     cellFields = new Set(fields);
