@@ -52,7 +52,7 @@ const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
-  'download-drive-original', 'read-file-comments', 'read-drive-metadata', ...driveRowCommands, ...driveCollectionCommands]);
+  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'read-drive-metadata', ...driveRowCommands, ...driveCollectionCommands]);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
   'EDITORS_SPEC_INVALID', 'EDITORS_RANGE_INVALID', 'EDITORS_CSV_INVALID', 'EDITORS_EXPORT_UNVERIFIED',
@@ -189,14 +189,19 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const tablePaste = host.VISUAL_TABLE_PASTE_API === 'trelio.visual-table-paste/v1';
     const embeddedText = !guest && host.VISUAL_EMBEDDED_TEXT_API === 'trelio.visual-embedded-text/v1';
     const embeddedInput = !guest && host.VISUAL_EMBEDDED_CONTROL_INPUT_API === 'trelio.visual-embedded-control-input/v1';
+    const revisionHistory = !guest && host.VISUAL_GOOGLE_REVISIONS_API === 'trelio.visual-google-revisions/v1';
     const baseFields = tablePaste ? fieldCheckPolicy
       : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
     // Keep old hosts and guest sessions on their existing field policy.
     const businessFields = embeddedInput ? { ...baseFields, labels: [...baseFields.labels, ...pickerFieldLabels] } : baseFields;
     if (operation === 'read-drive-metadata' && !embeddedText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'list-file-revisions' && !revisionHistory) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     // The policy stays the same for every command in one signed owner session.
     // Drive shares the properties frame across the two supported viewer routes.
     const sessionReferences = referenceRoutes.map(route => {
+      if (revisionHistory && route.origin === 'https://docs.google.com' && route.suffix === '/edit') {
+        route = { ...route, readGoogleRevisions: true };
+      }
       if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: 'slide' };
       if (embeddedText && route.origin === 'https://drive.google.com' && route.suffix === '/view') {
         return { ...route, readPanelPaths: [drivePropertiesPath] };

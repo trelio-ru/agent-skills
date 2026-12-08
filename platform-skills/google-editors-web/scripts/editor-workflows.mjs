@@ -162,7 +162,7 @@ export const workflowCommands = Object.freeze([
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
-  'download-drive-original', 'upload-drive-file', 'read-file-comments', 'read-drive-metadata',
+  'download-drive-original', 'upload-drive-file', 'read-file-comments', 'list-file-revisions', 'read-drive-metadata',
   'search-drive', 'recent-drive-files',
 ]);
 
@@ -176,6 +176,7 @@ const fields = {
   'read-drive-metadata': [],
   'upload-drive-file': ['file'],
   'read-file-comments': ['cursor', 'limit'],
+  'list-file-revisions': ['cursor', 'limit'],
   'export-slide-thumbnail': [],
   'read-presentation': [],
   'read-document-structure': ['view', 'offset', 'paragraph'],
@@ -302,7 +303,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'duplicate-sheet-in-new-spreadsheet') optional.push('newSheetName');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
-  if (name === 'list-drive-folder-page' || name === 'read-file-comments') optional.push('limit', 'cursor');
+  if (['list-drive-folder-page', 'read-file-comments', 'list-file-revisions'].includes(name)) optional.push('limit', 'cursor');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -384,11 +385,25 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-drive-metadata' && link.kind !== 'drive-file') {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
-  if (name === 'read-file-comments') {
+  if (name === 'read-file-comments' || name === 'list-file-revisions') {
     if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
     if (Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
       || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+  }
+  if (name === 'list-file-revisions') {
+    // History belongs to the whole file even when the caller supplied a tab.
+    const root = new URL(link.url);
+    root.search = '';
+    root.hash = '';
+    link.url = root.href;
+    if (link.navigationUrl) {
+      const navigation = new URL(link.navigationUrl);
+      navigation.searchParams.delete('tab');
+      navigation.searchParams.delete('gid');
+      navigation.hash = '';
+      link.navigationUrl = navigation.href;
     }
   }
   if (link.kind === 'spreadsheets' && link.navigationUrl) {
@@ -584,7 +599,9 @@ class Editor {
     // page reload. Reuse only the requested URL with its selector;
     // a bare file link may need navigation to Google's default tab.
     // A protected refusal must never turn into a navigation or an input.
-    if (frame?.state !== 'preparing' && !(frame?.state === 'error' && frame.reason === 'session_closed' && !this.sessionId)) {
+    const closed = !this.sessionId && (frame?.state === 'closed'
+      || frame?.state === 'error' && frame.reason === 'session_closed');
+    if (frame?.state !== 'preparing' && !closed) {
       const ready = this.acceptReady('read-text', frame);
       if (ready.kind !== 'trelio.browser-text/v1') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
       const sameFile = ready.documentReference && wholeFile
@@ -1894,23 +1911,36 @@ async function readFileComments(editor, opened, spec) {
   const controlQuery = pane.text.split('\n').includes('Все комментарии') ? discussionLabels[0] : discussionLabels[1];
   const observeCards = controlOffset => editor.observe({ controlView: 'list-items', controlQuery,
     ...(controlOffset === undefined ? {} : { controlOffset }) });
-  const scrollCards = async (frame, deltaY) => {
-    const item = frame.controls[Math.floor(frame.controls.length / 2)];
-    if (!item) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-    await editor.call('scroll', { frameId: frame.frameId, x: item.x, y: item.y, deltaY });
-    const until = performance.now() + 2_000;
-    do {
-      const observed = await observeCards();
-      if (observed.listViewport && observed.listViewport.top !== frame.listViewport.top) return observed;
-      await delay(80);
-    } while (performance.now() < until);
-    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-  };
-  let frame = await observeCards();
+  const frame = await observeCards();
   if (!frame.controls.length && !frame.scanLimited && !cursor
     && /^(?:Start a discussion|Начните обсуждение)$/mu.test(pane.text)) {
     return { kind: spec.kind, url: editor.url, items: [], nextCursor: null };
   }
+  const { ordered, moreInPanel } = await readSidePanelCards(editor, observeCards, frame, target);
+  const prefixHash = count => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url,
+    ordered.slice(0, count).map(({ label, itemText }) => [label, itemText])])).digest('base64url');
+  if (cursor && (after >= ordered.length || prefixHash(after) !== cursor[2])) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const end = Math.min(target, ordered.length);
+  return { kind: spec.kind, url: editor.url, items: ordered.slice(after, end).map(discussionCard),
+    nextCursor: moreInPanel || end < ordered.length ? `${end}.${prefixHash(end)}` : null };
+}
+
+async function readSidePanelCards(editor, observeCards, initialFrame, target) {
+  let frame = initialFrame;
+  const scrollCards = async (scrollFrame, deltaY) => {
+    const item = scrollFrame.controls[Math.floor(scrollFrame.controls.length / 2)];
+    if (!item) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    await editor.call('scroll', { frameId: scrollFrame.frameId, x: item.x, y: item.y, deltaY });
+    const until = performance.now() + 2_000;
+    do {
+      const observed = await observeCards();
+      if (observed.listViewport && observed.listViewport.top !== scrollFrame.listViewport.top) return observed;
+      await delay(80);
+    } while (performance.now() < until);
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  };
   while (frame.listViewport?.top > 0) frame = await scrollCards(frame, -Math.min(1600, frame.listViewport.top));
   const cards = new Map();
   let moreInPanel = false;
@@ -1935,7 +1965,7 @@ async function readFileComments(editor, opened, spec) {
     }
     for (const [top, item] of visible) {
       const prior = cards.get(top);
-      if (prior && (prior.label !== item.label || prior.itemText !== item.itemText)) {
+      if (prior && (prior.label !== item.label || prior.itemText !== item.itemText || prior.current !== item.current)) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
       cards.set(top, item);
@@ -1944,15 +1974,92 @@ async function readFileComments(editor, opened, spec) {
     if (!moreInPanel || cards.size > target) break;
     frame = await scrollCards(frame, Math.min(1600, viewport.remaining, Math.max(1, Math.floor(viewport.height / 2))));
   }
-  const ordered = [...cards.values()].sort((a, b) => a.itemTop - b.itemTop);
-  const prefixHash = count => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url,
-    ordered.slice(0, count).map(({ label, itemText }) => [label, itemText])])).digest('base64url');
-  if (cursor && (after >= ordered.length || prefixHash(after) !== cursor[2])) {
+  return { ordered: [...cards.values()].sort((a, b) => a.itemTop - b.itemTop), moreInPanel };
+}
+
+const versionHistoryLabels = ['Version history', 'История версий'];
+const seeVersionHistoryLabels = ['See version history', 'Посмотреть историю версий', 'Просмотреть историю версий', 'Смотреть историю версий'];
+
+async function versionControl(editor, labels, role, matches = label => labels.includes(label)) {
+  for (const prefix of labels) {
+    const control = await editor.control(matches, role, prefix, undefined, true);
+    if (control.item) return control;
+  }
+  return null;
+}
+
+async function openNativeVersionHistory(editor) {
+  const pane = () => versionControl(editor, versionHistoryLabels, 'combobox');
+  const historyMenu = () => versionControl(editor, versionHistoryLabels, 'menuitem', label =>
+    /^(?:Version history|История версий)(?:\s*[►▸])?$/u.test(label));
+  const seeHistory = () => versionControl(editor, seeVersionHistoryLabels, 'menuitem', label =>
+    seeVersionHistoryLabels.some(prefix => label === prefix || label.startsWith(prefix + ' ')));
+  if (await pane()) return;
+
+  // The menu can re-render between the read and the click. When a frame
+  // goes stale, look for the next exact control before retrying the opener.
+  const openStage = async (findOpener, findNext) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const opener = await findOpener();
+      if (!opener) break;
+      const { frame, item } = opener;
+      const result = await editor.perform('click', { frameId: frame.frameId, x: item.x, y: item.y });
+      if (result?.state === 'error' && result.reason === 'stale_frame') editor.pinSession(result);
+      else editor.acceptReady('click', result);
+      const until = performance.now() + 2_000;
+      do {
+        if (await findNext()) return;
+        await delay(80);
+      } while (performance.now() < until);
+      if (result?.reason !== 'stale_frame') break;
+    }
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  };
+  if (!await seeHistory()) {
+    if (!await historyMenu()) await openStage(() => editor.localized(UI.file, 'menuitem'), historyMenu);
+    await openStage(historyMenu, seeHistory);
+  }
+  await openStage(seeHistory, pane);
+}
+
+async function listFileRevisions(editor, spec) {
+  await editor.openExactEditor(true);
+  editor.stage = 'file_revisions';
+  await openNativeVersionHistory(editor);
+  const observeCards = async controlOffset => {
+    const frame = await editor.observe({ controlView: 'google-revisions',
+      ...(controlOffset === undefined ? {} : { controlOffset }) });
+    if (frame.googleRevisionHistory !== true) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    return frame;
+  };
+  const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
+  const after = cursor ? Number(cursor[1]) : 0;
+  const target = after + (spec.limit ?? 10);
+  // Sheets and Docs can paint the history toolbar before loading any cards.
+  // The exact panel has a current entry, so wait for its first rendered page.
+  let first = await observeCards();
+  const until = performance.now() + 5_000;
+  while (!first.controls.length && !first.scanLimited && performance.now() < until) {
+    await delay(80);
+    first = await observeCards();
+  }
+  const { ordered, moreInPanel } = await readSidePanelCards(editor, observeCards, first, Math.max(2, target));
+  // The native panel shows labels and author names. These references bind
+  // positions to one file and browser session without inventing Google IDs.
+  const prefixHash = count => createHash('sha256').update(JSON.stringify(['google-revisions', editor.sessionId, spec.url,
+    ordered.slice(0, count).map(({ label, itemText, current }) => [label, itemText, current])])).digest('base64url');
+  const referenceAt = index => `${index + 1}.${prefixHash(index + 1)}`;
+  if (!ordered[0]?.current || ordered.slice(1).some(item => item.current)
+    || cursor && (after >= ordered.length || prefixHash(after) !== cursor[2])) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   const end = Math.min(target, ordered.length);
-  return { kind: spec.kind, url: editor.url, items: ordered.slice(after, end).map(discussionCard),
-    nextCursor: moreInPanel || end < ordered.length ? `${end}.${prefixHash(end)}` : null };
+  const items = ordered.slice(after, end).map(({ label, itemText, itemTextLimited, current, selected }, index) => ({
+    label, authors: itemText.split('\n').filter(Boolean), current, selected, revisionRef: referenceAt(after + index),
+    ...(itemTextLimited ? { authorsLimited: true } : {}),
+  }));
+  return { kind: spec.kind, url: spec.url, items, previousRevisionRef: ordered.length > 1 ? referenceAt(1) : null,
+    nextCursor: moreInPanel || end < ordered.length ? referenceAt(end - 1) : null };
 }
 
 async function openDriveList(editor, opened) {
@@ -2357,6 +2464,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
     spec.kind === 'spreadsheets' && driveCollectionControls);
   if (name === 'duplicate-sheet-in-new-spreadsheet') return duplicateSheetInNewSpreadsheet(editor, spec);
   if (name === 'copy-sheet-to-spreadsheet') return copySheetToSpreadsheet(editor, spec);
+  if (name === 'list-file-revisions') return listFileRevisions(editor, spec);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {

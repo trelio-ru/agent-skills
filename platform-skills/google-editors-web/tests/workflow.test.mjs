@@ -1238,6 +1238,59 @@ test('comments read the exact editor panel and group replies before issuing a bo
   assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
+test('version history opens the native read panel and binds each page to the exact file and ordered cards', async () => {
+  const command = 'list-file-revisions';
+  const controls = [
+    { label: 'File', role: 'menuitem', x: 10, y: 25 },
+    { label: 'Version history ►', role: 'menuitem', x: 30, y: 25 },
+    { label: 'See version history (⌘+Option+Shift+H)', role: 'menuitem', x: 50, y: 25 },
+    { label: 'Version history', role: 'combobox', x: 70, y: 25 },
+  ];
+  const cards = ['Today, 13:15', 'Named version', 'Yesterday, 08:55'].map((label, index) => ({
+    role: 'listitem', label, itemText: 'Reviewer\nContributor', current: index === 0, selected: index === 0,
+    x: 1120, y: 100 + 50 * index, itemTop: 50 * index,
+  }));
+  let menu = 0, sessionId = 'revision-owner', history = true, closed = true, emptyReads = 1;
+  const clicks = [];
+  async function perform(operation, args) {
+    if (closed && operation === 'read-text') return { state: 'closed', reason: 'none', sessionId };
+    if (operation === 'navigate') {
+      assert.equal(args.url, docUrl);
+      closed = false;
+    }
+    // The File-menu click took effect despite the layout update.
+    // Repeating it would close the menu and fail to reach the read panel.
+    if (operation === 'click') {
+      assert.equal(args.x, controls[menu].x);
+      clicks.push(args.x);
+      menu += 1;
+      if (menu === 1) return { state: 'error', sessionId, reason: 'stale_frame' };
+    }
+    if (args.controlView) assert.equal(menu, 3);
+    return { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Review – Google Docs', sessionId,
+      frameId: 'native', documentReference: docUrl, text: '', scanLimited: false, nextControlsOffset: null,
+      ...(args.controlView ? { controls: emptyReads-- > 0 ? [] : cards,
+        listViewport: { top: 0, remaining: 0, height: 240 }, googleRevisionHistory: history }
+        : { controls: [controls[menu]] }) };
+  }
+  const run = (input = {}) => executeWorkflow(command, parser(command, { url: docUrl + '?tab=t.0', limit: 1, ...input }), perform);
+  const first = await run();
+  assert.deepEqual(first.items.map(item => [item.label, item.authors, item.current, item.selected]),
+    [['Today, 13:15', ['Reviewer', 'Contributor'], true, true]]);
+  assert.equal(first.url, docUrl);
+  assert.ok(first.nextCursor);
+  const next = await run({ limit: 2, cursor: first.nextCursor });
+  assert.deepEqual(next.items.map(item => item.label), ['Named version', 'Yesterday, 08:55']);
+  assert.equal(first.previousRevisionRef, next.items[0].revisionRef);
+  assert.equal(next.nextCursor, null);
+  sessionId = 'different-revision-owner';
+  await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  history = false;
+  await assert.rejects(run(), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.deepEqual(clicks, [10, 30, 50]);
+  assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+});
+
 test('Drive rows keep duplicate names and resolve only the freshly selected position', async () => {
   const title = 'Identical name';
   const frameId = 'synthetic-drive-frame';
