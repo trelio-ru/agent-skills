@@ -1,6 +1,7 @@
 import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
-import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure,
+import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentStructure, exportedDocumentTextRuns,
+  exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -620,11 +621,12 @@ export function parseWorkflow(name, raw) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (structural) {
-    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables', 'footnotes', 'headers-footers']
+    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables', 'footnotes', 'headers-footers', 'text-runs']
       : name === 'read-workbook-structure' ? ['named-ranges']
       : ['slides', 'outline', 'tables', 'elements', 'notes', 'properties'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
-      || ['footnotes', 'headers-footers'].includes(spec.view) && (Object.hasOwn(spec, 'paragraph') || Object.hasOwn(spec, 'exportedIndexWithin'))
+      || ['footnotes', 'headers-footers', 'text-runs'].includes(spec.view)
+        && (Object.hasOwn(spec, 'paragraph') || Object.hasOwn(spec, 'exportedIndexWithin'))
       || ['slide', 'paragraph'].some(key => Object.hasOwn(spec, key) && (!Number.isSafeInteger(spec[key]) || spec[key] < 1))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
@@ -4032,6 +4034,10 @@ async function readOfficeStructure(name, editor, spec) {
   if (spec.view === 'headers-footers') {
     return { representation: 'docx_export', offsetUnit: 'utf16_header_footer_paragraph_text', ...documentTabEvidence(editor),
       ...pageExport(exportedDocumentHeadersFooters(archive), spec.offset) };
+  }
+  if (spec.view === 'text-runs') {
+    return { representation: 'docx_export', offsetUnit: 'utf16_within_paragraph', ...documentTabEvidence(editor),
+      ...pageExport(exportedDocumentTextRuns(archive), spec.offset) };
   }
   const paragraphs = [];
   const blocks = exportedDocumentStructure(archive).map(block => {

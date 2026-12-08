@@ -725,6 +725,127 @@ export function exportedDocumentStructure(archive) {
   return wordBlocks(documentBody(openOfficeParts(archive)));
 }
 
+function wordRunStyle(properties) {
+  if (!properties) return undefined;
+  const fields = new Map(children(properties.inner).map(node => [node.name, node]));
+  const field = name => fields.get('w:' + name);
+  const value = name => field(name)?.attributes['w:val'];
+  const flag = name => {
+    if (!field(name)) return undefined;
+    if (['0', 'false', 'off'].includes(value(name))) return false;
+    return [undefined, '1', 'true', 'on'].includes(value(name)) ? true : undefined;
+  };
+  const color = field('color');
+  const font = field('rFonts');
+  const size = value('sz');
+  // rPr contains direct declarations. Keep the character-style and theme
+  // references separate from explicit values. Resolving their inheritance
+  // would also require the paragraph, document defaults and table style.
+  return definedProperties([
+    ['characterStyle', value('rStyle')], ['bold', flag('b')], ['italic', flag('i')],
+    ['strike', flag('strike')], ['doubleStrike', flag('dstrike')], ['smallCaps', flag('smallCaps')],
+    ['underline', value('u')], ['highlight', value('highlight')], ['verticalAlign', value('vertAlign')],
+    ['fontSizePt', /^\d{1,5}$/u.test(size ?? '') ? Number(size) / 2 : undefined],
+    ['font', definedProperties([
+      ['ascii', font?.attributes['w:ascii']], ['highAnsi', font?.attributes['w:hAnsi']],
+      ['eastAsia', font?.attributes['w:eastAsia']], ['complexScript', font?.attributes['w:cs']],
+      ['asciiTheme', font?.attributes['w:asciiTheme']], ['highAnsiTheme', font?.attributes['w:hAnsiTheme']],
+      ['eastAsiaTheme', font?.attributes['w:eastAsiaTheme']], ['complexScriptTheme', font?.attributes['w:cstheme']],
+    ])],
+    ['color', definedProperties([
+      ['value', color?.attributes['w:val']], ['theme', color?.attributes['w:themeColor']],
+      ['tint', color?.attributes['w:themeTint']], ['shade', color?.attributes['w:themeShade']],
+    ])],
+  ]);
+}
+
+const wordContentWrappers = new Set(['w:ins', 'w:moveTo', 'w:smartTag', 'w:customXml', 'w:fldSimple']);
+function* wordContentChildren(fragment) {
+  for (const element of children(fragment)) {
+    // These wrappers retain their nested content. Deleted runs and the
+    // source of a tracked move remain outside this view.
+    if (wordContentWrappers.has(element.name)) yield* wordContentChildren(element.inner);
+    else if (element.name === 'w:sdt') {
+      yield* wordContentChildren(first(element.inner, 'w:sdtContent')?.inner ?? '');
+    } else yield element;
+  }
+}
+
+function* wordParagraphRuns(fragment, readLink, hyperlink) {
+  for (const element of wordContentChildren(fragment)) {
+    const { name, attributes, inner } = element;
+    if (name === 'w:r') {
+      let text = '', properties;
+      // Only direct text, tabs and line breaks belong to this run. A drawing
+      // can contain a separate text box and a field may contain instructions.
+      for (const child of children(inner)) {
+        if (child.name === 'w:t') text += textOf(child);
+        else if (child.name === 'w:tab') text += '\t';
+        else if (child.name === 'w:br' || child.name === 'w:cr') text += '\n';
+        else if (child.name === 'w:rPr') properties = child;
+      }
+      if (text) yield { text, ...definedProperties([['style', wordRunStyle(properties)], ['hyperlink', hyperlink]]) };
+    } else if (name === 'w:hyperlink') {
+      yield* wordParagraphRuns(inner, readLink, readLink(attributes));
+    }
+  }
+}
+
+function* wordBlockTextRuns(fragment, readLink, parent = []) {
+  let block = 0;
+  for (const element of wordContentChildren(fragment)) {
+    if (element.name === 'w:p') {
+      const path = [...parent, ++block];
+      let offset = 0;
+      for (const { text, ...properties } of wordParagraphRuns(element.inner, readLink)) {
+        // A single run may fill a whole chapter. Split text independently
+        // of formatting so pageExport can advance through that run.
+        for (let start = 0; start < text.length;) {
+          let end = Math.min(start + 1500, text.length);
+          if (end < text.length && /[\uDC00-\uDFFF]/u.test(text[end])) end--;
+          const endOffset = offset + end - start;
+          yield { path, offset, endOffset, text: text.slice(start, end), ...properties };
+          offset = endOffset;
+          start = end;
+        }
+      }
+    } else if (element.name === 'w:tbl') {
+      const path = [...parent, ++block];
+      for (const [row, entry] of nodes(element.inner, 'w:tr').entries()) {
+        for (const [cell, content] of nodes(entry.inner, 'w:tc').entries()) {
+          yield* wordBlockTextRuns(content.inner, readLink, [...path, row + 1, cell + 1]);
+        }
+      }
+    }
+  }
+}
+
+export function* exportedDocumentTextRuns(archive) {
+  const read = openOfficeParts(archive);
+  const relationshipPart = 'word/_rels/document.xml.rels';
+  let relationships;
+  const readLink = attributes => {
+    const anchor = attributes['w:anchor'];
+    const relationshipId = attributes['r:id'];
+    let target;
+    if (relationshipId) {
+      // Bookmark-only links need no relationship part. External links are
+      // textual targets in the archive and never authorize navigation.
+      if (!relationships) {
+        relationships = new Map();
+        const parts = read.has(relationshipPart) ? relationshipRecords(read, relationshipPart) : [];
+        for (const { attributes: link } of parts) {
+          relationships.set(link.Id, relationships.has(link.Id) ? null : link);
+        }
+      }
+      const link = relationships.get(relationshipId);
+      if (link?.Type?.endsWith('/hyperlink') && link.TargetMode === 'External') target = link.Target;
+    }
+    return definedProperties([['target', target], ['anchor', anchor]]);
+  };
+  yield* wordBlockTextRuns(documentBody(read), readLink);
+}
+
 function footnoteId(attributes) {
   const value = attributes['w:id'];
   const id = Number(value);

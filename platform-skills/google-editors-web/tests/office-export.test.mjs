@@ -7,7 +7,8 @@ import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure,
+import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentStructure, exportedDocumentTextRuns,
+  exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
 
@@ -1086,7 +1087,7 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   const filePath = join(directory, 'fixture.docx');
   const archive = fixtureArchive({
     'word/document.xml': '<w:document><w:body>'
-      + '<w:p><w:r><w:t>A😀</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>A😀</w:t></w:r></w:p>'
       + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table text does not shift the paragraph sequence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
       + '<w:p/><w:p><w:r><w:t>last</w:t><w:footnoteReference w:id="4"/></w:r></w:p>'
       + '<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:body></w:document>',
@@ -1110,6 +1111,7 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   assert.throws(() => parse({ exportedIndexWithin: -1 }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ view: 'footnotes', paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ view: 'headers-footers', exportedIndexWithin: 0 }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ view: 'text-runs', paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
 
   function run(spec, tool = command, { wrongTab = false, changeAfter = false } = {}) {
     let menu = 0, frameId = 0, downloaded = false;
@@ -1144,6 +1146,18 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   ];
   const envelope = { representation: 'docx_export', offsetUnit: 'utf16_paragraph_text', tabId, url, nextOffset: null };
   assert.deepEqual(await run({ ...spec, view: 'text' }), { ...envelope, items: paragraphs });
+  const runs = parse({ view: 'text-runs' });
+  const tableText = 'Table text does not shift the paragraph sequence';
+  const runEnvelope = { ...envelope, offsetUnit: 'utf16_within_paragraph' };
+  assert.deepEqual(await run(runs), { ...runEnvelope, items: [
+    { path: [1], offset: 0, endOffset: 3, text: 'A😀', style: { bold: true } },
+    { path: [2, 1, 1, 1], offset: 0, endOffset: tableText.length, text: tableText },
+    { path: [4], offset: 0, endOffset: 4, text: 'last' },
+  ] });
+  assert.deepEqual(await run({ ...runs, offset: 2 }), { ...runEnvelope, items: [
+    { path: [4], offset: 0, endOffset: 4, text: 'last' },
+  ] });
+  await assert.rejects(run(runs, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   const footnotes = parse({ view: 'footnotes' });
   const footnoteEnvelope = { ...envelope, offsetUnit: 'utf16_footnote_paragraph_text' };
   assert.deepEqual(await run(footnotes, command), { ...footnoteEnvelope, items: [{ exportId: '4', blocks: [
@@ -1167,6 +1181,43 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   await assert.rejects(run(spec, command, { wrongTab: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   await assert.rejects(run(footnotes, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   await assert.rejects(run(headers, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+});
+
+test('DOCX text runs keep direct styles, link scope and Unicode positions in nested tables', () => {
+  const long = 'a'.repeat(1499);
+  const read = fragment => [...exportedDocumentTextRuns(fixtureArchive({
+    'word/document.xml': '<w:document><w:body>' + fragment + '</w:body></w:document>',
+    'word/_rels/document.xml.rels': '<Relationships>'
+      + '<Relationship Id="linked" Type="ooxml/hyperlink" Target="https://example.test/guide?a=1&amp;b=2" TargetMode="External"/>'
+      + '<Relationship Id="unrelated" Type="ooxml/image" Target="file:///not-a-link" TargetMode="External"/>'
+      + '</Relationships>',
+  }))];
+  const nested = '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p>'
+    + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Nested</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+    + '</w:tc></w:tr></w:tbl>';
+  assert.deepEqual(read('<w:p><w:r><w:rPr><w:rStyle w:val="Marked"/><w:b/><w:i w:val="off"/><w:u w:val="none"/>'
+    + '<w:sz w:val="27"/><w:rFonts w:ascii="Arial" w:hAnsiTheme="minorHAnsi"/>'
+    + '<w:color w:val="336699" w:themeColor="accent1"/><w:highlight w:val="yellow"/></w:rPr>'
+    + '<w:t>A😀</w:t><w:tab/><w:t>&amp;</w:t><w:br/><w:drawing><w:t>Separate text</w:t></w:drawing></w:r>'
+    + '<w:del><w:r><w:t>Removed</w:t></w:r></w:del>'
+    + '<w:hyperlink r:id="linked"><w:r><w:t>link</w:t></w:r><w:ins><w:r><w:t>!</w:t></w:r></w:ins></w:hyperlink>'
+    + '<w:hyperlink w:anchor="mark"><w:r><w:t>M</w:t></w:r></w:hyperlink>'
+    + '<w:hyperlink r:id="unrelated"><w:r><w:t>X</w:t></w:r></w:hyperlink></w:p>'
+    + '<w:sdt><w:sdtContent>' + nested + '</w:sdtContent></w:sdt>'
+    + `<w:p><w:r><w:t>${long}😀b</w:t></w:r></w:p>`), [
+    { path: [1], offset: 0, endOffset: 6, text: 'A😀\t&\n', style: {
+      characterStyle: 'Marked', bold: true, italic: false, underline: 'none', highlight: 'yellow', fontSizePt: 13.5,
+      font: { ascii: 'Arial', highAnsiTheme: 'minorHAnsi' }, color: { value: '336699', theme: 'accent1' },
+    } },
+    { path: [1], offset: 6, endOffset: 10, text: 'link', hyperlink: { target: 'https://example.test/guide?a=1&b=2' } },
+    { path: [1], offset: 10, endOffset: 11, text: '!', hyperlink: { target: 'https://example.test/guide?a=1&b=2' } },
+    { path: [1], offset: 11, endOffset: 12, text: 'M', hyperlink: { anchor: 'mark' } },
+    { path: [1], offset: 12, endOffset: 13, text: 'X' },
+    { path: [2, 1, 1, 1], offset: 0, endOffset: 4, text: 'Cell' },
+    { path: [2, 1, 1, 2, 1, 1, 1], offset: 0, endOffset: 6, text: 'Nested' },
+    { path: [3], offset: 0, endOffset: 1499, text: long },
+    { path: [3], offset: 1499, endOffset: 1502, text: '😀b' },
+  ]);
 });
 
 test('DOCX headers and footers resolve only declared references in section order', () => {
