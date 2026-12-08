@@ -905,7 +905,8 @@ test('the real CLI reports the failing browser operation after opening the exact
 
 test('guest routing rejects account-only operations before loading the browser', async () => {
   const env = { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' };
-  for (const argv of [['setup'], ['navigate', '--url', docUrl], ['replace-document-text', '--spec', JSON.stringify(docSpec)]]) {
+  for (const argv of [['setup'], ['open-manual', '--url', docUrl], ['navigate', '--url', docUrl],
+    ['replace-document-text', '--spec', JSON.stringify(docSpec)]]) {
     assert.equal((await runEditors(argv, env)).code, 'EDITORS_GUEST_READ_ONLY');
   }
 });
@@ -1638,6 +1639,38 @@ test('open Drive search without switching accounts or interpreting the query as 
   assert.deepEqual([...url.searchParams], [['q', title]]);
   assert.equal(parseCommand(['open-home', '--editor', 'presentation']).args.url,
     'https://docs.google.com/presentation/u/0/');
+});
+
+test('manual browser continuation opens only the reviewed resource with the selected account', async t => {
+  const command = 'open-manual';
+  const sheetLink = sheetUrl.replace('/spreadsheets/d/', '/spreadsheets/u/2/d/');
+  const slideLink = presentationUrl + '#slide=id.g123';
+  for (const [input, exact] of [[sheetLink, sheetUrl], [slideLink, slideLink], [folderUrl, folderUrl],
+    ['https://drive.google.com/drive/my-drive', 'https://drive.google.com/drive/my-drive']]) {
+    assert.deepEqual(parseCommand([command, '--url', input]), {
+      operation: command, browserOperation: 'setup', args: { url: exact },
+    });
+  }
+  for (const url of [docUrl.replace('docs.google.com', 'docs.google.com.example.invalid'),
+    'https://accounts.google.com/ServiceLogin']) {
+    assert.throws(() => parseCommand([command, '--url', url]), /EDITORS_TARGET_INVALID/u);
+  }
+  const directory = await mkdtemp(join(tmpdir(), 'editors-manual-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const host = join(directory, 'host.mjs');
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE']
+    .map(name => `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`);
+  await writeFile(host, markers.join('\n') + `
+    export function runVisualSession({ operation, args, env, presentation }) {
+      if (operation !== 'setup' || args.url !== ${JSON.stringify(sheetUrl)} || presentation !== 'hidden'
+        || env.TRELIO_SKILL_ACCOUNT_JSON !== '{"id":"selected-account-fixture"}') throw Error('unexpected handoff');
+      return { state: 'manual_input_required', reason: 'none' };
+    }
+  `);
+  assert.deepEqual(await runEditors([command, '--url', sheetLink], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: pathToFileURL(host).href,
+    TRELIO_SKILL_ACCOUNT_JSON: '{"id":"selected-account-fixture"}',
+  }), { state: 'manual_input_required', reason: 'none' });
 });
 
 test('Slides keep the slide position only for navigation and support whole-deck export', () => {

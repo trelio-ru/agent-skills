@@ -39,6 +39,7 @@ const privateInputCommands = [...clipboardCommands, 'write-sheet-formula', 'inse
   'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
+  'open-manual': { url: 'string' },
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
   'read-text': { query: 'string?', offset: 'integer?', controlQuery: 'string?', controlOffset: 'integer?' },
   click: { frameId: 'string', x: 'integer', y: 'integer' }, 'type-text': { frameId: 'string', text: 'string' },
@@ -50,7 +51,7 @@ const commands = Object.freeze({
   'read-drive-profile': {},
 });
 
-const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 'status', 'wait', 'close', 'disconnect',
+const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'open-manual', 'ready', 'status', 'wait', 'close', 'disconnect',
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
@@ -126,6 +127,13 @@ export function parseCommand(argv) {
     return { operation, browserOperation: operation, args: { url } };
   }
   if (operation === 'setup') return { operation, browserOperation: operation, args: { url: signIn.href } };
+  if (operation === 'open-manual') {
+    // The existing human handoff owns the visible window and the protected
+    // account profile. It opens the reviewed resource URL without replaying
+    // any application command or changing the browser identity.
+    const link = args.url === startPages.drive ? { url: startPages.drive } : editorLink(args.url);
+    return { operation, browserOperation: 'setup', args: { url: link.navigationUrl ?? link.url } };
+  }
   if (operation === 'upload-file') {
     const { file, ...control } = args;
     if (!isAbsolute(file) || file.length > 4096) throw new EditorFailure('EDITORS_COMMAND_INVALID');

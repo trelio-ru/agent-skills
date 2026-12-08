@@ -187,7 +187,8 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   const descriptor = JSON.parse(await readFile(join(directory,'trelio-assistant-execution.json'),'utf8'));
   const catalog = await runEditors(['commands'], {});
   assert.equal(descriptor.schemaVersion, 3);
-  assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !['setup','show-login','disconnect'].includes(c)).sort());
+  const manualOnly = new Set(['setup', 'show-login', 'open-manual', 'disconnect']);
+  assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !manualOnly.has(c)).sort());
   assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
     ['commands','guides','doctor','export-slide-thumbnail','inspect-file','select-sheet','read-sheet-range','find-sheet-rows','search-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
       'read-drive-profile','list-shared-drives',
