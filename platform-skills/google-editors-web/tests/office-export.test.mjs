@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
+import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedPresentationPageSize, exportedPresentationStructure,
@@ -42,6 +43,107 @@ function fixtureArchive(files) {
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...originals, directory, end]);
 }
+
+test('a Sheets formula is pasted once at the verified cell and checked as a formula in XLSX', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'formula-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const url = 'https://docs.google.com/spreadsheets/d/synthetic_formula_1234/edit#gid=99';
+  const operation = 'write-sheet-formula';
+  const input = { url, sheet: 'Rows', cell: '$b$2', formula: '=A2+3' };
+  const parse = change => parseWorkflow(operation, JSON.stringify({ ...input, ...change }));
+  assert.equal(parse().cell, 'B2');
+  for (const change of [{ cell: 'B2:B2' }, { formula: 'A2+3' }, { formula: '= ' }, { formula: '=A2\n+3' }]) {
+    assert.throws(() => parse(change), { code: 'EDITORS_SPEC_INVALID' });
+  }
+  assert.throws(() => parseCommand([operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
+  assert.equal((await runEditors([operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
+    'EDITORS_GUEST_READ_ONLY');
+
+  function fixture({ losePaste = false, changeAddress = false, literal = false } = {}) {
+    const state = { pastes: 0, downloads: 0 };
+    const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
+    let sheetAddress = 'A1', selectedAddress, frameId, serial = 0, menu = 'editor';
+    const perform = async (op, args) => {
+      if (op === 'navigate') return identity;
+      if (op === 'read-text') {
+        frameId = 'formula-' + ++serial;
+        const controls = [];
+        const control = (label, role, x, extra = {}) => controls.push({ label, role, x, y: 1, ...extra });
+        if (menu === 'editor') {
+          control('File', 'menuitem', 0);
+          control('Rows', 'option', 1, { selected: true });
+          control('Sheet address', 'textbox', 2);
+        }
+        if (menu === 'file') control('Download ►', 'menuitem', 4);
+        if (menu === 'download') control('Microsoft Excel (.xlsx)', 'menuitem', 5);
+        return { ...identity, frameId, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
+          scanLimited: false, nextControlsOffset: null,
+          controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.label === 'Sheet address' && check.values.includes(sheetAddress) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, frameId);
+      frameId = undefined;
+      if (op === 'click') {
+        if (args.x === 0) menu = 'file';
+        if (args.x === 4) menu = 'download';
+        return identity;
+      }
+      if (op === 'key') {
+        if (args.key === 'Control+A') return identity;
+        assert.equal(args.key, 'Enter');
+        selectedAddress = sheetAddress;
+        if (changeAddress) sheetAddress = 'B3';
+        return identity;
+      }
+      if (op === 'type-text') {
+        sheetAddress = args.text;
+        return identity;
+      }
+      if (op === 'paste-table') {
+        assert.equal(selectedAddress, 'B2');
+        assert.equal(args.html, '<table><tbody><tr><td>=A2+3</td></tr></tbody></table>');
+        state.pastes += 1;
+        if (losePaste) return { ...identity, state: 'error', reason: 'response_lost' };
+        return identity;
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      state.downloads += 1;
+      const enteredCell = literal ? '<c r="B2" t="inlineStr"><is><t>=A2+3</t></is></c>'
+        : '<c r="B2"><f>A2+3</f><v>10</v></c>';
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+        'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row><c r="A2"><v>7</v></c>${state.pastes ? enteredCell : ''}</row></sheetData><mergeCells><mergeCell ref="A4:B4"/></mergeCells></worksheet>`,
+      });
+      const filePath = join(directory, 'fixture.xlsx');
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    };
+    return { state, run: change => executeWorkflow(operation, parse(change), perform, { platform: 'linux' }) };
+  }
+
+  for (const options of [{}, { losePaste: true }]) {
+    const browser = fixture(options);
+    assert.deepEqual(await browser.run(), { outcome: 'verified', sheet: 'Rows', url, cell: 'B2', verification: 'xlsx_formulas' });
+    assert.deepEqual(browser.state, { pastes: 1, downloads: 2 });
+  }
+  const literal = fixture({ literal: true });
+  const unknown = { code: 'EDITORS_ACTION_UNKNOWN', range: 'B2', outcome: 'unknown' };
+  await assert.rejects(literal.run(), { ...unknown, stage: 'formula_readback' });
+  assert.deepEqual(literal.state, { pastes: 1, downloads: 2 });
+  const wrongCell = fixture({ changeAddress: true });
+  await assert.rejects(wrongCell.run(), { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
+  assert.deepEqual(wrongCell.state, { pastes: 0, downloads: 1 });
+  const merged = fixture();
+  await assert.rejects(merged.run({ cell: 'B4' }), { code: 'EDITORS_RANGE_MERGED', outcome: 'not_dispatched' });
+  assert.deepEqual(merged.state, { pastes: 0, downloads: 1 });
+});
 
 test('exact workbook sheet relationship and physical range preserve exported formulas', () => {
   const files = {

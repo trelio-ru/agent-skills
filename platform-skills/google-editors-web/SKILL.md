@@ -136,3 +136,5 @@ metadata:
 `write-sheet-range` получает `url`, `sheet`, `range` и блок `rows` в
 `parameters.skillInput`. За одну вставку пишет строки, числа и `true`/`false`.
 Пустые строки очищают ячейки. Навык сверяет значения и типы.
+`write-sheet-formula` получает `url`, `sheet`, `cell` и `formula` в
+`parameters.skillInput`. Сверяет формулу одной ячейки по XLSX.
