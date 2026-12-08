@@ -55,24 +55,21 @@ metadata:
 
 Передавай точный URL в JSON. Выгружай в той же сессии.
 
-- `read-workbook-structure` читает области, закрепления и объединения.
+- `read-workbook-structure`: области, закрепления, объединения, `named-ranges`.
   `includeSheetIds` даёт ссылки видимых листов, `limit` — размер страницы.
-  Вид `named-ranges` читает именованные диапазоны XLSX.
-- `read-workbook-format-rules` читает условное форматирование.
-- `read-workbook-charts` читает встроенные диаграммы и отдельные вкладки XLSX.
-  `exportId` локален для выгрузки. В обеих командах `sheet` фильтрует лист.
-- `read-sheet-cells` принимает `sheet` и `range` или `ranges` с именами листов.
-  `includeAnnotations` — заметки и ссылки, `includeValidation` — правила, `includeFormatting` — оформление.
-- `read-document-structure` читает DOCX по ссылке или ID и `tabId`.
-  Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
-  В `blocks` и `text` абзац задаёт `paragraph` или `exportedIndexWithin`.
-  `find-exported-document-range` ищет `search` по тем же смещениям.
-- `read-presentation-structure` по `url`, `slideId` или `slide` читает `slides`,
-  `outline`, `tables`, `elements`, `notes`, `properties` (фон и пропуск).
-  `includeSlideIds` даёт ссылки, `includePageSize` — размер в EMU.
-  `exportId` действует в PPTX.
-- Передавай `nextOffset` в `spec.offset` с теми же аргументами.
-  После изменения файла начни чтение заново.
+- `read-workbook-format-rules`: условное форматирование. `read-workbook-charts`:
+  диаграммы и вкладки диаграмм. `sheet` фильтрует обе команды. `exportId` локален.
+- `read-sheet-cells`: `sheet` и `range` или `ranges` с именами листов. `includeAnnotations`:
+  заметки и ссылки. `includeValidation`: правила. `includeFormatting`: оформление.
+- `read-document-structure` по ссылке или ID и `tabId`: `blocks`, `text`, `tables`,
+  `footnotes`, `headers-footers`, `text-runs`, `sections`. Для `blocks` и `text` —
+  `paragraph` или `exportedIndexWithin`. `find-exported-document-range`: `search` и те же смещения.
+- `read-presentation-structure` по `url`, `slideId` или `slide`: `slides`, `outline`,
+  `tables`, `elements`, `notes`, `properties`. `includeSlideIds`: ссылки.
+  `includePageSize`: размер в EMU. `exportId` локален для PPTX.
+- Для надписи в Slides сверь `slideId` и `elements`. «Вставка → Надпись», один
+  клик по кадру, `type-text` в новой рамке. Сверь объекты по свежему PPTX.
+- `nextOffset` — следующий `spec.offset` с прежними аргументами. После правки читай с начала.
 - `list-drive-folder-page` читает папку или `root` («Мой диск»).
   `includeLinks: true` добавляет типы, ID и ссылки, `includeDetails: true` —
   видимые свойства. `resolve-drive-folder-item` даёт ссылку по имени и позиции.
