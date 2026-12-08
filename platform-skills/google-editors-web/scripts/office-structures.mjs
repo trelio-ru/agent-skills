@@ -508,11 +508,14 @@ function drawingTables(xml) {
 
 const isTitlePlaceholder = type => type === 'title' || type === 'ctrTitle';
 
-function* slidePlaceholders(xml, rootName) {
+function slideShapeTree(xml, rootName) {
   const root = first(xml, rootName);
   const slide = root && first(root.inner, 'p:cSld');
-  const tree = slide && first(slide.inner, 'p:spTree');
-  for (const shape of nodes(tree?.inner ?? '', 'p:sp')) {
+  return slide && first(slide.inner, 'p:spTree');
+}
+
+function* slidePlaceholders(xml, rootName) {
+  for (const shape of nodes(slideShapeTree(xml, rootName)?.inner ?? '', 'p:sp')) {
     const metadata = first(shape.inner, 'p:nvSpPr');
     const properties = metadata && first(metadata.inner, 'p:nvPr');
     const marker = properties && first(properties.inner, 'p:ph');
@@ -565,6 +568,64 @@ function exportedSlideTitle(read, slidePart, xml) {
   return candidates.find(({ index }) => isTitlePlaceholder(types?.get(index)))?.title;
 }
 
+const slideElementTypes = {
+  'p:sp': { kind: 'shape', metadata: 'p:nvSpPr', properties: 'p:spPr' },
+  'p:pic': { kind: 'image', metadata: 'p:nvPicPr', properties: 'p:spPr' },
+  'p:graphicFrame': { kind: 'graphic', metadata: 'p:nvGraphicFramePr' },
+  'p:cxnSp': { kind: 'connector', metadata: 'p:nvCxnSpPr', properties: 'p:spPr' },
+  'p:grpSp': { kind: 'group', metadata: 'p:nvGrpSpPr', properties: 'p:grpSpPr' },
+};
+
+const transformInteger = value => /^[-+]?\d+$/u.test(value ?? '') && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
+const drawingBoolean = value => ['1', 'true'].includes(value) ? true : ['0', 'false'].includes(value) ? false : undefined;
+const drawingOffset = node => definedProperties([['x', transformInteger(node?.attributes.x)], ['y', transformInteger(node?.attributes.y)]]);
+const drawingSize = node => definedProperties([['width', transformInteger(node?.attributes.cx)], ['height', transformInteger(node?.attributes.cy)]]);
+
+function slideTransform(node) {
+  if (!node) return undefined;
+  const parts = new Map(children(node.inner).map(part => [part.name, part]));
+  const rotation = transformInteger(node.attributes.rot);
+  return definedProperties([
+    ['offset', drawingOffset(parts.get('a:off'))], ['size', drawingSize(parts.get('a:ext'))],
+    ['childOffset', drawingOffset(parts.get('a:chOff'))], ['childSize', drawingSize(parts.get('a:chExt'))],
+    ['rotationDegrees', rotation === undefined ? undefined : rotation / 60_000],
+    ['flipHorizontal', drawingBoolean(node.attributes.flipH)], ['flipVertical', drawingBoolean(node.attributes.flipV)],
+  ]);
+}
+
+function slideGraphicKind(frame) {
+  const graphic = first(frame.inner, 'a:graphic');
+  const data = graphic && first(graphic.inner, 'a:graphicData');
+  for (const element of children(data?.inner ?? '')) {
+    if (element.name === 'a:tbl') return 'table';
+    if (element.name === 'c:chart') return 'chart';
+  }
+  return 'graphic';
+}
+
+function* exportedSlideElements(tree, slide, seen = new Set(), parentExportId) {
+  for (const shape of children(tree?.inner ?? '')) {
+    if (!Object.hasOwn(slideElementTypes, shape.name)) continue;
+    const { kind, metadata, properties } = slideElementTypes[shape.name];
+    const nonVisual = first(shape.inner, metadata);
+    const identity = nonVisual && first(nonVisual.inner, 'p:cNvPr')?.attributes;
+    const exportId = identity?.id;
+    if (!exportId || /[^0-9]/u.test(exportId) || seen.has(exportId)) invalid();
+    seen.add(exportId);
+    const style = properties && first(shape.inner, properties);
+    const transform = slideTransform(properties ? first(style?.inner ?? '', 'a:xfrm') : first(shape.inner, 'p:xfrm'));
+    const text = kind === 'shape' && first(shape.inner, 'p:txBody');
+    const preset = style && first(style.inner, 'a:prstGeom')?.attributes.prst;
+    // Object IDs are scoped to this exported slide. For grouped children the
+    // raw offset and size belong to the parent group's coordinate space.
+    yield { slide, kind: kind === 'graphic' ? slideGraphicKind(shape) : kind, exportId,
+      ...definedProperties([['parentExportId', parentExportId], ['name', identity.name], ['title', identity.title],
+        ['description', identity.descr], ['hidden', drawingBoolean(identity.hidden)], ['preset', preset || undefined],
+        ['transform', transform], ['text', text ? paragraphRuns(text.inner, 'a:p', slideText) : undefined]]) };
+    if (kind === 'group') yield* exportedSlideElements(shape, slide, seen, exportId);
+  }
+}
+
 export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {
   const read = openOfficeParts(archive);
   const links = byRelationship(read, 'ppt/_rels/presentation.xml.rels', 'slide', 'ppt',
@@ -579,6 +640,10 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
     const file = links.get(id['r:id']);
     if (!file) invalid();
     const xml = read(file);
+    if (view === 'elements') {
+      yield* exportedSlideElements(slideShapeTree(xml, 'p:sld'), index + 1);
+      continue;
+    }
     const paragraphs = [...xml.matchAll(/<a:p(?=[\s>])[^<>]*>([\s\S]*?)<\/a:p>/gu)].map(match => slideText(match[1]));
     const title = exportedSlideTitle(read, file, xml) ?? paragraphs.find(line => line.trim()) ?? '';
     const header = { slide: index + 1, title };

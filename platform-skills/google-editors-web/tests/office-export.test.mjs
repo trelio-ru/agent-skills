@@ -261,8 +261,9 @@ test('native slide links map to PPTX positions only while the browser order is u
     'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
       + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
     'ppt/slides/slide2.xml': '<p:sld><a:p><a:t>First</a:t></a:p></p:sld>',
-    'ppt/slides/slide1.xml': '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Body comes first</a:t></a:r></a:p></p:txBody></p:sp>'
-      + '<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+    'ppt/slides/slide1.xml': '<p:sld><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/></p:nvSpPr>'
+      + '<p:txBody><a:p><a:r><a:t>Body comes first</a:t></a:r></a:p></p:txBody></p:sp>'
+      + '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Heading"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
       + '<p:txBody><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
   });
   await writeFile(filePath, bytes);
@@ -296,6 +297,13 @@ test('native slide links map to PPTX positions only while the browser order is u
   const read = () => executeWorkflow(command, parse({ url, view: 'outline' }), perform);
   const rewriteFixture = () => writeFile(filePath, bytes);
   assert.deepEqual((await read()).items, [{ slide: 2, title: 'Second', slideId: 'second', url }]);
+  await rewriteFixture();
+  assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'elements' }), perform), {
+    representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: null, items: [
+      { slide: 2, kind: 'shape', exportId: '2', name: 'Body', text: 'Body comes first', slideId: 'second', url },
+      { slide: 2, kind: 'shape', exportId: '3', name: 'Heading', text: 'Second', slideId: 'second', url },
+    ],
+  });
   await rewriteFixture();
   orderChanges = true;
   mapReads = 0;
@@ -725,6 +733,44 @@ test('PPTX titles prefer the slide placeholder, including a unique same-index la
   const [detail] = exportedPresentationStructure(archive, 2, 'slides');
   assert.deepEqual(detail, { slide: 2, title: 'Заголовок по макету', tables: [],
     text: 'Первый текстовый блок\nТекст макета\nЗаголовок по макету' });
+});
+
+test('PPTX slide elements preserve shape order, group coordinates and export-scoped IDs', () => {
+  const tree = boxes => `<p:sld><p:cSld><p:spTree>${boxes}</p:spTree></p:cSld></p:sld>`;
+  const owned = (tag, id, fields = '') => `<p:${tag}><p:cNvPr id="${id}" ${fields}/></p:${tag}>`;
+  const box = `<p:sp>${owned('nvSpPr', '2', 'name="Summary" title="Заголовок"')}`
+    + '<p:spPr><a:xfrm rot="900000" flipV="0"><a:off x="-20" y="30"/><a:ext cx="400" cy="200"/></a:xfrm>'
+    + '<a:prstGeom prst="roundRect"/></p:spPr><p:txBody><a:p><a:r><a:t>Текст &amp; данные</a:t></a:r></a:p></p:txBody></p:sp>';
+  const picture = `<p:pic>${owned('nvPicPr', '4', 'descr="Фото &amp; схема" hidden="1"')}`
+    + '<p:spPr><a:xfrm><a:off x="18" y="30"/><a:ext cx="40" cy="60"/></a:xfrm></p:spPr></p:pic>';
+  const group = `<p:grpSp>${owned('nvGrpSpPr', '3', 'name="Images"')}`
+    + '<p:grpSpPr><a:xfrm flipH="true"><a:off x="100" y="200"/><a:ext cx="300" cy="400"/>'
+    + '<a:chOff x="10" y="20"/><a:chExt cx="30" cy="40"/></a:xfrm></p:grpSpPr>' + picture + '</p:grpSp>';
+  const table = `<p:graphicFrame>${owned('nvGraphicFramePr', '5')}`
+    + '<p:xfrm><a:off x="53" y="54"/><a:ext cx="55" cy="56"/></p:xfrm>'
+    + '<a:graphic><a:graphicData uri="drawing/table"><a:tbl/></a:graphicData></a:graphic></p:graphicFrame>';
+  const chart = `<p:graphicFrame>${owned('nvGraphicFramePr', '6')}<a:graphic><a:graphicData uri="drawing/chart">`
+    + '<c:chart r:id="external-chart"/></a:graphicData></a:graphic></p:graphicFrame>';
+  const connector = `<p:cxnSp>${owned('nvCxnSpPr', '7', 'name="Connection"')}</p:cxnSp>`;
+  const archive = fixtureArchive({
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="second"/><p:sldId r:id="first"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="second" Type="ooxml/slide" Target="slides/slide2.xml"/>'
+      + '<Relationship Id="first" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide2.xml': tree(box + group + table + chart + connector),
+    'ppt/slides/slide1.xml': tree(`<p:sp>${owned('nvSpPr', '2')}</p:sp>`),
+  });
+  assert.deepEqual([...exportedPresentationStructure(archive, undefined, 'elements')], [
+    { slide: 1, kind: 'shape', exportId: '2', name: 'Summary', title: 'Заголовок', preset: 'roundRect', text: 'Текст & данные',
+      transform: { offset: { x: -20, y: 30 }, size: { width: 400, height: 200 }, rotationDegrees: 15, flipVertical: false } },
+    { slide: 1, kind: 'group', exportId: '3', name: 'Images', transform: { offset: { x: 100, y: 200 }, size: { width: 300, height: 400 },
+      childOffset: { x: 10, y: 20 }, childSize: { width: 30, height: 40 }, flipHorizontal: true } },
+    { slide: 1, kind: 'image', exportId: '4', parentExportId: '3', description: 'Фото & схема', hidden: true,
+      transform: { offset: { x: 18, y: 30 }, size: { width: 40, height: 60 } } },
+    { slide: 1, kind: 'table', exportId: '5', transform: { offset: { x: 53, y: 54 }, size: { width: 55, height: 56 } } },
+    { slide: 1, kind: 'chart', exportId: '6' }, { slide: 1, kind: 'connector', exportId: '7', name: 'Connection' },
+    { slide: 2, kind: 'shape', exportId: '2' },
+  ]);
+  assert.deepEqual([...exportedPresentationStructure(archive, 2, 'elements')], [{ slide: 2, kind: 'shape', exportId: '2' }]);
 });
 
 test('PPTX table reading follows presentation order and keeps merge coordinates', () => {

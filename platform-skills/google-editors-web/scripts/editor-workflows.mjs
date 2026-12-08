@@ -586,7 +586,7 @@ export function parseWorkflow(name, raw) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (structural) {
-    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables'] : ['slides', 'outline', 'tables'];
+    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables'] : ['slides', 'outline', 'tables', 'elements'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
       || ['slide', 'paragraph'].some(key => Object.hasOwn(spec, key) && (!Number.isSafeInteger(spec[key]) || spec[key] < 1))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -3747,10 +3747,10 @@ async function observeSlideOrder(editor, offset = 0) {
 }
 
 async function readPresentationStructure(editor, spec) {
+  const representation = { representation: 'pptx_export', ...(spec.view === 'elements' && { coordinateUnit: 'emu' }) };
   if (spec.slideId === undefined && spec.includeSlideIds !== true) {
     const archive = await officeExport(editor, 'pptx');
-    return { representation: 'pptx_export',
-      ...pageExport(exportedPresentationStructure(archive, spec.slide, spec.view), spec.offset) };
+    return { ...representation, ...pageExport(exportedPresentationStructure(archive, spec.slide, spec.view), spec.offset) };
   }
   editor.stage = 'slide_order';
   const first = await observeSlideOrder(editor);
@@ -3786,7 +3786,7 @@ async function readPresentationStructure(editor, spec) {
       yield { ...item, slideId, url: `${spec.url}#slide=id.${slideId}` };
     }
   }
-  return { representation: 'pptx_export', ...pageExport(withGoogleIds(), spec.offset) };
+  return { ...representation, ...pageExport(withGoogleIds(), spec.offset) };
 }
 
 async function readOfficeStructure(name, editor, spec) {

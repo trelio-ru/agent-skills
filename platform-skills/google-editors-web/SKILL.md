@@ -63,9 +63,9 @@ metadata:
   выбирает один абзац с нумерацией от единицы. `find-exported-document-range`
   принимает `search` и возвращает точные вхождения в текст абзацев. Смещения
   UTF-16 принадлежат выгрузке, а не API или другой версии документа.
-- `read-presentation-structure` разбирает PPTX. `view` принимает `slides`,
-  `outline` или `tables`. Выбери слайд по ссылке, `slideId` или позиции
-  `slide` от единицы. `includeSlideIds` даёт точные ссылки. Заголовок берётся из поля PPTX, если оно заполнено.
+- `read-presentation-structure` принимает `slides`, `outline`, `tables` и
+  `elements`. Точный слайд задают `url`, `slideId` или позиция `slide`.
+  `includeSlideIds` даёт ссылки на слайды. `exportId` относится к PPTX.
 - Для постраничного чтения повторы используют возвращённый `nextOffset`
   в `spec.offset` при тех же аргументах. После изменения исходного файла
   начни чтение заново.
