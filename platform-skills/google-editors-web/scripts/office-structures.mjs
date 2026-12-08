@@ -725,16 +725,19 @@ export function exportedDocumentStructure(archive) {
   return wordBlocks(documentBody(openOfficeParts(archive)));
 }
 
+function wordBoolean(value) {
+  if (['0', 'false', 'off'].includes(value)) return false;
+  return ['1', 'true', 'on'].includes(value) ? true : undefined;
+}
+
+const wordSwitch = element => element && wordBoolean(element.attributes['w:val'] ?? 'true');
+
 function wordRunStyle(properties) {
   if (!properties) return undefined;
   const fields = new Map(children(properties.inner).map(node => [node.name, node]));
   const field = name => fields.get('w:' + name);
   const value = name => field(name)?.attributes['w:val'];
-  const flag = name => {
-    if (!field(name)) return undefined;
-    if (['0', 'false', 'off'].includes(value(name))) return false;
-    return [undefined, '1', 'true', 'on'].includes(value(name)) ? true : undefined;
-  };
+  const flag = name => wordSwitch(field(name));
   const color = field('color');
   const font = field('rFonts');
   const size = value('sz');
@@ -898,19 +901,65 @@ const headerFooterParts = {
   'w:footerReference': { kind: 'footer', fileName: /^\/?(?:word\/)?(footer\d*\.xml)$/u, root: 'w:ftr' },
 };
 
+function* wordSectionDeclarations(body) {
+  let section = 0, endBlock = 0;
+  for (const block of wordContentChildren(body)) {
+    // Break properties are stored on the closing paragraph of each section.
+    // The final declaration is a body child. Blocks use the same positions
+    // as the top-level paths in the text-runs export.
+    if (block.name === 'w:p' || block.name === 'w:tbl') endBlock++;
+    const paragraph = block.name === 'w:p' ? first(block.inner, 'w:pPr') : undefined;
+    const properties = paragraph ? first(paragraph.inner, 'w:sectPr') : block.name === 'w:sectPr' ? block : undefined;
+    if (properties) yield { section: ++section, endBlock, properties: children(properties.inner) };
+  }
+}
+
+function declaredWordInteger(value) {
+  if (!/^[+-]?\d+$/u.test(value ?? '')) return undefined;
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : undefined;
+}
+
+export function* exportedDocumentSections(archive) {
+  const read = openOfficeParts(archive);
+  for (const { section, endBlock, properties } of wordSectionDeclarations(documentBody(read))) {
+    const fields = new Map(properties.map(node => [node.name, node]));
+    const field = name => fields.get('w:' + name);
+    const value = (name, attr = 'val') => field(name)?.attributes['w:' + attr];
+    const measure = (name, attr) => declaredWordInteger(value(name, attr));
+    const columns = field('cols');
+    const columnWidths = columns && nodes(columns.inner, 'w:col').map(({ attributes }) => definedProperties([
+      ['widthTwips', declaredWordInteger(attributes['w:w'])],
+      ['gapAfterTwips', declaredWordInteger(attributes['w:space'])],
+    ]) ?? {});
+    // These are declarations in the exported Word file, which may be
+    // paginated even when the editor displays the source without pages.
+    // Omitted values remain unknown instead of assuming Word defaults.
+    yield { section, endBlock, ...definedProperties([
+      ['startType', value('type')],
+      ['page', definedProperties([
+        ['widthTwips', measure('pgSz', 'w')], ['heightTwips', measure('pgSz', 'h')], ['orientation', value('pgSz', 'orient')],
+      ])],
+      ['marginsTwips', definedProperties(['top', 'right', 'bottom', 'left', 'header', 'footer', 'gutter']
+        .map(attr => [attr, measure('pgMar', attr)]))],
+      ['columns', definedProperties([
+        ['count', measure('cols', 'num')], ['gapTwips', measure('cols', 'space')],
+        ['equalWidth', wordBoolean(value('cols', 'equalWidth'))], ['separator', wordBoolean(value('cols', 'sep'))],
+        ['widths', columnWidths?.length ? columnWidths : undefined],
+      ])],
+      ['differentFirstPage', wordSwitch(field('titlePg'))],
+      ['pageNumbering', definedProperties([['start', measure('pgNumType', 'start')], ['format', value('pgNumType', 'fmt')]])],
+    ]) };
+  }
+}
+
 export function* exportedDocumentHeadersFooters(archive) {
   const read = openOfficeParts(archive);
   const blocksById = new Map();
-  let relationships, section = 0;
-  for (const block of children(documentBody(read))) {
-    // Break properties are stored on the closing paragraph of each section.
-    // The properties for the last section are a direct child of the body.
-    const paragraph = block.name === 'w:p' ? first(block.inner, 'w:pPr') : undefined;
-    const properties = paragraph ? first(paragraph.inner, 'w:sectPr') : block.name === 'w:sectPr' ? block : undefined;
-    if (!properties) continue;
-    section++;
+  let relationships;
+  for (const { section, properties } of wordSectionDeclarations(documentBody(read))) {
     const declared = new Set();
-    for (const { name, attributes } of children(properties.inner)) {
+    for (const { name, attributes } of properties) {
       if (!Object.hasOwn(headerFooterParts, name)) continue;
       const { kind, fileName, root } = headerFooterParts[name];
       const exportId = attributes['r:id'], variant = attributes['w:type'];

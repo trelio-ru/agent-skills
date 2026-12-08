@@ -7,7 +7,7 @@ import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentStructure, exportedDocumentTextRuns,
+import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
@@ -1090,7 +1090,8 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
       + '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>A😀</w:t></w:r></w:p>'
       + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table text does not shift the paragraph sequence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
       + '<w:p/><w:p><w:r><w:t>last</w:t><w:footnoteReference w:id="4"/></w:r></w:p>'
-      + '<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:body></w:document>',
+      + '<w:sectPr><w:headerReference w:type="default" r:id="header"/>'
+      + '<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/></w:sectPr></w:body></w:document>',
     'word/_rels/document.xml.rels': '<Relationships><Relationship Id="linked" Type="ooxml/footnotes" Target="footnotes.xml"/>'
       + '<Relationship Id="header" Type="ooxml/header" Target="header1.xml"/></Relationships>',
     'word/footnotes.xml': '<w:footnotes><w:footnote w:id="4"><w:p><w:r><w:t>Source 📄</w:t></w:r></w:p></w:footnote></w:footnotes>',
@@ -1112,6 +1113,7 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   assert.throws(() => parse({ view: 'footnotes', paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ view: 'headers-footers', exportedIndexWithin: 0 }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ view: 'text-runs', paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ view: 'sections', exportedIndexWithin: 0 }), { code: 'EDITORS_SPEC_INVALID' });
 
   function run(spec, tool = command, { wrongTab = false, changeAfter = false } = {}) {
     let menu = 0, frameId = 0, downloaded = false;
@@ -1170,6 +1172,13 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
       { kind: 'paragraph', text: 'Tab header', offset: 0, endOffset: 10 },
     ] },
   ] });
+  const sections = parse({ view: 'sections' });
+  const sectionEnvelope = { representation: 'docx_export', tabId, url, nextOffset: null };
+  assert.deepEqual(await run(sections), { ...sectionEnvelope, items: [
+    { section: 1, endBlock: 4, page: { widthTwips: 15840, heightTwips: 12240, orientation: 'landscape' } },
+  ] });
+  assert.deepEqual(await run({ ...sections, offset: 1 }), { ...sectionEnvelope, items: [] });
+  await assert.rejects(run(sections, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   for (const [exportedIndexWithin, paragraph] of [[2, 0], [3, 0], [4, 1], [5, 2], [9, 2]]) {
     assert.deepEqual(await run(parse({ exportedIndexWithin })), { ...envelope, items: [paragraphs[paragraph]] });
   }
@@ -1255,6 +1264,32 @@ test('DOCX headers and footers resolve only declared references in section order
   files['word/document.xml'] = wrap(paragraph('Body only'));
   delete files['word/_rels/document.xml.rels'];
   assert.deepEqual(read(), []);
+});
+
+test('DOCX sections describe only current page geometry and count the closing body block', () => {
+  const first = '<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/>'
+    + '<w:pgMar w:top="-180" w:right="900" w:header="160" w:gutter="0"/>'
+    + '<w:cols w:num="2" w:space="280" w:equalWidth="false" w:sep="on">'
+    + '<w:col w:w="2400" w:space="280"/><w:col w:w="3600"/></w:cols>'
+    + '<w:titlePg/><w:pgNumType w:start="5" w:fmt="upperRoman"/>'
+    + '<w:sectPrChange><w:sectPr><w:pgMar w:left="999"/></w:sectPr></w:sectPrChange></w:sectPr>';
+  const read = body => [...exportedDocumentSections(fixtureArchive({
+    'word/document.xml': '<w:document><w:body>' + body + '</w:body></w:document>',
+  }))];
+  assert.deepEqual(read('<w:p/><w:tbl/><w:p><w:pPr>' + first + '</w:pPr></w:p>'
+    + '<w:sdt><w:sdtContent><w:p><w:pPr><w:sectPr/></w:pPr></w:p></w:sdtContent></w:sdt>'
+    + '<w:p/><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>'
+    + '<w:titlePg w:val="0"/></w:sectPr>'), [
+    { section: 1, endBlock: 3, startType: 'continuous', page: { widthTwips: 11906, heightTwips: 16838 },
+      marginsTwips: { top: -180, right: 900, header: 160, gutter: 0 },
+      columns: { count: 2, gapTwips: 280, equalWidth: false, separator: true,
+        widths: [{ widthTwips: 2400, gapAfterTwips: 280 }, { widthTwips: 3600 }] },
+      differentFirstPage: true, pageNumbering: { start: 5, format: 'upperRoman' } },
+    { section: 2, endBlock: 4 },
+    { section: 3, endBlock: 5, page: { widthTwips: 16838, heightTwips: 11906, orientation: 'landscape' },
+      differentFirstPage: false },
+  ]);
+  assert.deepEqual(read('<w:p/>'), []);
 });
 
 test('DOCX footnotes follow body reference order and only expand the related internal part', () => {
