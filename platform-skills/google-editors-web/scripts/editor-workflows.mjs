@@ -369,11 +369,11 @@ function qualifiedSheetRange(value) {
   return match?.[0] === value ? { sheet: unquoteSheetName(match[1]), range: match[2] } : null;
 }
 
-const sheetCellReadOptions = ['includeAnnotations', 'includeValidation'];
+const sheetCellReadOptions = ['includeAnnotations', 'includeValidation', 'includeFormatting'];
 const invalidSheetCellOptions = spec => sheetCellReadOptions.some(key => Object.hasOwn(spec, key) && typeof spec[key] !== 'boolean');
 
 function parseSheetCellRanges(spec) {
-  const { url, title, ranges, offset, includeAnnotations, includeValidation } = spec;
+  const { url, title, ranges, offset, includeAnnotations, includeValidation, includeFormatting } = spec;
   if (Object.keys(spec).some(key => !['url', 'title', 'ranges', 'offset', ...sheetCellReadOptions].includes(key))
       || typeof url !== 'string' || (title !== undefined && typeof title !== 'string')
       || !Array.isArray(ranges) || !ranges.length || (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))
@@ -388,7 +388,7 @@ function parseSheetCellRanges(spec) {
     parseRange(qualified.range);
     return qualified;
   });
-  return { ...link, title, ranges: targets, offset, includeAnnotations, includeValidation };
+  return { ...link, title, ranges: targets, offset, includeAnnotations, includeValidation, includeFormatting };
 }
 
 function parseSheetSearchSpec(spec) {
@@ -3792,8 +3792,8 @@ async function readPresentationStructure(editor, spec) {
 async function readOfficeStructure(name, editor, spec) {
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
     const archive = await officeExport(editor, 'xlsx');
-    const { includeAnnotations, includeValidation } = spec;
-    const options = { includeAnnotations, includeValidation };
+    const { includeAnnotations, includeValidation, includeFormatting } = spec;
+    const options = { includeAnnotations, includeValidation, includeFormatting };
     if (spec.ranges) {
       const items = exportedSheetCellRanges(archive, spec.ranges, options);
       return { representation: 'xlsx_export', rangeCount: spec.ranges.length, ...pageExport(items, spec.offset) };

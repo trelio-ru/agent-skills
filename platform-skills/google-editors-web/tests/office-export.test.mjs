@@ -446,6 +446,43 @@ test('XLSX annotation reads bind relationships to the selected sheet and include
   assert.throws(() => [...exportedSheetCells(broken, 'Notes', 'A2:C3', options)], /EDITORS_OFFICE_EXPORT_INVALID/u);
 });
 
+test('XLSX cell formatting preserves selected style records, theme colors and explicit overrides', () => {
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Styles" r:id="form"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="form" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/styles.xml': '<styleSheet><numFmts><numFmt numFmtId="171" formatCode="0.000"/></numFmts>'
+      + '<fonts><font/><font><name val="Arial"/><sz val="11.5"/><b/><i val="0"/><strike val="true"/>'
+      + '<u val="double"/><color theme="4" tint="0.25"/><vertAlign val="superscript"/></font></fonts>'
+      + '<fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="solid">'
+      + '<fgColor rgb="FFFF0000"/><bgColor indexed="64"/></patternFill></fill></fills>'
+      + '<borders><border/><border diagonalUp="1"><left style="thin"><color rgb="FF000000"/></left>'
+      + '<right/><diagonal style="dotted"><color theme="2"/></diagonal></border></borders>'
+      + '<cellXfs><xf numFmtId="0"/>'
+      + '<xf numFmtId="171" fontId="1" fillId="1" borderId="1"><alignment horizontal="center" vertical="top" wrapText="1" textRotation="45"/></xf>'
+      + '<xf numFmtId="0" fontId="1" fillId="1" borderId="1" applyFont="0" applyFill="false" applyBorder="0" applyAlignment="false">'
+      + '<alignment horizontal="center"/></xf></cellXfs></styleSheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1" s="1"><v>12.5</v></c>'
+      + '<c r="B1" s="2"><v>10</v></c><c r="C1" t="inlineStr"><is><t>Plain</t></is></c><c r="D1" s="1"/>'
+      + '</row></sheetData></worksheet>',
+  });
+  const format = {
+    font: { name: 'Arial', size: '11.5', bold: true, italic: false, strike: true, underline: 'double', verticalAlign: 'superscript',
+      color: { theme: '4', tint: '0.25' } },
+    fill: { patternType: 'solid', foreground: { rgb: 'FFFF0000' }, background: { indexed: '64' } },
+    borders: { left: { style: 'thin', color: { rgb: 'FF000000' } }, diagonal: { style: 'dotted', color: { theme: '2' } }, diagonalUp: '1' },
+    alignment: { horizontal: 'center', vertical: 'top', wrapText: '1', textRotation: '45' },
+  };
+  const basic = [
+    { cell: 'A1', value: 12.5, numberFormatId: 171, numberFormat: '0.000' },
+    { cell: 'B1', value: 10, numberFormatId: 0 }, { cell: 'C1', value: 'Plain' },
+    { cell: 'D1', numberFormatId: 171, numberFormat: '0.000' },
+  ];
+  assert.deepEqual([...exportedSheetCells(archive, 'Styles', 'A1:D1')], basic);
+  assert.deepEqual([...exportedSheetCells(archive, 'Styles', 'A1:D1', { includeFormatting: true })], [
+    { ...basic[0], format }, basic[1], basic[2], { ...basic[3], format },
+  ]);
+});
+
 test('XLSX validation rules clip disjoint areas and preserve both standard and extended formulas', () => {
   const archive = fixtureArchive({
     'xl/workbook.xml': '<workbook><sheets><sheet name="Rules" r:id="rules"/></sheets></workbook>',
@@ -476,7 +513,9 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
     'xl/workbook.xml': '<workbook><sheets><sheet name="Notes" r:id="note"/><sheet name="O&apos;Reilly!" r:id="other"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="note" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/>'
       + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-    'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row></sheetData>`
+    'xl/styles.xml': '<styleSheet><fonts><font/><font><b/></font></fonts><cellXfs><xf numFmtId="0"/><xf numFmtId="0" fontId="1"/></cellXfs></styleSheet>',
+    'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row>`
+      + '<row r="10"><c r="Y10" s="1"/></row></sheetData>'
       + '<dataValidations><dataValidation type="list" sqref="Z10:Z20"><formula1>&quot;Open,Closed&quot;</formula1></dataValidation></dataValidations></worksheet>',
     'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="1"><c r="B1" t="inlineStr"><is><t>${otherText}</t></is></c></row></sheetData></worksheet>`,
   });
@@ -486,6 +525,7 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
   assert.throws(() => parse({ ranges: ['A1:B1'] }), /EDITORS_RANGE_INVALID/u);
   assert.throws(() => parse({ sheet: 'Notes' }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse({ includeValidation: 'true' }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse({ includeFormatting: 'true' }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse({ ranges: ['Notes!A1:AZ999'] }), /EDITORS_RANGE_INVALID/u);
   const directory = await mkdtemp(join(tmpdir(), 'editor-sheet-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -533,6 +573,13 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
     ],
   });
   assert.equal(downloads, 5);
+  assert.deepEqual(await run({ ranges: ['Notes!Y10:Z10'], includeFormatting: true, includeValidation: true }), {
+    representation: 'xlsx_export', rangeCount: 1, nextOffset: null, items: [
+      { rangeIndex: 1, sheet: 'Notes', range: 'Y10:Z10', cell: 'Y10', numberFormatId: 0, format: { font: { bold: true } } },
+      { rangeIndex: 1, sheet: 'Notes', range: 'Y10:Z10', kind: 'dataValidation', ranges: ['Z10'], type: 'list', formula1: '"Open,Closed"' },
+    ],
+  });
+  assert.equal(downloads, 6);
 });
 
 test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {

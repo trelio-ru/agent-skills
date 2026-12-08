@@ -289,13 +289,87 @@ export function* exportedSheetCellRanges(archive, ranges, options) {
   }
 }
 
-function* sheetCells(read, part, worksheet, range, { includeAnnotations = false, includeValidation = false, ...rangeOptions } = {}) {
+function definedProperties(entries) {
+  const properties = Object.fromEntries(entries.filter(([, value]) => value !== undefined));
+  return Object.keys(properties).length ? properties : undefined;
+}
+
+const pickAttributes = (element, names) => definedProperties(names.map(name => [name, element?.attributes[name]]));
+const xlsxColor = element => pickAttributes(element, ['rgb', 'theme', 'indexed', 'auto', 'tint']);
+const explicitFalse = value => value === '0' || value === 'false';
+
+function worksheetFont(font) {
+  if (!font) return undefined;
+  const fields = new Map(children(font.inner).map(node => [node.name, node]));
+  const flags = [['bold', 'b'], ['italic', 'i'], ['strike', 'strike']].flatMap(([name, tag]) => {
+    const attributes = fields.get(tag)?.attributes;
+    if (!attributes) return [];
+    const value = attributes.val;
+    if (explicitFalse(value)) return [[name, false]];
+    return value === undefined || value === '1' || value === 'true' ? [[name, true]] : [];
+  });
+  const underline = fields.get('u')?.attributes;
+  return definedProperties([
+    ['name', fields.get('name')?.attributes.val], ['size', fields.get('sz')?.attributes.val], ...flags,
+    ['underline', underline && (underline.val ?? 'single')], ['verticalAlign', fields.get('vertAlign')?.attributes.val],
+    ['color', xlsxColor(fields.get('color'))],
+  ]);
+}
+
+function worksheetFill(fill) {
+  const pattern = first(fill?.inner ?? '', 'patternFill');
+  if (!pattern) return undefined;
+  return definedProperties([
+    ['patternType', pattern.attributes.patternType],
+    ['foreground', xlsxColor(first(pattern.inner, 'fgColor'))],
+    ['background', xlsxColor(first(pattern.inner, 'bgColor'))],
+  ]);
+}
+
+const borderSides = new Set(['left', 'right', 'top', 'bottom', 'start', 'end', 'diagonal', 'vertical', 'horizontal']);
+function worksheetBorders(border) {
+  if (!border) return undefined;
+  const sides = children(border.inner).filter(side => borderSides.has(side.name)).map(side => [side.name, definedProperties([
+    ['style', side.attributes.style], ['color', xlsxColor(first(side.inner, 'color'))],
+  ])]);
+  return definedProperties([...sides, ['diagonalUp', border.attributes.diagonalUp], ['diagonalDown', border.attributes.diagonalDown]]);
+}
+
+function xlsxFormatting(stylesheet, records) {
+  const styleParts = stylesheet?.inner ?? '';
+  const fonts = nodes(first(styleParts, 'fonts')?.inner ?? '', 'font');
+  const fills = nodes(first(styleParts, 'fills')?.inner ?? '', 'fill');
+  const borders = nodes(first(styleParts, 'borders')?.inner ?? '', 'border');
+  const cached = new Map();
+  const linked = (catalog, reference, apply) => !explicitFalse(apply) && /^\d+$/u.test(reference ?? '') ? catalog[Number(reference)] : undefined;
+  return index => {
+    if (cached.has(index)) return cached.get(index);
+    const { attributes, inner } = records[index];
+    // These are fields recorded by the export, including unresolved theme
+    // colors. Do not invent a default style or evaluate named/conditional
+    // formatting and do not report an explicitly disabled override.
+    const alignment = explicitFalse(attributes.applyAlignment) ? undefined : pickAttributes(first(inner, 'alignment'),
+      ['horizontal', 'vertical', 'wrapText', 'textRotation', 'indent', 'relativeIndent', 'shrinkToFit', 'readingOrder', 'justifyLastLine']);
+    const format = definedProperties([
+      ['font', worksheetFont(linked(fonts, attributes.fontId, attributes.applyFont))],
+      ['fill', worksheetFill(linked(fills, attributes.fillId, attributes.applyFill))],
+      ['borders', worksheetBorders(linked(borders, attributes.borderId, attributes.applyBorder))],
+      ['alignment', alignment],
+    ]);
+    cached.set(index, format);
+    return format;
+  };
+}
+
+function* sheetCells(read, part, worksheet, range, {
+  includeAnnotations = false, includeValidation = false, includeFormatting = false, ...rangeOptions
+} = {}) {
   const bounds = parseRange(range, rangeOptions);
   const annotations = includeAnnotations ? worksheetCellAnnotations(read, part, worksheet, bounds) : undefined;
   const annotatedEntries = includeAnnotations ? [] : undefined;
   const strings = new Map();
   let stringTable;
-  let styles;
+  let styles, formatting;
   function sharedString(index) {
     stringTable ??= nodes(first(read('xl/sharedStrings.xml'), 'sst')?.inner ?? '', 'si');
     if (!stringTable[index]) invalid();
@@ -308,12 +382,16 @@ function* sheetCells(read, part, worksheet, range, { includeAnnotations = false,
       const root = first(read('xl/styles.xml'), 'styleSheet');
       const formats = new Map(nodes(first(root?.inner ?? '', 'numFmts')?.inner ?? '', 'numFmt')
         .map(({ attributes }) => [integer(attributes.numFmtId), attributes.formatCode]));
-      styles = nodes(first(root?.inner ?? '', 'cellXfs')?.inner ?? '', 'xf').map(({ attributes }) => {
+      const records = nodes(first(root?.inner ?? '', 'cellXfs')?.inner ?? '', 'xf');
+      styles = records.map(({ attributes }) => {
         const numberFormatId = integer(attributes.numFmtId);
         return { numberFormatId, ...(formats.has(numberFormatId) ? { numberFormat: formats.get(numberFormatId) } : {}) };
       });
+      if (includeFormatting) formatting = xlsxFormatting(root, records);
     }
-    return styles[index];
+    const style = styles[index];
+    const format = style && formatting?.(index);
+    return format ? { ...style, format } : style;
   }
   const seen = new Set();
   const rows = first(worksheet.inner, 'sheetData')?.inner ?? '';
