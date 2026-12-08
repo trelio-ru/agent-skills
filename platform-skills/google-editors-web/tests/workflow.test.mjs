@@ -1773,6 +1773,17 @@ test('renaming an original Drive file pins its viewer and saves its own native d
   assert.equal(navigations, 2);
 });
 
+test('moving an editor file binds its viewer and both exact folders', () => {
+  const command = 'move-drive-file';
+  const destinationFolderUrl = folderUrl.replace('synthetic_folder_1234', 'different_folder_1234');
+  const spec = parser(command, { url: sheetUrl, sourceFolderUrl: folderUrl, destinationFolderUrl });
+  assert.equal(spec.url, 'https://drive.google.com/file/d/synthetic_sheet_1234/view');
+  assert.equal(spec.sourceFolder.url, folderUrl);
+  assert.equal(spec.destinationFolder.url, destinationFolderUrl);
+  assert.throws(() => parser(command, { url: sheetUrl, destinationFolderUrl }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parser(command, { url: sheetUrl, sourceFolderUrl: sheetUrl, destinationFolderUrl }), /EDITORS_TARGET_INVALID/u);
+});
+
 test('ordinary Drive metadata is read from the exact visible properties pane only', async () => {
   const command = 'read-drive-metadata';
   const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';

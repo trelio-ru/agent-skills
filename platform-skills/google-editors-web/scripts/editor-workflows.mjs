@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
 export const drivePropertiesPath = '/odp/embed';
+export const driveMovePickerPath = '/picker/minpick/main';
 export const sheetPickerPath = '/picker';
 const UI = Object.freeze({
   edit: ['Edit', 'Правка'],
@@ -175,7 +176,7 @@ export const workflowCommands = Object.freeze([
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
-  'download-drive-original', 'upload-drive-file', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
+  'download-drive-original', 'upload-drive-file', 'move-drive-file', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
   'search-drive', 'recent-drive-files',
 ]);
@@ -188,6 +189,7 @@ const fields = {
   'resolve-drive-folder-item': ['rowIndex', 'name'],
   'download-drive-original': [],
   'read-drive-metadata': [],
+  'move-drive-file': ['sourceFolderUrl', 'destinationFolderUrl'],
   'upload-drive-file': ['file'],
   'upload-drive-file-version': ['file', 'folderUrl'],
   'list-drive-file-versions': ['folderUrl', 'cursor', 'limit'],
@@ -409,9 +411,14 @@ export function parseWorkflow(name, raw) {
     return { ...spec, id: spec.url, url: `${DRIVE}/open?id=${spec.url}`, openByDriveId: true };
   }
   const source = sourceKind && rawId ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit`
-    : driveFileVersionCommands.includes(name) && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
+    : (driveFileVersionCommands.includes(name) || name === 'move-drive-file') && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
   const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
   if (name === 'read-drive-metadata') return driveMetadataSpec(link, spec.title);
+  if (name === 'move-drive-file') {
+    if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return { ...driveMetadataSpec(link, spec.title), sourceFolder: editorLink(spec.sourceFolderUrl, 'drive-folder'),
+      destinationFolder: editorLink(spec.destinationFolderUrl, 'drive-folder') };
+  }
   if (name === 'copy-file' || name === 'create-presentation-from-template') {
     // Both operations copy the entire file. Strip the presentation position
     // and tab selectors, while keeping any resource key in the navigation URL.
@@ -1081,6 +1088,109 @@ async function openDriveMetadata(editor, driveFolderDetails) {
   return readDriveMetadata(editor, editor.verifyTitle(opened ?? await editor.reopen()));
 }
 
+async function movePickerFrame(editor, args = {}) {
+  const result = await editor.perform('read-text', { embeddedControlPath: driveMovePickerPath, includeControls: true, ...args });
+  if (result?.state === 'error' && result.reason === 'stale_frame') {
+    editor.pinSession(result);
+    return null; // The native picker can mount or detach asynchronously.
+  }
+  const observed = editor.verifyTarget(editor.acceptReady('read-text', result));
+  if (observed.embeddedControlPath !== driveMovePickerPath || observed.scanLimited || observed.nextControlsOffset !== null) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  return observed;
+}
+
+async function movePickerControl(editor, args, match) {
+  const until = performance.now() + 8_000;
+  do {
+    const frame = await movePickerFrame(editor, args);
+    const controls = frame?.controls.filter(match) ?? [];
+    if (controls.length > 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    if (controls.length === 1) return { frame, item: controls[0] };
+    await delay(250);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function clickMovePickerControl(editor, read) {
+  const click = ({ frame, item }) => editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y });
+  try { return await click(await read()); }
+  catch (error) {
+    // Hover can replace a picker control. Only this fixed host outcome
+    // proves no press was sent and permits a fresh observation and click.
+    if (error.browser?.reason !== 'panel_input_not_dispatched') throw error;
+    return click(await read());
+  }
+}
+
+async function moveDriveFile(editor, spec) {
+  const initial = await openDriveMetadata(editor, true);
+  const result = { outcome: 'verified', kind: initial.kind, id: spec.id, url: initial.url, name: initial.name,
+    sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
+  const originalFolder = new Editor(editor.perform, spec.sourceFolder, editor.platform);
+  originalFolder.sessionId = editor.sessionId;
+  if (!await findDriveChild(originalFolder, { id: spec.id }, initial.name)) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_move_source');
+  }
+  if (spec.sourceFolder.id === spec.destinationFolder.id) return { ...result, outcome: 'unchanged' };
+
+  const destination = new Editor(editor.perform, spec.destinationFolder, editor.platform);
+  destination.sessionId = editor.sessionId;
+  const { name: folderName } = await openDriveMetadata(destination, true);
+  editor.stage = 'drive_move_picker';
+  const moveLabels = ['Переместить', 'Move'];
+  const isMoveButton = item => item.role === 'button' && moveLabels.includes(item.label);
+  const frame = await waitForDriveObservation(editor, await editor.reopen(), view =>
+    view.nextControlsOffset !== null || view.controls.some(isMoveButton));
+  const visible = frame.controls.filter(isMoveButton);
+  // The viewer's URL settles before the toolbar mounts. Reuse the frame
+  // that first proves the action is available, or narrow a paged result.
+  const open = frame.nextControlsOffset === null && !frame.scanLimited && visible.length === 1
+    ? { frame, item: visible[0] } : await editor.localized(moveLabels, 'button');
+  try {
+    await editor.call('click', { frameId: open.frame.frameId, x: open.item.x, y: open.item.y, expectedButtonLabel: open.item.label });
+  } catch (error) {
+    if (error.browser?.reason !== 'stale_frame') throw error;
+    // The toolbar response can be retired after the chooser opens.
+    // Use its search control as read-back instead of clicking Move twice.
+  }
+  await clickMovePickerControl(editor, () => movePickerControl(editor, {},
+    item => item.role === 'button' && ['Поиск', 'Search'].includes(item.label)));
+  const searchField = () => movePickerControl(editor, {}, item => item.role === 'textbox');
+  await clickMovePickerControl(editor, searchField);
+  const search = await searchField();
+  await editor.call('type-text', { frameId: search.frame.frameId, text: folderName });
+  const query = await searchField();
+  await editor.call('key', { frameId: query.frame.frameId, key: 'Enter' });
+
+  // The rendered name only finds the row. The Chromium adapter binds both
+  // the selection and the final button to the ID of the intended folder.
+  const choice = (action, labels) => movePickerControl(editor, { driveFolderChoice: { folderId: spec.destinationFolder.id, action } },
+    item => item.role === 'button' && labels.includes(item.label));
+  await clickMovePickerControl(editor, () => choice('select', ['Select Drive folder']));
+  editor.stage = 'drive_move_readback';
+  try {
+    try { await clickMovePickerControl(editor, () => choice('move', moveLabels)); }
+    catch (error) {
+      if (error.browser?.reason !== 'stale_frame') throw error;
+    }
+    // Google can keep the chooser open to ask a separate access question.
+    // Wait for this move only. An open chooser never triggers a second save.
+    const until = performance.now() + 6_000;
+    while (await movePickerFrame(editor)) {
+      if (performance.now() >= until) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+      await delay(250);
+    }
+    if (await findDriveChild(destination, { id: spec.id }, initial.name)
+      && !await findDriveChild(originalFolder, { id: spec.id }, initial.name)) return result;
+  } catch (error) {
+    if (error.browser?.reason === 'panel_input_not_dispatched') throw error;
+    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error instanceof EditorFailure ? error.browser : undefined);
+  }
+  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+}
+
 async function addSheet(editor) {
   editor.requireActiveSheet();
   const original = editor.url;
@@ -1677,6 +1787,10 @@ async function createFileInDriveFolder(editor, spec) {
 }
 
 async function verifyCreatedEditorInDriveFolder(folder, created, wantedTitle) {
+  if (!await findDriveChild(folder, created, wantedTitle)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', folder.stage);
+}
+
+async function findDriveChild(folder, target, wantedTitle) {
   const opened = await folder.reopen();
   const label = displayText(wantedTitle);
   let cursor;
@@ -1687,11 +1801,11 @@ async function verifyCreatedEditorInDriveFolder(folder, created, wantedTitle) {
       // Titles can collide. Only the exact native link of a row in this
       // folder establishes placement, even after the name has been saved.
       const item = await driveRowReference(folder, name, rowIndex, page.rowCount);
-      if (item.id === created.id && item.kind === created.kind) return;
+      if (item.id === target.id && (!target.kind || item.kind === target.kind)) return item;
     }
     cursor = page.nextCursor;
   } while (cursor);
-  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', folder.stage);
+  return null;
 }
 
 function confirmedDriveFolder(frame, name) {
@@ -3046,6 +3160,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'list-drive-file-versions') return listDriveFileVersions(editor, spec);
   if (name === 'fetch-drive-file-version') return fetchDriveFileVersion(editor, spec);
   if (name === 'upload-drive-file-version') return uploadDriveFileVersion(editor, spec);
+  if (name === 'move-drive-file') return moveDriveFile(editor, spec);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {

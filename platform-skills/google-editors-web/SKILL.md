@@ -85,6 +85,7 @@ metadata:
   Google. `sizeBytes` возвращается, если Google показывает точное число байтов.
 - `rename-file` принимает `{url, newTitle, title?}`. Для обычного файла
   Диска команда проверяет сохранённое имя по прежнему ID.
+- `move-drive-file` перемещает файл между двумя точными папками.
 - `create-document`, `create-spreadsheet` и `create-presentation` принимают
   `{title, folderUrl?}`. По ссылке на папку команда создаёт файл из её меню
   «Создать» и сверяет новый ID в списке этой папки.
