@@ -98,13 +98,11 @@ metadata:
   Цель — ссылка, ID или `root`. Для обычного файла задай `sourceFolderUrl`.
   Его цель `root` допустима внутри корня. При `unknown` сверь `reference`
   и обе папки. Вопрос Google о доступе решает пользователь.
-- `duplicate-sheet-in-new-spreadsheet` копирует указанный лист в отдельную
-  книгу. Передай `{url, sheet, newTitle, newSheetName?}`. В `url` можно дать
-  ссылку или нативный ID книги. При `null` сохраняется имя исходной вкладки.
-- `copy-sheet-to-spreadsheet` копирует лист в существующую книгу и возвращает
-  ссылку с новым gid. Передай `{url, sheetId?, destinationUrl}`. Оба адреса
-  принимают ссылку или нативный ID. Для источника укажи gid в ссылке или
-  числовой `sheetId`.
+- `duplicate-sheet-in-new-spreadsheet` — `{url, sheet, newTitle, newSheetName?}`
+  или `spreadsheet_id`/`spreadsheet_url`, `source_sheet_name`, `new_file_name`,
+  `new_sheet_name?`. При `null` сохраняется имя вкладки.
+- `copy-sheet-to-spreadsheet` — `{url, sheetId?, destinationUrl}` или
+  `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`. Результат — новый gid.
 - `upload-drive-file` принимает `{url, file, newTitle?}` через `parameters.skillInput`.
   Цель — папка или `root`. Сохраняет одноимённые файлы и сверяет байты
   новой копии по её ID перед переименованием.

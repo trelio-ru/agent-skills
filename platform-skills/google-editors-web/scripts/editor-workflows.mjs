@@ -486,7 +486,7 @@ function qualifiedSheetRange(value) {
   return match?.[0] === value ? { sheet: unquoteSheetName(match[1]), range: match[2] } : null;
 }
 
-function spreadsheetReadLink(id, url) {
+function spreadsheetLink(id, url) {
   const isId = value => typeof value === 'string' && nativeFileId.test(value);
   if ((id != null && !isId(id)) || (url != null && typeof url !== 'string') || (id == null && url == null)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -524,7 +524,7 @@ function parseSheetRangeRead(spec) {
       || (renderOption != null && !['FORMATTED_VALUE', 'UNFORMATTED_VALUE', 'FORMULA'].includes(renderOption))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const link = spreadsheetReadLink(id, url ?? spreadsheetUrl);
+  const link = spreadsheetLink(id, url ?? spreadsheetUrl);
   useSpreadsheetTabNavigation(link);
   const target = sheetReadTarget(range, name);
   const common = { ...link, title, sheet, sheetName: target.sheet,
@@ -560,7 +560,7 @@ function parseSheetCommentBatch({ url, id, comments, replies, resolutions, ...re
     || [replies, resolutions].some(steps => steps != null && (!Array.isArray(steps) || steps.length))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const link = spreadsheetReadLink(id, url);
+  const link = spreadsheetLink(id, url);
   useSpreadsheetTabNavigation(link);
   const steps = comments.map(step => {
     if (!step || typeof step !== 'object' || Array.isArray(step)) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -593,7 +593,7 @@ function parseSheetCellRanges(spec) {
       || invalidSheetCellOptions(spec)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const link = spreadsheetReadLink(id, url ?? spreadsheetUrl);
+  const link = spreadsheetLink(id, url ?? spreadsheetUrl);
   let cellFields;
   if (Object.hasOwn(spec, 'cell_fields')) {
     // Accept the fields that the native XLSX can substantiate. Silently
@@ -624,7 +624,7 @@ function parseSheetSearchSpec(spec) {
       || !query.length || !query.isWellFormed() || query.includes('\0')) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const link = spreadsheetReadLink(id, url);
+  const link = spreadsheetLink(id, url);
   let range = spec.range;
   if (range == null) {
     const { start_column: startColumn = 'A', start_row: startRow = 1, end_column: endColumn, end_row: endRow } = spec;
@@ -741,16 +741,18 @@ export function parseWorkflow(name, raw) {
     return { ...options, ...editorLink(parent, 'drive-folder') };
   }
   if (name === 'copy-sheet-to-spreadsheet') {
-    if (Object.keys(spec).some(key => !['url', 'sheetId', 'destinationUrl'].includes(key))
-      || typeof spec.url !== 'string' || typeof spec.destinationUrl !== 'string'
-      || Object.hasOwn(spec, 'sheetId') && (!Number.isSafeInteger(spec.sheetId) || spec.sheetId < 0 || spec.sheetId >= 1e14)) {
+    const connectorFields = ['spreadsheet_id', 'sheet_id', 'destination_spreadsheet_id'];
+    const connector = connectorFields.some(key => Object.hasOwn(spec, key));
+    const allowed = connector ? connectorFields : ['url', 'sheetId', 'destinationUrl'];
+    const sheetId = connector ? spec.sheet_id : spec.sheetId;
+    if (Object.keys(spec).some(key => !allowed.includes(key))
+      || (connector || Object.hasOwn(spec, 'sheetId')) && (!Number.isSafeInteger(sheetId) || sheetId < 0 || sheetId >= 1e14)) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
-    const spreadsheetLink = value => editorLink(/^[A-Za-z0-9_-]{12,180}$/u.test(value)
-      ? `${EDITORS}/spreadsheets/d/${value}/edit` : value, 'spreadsheets');
-    const source = spreadsheetLink(spec.url), destination = spreadsheetLink(spec.destinationUrl);
+    const source = connector ? spreadsheetLink(spec.spreadsheet_id) : spreadsheetLink(undefined, spec.url);
+    const destination = connector ? spreadsheetLink(spec.destination_spreadsheet_id) : spreadsheetLink(undefined, spec.destinationUrl);
     const address = new URL(source.url);
-    const requested = spec.sheetId === undefined ? address.hash : `#gid=${spec.sheetId}`;
+    const requested = sheetId === undefined ? address.hash : `#gid=${sheetId}`;
     if (!requested || address.hash && address.hash !== requested) throw new EditorFailure('EDITORS_TARGET_INVALID');
     address.hash = requested;
     // The source is an exact tab. The picker takes a workbook URL, so the
@@ -761,6 +763,16 @@ export function parseWorkflow(name, raw) {
     navigation.hash = requested;
     return { ...source, url: address.href, navigationUrl: navigation.href,
       destination, pickerUrl: destinationBook.href };
+  }
+  if (name === 'duplicate-sheet-in-new-spreadsheet' && ['spreadsheet_id', 'spreadsheet_url', 'source_sheet_name',
+    'new_file_name', 'new_sheet_name', 'parent_folder_id'].some(key => Object.hasOwn(spec, key))) {
+    const { spreadsheet_id: id, spreadsheet_url: url, source_sheet_name: sheet, new_file_name: newTitle,
+      new_sheet_name: newSheetName, parent_folder_id: parent, ...extra } = spec;
+    // The connector's parent is supported only with a service account.
+    // This workflow creates the new book in the active person's My Drive.
+    if (Object.keys(extra).length || parent != null) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const source = spreadsheetLink(id, url);
+    spec = { url: source.navigationUrl ?? source.url, sheet, newTitle, ...(newSheetName == null ? {} : { newSheetName }) };
   }
   if (name === 'export-slide-thumbnail') return parseSlideThumbnail(spec);
   const sharedDrives = name === 'list-shared-drives';

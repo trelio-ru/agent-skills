@@ -1676,7 +1676,18 @@ test('one-sheet copy uses the active gid and renames only the copied tab', async
   const source = sheetUrl.replace('gid=0', 'gid=7');
   const copy = 'https://docs.google.com/spreadsheets/d/synthetic_single_copy/edit#gid=11';
   const sheets = { source: 'Second sheet', copy: 'Second sheet' };
-  const spec = parser(command, { url: 'synthetic_sheet_1234', sheet: sheets.source, newTitle: 'New book', newSheetName: 'New tab' });
+  const native = { spreadsheet_id: 'synthetic_sheet_1234', spreadsheet_url: null, source_sheet_name: sheets.source,
+    new_file_name: 'New book', new_sheet_name: 'New tab', parent_folder_id: null };
+  const { spec } = parseCommand([command, '--spec', JSON.stringify(native)]);
+  assert.deepEqual(spec, parser(command, { url: native.spreadsheet_id, sheet: sheets.source,
+    newTitle: native.new_file_name, newSheetName: native.new_sheet_name }));
+  assert.equal(parser(command, { ...native, spreadsheet_url: source, new_sheet_name: null }).url, source);
+  assert.throws(() => parser(command, { ...native, spreadsheet_url: source.replace(native.spreadsheet_id, 'different_workbook_01') }),
+    /EDITORS_TARGET_INVALID/u);
+  for (const extra of [{ spreadsheet_id: source }, { spreadsheet_url: docUrl }, { source_sheet_name: null },
+    { new_file_name: null }, { parent_folder_id: 'synthetic_folder_01' }, { url: source }]) {
+    assert.throws(() => parser(command, { ...native, ...extra }), /EDITORS_(?:SPEC|TARGET)_INVALID/u);
+  }
   let url = sheetUrl, stage = 'book', copyTitle = 'Untitled spreadsheet', input;
   let frameId, serial = 0, actions, createClicks = 0, writes = 0, showFocusedField = true;
   const frame = (args = {}) => {
@@ -1756,9 +1767,16 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
   const command = 'copy-sheet-to-spreadsheet';
   const book = 'https://docs.google.com/spreadsheets/d/target_workbook_01/edit';
   const old = book + '#gid=8', newTab = book + '#gid=11';
-  const spec = parser(command, { url: 'synthetic_sheet_1234', sheetId: 0, destinationUrl: 'target_workbook_01' });
+  const native = { spreadsheet_id: 'synthetic_sheet_1234', sheet_id: 0, destination_spreadsheet_id: 'target_workbook_01' };
+  const { spec } = parseCommand([command, '--spec', JSON.stringify(native)]);
+  assert.deepEqual(spec, parser(command, { url: native.spreadsheet_id, sheetId: native.sheet_id,
+    destinationUrl: native.destination_spreadsheet_id }));
   assert.equal(spec.url, sheetUrl);
   assert.throws(() => parser(command, { url: sheetUrl, sheetId: 1, destinationUrl: book }), /EDITORS_TARGET_INVALID/u);
+  for (const extra of [{ spreadsheet_id: sheetUrl }, { sheet_id: null }, { sheet_id: '0' }, { sheet_id: -1 },
+    { destination_spreadsheet_id: book }, { destinationUrl: book }]) {
+    assert.throws(() => parser(command, { ...native, ...extra }), /EDITORS_SPEC_INVALID/u);
+  }
 
   for (const [label, verified, autoSelected, refuseFirstClick = false] of [
     ['explicit selection', true, false],
