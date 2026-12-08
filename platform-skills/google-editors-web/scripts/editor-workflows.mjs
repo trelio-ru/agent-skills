@@ -655,7 +655,8 @@ export function parseWorkflow(name, raw) {
   const optional = ['title'];
   if (documentTabScoped) optional.push('tabId');
   if (name === 'read-document' || name === 'read-document-section' && !visiblePage) optional.push('documentTabScope');
-  if (name === 'read-document-structure') optional.push('exportedIndexWithin');
+  if (name === 'read-document-structure') optional.push('exportedIndexWithin', 'index_within');
+  if (name === 'find-exported-document-range') optional.push('instance');
   if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
@@ -720,6 +721,14 @@ export function parseWorkflow(name, raw) {
   }
   if (Object.hasOwn(spec, 'exportedIndexWithin') && (!Number.isSafeInteger(spec.exportedIndexWithin) || spec.exportedIndexWithin < 0
       || Object.hasOwn(spec, 'paragraph') || spec.view === 'tables')) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (Object.hasOwn(spec, 'index_within') && (!positiveInteger(spec.index_within)
+      || Object.hasOwn(spec, 'exportedIndexWithin') || Object.hasOwn(spec, 'paragraph')
+      || spec.view !== undefined && !['blocks', 'text'].includes(spec.view))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (Object.hasOwn(spec, 'instance') && !positiveInteger(spec.instance)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (name === 'read-sheet-cells' && invalidSheetCellOptions(spec)) {
@@ -838,6 +847,11 @@ export function parseWorkflow(name, raw) {
   if (name === 'delete-document-range') {
     if (!new URL(link.url).searchParams.has('tab')) throw new EditorFailure('EDITORS_TARGET_INVALID');
     return { ...spec, ...link };
+  }
+  if (spec.index_within !== undefined && !new URL(link.url).searchParams.has('tab')) {
+    // Each tab has its own body coordinates. The native index cannot select
+    // a paragraph in an unspecified tab of a multi-tab document.
+    throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
   if (name === 'read-drive-metadata') return driveMetadataSpec(link, spec.title);
   if (name === 'trash-drive-file') {
@@ -5025,11 +5039,17 @@ function pageExport(items, offset = 0) {
   return { items: result, nextOffset: null };
 }
 
-function* documentMatches(paragraphs, search) {
+function* documentMatches(paragraphs, search, instance) {
+  let remaining = instance;
   for (const { paragraph, text, offset } of paragraphs) {
     let index = text.indexOf(search);
     while (index >= 0) {
-      yield { paragraph, startOffset: offset + index, endOffset: offset + index + search.length };
+      // The occurrence counts matches before result pagination and across
+      // top-level paragraphs of the same verified tab.
+      if (remaining === undefined || --remaining === 0) {
+        yield { paragraph, startOffset: offset + index, endOffset: offset + index + search.length };
+        if (remaining === 0) return;
+      }
       index = text.indexOf(search, index + search.length);
     }
   }
@@ -5288,6 +5308,28 @@ function documentTabEvidence(editor) {
   return tabId === null ? {} : { tabId, url: editor.url };
 }
 
+async function nativeDocumentParagraph(editor, archive, indexWithin) {
+  const paragraphs = exportedPlainDocumentParagraphs(archive);
+  if (!paragraphs) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  // DOCX flattens several native structures. Use body indices only for
+  // verified plain paragraphs, corroborated by the same tab's TXT export.
+  const text = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+  const docxText = paragraphs.join('\n');
+  if (text !== docxText && text !== docxText + '\n') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+
+  // The initial section occupies index 0. A paragraph's newline belongs
+  // to that paragraph, even when it contains no characters before it.
+  let startIndex = 1;
+  for (const [index, paragraph] of paragraphs.entries()) {
+    const endIndex = startIndex + paragraph.length + 1;
+    if (indexWithin < endIndex) {
+      return { kind: 'paragraph', paragraph: index + 1, text: paragraph, startIndex, endIndex };
+    }
+    startIndex = endIndex;
+  }
+  throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+}
+
 async function readOfficeStructure(name, editor, spec) {
   if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') {
     const archive = await officeExport(editor, 'xlsx');
@@ -5312,6 +5354,11 @@ async function readOfficeStructure(name, editor, spec) {
       ...pageExport(items, spec.offset) };
   }
   const archive = await officeExport(editor, 'docx');
+  if (spec.index_within !== undefined) {
+    const item = await nativeDocumentParagraph(editor, archive, spec.index_within);
+    return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor),
+      ...pageExport([item], spec.offset) };
+  }
   if (spec.view === 'footnotes') {
     return { representation: 'docx_export', offsetUnit: 'utf16_footnote_paragraph_text', ...documentTabEvidence(editor),
       ...pageExport(exportedDocumentFootnotes(archive), spec.offset) };
@@ -5337,7 +5384,7 @@ async function readOfficeStructure(name, editor, spec) {
   });
   const { paragraph, exportedIndexWithin, view } = spec;
   let result;
-  if (name === 'find-exported-document-range') result = documentMatches(paragraphs, spec.search);
+  if (name === 'find-exported-document-range') result = documentMatches(paragraphs, spec.search, spec.instance);
   else if (paragraph !== undefined || exportedIndexWithin !== undefined) {
     // The exported sequence places one separator after every top-level
     // paragraph. Its offset belongs to that paragraph, including empty ones.

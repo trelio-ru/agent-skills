@@ -61,8 +61,9 @@ metadata:
   `includeAnnotations` — заметки и ссылки, `includeValidation` — правила, `includeFormatting` — оформление.
 - `read-document-structure` читает DOCX по ссылке или ID и `tabId`.
   Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
-  В `blocks` и `text` абзац задаёт `paragraph` или `exportedIndexWithin`.
-  `find-exported-document-range` ищет `search` по тем же смещениям.
+  Абзац задаёт `paragraph` либо `exportedIndexWithin`. Для точной вкладки
+  простого документа `index_within` использует индексы Google Docs.
+  `find-exported-document-range` ищет `search`, номер задаёт `instance` от 1.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,

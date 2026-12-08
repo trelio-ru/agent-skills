@@ -1978,13 +1978,13 @@ test('CSV MIME and TSV export the physical first tab while legacy CSV follows th
   }
 });
 
-test('an exact document tab provides the paragraph containing a UTF-16 export index', async t => {
+test('an exact document tab supplies export ranges and verified native paragraph indices', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editor-document-tab-range-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'fixture.docx');
   const archive = fixtureArchive({
     'word/document.xml': '<w:document><w:body>'
-      + '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>A😀</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>l😀</w:t></w:r></w:p>'
       + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table text does not shift the paragraph sequence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
       + '<w:p/><w:p><w:r><w:t>last</w:t><w:footnoteReference w:id="4"/></w:r></w:p>'
       + '<w:sectPr><w:headerReference w:type="default" r:id="header"/>'
@@ -1994,7 +1994,11 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
     'word/footnotes.xml': '<w:footnotes><w:footnote w:id="4"><w:p><w:r><w:t>Source 📄</w:t></w:r></w:p></w:footnote></w:footnotes>',
     'word/header1.xml': '<w:hdr><w:p><w:r><w:t>Tab header</w:t></w:r></w:p></w:hdr>',
   });
-  await writeFile(filePath, archive);
+  const plainArchive = fixtureArchive({
+    'word/document.xml': '<w:document><w:body>'
+      + '<w:p><w:r><w:t>l😀</w:t></w:r></w:p><w:p/>'
+      + '<w:p><w:r><w:t>last</w:t></w:r></w:p></w:body></w:document>',
+  });
   const id = 'synthetic_doc_tab_book', tabId = 't.check', command = 'read-document-structure';
   const base = `https://docs.google.com/document/d/${id}/edit`;
   const url = base + '?tab=' + tabId;
@@ -2012,34 +2016,42 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   assert.throws(() => parse({ view: 'text-runs', paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ view: 'sections', exportedIndexWithin: 0 }), { code: 'EDITORS_SPEC_INVALID' });
 
-  function run(spec, tool = command, { wrongTab = false, changeAfter = false } = {}) {
-    let menu = 0, frameId = 0, downloaded = false;
-    const label = ['File', 'Download', 'Microsoft Word (.docx)'];
+  function run(spec, tool = command, { wrongTab = false, changeAfter = 0, plainText } = {}) {
+    let menu = 0, frameId = 0, downloaded = 0;
+    const nativeText = plainText === undefined ? undefined : Buffer.from(plainText);
     const perform = async (op, args) => {
       const current = { state: 'ready', sessionId: 'doc-tab', title: 'Fixture',
-        documentReference: wrongTab || downloaded && changeAfter ? base + '?tab=t.other' : url,
+        documentReference: wrongTab || changeAfter && downloaded >= changeAfter ? base + '?tab=t.other' : url,
         nextControlsOffset: null, scanLimited: false };
       if (op === 'navigate') {
         assert.equal(args.url, spec.navigationUrl ?? url);
         return current;
       }
-      if (op === 'read-text') return { ...current, frameId: String(++frameId),
-        controls: [{ role: 'menuitem', label: label[menu], x: menu + 1, y: 1 }] };
+      if (op === 'read-text') {
+        const labels = ['File', 'Download', downloaded ? 'Plain text (.txt)' : 'Microsoft Word (.docx)'];
+        return { ...current, frameId: String(++frameId),
+          controls: [{ role: 'menuitem', label: labels[menu], x: menu + 1, y: 1 }] };
+      }
       assert.equal(args.frameId, String(frameId));
       assert.equal(args.x, menu + 1);
       if (op === 'click') { menu++; return current; }
       assert.equal(op, 'download-attachment');
       assert.equal(menu, 2);
-      assert.equal(downloaded, false);
-      assert.equal(args.internalOfficeExport, 'docx');
-      downloaded = true;
-      return { ...current, kind: 'trelio.browser-file/v1', filePath, mimeType, sizeBytes: archive.length,
-        sha256: createHash('sha256').update(archive).digest('hex'), expiresAt: Date.now() + 10_000 };
+      assert.ok(downloaded === 0 || downloaded === 1 && nativeText);
+      const exported = downloaded === 0 ? nativeText ? plainArchive : archive : nativeText;
+      const mime = downloaded === 0 ? mimeType : 'text/plain';
+      if (nativeText) assert.equal(args.temporaryMimeType, mime);
+      else assert.equal(args.internalOfficeExport, 'docx');
+      await writeFile(filePath, exported);
+      downloaded++;
+      menu = 0;
+      return { ...current, kind: 'trelio.browser-file/v1', filePath, mimeType: mime, sizeBytes: exported.length,
+        sha256: createHash('sha256').update(exported).digest('hex'), expiresAt: Date.now() + 10_000 };
     };
-    return executeWorkflow(tool, spec, perform, { internalOfficeExports: true });
+    return executeWorkflow(tool, spec, perform, { internalOfficeExports: true, temporaryDownloads: nativeText !== undefined });
   }
   const paragraphs = [
-    { kind: 'paragraph', text: 'A😀', offset: 0, endOffset: 3, paragraph: 1 },
+    { kind: 'paragraph', text: 'l😀', offset: 0, endOffset: 3, paragraph: 1 },
     { kind: 'paragraph', text: '', offset: 4, endOffset: 4, paragraph: 2 },
     { kind: 'paragraph', text: 'last', offset: 5, endOffset: 9, paragraph: 3 },
   ];
@@ -2049,14 +2061,14 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   const tableText = 'Table text does not shift the paragraph sequence';
   const runEnvelope = { ...envelope, offsetUnit: 'utf16_within_paragraph' };
   assert.deepEqual(await run(runs), { ...runEnvelope, items: [
-    { path: [1], offset: 0, endOffset: 3, text: 'A😀', style: { bold: true } },
+    { path: [1], offset: 0, endOffset: 3, text: 'l😀', style: { bold: true } },
     { path: [2, 1, 1, 1], offset: 0, endOffset: tableText.length, text: tableText },
     { path: [4], offset: 0, endOffset: 4, text: 'last' },
   ] });
   assert.deepEqual(await run({ ...runs, offset: 2 }), { ...runEnvelope, items: [
     { path: [4], offset: 0, endOffset: 4, text: 'last' },
   ] });
-  await assert.rejects(run(runs, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(run(runs, command, { changeAfter: 1 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   const footnotes = parse({ view: 'footnotes' });
   const footnoteEnvelope = { ...envelope, offsetUnit: 'utf16_footnote_paragraph_text' };
   assert.deepEqual(await run(footnotes, command), { ...footnoteEnvelope, items: [{ exportId: '4', blocks: [
@@ -2075,7 +2087,7 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
     { section: 1, endBlock: 4, page: { widthTwips: 15840, heightTwips: 12240, orientation: 'landscape' } },
   ] });
   assert.deepEqual(await run({ ...sections, offset: 1 }), { ...sectionEnvelope, items: [] });
-  await assert.rejects(run(sections, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(run(sections, command, { changeAfter: 1 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   for (const [exportedIndexWithin, paragraph] of [[2, 0], [3, 0], [4, 1], [5, 2], [9, 2]]) {
     assert.deepEqual(await run(parse({ exportedIndexWithin })), { ...envelope, items: [paragraphs[paragraph]] });
   }
@@ -2084,9 +2096,39 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   assert.deepEqual(await run(parse({ search: 'last' }, find), find), {
     ...envelope, items: [{ paragraph: 3, startOffset: 5, endOffset: 9 }],
   });
+  const matches = [{ paragraph: 1, startOffset: 0, endOffset: 1 }, { paragraph: 3, startOffset: 5, endOffset: 6 }];
+  assert.deepEqual(await run(parse({ search: 'l' }, find), find), { ...envelope, items: matches });
+  assert.deepEqual(await run(parse({ search: 'l', instance: 2 }, find), find), { ...envelope, items: matches.slice(1) });
+  assert.deepEqual(await run(parse({ search: 'l', instance: 3 }, find), find), { ...envelope, items: [] });
+  assert.throws(() => parse({ search: 'l', instance: 0 }, find), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ search: 'l', instance: '2' }, find), { code: 'EDITORS_SPEC_INVALID' });
+
+  assert.throws(() => parse({ index_within: 0 }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ index_within: 5, exportedIndexWithin: 3 }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ index_within: 5, view: 'tables' }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseWorkflow(command, JSON.stringify({ url: base, index_within: 5 })),
+    { code: 'EDITORS_TARGET_INVALID' });
+  const nativeEnvelope = { ...envelope, offsetUnit: 'utf16_google_docs_body' };
+  const nativeParagraphs = [
+    { kind: 'paragraph', paragraph: 1, text: 'l😀', startIndex: 1, endIndex: 5 },
+    { kind: 'paragraph', paragraph: 2, text: '', startIndex: 5, endIndex: 6 },
+    { kind: 'paragraph', paragraph: 3, text: 'last', startIndex: 6, endIndex: 11 },
+  ];
+  const plain = { plainText: 'l😀\r\n\r\nlast\r\n' };
+  for (const [index_within, paragraph] of [[3, 0], [4, 0], [5, 1], [6, 2], [10, 2]]) {
+    assert.deepEqual(await run(parse({ index_within }), command, plain), {
+      ...nativeEnvelope, items: [nativeParagraphs[paragraph]],
+    });
+  }
+  await assert.rejects(run(parse({ index_within: 11 }), command, plain), { code: 'EDITORS_RANGE_INVALID' });
+  await assert.rejects(run(parse({ index_within: 5 }), command), { code: 'EDITORS_UI_UNSUPPORTED' });
+  await assert.rejects(run(parse({ index_within: 5 }), command, { plainText: 'stale TXT' }),
+    { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run(parse({ index_within: 5 }), command, { ...plain, changeAfter: 2 }),
+    { code: 'EDITORS_TARGET_UNVERIFIED' });
   await assert.rejects(run(spec, command, { wrongTab: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
-  await assert.rejects(run(footnotes, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
-  await assert.rejects(run(headers, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(run(footnotes, command, { changeAfter: 1 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(run(headers, command, { changeAfter: 1 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
 });
 
 test('DOCX text runs keep direct styles, link scope and Unicode positions in nested tables', () => {
