@@ -115,6 +115,8 @@ test('the packaged CLI exposes only declared passive commands and never returns 
     + '\nexport const runVisualSession=({operation,args})=>browser.perform(operation,args);\nconst browser=sheetBrowser(' + JSON.stringify(normal) + ');');
   const env = file => ({ TRELIO_VISUAL_SESSION_MODULE_URL: pathToFileURL(file).href, TRELIO_SKILL_ID: 'google-editors-web' });
   const before = await readdir(directory);
+  const tsv = ['export-file', '--spec', JSON.stringify({ url, mime_type: 'text/tab-separated-values' })];
+  assert.equal((await runEditors(tsv, env(oldHost))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   for (const [name, input, key, expected] of [
     ['read-sheet-range', spec, 'values', [['001','12,4']]],
     ['find-sheet-rows', { ...spec, column: 1, value: '001' }, 'matches', [{ row: 2, values: ['001','12,4'] }]],

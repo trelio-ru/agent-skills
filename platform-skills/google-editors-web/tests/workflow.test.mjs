@@ -20,6 +20,8 @@ test('editor exports resolve Drive IDs and MIME types without losing the source 
   assert.deepEqual(parseWorkflow(command, JSON.stringify({ url: sheetUrl, format: 'csv', mime_type: 'text/csv' })),
     { kind: 'spreadsheets', id: 'synthetic_sheet_1234', url: sheetUrl, format: 'csv', firstSheet: true });
   assert.equal(parseWorkflow(command, JSON.stringify({ url: sheetUrl, format: 'csv' })).firstSheet, undefined);
+  assert.deepEqual(parseWorkflow(command, JSON.stringify({ url: sheetUrl, mime_type: 'text/tab-separated-values' })),
+    { kind: 'spreadsheets', id: 'synthetic_sheet_1234', url: sheetUrl, format: 'tsv', firstSheet: true });
   for (const url of [
     'https://drive.google.com/file/d/' + id + '/view?resourcekey=test-key',
     open + '&resourcekey=test-key',
@@ -40,6 +42,8 @@ test('editor exports resolve Drive IDs and MIME types without losing the source 
     { url: 'https://drive.google.com/drive/folders/' + id, mime_type: 'application/pdf' },
     { id, mime_type: 'image/png' },
     { id, format: 'txt', mime_type: 'application/pdf' },
+    { url: sheetUrl, format: 'tsv', mime_type: 'text/csv' },
+    { url: docUrl, mime_type: 'text/tab-separated-values' },
     { url: docUrl, mime_type: 'application/vnd.oasis.opendocument.spreadsheet' },
     { id, mime_type: 'text/plain', print_layout: { paper_size: 'A4', orientation: 'portrait' } },
   ]) assert.throws(() => parseWorkflow(command, JSON.stringify(input)), /EDITORS_(?:TARGET|SPEC)_INVALID/u);

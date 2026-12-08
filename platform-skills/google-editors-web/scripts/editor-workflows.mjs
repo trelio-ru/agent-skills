@@ -72,6 +72,8 @@ export const fieldCheckPolicy = {
 export const pickerFieldLabels = Object.freeze(UI.pickerSearch);
 const downloadFormats = {
   csv: { kind: 'spreadsheets', mime: 'text/csv', label: /(?:CSV|запятыми)/iu, query: ['Comma', 'Формат'] },
+  tsv: { kind: 'spreadsheets', mime: 'text/tab-separated-values', label: /(?:TSV|табуляци)/iu,
+    query: [['Tab', 'current sheet'], ['Формат', 'текущий лист', 'табуляци']] },
   xlsx: { kind: 'spreadsheets', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', label: /XLSX/iu, query: ['Microsoft', 'Microsoft'] },
   txt: { kind: 'document', mime: 'text/plain', label: /(?:TXT|plaintext)/iu, query: ['Plain', 'Текст в формате'] },
   md: { kind: 'document', mime: 'text/markdown', label: /(?:Markdown|\(\.?md\))/iu, query: ['.md', '.md'] },
@@ -222,9 +224,9 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
 
   const options = { format: selectedFormat, ...(title !== undefined ? { title } : {}),
     ...(layout !== undefined ? { print_layout: layout } : {}),
-    // The connector's file-level CSV export picks the first tab. Preserve the
-    // original short-format command for callers targeting the active tab.
-    ...(requestedMime === 'text/csv' ? { firstSheet: true } : {}) };
+    // File-level delimited export picks the first tab. The pre-existing
+    // short CSV command still serves callers targeting the active tab.
+    ...(requestedMime === 'text/csv' || selectedFormat === 'tsv' ? { firstSheet: true } : {}) };
   const link = url == null ? null : exportLink(url);
   if (link?.kind === 'drive-folder' || link && id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
   if (link && link.kind !== 'drive-file') {
@@ -2198,7 +2200,16 @@ async function openDownloadControl(editor, format) {
   // type label, and still require one exact visible menu destination.
   const rule = downloadFormats[format];
   const query = format === 'pdf' && editor.spec.kind === 'spreadsheets' ? '.pdf' : rule.query[Number(russian)];
-  const { frame, item } = await editor.control(label => rule.label.test(label.replace(/\s+/gu, '')), 'menuitem', query, undefined, true);
+  const exactFormat = label => rule.label.test(label.replace(/\s+/gu, ''));
+  let choice;
+  for (const fragment of Array.isArray(query) ? query : [query]) {
+    // Some localized labels describe the current sheet without a common
+    // format prefix. Check only the still-open menu and stop at its first
+    // complete, unique observation of the requested format.
+    choice = await editor.control(exactFormat, 'menuitem', fragment, undefined, true);
+    if (choice.item) break;
+  }
+  const { frame, item } = choice;
   if (!item) {
     // Escape closes the submenu first and then its parent File menu. The
     // reader can still show the document when only this format is missing.
@@ -2332,7 +2343,7 @@ async function exportFile(editor, sheetPdfExport) {
     return exportSheetPdf(editor, layout);
   }
   if (editor.spec.firstSheet) {
-    editor.stage = 'csv_first_sheet';
+    editor.stage = `${format}_first_sheet`;
     const tabs = exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
     const [first] = tabs;
     // All sheets offers visible tabs. A hidden physical first tab cannot be

@@ -379,22 +379,29 @@ test('structured XLSX reads preserve physical positions, merged cells and native
   ]);
 });
 
-test('CSV MIME exports the physical first tab while legacy format follows the supplied gid', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'editor-csv-first-'));
+test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-delimited-first-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const book = 'https://docs.google.com/spreadsheets/d/synthetic_csv_book/edit';
   const firstUrl = book + '#gid=987';
   const secondUrl = book + '#gid=0';
   const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   const first = 'First physical sheet', second = 'Selected sheet';
-  for (const [mode, firstState, openedUrl, currentMenuLabel, wanted, errorCode, secondState = 'visible'] of [
-    ['mime_type', 'visible', secondUrl, second, ['xlsx', firstUrl]],
-    ['mime_type', 'visible', firstUrl, second, ['xlsx', firstUrl]],
-    ['mime_type', 'visible', firstUrl, 'Unexpected sheet', ['xlsx'], 'EDITORS_TARGET_UNVERIFIED'],
-    ['format', 'visible', secondUrl, second, [secondUrl]],
-    ['mime_type', 'hidden', secondUrl, second, ['xlsx'], 'EDITORS_FIRST_SHEET_HIDDEN'],
-    ['mime_type', 'visible', firstUrl, second, ['xlsx', firstUrl], undefined, 'hidden'],
+  for (const { request, openedUrl = secondUrl, firstState = 'visible', secondState = 'visible',
+    currentMenuLabel = second, wanted = ['xlsx', firstUrl], errorCode, russian = false } of [
+    { request: { mime_type: 'text/csv' } },
+    { request: { mime_type: 'text/csv' }, openedUrl: firstUrl },
+    { request: { mime_type: 'text/csv' }, openedUrl: firstUrl, currentMenuLabel: 'Unexpected sheet',
+      wanted: ['xlsx'], errorCode: 'EDITORS_TARGET_UNVERIFIED' },
+    { request: { format: 'csv' }, wanted: [secondUrl] },
+    { request: { mime_type: 'text/csv' }, firstState: 'hidden', wanted: ['xlsx'], errorCode: 'EDITORS_FIRST_SHEET_HIDDEN' },
+    { request: { mime_type: 'text/csv' }, openedUrl: firstUrl, secondState: 'hidden' },
+    { request: { mime_type: 'text/tab-separated-values' } },
+    { request: { format: 'tsv' }, russian: true },
+    { request: { format: 'tsv' }, firstState: 'hidden', wanted: ['xlsx'], errorCode: 'EDITORS_FIRST_SHEET_HIDDEN' },
   ]) {
+    const tsv = request.format === 'tsv' || request.mime_type === 'text/tab-separated-values';
+    const expectedMime = tsv ? 'text/tab-separated-values' : 'text/csv';
     const archive = fixtureArchive({
       'xl/workbook.xml': `<workbook><sheets><sheet name="${first}" r:id="main" state="${firstState}"/><sheet name="${second}" r:id="other" state="${secondState}"/></sheets></workbook>`,
       'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
@@ -432,24 +439,27 @@ test('CSV MIME exports the physical first tab while legacy format follows the su
           return { ...observed, kind: 'trelio.browser-file/v1', mimeType: xlsxMime, filePath: filename,
             expiresAt: Date.now() + 60_000, sizeBytes: archive.length, sha256: createHash('sha256').update(archive).digest('hex') };
         }
-        assert.equal(args.x, 6);
+        assert.equal(args.x, tsv ? 8 : 6);
         transfers.push(url);
-        return { ...observed, kind: 'trelio.browser-file/v1', mimeType: 'text/csv' };
+        return { ...observed, kind: 'trelio.browser-file/v1', mimeType: expectedMime };
       }
       assert.equal(op, 'read-text');
       const menus = {
-        editor: [item('File', 1), item('All sheets', 3, 'button'), item(first, 9, 'button')],
-        file: [item('Download', 2)],
-        download: [item('Microsoft Excel (.xlsx)', 5), item('Comma-separated values (.csv)', 6)],
+        editor: [item(russian ? 'Файл' : 'File', 1), item('All sheets', 3, 'button'), item(first, 9, 'button')],
+        file: [item(russian ? 'Скачать' : 'Download', 2)],
+        // The localized TSV label can have a mnemonic split and no prefix.
+        // Its fallback observation must not select the nearby CSV entry.
+        download: [item('Microsoft Excel (.xlsx)', 5), item(russian ? 'Формат CSV' : 'Comma-separated values (.csv)', 6),
+          item(russian ? 'T SV (текущий лист)' : 'Tab-separated values (.tsv)', 8)],
         sheets: url === firstUrl ? [item(currentMenuLabel, 7)] : [item(first, 4)],
       };
       return { ...observed, controls: menus[view].filter(control => !args.controlQuery
         || control.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
     };
-    const spec = parseWorkflow('export-file', JSON.stringify({ url: openedUrl, [mode]: mode === 'format' ? 'csv' : 'text/csv' }));
+    const spec = parseWorkflow('export-file', JSON.stringify({ url: openedUrl, ...request }));
     const output = executeWorkflow('export-file', spec, perform, { internalOfficeExports: true });
-    if (errorCode) await assert.rejects(output, { code: errorCode, stage: 'csv_first_sheet' });
-    else assert.equal((await output).mimeType, 'text/csv');
+    if (errorCode) await assert.rejects(output, { code: errorCode, stage: tsv ? 'tsv_first_sheet' : 'csv_first_sheet' });
+    else assert.equal((await output).mimeType, expectedMime);
     assert.deepEqual(transfers, wanted);
   }
 });
