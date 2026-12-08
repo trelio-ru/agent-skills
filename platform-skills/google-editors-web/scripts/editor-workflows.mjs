@@ -3014,21 +3014,33 @@ async function deleteDocumentRange(editor, { range, expectedText }) {
   if (before !== docxText && before !== docxText + '\n') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
 
   editor.stage = 'range_preflight';
-  const [first, ...later] = paragraphs;
-  // The initial section occupies Docs index zero. Only the plain first
-  // paragraph can use this mapping. Offset claims in the ordinary DOCX
-  // projections include other structures and have a different contract.
-  const start = range.startIndex - 1, end = range.endIndex - 1;
-  const segments = new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(first);
-  const boundary = offset => offset === first.length || segments.containing(offset)?.index === offset;
-  if (end > first.length || !boundary(start) || !boundary(end)
-    || first.slice(start, end) !== expectedText) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+  // The initial Docs section occupies index zero. Every verified plain
+  // paragraph contributes its UTF-16 text plus one terminating newline,
+  // including an empty paragraph. At the newline itself, the next offset
+  // would cross the current paragraph and must fail before any click.
+  let start = range.startIndex - 1, end = range.endIndex - 1;
+  let index = 0;
+  while (index < paragraphs.length && start > paragraphs[index].length) {
+    const stride = paragraphs[index].length + 1;
+    start -= stride;
+    end -= stride;
+    index++;
+  }
+  const paragraph = paragraphs[index];
+  if (paragraph === undefined || end > paragraph.length) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+
+  const segments = new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(paragraph);
+  const boundary = offset => offset === paragraph.length || segments.containing(offset)?.index === offset;
+  if (!boundary(start) || !boundary(end) || paragraph.slice(start, end) !== expectedText) {
+    throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+  }
 
   // Both independent exports anchor the requested text. The one-match
   // dialog additionally proves Google's actual selection in this exact tab.
   const edit = { search: expectedText, replacement: '' };
   const expected = expectedDocumentReplacement(before, edit, editor.stage);
-  const expectedParagraphs = [first.slice(0, start) + first.slice(end), ...later];
+  const expectedParagraphs = [...paragraphs];
+  expectedParagraphs[index] = paragraph.slice(0, start) + paragraph.slice(end);
   // The protected TXT reader cannot verify a zero-byte native export.
   if (!expectedParagraphs.some(paragraph => paragraph.length)) {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
