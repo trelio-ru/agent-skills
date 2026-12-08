@@ -183,6 +183,7 @@ export const workflowCommands = Object.freeze([
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'import-office-file', 'convert-office-file', 'move-drive-file',
+  'trash-drive-file',
   'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
   'search-drive', 'recent-drive-files', 'read-drive-profile',
@@ -196,6 +197,7 @@ const fields = {
   'resolve-drive-folder-item': ['rowIndex', 'name'],
   'download-drive-original': [],
   'read-drive-metadata': [],
+  'trash-drive-file': ['folderUrl'],
   'move-drive-file': ['sourceFolderUrl', 'destinationFolderUrl'],
   'upload-drive-file': ['file'],
   'import-office-file': ['file', 'newTitle'],
@@ -329,6 +331,7 @@ export function parseWorkflow(name, raw) {
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const optional = ['title'];
+  if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
   if (name === 'fetch-drive-file-version') optional.push('view', 'offset', 'limit');
@@ -431,6 +434,11 @@ export function parseWorkflow(name, raw) {
     : (driveFileVersionCommands.includes(name) || name === 'move-drive-file') && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
   const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
   if (name === 'read-drive-metadata') return driveMetadataSpec(link, spec.title);
+  if (name === 'trash-drive-file') {
+    if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return { ...driveMetadataSpec(link, spec.title),
+      ...(Object.hasOwn(spec, 'folderUrl') ? { folder: editorLink(spec.folderUrl, 'drive-folder') } : {}) };
+  }
   if (name === 'move-drive-file') {
     if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
     return { ...driveMetadataSpec(link, spec.title), sourceFolder: editorLink(spec.sourceFolderUrl, 'drive-folder'),
@@ -2682,7 +2690,7 @@ async function driveFolderRows(editor, opened, spec, resolveLink) {
   return driveRowReference(editor, spec.name, spec.rowIndex);
 }
 
-async function driveRowReference(editor, name, rowIndex, expectedCount) {
+async function selectDriveRow(editor, name, rowIndex, expectedCount) {
   const match = rows => rows.filter(item => item.role === 'row' && item.rowIndex === rowIndex && item.label === name);
   let rowFrame = await editor.observe({ controlView: 'rows', controlQuery: name });
   let rows = match(rowFrame.controls);
@@ -2723,6 +2731,11 @@ async function driveRowReference(editor, name, rowIndex, expectedCount) {
     }
   };
   await verifySelected();
+  return verifySelected;
+}
+
+async function driveRowReference(editor, name, rowIndex, expectedCount) {
+  const verifySelected = await selectDriveRow(editor, name, rowIndex, expectedCount);
   // The host binds the intercepted Copy Link result to the exact visible
   // list and fresh click. No new tabs, Drive mutations or clipboard read.
   editor.stage = 'drive_copy_link';
@@ -2732,6 +2745,58 @@ async function driveRowReference(editor, name, rowIndex, expectedCount) {
   const target = editorLink(receipt.url);
   await verifySelected();
   return { kind: target.kind, name, rowIndex, id: target.id, url: target.url };
+}
+
+function driveViewerShowsTrash(frame, title) {
+  const banner = /^(?:Файл находится в корзине\.|This file is in (?:the |your )?(?:trash|bin)\.?)$/iu;
+  return frame.text.split('\n').some(line => line !== title && banner.test(line));
+}
+
+async function trashDriveFile(viewer, spec) {
+  viewer.stage = 'drive_trash_viewer';
+  // The committed viewer address can arrive before either its File menu or
+  // its read-only Trash banner. Wait for one of those two resolved states.
+  const opened = viewer.verifyTitle(await waitForDriveObservation(viewer, await viewer.reopen(), view =>
+    driveViewerShowsTrash(view, visibleEditorTitle(view.title, 'drive-file'))
+    || view.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label))));
+  const title = visibleEditorTitle(opened.title, 'drive-file');
+  const reference = { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title, trashed: true };
+  if (driveViewerShowsTrash(opened, title)) return { ...reference, outcome: 'unchanged' };
+
+  // The viewer names the exact file, but the Trash action lives in Drive's
+  // list. Names locate candidates only. Chromium exposes the button only
+  // when the selected native row still carries the file ID from the URL.
+  const search = new URL('/drive/search', DRIVE);
+  search.searchParams.set('q', title);
+  const collection = { ...(spec.folder ?? { kind: 'drive-search', url: search.href }), collection: true };
+  const list = new Editor(viewer.perform, collection, viewer.platform);
+  list.sessionId = viewer.sessionId;
+  const initial = await list.reopen();
+  let cursor, action;
+  do {
+    const page = await driveOrderedPage(list, initial, { ...collection, cursor }, { includeLinks: false });
+    for (const { name, rowIndex } of page.items) {
+      if (name !== title) continue;
+      list.stage = 'drive_trash_selection';
+      await selectDriveRow(list, name, rowIndex, page.rowCount);
+      const observed = await list.observe({ driveTrashFileId: spec.id });
+      if (observed.controls.length === 1) { action = { frame: observed, item: observed.controls[0] }; break; }
+    }
+    cursor = page.nextCursor;
+  } while (!action && cursor);
+  if (!action) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_trash_selection');
+
+  list.stage = viewer.stage = 'drive_trash_readback';
+  let browser;
+  try { await list.click(action); } catch (error) { browser = error?.browser; }
+  try {
+    await waitForDriveObservation(viewer, await viewer.reopen(), frame => driveViewerShowsTrash(frame, title));
+    return { ...reference, outcome: 'verified' };
+  } catch (error) {
+    // Neither a clicked button nor an absent search result determines what
+    // happened. The exact viewer must show the persisted Trash state.
+    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', viewer.stage, 'unknown', browser ?? error?.browser);
+  }
 }
 
 async function downloadDriveOriginal(editor, internalDriveRead = false) {
@@ -3412,6 +3477,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'fetch-drive-file-version') return fetchDriveFileVersion(editor, spec);
   if (name === 'upload-drive-file-version') return uploadDriveFileVersion(editor, spec);
   if (name === 'move-drive-file') return moveDriveFile(editor, spec);
+  if (name === 'trash-drive-file') return trashDriveFile(editor, spec);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {

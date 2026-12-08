@@ -247,9 +247,13 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const captureCopyLink = !guest && host.VISUAL_COPIED_REFERENCE_API === 'trelio.visual-copied-reference/v1';
-    const driveCollectionControls = rowControls && captureCopyLink
+    const exactDriveRows = rowControls
       && host.VISUAL_ROW_VIEWPORT_API === 'trelio.visual-row-viewport/v1'
       && host.VISUAL_EXACT_PAGE_CONTROLS_API === 'trelio.visual-exact-page-controls/v1';
+    const driveCollectionControls = exactDriveRows && captureCopyLink;
+    if (operation === 'trash-drive-file' && (!exactDriveRows || host.VISUAL_DRIVE_TRASH_FILE_API !== 'trelio.visual-drive-trash-file/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (operation === 'read-drive-profile'
       && host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'move-drive-file' && (!driveMovePicker || !embeddedText || !driveCollectionControls

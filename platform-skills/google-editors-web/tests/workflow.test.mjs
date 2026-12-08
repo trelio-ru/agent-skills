@@ -13,6 +13,22 @@ const docUrl = 'https://docs.google.com/document/d/synthetic_document_1234/edit'
 const sheetUrl = 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit#gid=0';
 const docSpec = { url: docUrl, title: 'Fixture', search: 'first marker', replacement: 'second marker' };
 
+test('Trash workflow uses the exact file viewer and leaves an already trashed file alone', async () => {
+  const command = 'trash-drive-file';
+  const { spec } = parseCommand([command, '--spec', JSON.stringify({ url: docUrl })]);
+  assert.equal(spec.url, 'https://drive.google.com/file/d/synthetic_document_1234/view');
+  const seen = [];
+  const result = await executeWorkflow(command, spec, async (op, args) => {
+    seen.push(op);
+    if (op === 'navigate') assert.equal(args.url, spec.url);
+    return { state: 'ready', sessionId: 'private', title: 'Fixture', documentReference: spec.url,
+      text: 'Fixture\nФайл находится в корзине.', controls: [] };
+  });
+  assert.deepEqual(seen, ['navigate', 'read-text']);
+  assert.deepEqual(result, { kind: 'document', id: 'synthetic_document_1234', title: 'Fixture', url: docUrl,
+    trashed: true, outcome: 'unchanged' });
+});
+
 test('Drive profile reads the current account link in the exact private page without input', async () => {
   const command = 'read-drive-profile';
   const { spec } = parseCommand([command]);
