@@ -3374,8 +3374,8 @@ async function readFileComments(editor, opened, spec) {
 // Whole-book snapshots let read-back distinguish a single new thread even
 // when an old comment has the same author, text and cell. The cap bounds any
 // preflight scroll before a mutation and requires the last visible page.
-async function sheetDiscussionSnapshot(editor, limit) {
-  const page = await readFileComments(editor, await editor.observe(), { kind: 'spreadsheets', limit });
+async function sheetDiscussionSnapshot(editor, limit, opened) {
+  const page = await readFileComments(editor, opened ?? await editor.observe(), { kind: 'spreadsheets', limit });
   if (page.nextCursor || page.items.some(item => item.textLimited)) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
@@ -3466,25 +3466,45 @@ async function prepareSheetDiscussion(editor, step) {
 
 async function createSheetDiscussion(editor, step, before) {
   const { frame, item } = await prepareSheetDiscussion(editor, step);
+  const reference = { url: editor.url, sheet: step.sheet, address: step.address };
   editor.stage = 'sheet_comment_submit';
   let diagnostic;
   try {
     await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label });
-  } catch (error) { diagnostic = error.browser; }
+  } catch (error) { diagnostic = error?.browser; }
 
   // A dropped input reply can follow an actual commit. Reconcile only by
   // reading this workbook and stop the batch unless exactly one card landed.
+  let recover = false;
   try {
     const until = performance.now() + 2_000;
     do {
       const after = await sheetDiscussionSnapshot(editor, sheetDiscussionLimit);
       const outcome = sheetDiscussionDelta(before, after, step);
       if (outcome === 'verified') return after;
-      if (outcome === 'conflict') break;
+      recover = outcome === 'unchanged';
+      if (!recover) break;
       await delay(250);
     } while (performance.now() < until);
-  } catch (error) { diagnostic ??= error.browser; }
-  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'sheet_comment_readback', 'unknown', diagnostic);
+  } catch (error) {
+    diagnostic ??= error?.browser;
+    recover = error instanceof EditorFailure && ['EDITORS_UI_UNSUPPORTED', 'EDITORS_TARGET_UNVERIFIED'].includes(error.code);
+  }
+  if (recover) {
+    try {
+      // The inline panel can remain unavailable after the comment has been
+      // saved. Reopen the same gid once, as the ordinary comment reader does.
+      // Validate the live session and exact workbook before navigating. A
+      // complete but conflicting diff never takes this recovery path.
+      await editor.observe({ includeControls: false });
+      const location = new URL(editor.spec.navigationUrl ?? reference.url);
+      location.hash = new URL(reference.url).hash;
+      const opened = await editor.navigate(location.href, { knownEditor: true });
+      const after = await sheetDiscussionSnapshot(editor, sheetDiscussionLimit, opened);
+      if (sheetDiscussionDelta(before, after, step) === 'verified') return after;
+    } catch (error) { diagnostic ??= error?.browser; }
+  }
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'sheet_comment_readback', 'unknown', diagnostic), { reference });
 }
 
 async function bulkUpdateFileComments(editor, spec) {
@@ -3534,7 +3554,7 @@ async function bulkUpdateFileComments(editor, spec) {
       const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
       throw Object.assign(new EditorFailure(cause.code, cause.stage,
         report.verified && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome, cause.browser),
-      { batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
+      { reference: cause.reference, batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
     }
   }
   return { outcome: 'verified', verification: 'visible_sheet_discussions', batch: report };
