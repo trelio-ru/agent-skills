@@ -139,7 +139,7 @@ test('row search scans the whole rectangle and projects cells in requested order
   const command = 'search-sheet-rows';
   const targetAddress = url.replace('gid=12', 'gid=13');
   const base = { spreadsheet_url: url, spreadsheet_id: 'synthetic_spreadsheet', query: 'статус',
-    sheet_name: "'Test! O''Reilly'", range: "'Test! O''Reilly'!B2:D902", include_header_row: true,
+    sheet_name: "'Test! O''Reilly'", range: "'Test! O''Reilly'!B2:D902", include_header_row: true, header_row: 2,
     return_columns: ['D', 'B'], max_matching_rows: 1 };
   const csvText = 'skip\nunused,Код,статус,Примечание\nunused,001,До СТАТУСа,"A,B\r\nC"\n'
     + '\n'.repeat(898) + 'unused,002,статус,конец\n';
@@ -200,9 +200,11 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   const markers = ['PRESENTATION','SEMANTIC_CONTROLS','FORM_CHECKS','ATTACHMENT_REDIRECT','EMBEDDED_PICKER','DOCUMENT_REFERENCE']
     .map(name => "export const VISUAL_" + name + "_API = 'trelio.visual-" + name.toLowerCase().replaceAll('_','-') + "/v1';").join('\n');
   const oldHost = join(directory,'old.mjs'), host = join(directory,'host.mjs');
+  const searchFixture = { ...normal, csvText: csv
+    + 'outside needle,before\nfirst Needle,first\nother,middle\nsecond needle,second\nlast,none\noutside needle,after\n' };
   await writeFile(oldHost, markers + "\nexport function runVisualSession(){throw Error('old host should receive no operation')}");
   await writeFile(host, markers + "\nexport const VISUAL_INLINE_TEXT_API='trelio.browser-inline-text/v1';\n" + sheetBrowser.toString()
-    + '\nexport const runVisualSession=({operation,args})=>browser.perform(operation,args);\nconst browser=sheetBrowser(' + JSON.stringify(normal) + ');');
+    + '\nexport const runVisualSession=({operation,args})=>browser.perform(operation,args);\nconst browser=sheetBrowser(' + JSON.stringify(searchFixture) + ');');
   const env = file => ({ TRELIO_VISUAL_SESSION_MODULE_URL: pathToFileURL(file).href, TRELIO_SKILL_ID: 'google-editors-web' });
   const inputModule = join(directory, 'protected-input.mjs');
   await writeFile(inputModule, 'export const readSkillInput = async input => input;');
@@ -215,6 +217,21 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.equal(searchOutput.state, 'ready');
   assert.deepEqual(searchOutput.rows, [{ row: 2, values: ['12,4'] }]);
   assert.ok(!JSON.stringify(searchOutput).includes(searchInput.query));
+  const first = { row: 5, values: ['first'] }, second = { row: 7, values: ['second'] };
+  for (const [options, includedHeaderRow, matchingRows, rows] of [
+    [{ include_header_row: true }, null, 2, [first, second]],
+    [{ include_header_row: true, header_row: 5 }, 5, 1, [first, second]],
+    [{ include_header_row: true, header_row: 3 }, null, 2, [first, second]],
+    [{ include_header_row: true, header_row: 9 }, null, 2, [first, second]],
+    [{ include_header_row: true, header_row: null }, null, 2, [first, second]],
+    [{}, null, 1, [second]],
+  ]) {
+    const result = await runEditors(search, { ...env(host), TRELIO_BROWSER_SESSION_MODULE_URL: pathToFileURL(inputModule).href }, {
+      spreadsheet_url: url, range: 'A5:B8', query: 'needle', return_columns: ['B'], ...options,
+    });
+    assert.deepEqual(result, { schemaVersion: 1, state: 'ready', url, sheet: null, range: 'A5:B8',
+      representation: 'displayed_values', columns: ['B'], includedHeaderRow, matchingRows, rows }, JSON.stringify(options));
+  }
   const comment = ['bulk-update-file-comments', '--input-stdin'];
   const commentInput = { url, comments: [{ content: 'synthetic comment', sheet_cell_range: 'Example!A2' }] };
   const signedInput = JSON.parse(await readFile(join(directory, 'trelio-skill-input.json'), 'utf8'));

@@ -535,7 +535,9 @@ function parseSheetSearchSpec(spec) {
   const { sheet } = target;
   range = target.range;
   const { startRow, startColumn, endColumn } = parseRange(range, sheetSearchBounds);
-  const { header_row: headerRow = startRow, include_header_row: includeHeader = false,
+  // The connector defaults to physical row one when a header is requested.
+  // A range that starts later can still match its first scanned row.
+  const { include_header_row: includeHeader = false, header_row: headerRow = includeHeader ? 1 : startRow,
     return_columns: letters, column_numbers: offsets, max_columns: maxColumns = 100 } = spec;
   const maxMatches = spec.max_matching_rows ?? spec.max_rows ?? 100;
   const width = endColumn - startColumn + 1;
