@@ -1124,7 +1124,14 @@ test('native slide links map to PPTX positions only while the browser order is u
       + '<p:txBody><a:p><a:r><a:t>Body comes first</a:t></a:r></a:p></p:txBody></p:sp>'
       + '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Heading"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
       + '<p:txBody><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
-    'ppt/slides/_rels/slide1.xml.rels': '<Relationships><Relationship Id="notes" Type="ooxml/notesSlide" Target="../notesSlides/notesSlide7.xml"/></Relationships>',
+    'ppt/slides/_rels/slide1.xml.rels': '<Relationships><Relationship Id="notes" Type="ooxml/notesSlide" Target="../notesSlides/notesSlide7.xml"/>'
+      + '<Relationship Id="layout" Type="ooxml/slideLayout" Target="/ppt/slideLayouts/slideLayout3.xml"/></Relationships>',
+    'ppt/slideLayouts/slideLayout3.xml': '<p:sldLayout type="picTx"><p:cSld name="Picture &amp; text"><p:spTree>'
+      + '<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+      + '<p:txBody><a:p><a:r><a:t>Layout prompt</a:t></a:r></a:p></p:txBody></p:sp>'
+      + '<p:pic><p:nvPicPr><p:nvPr><p:ph type="pic" idx="7"/></p:nvPr></p:nvPicPr></p:pic>'
+      + '<p:graphicFrame><p:nvGraphicFramePr><p:nvPr><p:ph idx="3"/></p:nvPr></p:nvGraphicFramePr></p:graphicFrame>'
+      + '<p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr></p:sp></p:spTree></p:cSld></p:sldLayout>',
     'ppt/notesSlides/notesSlide7.xml': '<p:notes><p:cSld><p:spTree><p:sp><p:nvSpPr>'
       + '<p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
       + '<p:txBody><a:p><a:r><a:t>Confirm &amp; introduce</a:t></a:r></a:p><a:p><a:r><a:t>Questions</a:t></a:r></a:p></p:txBody>'
@@ -1226,6 +1233,13 @@ test('native slide links map to PPTX positions only while the browser order is u
   ]);
   assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
 
+  const secondLayout = { name: 'Picture & text', type: 'picTx', placeholders: [
+    { index: 0, type: 'title' }, { index: 7, type: 'pic' }, { index: 3 },
+  ] };
+  await rewriteFixture();
+  assert.deepEqual((await read({ view: 'layout' })).items, [{ slide: 2, layout: secondLayout, slideId: 'second', url }]);
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+
   const readsWithoutExport = downloads;
   orderedFault = 'page-link';
   await assert.rejects(read(allSlides), { code: 'EDITORS_TARGET_UNVERIFIED', stage: 'slide_order' });
@@ -1237,13 +1251,19 @@ test('native slide links map to PPTX positions only while the browser order is u
 
   for (const fault of ['export-link', 'export-order']) {
     orderedFault = fault;
-    await rewriteFixture();
-    await assert.rejects(read(allSlides), { code: 'EDITORS_EXPORT_UNVERIFIED', stage: 'document_read' });
-    assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+    for (const view of ['outline', 'layout']) {
+      await rewriteFixture();
+      await assert.rejects(read({ ...allSlides, view }), { code: 'EDITORS_EXPORT_UNVERIFIED', stage: 'document_read' });
+      assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+    }
   }
   await rewriteFixture();
   assert.deepEqual((await read({ url: presentationUrl })).items, [
     { slide: 1, title: 'First' }, { slide: 2, title: 'Second' },
+  ]);
+  await rewriteFixture();
+  assert.deepEqual((await read({ url: presentationUrl, view: 'layout' })).items, [
+    { slide: 1, layout: null }, { slide: 2, layout: secondLayout },
   ]);
   assert.deepEqual(orderedOffsets, []);
 });
@@ -1272,7 +1292,7 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
     });
     return { result, calls: (await import(module)).calls };
   };
-  const exact = { url: presentationUrl, slideId: 'second' };
+  const exact = { url: presentationUrl, slideId: 'second', view: 'layout' };
   const ordered = await run('ordered', ['SLIDE_REFERENCE', 'ORDERED_ITEMS', 'GOOGLE_SLIDE_MAP'], exact);
   assert.equal(ordered.result.code, 'EDITORS_BROWSER_UNAVAILABLE');
   assert.deepEqual(ordered.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
@@ -2257,6 +2277,29 @@ test('PPTX slide properties keep declared backgrounds, inheritance and hidden sl
   files['ppt/slideLayouts/_rels/slideLayout5.xml.rels'] = link('slideMaster', '../../outside.xml');
   assert.throws(() => read(3), /EDITORS_OFFICE_EXPORT_INVALID/u);
   assert.deepEqual(read(2), [expected[1]]);
+});
+
+test('PPTX layout reads the declared internal relationship only', () => {
+  const files = {
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="main"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/slide" Target="slides/slide2.xml"/></Relationships>',
+    'ppt/slides/slide2.xml': '<p:sld/>',
+    'ppt/slideLayouts/slideLayout1.xml': '<p:sldLayout><p:cSld name="Unrelated"><p:spTree/></p:cSld></p:sldLayout>',
+    'ppt/slideLayouts/slideLayout3.xml': '<p:sldLayout><p:cSld><p:spTree/></p:cSld></p:sldLayout>',
+  };
+  const relationPath = 'ppt/slides/_rels/slide2.xml.rels';
+  const rel = (id, target, mode = '') => `<Relationship Id="${id}" Type="ooxml/slideLayout" Target="${target}"${mode}/>`;
+  const read = () => [...exportedPresentationStructure(fixtureArchive(files), 1, 'layout')];
+  const links = (...entries) => { files[relationPath] = `<Relationships>${entries.join('')}</Relationships>`; };
+  assert.deepEqual(read(), [{ slide: 1, layout: null }]);
+  links(rel('layout', '../slideLayouts/slideLayout3.xml'));
+  assert.deepEqual(read(), [{ slide: 1, layout: { placeholders: [] } }]);
+  links(rel('layout', '../slideLayouts/slideLayout3.xml'), rel('other', '../slideLayouts/slideLayout1.xml'));
+  assert.throws(read, /EDITORS_OFFICE_EXPORT_INVALID/u);
+  links(rel('layout', '../slideLayouts/slideLayout3.xml', ' TargetMode="External"'));
+  assert.throws(read, /EDITORS_OFFICE_EXPORT_INVALID/u);
+  links(rel('layout', '../slideLayouts/slideLayout4.xml'));
+  assert.throws(read, /EDITORS_OFFICE_EXPORT_INVALID/u);
 });
 
 test('PPTX speaker notes use only the linked notes body and never copy master text', () => {

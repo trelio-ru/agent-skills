@@ -794,7 +794,7 @@ export function parseWorkflow(name, raw) {
   if (structural) {
     const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables', 'footnotes', 'headers-footers', 'text-runs', 'sections']
       : name === 'read-workbook-structure' ? ['named-ranges']
-      : ['slides', 'outline', 'tables', 'elements', 'notes', 'properties'];
+      : ['slides', 'outline', 'tables', 'elements', 'notes', 'properties', 'layout'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
       || ['footnotes', 'headers-footers', 'text-runs', 'sections'].includes(spec.view)
         && (Object.hasOwn(spec, 'paragraph') || Object.hasOwn(spec, 'exportedIndexWithin'))

@@ -64,7 +64,8 @@ metadata:
   В `blocks` и `text` абзац задаёт `paragraph` или `exportedIndexWithin`.
   `find-exported-document-range` ищет `search` по тем же смещениям.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает `slides`,
-  `outline`, `tables`, `elements`, `notes`, `properties` (фон и пропуск).
+  `outline`, `tables`, `elements`, `notes`, `properties` (фон и пропуск),
+  `layout` (имя, тип и заполнители макета в PPTX).
   `includeSlideIds` даёт ссылки, `includePageSize` — размер в EMU.
   `exportId` действует в PPTX.
 - Передавай `nextOffset` в `spec.offset` с теми же аргументами.

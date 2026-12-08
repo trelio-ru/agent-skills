@@ -1034,11 +1034,14 @@ function slideShapeTree(xml, rootName) {
   return slide && first(slide.inner, 'p:spTree');
 }
 
+function placeholderMarker(nonVisual) {
+  const properties = nonVisual && first(nonVisual.inner, 'p:nvPr');
+  return properties && first(properties.inner, 'p:ph');
+}
+
 function* shapePlaceholders(tree) {
   for (const shape of nodes(tree?.inner ?? '', 'p:sp')) {
-    const metadata = first(shape.inner, 'p:nvSpPr');
-    const properties = metadata && first(metadata.inner, 'p:nvPr');
-    const marker = properties && first(properties.inner, 'p:ph');
+    const marker = placeholderMarker(first(shape.inner, 'p:nvSpPr'));
     if (marker) yield { ...marker.attributes, shape };
   }
 }
@@ -1134,6 +1137,25 @@ const slideElementTypes = {
   'p:cxnSp': { kind: 'connector', metadata: 'p:nvCxnSpPr', properties: 'p:spPr' },
   'p:grpSp': { kind: 'group', metadata: 'p:nvGrpSpPr', properties: 'p:grpSpPr' },
 };
+
+function exportedSlideLayout(read, slidePart) {
+  const part = slideLayoutPart(read, slidePart);
+  if (!part) return null;
+  const root = first(read(part), 'p:sldLayout');
+  const surface = root && first(root.inner, 'p:cSld');
+  const tree = surface && first(surface.inner, 'p:spTree');
+  if (!tree) invalid();
+  const placeholders = [];
+  // The layout defines slots in exported shape-tree order. Their indices
+  // describe slots in this layout, and their prompt text belongs to the layout.
+  for (const shape of children(tree.inner)) {
+    if (!Object.hasOwn(slideElementTypes, shape.name)) continue;
+    const marker = placeholderMarker(first(shape.inner, slideElementTypes[shape.name].metadata));
+    if (!marker) continue;
+    placeholders.push(definedProperties([['index', placeholderIndex(marker.attributes.idx)], ['type', marker.attributes.type]]));
+  }
+  return { ...definedProperties([['name', surface.attributes.name], ['type', root.attributes.type]]), placeholders };
+}
 
 const transformInteger = value => /^[-+]?\d+$/u.test(value ?? '') && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
 const drawingBoolean = value => ['1', 'true'].includes(value) ? true : ['0', 'false'].includes(value) ? false : undefined;
@@ -1281,6 +1303,10 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
     }
     if (view === 'properties') {
       yield { slide: index + 1, ...exportedSlideProperties(read, file, xml) };
+      continue;
+    }
+    if (view === 'layout') {
+      yield { slide: index + 1, layout: exportedSlideLayout(read, file) };
       continue;
     }
     const paragraphs = [...xml.matchAll(/<a:p(?=[\s>])[^<>]*>([\s\S]*?)<\/a:p>/gu)].map(match => slideText(match[1]));
