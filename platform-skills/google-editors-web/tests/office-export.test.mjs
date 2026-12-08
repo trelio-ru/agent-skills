@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -1592,15 +1592,16 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
   assert.ok(viewer.calls.every(call => !call.args.readOrderedItems && !call.args.readGoogleSlideMap));
 });
 
-test('a thumbnail downloads one native PNG with the exact slide pinned before and after the click', async () => {
+test('a thumbnail downloads one native PNG with the exact slide pinned before and after the click', async t => {
   const url = `${presentationUrl}#slide=id.synthetic_slide`;
   const parse = spec => parseWorkflow('export-slide-thumbnail', JSON.stringify(spec));
   const id = new URL(presentationUrl).pathname.split('/')[3];
   const connector = { presentation_id: id, slide_object_id: 'synthetic_slide' };
   const expected = parse({ url });
-  assert.deepEqual(parse(connector), expected);
-  assert.deepEqual(parse({ presentation_url: id, slide_object_id: 'synthetic_slide' }), expected);
-  assert.deepEqual(parse({ ...connector, presentation_url: url }), expected);
+  const medium = { ...expected, pngThumbnail: 800 };
+  assert.deepEqual(parse(connector), medium);
+  assert.deepEqual(parse({ presentation_url: id, slide_object_id: 'synthetic_slide' }), medium);
+  assert.deepEqual(parse({ ...connector, presentation_url: url }), medium);
   assert.equal(parse({ ...connector, presentation_url: `${presentationUrl}?resourcekey=0-test` }).navigationUrl,
     `${presentationUrl}?resourcekey=0-test#slide=id.synthetic_slide`);
   assert.throws(() => parse({ url: presentationUrl }), /EDITORS_TARGET_INVALID/u);
@@ -1609,31 +1610,130 @@ test('a thumbnail downloads one native PNG with the exact slide pinned before an
   assert.throws(() => parse({ ...connector, presentation_id: 'other_presentation_id', presentation_url: url }), /EDITORS_TARGET_INVALID/u);
   assert.throws(() => parse({ ...connector, presentation_url: 'https://other.invalid/presentation/d/' + id + '/edit' }), /EDITORS_TARGET_INVALID/u);
   assert.throws(() => parse({ ...connector, slide_object_id: 1 }), /EDITORS_SPEC_INVALID/u);
-  assert.throws(() => parse({ ...connector, thumbnail_size: 'MEDIUM' }), /EDITORS_UI_UNSUPPORTED/u);
-  let page = 'editor', slide = url, downloads = 0, changeAfter = false;
+  const large = parse({ ...connector, thumbnail_size: 'LARGE' });
+  assert.deepEqual(large, { ...expected, svgThumbnail: 1600 });
+  for (const format of [{ format: 'slide_svg' }, { mime_type: 'image/svg+xml' }]) {
+    assert.throws(() => parseWorkflow('export-file', JSON.stringify({ url, ...format })), /EDITORS_SPEC_INVALID/u);
+  }
+  assert.throws(() => parse({ ...connector, thumbnail_size: 'TINY' }), /EDITORS_SPEC_INVALID/u);
+  let page = 'editor', slide = url, changeAfter = false, originalInstead = false, tooSmall = false;
+  const downloads = [];
+  const directory = await mkdtemp(join(tmpdir(), 'editor-incomplete-thumbnail-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const attachments = join(directory, 'attachments');
+  await mkdir(attachments, { mode: 0o700 });
+  const shortFile = join(attachments, '755a7ff1-990f-4611-a30a-ee71c3762fc0.png');
+  const shortBytes = Buffer.from('synthetic host PNG receipt');
+  const undelivered = { filePath: shortFile, sizeBytes: shortBytes.length, expiresAt: Date.now() + 60_000,
+    sha256: createHash('sha256').update(shortBytes).digest('hex') };
   async function perform(operation, args) {
     const frame = { state: 'ready', sessionId: 'native', documentReference: slide };
     if (operation === 'navigate') { assert.equal(args.url, url); return frame; }
     if (operation === 'read-text') {
-      const label = { editor: 'Файл', file: 'Скачать ►', download: 'Изображение P N G (текущий слайд)' }[page];
+      const label = { editor: 'Файл', file: 'Скачать ►' }[page];
+      const controls = label ? [{ role: 'menuitem', label, x: 1, y: 1 }] : [
+        { role: 'menuitem', label: 'Изображение P N G (текущий слайд)', x: 3, y: 1 },
+        { role: 'menuitem', label: 'Масштабируемая графика SVG (текущий слайд)', x: 4, y: 1 },
+      ];
       return { ...frame, frameId: 'slide-frame', nextControlsOffset: null, scanLimited: false,
-        title: 'Доклад - Google Презентации', controls: [{ role: 'menuitem', label, x: 1, y: 1 }] };
+        title: 'Доклад - Google Презентации', controls };
     }
     if (operation === 'click') { page = { editor: 'file', file: 'download' }[page]; return frame; }
     assert.equal(operation, 'download-attachment');
-    downloads++;
+    const requested = args.pngThumbnail ?? args.svgThumbnail;
+    assert.equal(args.x, args.svgThumbnail === undefined ? 3 : 4);
+    downloads.push(requested);
     page = 'editor';
     if (changeAfter) slide = `${presentationUrl}#slide=id.second`;
-    return { ...frame, kind: 'trelio.browser-file/v1', mimeType: 'image/png' };
+    const file = { ...frame, kind: 'trelio.browser-file/v1', mimeType: 'image/png' };
+    if (requested === undefined || originalInstead) return file;
+    const edge = tooSmall ? requested - 1 : requested;
+    return { ...file, kind: 'trelio.browser-png-file/v1', width: Math.round(edge * 9 / 16), height: edge,
+      ...(tooSmall ? undelivered : {}) };
   }
-  const result = await executeWorkflow('export-slide-thumbnail', parse(connector), perform);
-  assert.equal(result.mimeType, 'image/png');
-  assert.equal(downloads, 1);
+  const run = spec => executeWorkflow('export-slide-thumbnail', spec, perform);
+  const defaultThumbnail = await run(parse(connector));
+  assert.equal(defaultThumbnail.kind, 'trelio.browser-png-file/v1');
+  assert.deepEqual([defaultThumbnail.width, defaultThumbnail.height], [450, 800]);
+  const small = parse({ url, thumbnail_size: 'SMALL' });
+  const portrait = await run(small);
+  assert.deepEqual([portrait.width, portrait.height], [113, 200]);
+  assert.equal((await run(expected)).kind, 'trelio.browser-file/v1');
+  const vector = await run(large);
+  assert.equal(vector.mimeType, 'image/png');
+  assert.deepEqual([vector.width, vector.height], [900, 1600]);
+  assert.deepEqual(downloads, [800, 200, undefined, 1600]);
+  await writeFile(shortFile, shortBytes, { mode: 0o600 });
+  tooSmall = true;
+  await assert.rejects(run(small), /EDITORS_EXPORT_UNAVAILABLE/u);
+  await assert.rejects(readFile(shortFile), { code: 'ENOENT' });
+  tooSmall = false;
+  originalInstead = true;
+  await assert.rejects(run(small), /EDITORS_EXPORT_UNVERIFIED/u);
+  originalInstead = false;
   changeAfter = true;
-  await assert.rejects(executeWorkflow('export-slide-thumbnail', expected, perform), /EDITORS_TARGET_UNVERIFIED/u);
-  assert.equal(downloads, 2);
-  await assert.rejects(executeWorkflow('export-slide-thumbnail', parse(connector), perform), /EDITORS_TARGET_UNVERIFIED/u);
-  assert.equal(downloads, 2, 'a neighboring slide must never receive the PNG click');
+  await assert.rejects(run(small), /EDITORS_TARGET_UNVERIFIED/u);
+  await assert.rejects(run(medium), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.deepEqual(downloads, [800, 200, undefined, 1600, 200, 200, 200], 'a neighboring slide must never receive the export click');
+});
+
+test('the CLI admits thumbnail presets only on a capable host and forwards its file receipt intact', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-slide-thumbnail-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const url = `${presentationUrl}#slide=id.second`;
+  const sessionId = 'c3284524-c0cd-494b-be70-75cf83b2ff03';
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE'].map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
+  const receipt = { state: 'ready', reason: 'none', kind: 'trelio.browser-png-file/v1', mimeType: 'image/png',
+    sessionId, filePath: join(directory, 'fixture.png'), width: 200, height: 113,
+    sizeBytes: 120, expiresAt: 12345, sha256: 'a'.repeat(64), sourceSha256: 'b'.repeat(64) };
+  const largeReceipt = { ...receipt, width: 1600, height: 900 };
+  const nativeHost = `
+    export const calls = [];
+    let menu = 0;
+    const identity = { state: 'ready', sessionId: ${JSON.stringify(sessionId)}, documentReference: ${JSON.stringify(url)} };
+    export function runVisualSession({ operation, args }) {
+      calls.push({ operation, args });
+      if (operation === 'navigate') return identity;
+      if (operation === 'read-text') return { ...identity, frameId: 'frame', scanLimited: false,
+        nextControlsOffset: null, controls: menu === 2 ? [{ role: 'menuitem', label: 'PNG (current slide)', x: 2, y: 3 },
+          { role: 'menuitem', label: 'SVG (current slide)', x: 4, y: 3 }]
+          : [{ role: 'menuitem', label: ['File', 'Download ►'][menu], x: 2, y: 3 }] };
+      if (operation === 'click') { menu++; return identity; }
+      if (operation !== 'download-attachment') throw Error('unexpected operation');
+      menu = 0;
+      if (args.svgThumbnail === 1600) return ${JSON.stringify(largeReceipt)};
+      return args.pngThumbnail === undefined ? { ...identity, kind: 'trelio.browser-file/v1', mimeType: 'image/png' }
+        : ${JSON.stringify(receipt)};
+    }
+  `;
+  const host = async (label, capability) => {
+    const file = join(directory, label + '.mjs');
+    await writeFile(file, markers + '\n' + capability + nativeHost);
+    const module = pathToFileURL(file);
+    const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: module.href };
+    const run = input => runEditors(['export-slide-thumbnail', '--spec', JSON.stringify(input)], env);
+    return { run, calls: (await import(module)).calls };
+  };
+  const old = await host('original-only', '');
+  const small = { presentation_url: presentationUrl, slide_object_id: 'second', thumbnail_size: 'SMALL' };
+  assert.equal((await old.run(small)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(old.calls, []);
+  assert.equal((await old.run({ url })).kind, 'trelio.browser-file/v1');
+  const current = await host('fit-png', "export const VISUAL_PNG_THUMBNAIL_API='trelio.visual-png-thumbnail/v1';\n");
+  assert.deepEqual(await current.run(small), receipt);
+  const downloads = current.calls.filter(call => call.operation === 'download-attachment');
+  assert.deepEqual(downloads.map(call => call.args), [{ frameId: 'frame', x: 2, y: 3, pngThumbnail: 200 }]);
+  const large = { ...small, thumbnail_size: 'LARGE' };
+  const before = current.calls.length;
+  assert.equal((await current.run(large)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.equal(current.calls.length, before);
+  const svgHost = await host('fit-svg', ['SVG_THUMBNAIL', 'ATTACHMENT_FILE'].map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n'));
+  assert.deepEqual(await svgHost.run(large), largeReceipt);
+  assert.deepEqual(svgHost.calls.filter(call => call.operation === 'download-attachment').map(call => call.args),
+    [{ frameId: 'frame', x: 4, y: 3, svgThumbnail: 1600 }]);
 });
 
 test('PPTX slide size preserves custom dimensions and ignores unrelated surface sizes', () => {

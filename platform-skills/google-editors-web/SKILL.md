@@ -113,9 +113,9 @@ metadata:
   сохраняется. При неизвестном результате перечитай папку.
   `convert-office-file {url, originalUrl, originalName, newTitle?}`
   преобразует уже загруженный оригинал без новой загрузки.
-- `export-file` для всех вкладок Документа принимает `documentTabScope: "all"`.
-- `export-slide-thumbnail` — штатный PNG по `presentation_id`/`presentation_url`
-  и `slide_object_id` либо `url` с `#slide=id.…`.
+- `export-file` всех вкладок Docs — `documentTabScope: "all"`.
+- `export-slide-thumbnail` — `presentation_id`/`presentation_url`, `slide_object_id`,
+  `thumbnail_size` (`SMALL`/`MEDIUM`/`LARGE`). `url` без размера — оригинал.
 - Версии файла Диска — `list-drive-file-versions`, `fetch-drive-file-version`,
   `upload-drive-file-version`.
 - `read-file-comments` читает обсуждения по `url` или `id`.

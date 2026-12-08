@@ -107,6 +107,7 @@ const downloadFormats = {
   pptx: { kind: 'presentation', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     label: /PPTX/iu, query: ['Microsoft', 'Microsoft'] },
   slide_png: { kind: 'presentation', mime: 'image/png', label: /PNG/iu, query: ['current slide', 'текущий слайд'] },
+  slide_svg: { kind: 'presentation', mime: 'image/svg+xml', label: /SVG/iu, query: ['current slide', 'текущий слайд'] },
   docx: { kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', label: /DOCX/iu, query: ['Microsoft', 'Microsoft'] },
   // Match the native format token. Docs can show (ODT) without a dot.
   odt: { kind: 'document', mime: 'application/vnd.oasis.opendocument.text', label: /\(\.?odt\)/iu, query: ['ODT', 'ODT'] },
@@ -225,9 +226,11 @@ function nativeSlideAnchor(source) {
   return id;
 }
 
+const slideThumbnailPixels = { SMALL: 200, MEDIUM: 800, LARGE: 1600 };
+
 function parseSlideThumbnail(spec) {
   const legacy = Object.hasOwn(spec, 'url');
-  const fields = legacy ? ['url', 'title'] : ['presentation_id', 'presentation_url', 'slide_object_id', 'thumbnail_size'];
+  const fields = legacy ? ['url', 'title', 'thumbnail_size'] : ['presentation_id', 'presentation_url', 'slide_object_id', 'thumbnail_size'];
   const { url, title, presentation_id: presentationId, presentation_url: presentationUrl,
     slide_object_id: objectId, thumbnail_size: size } = spec;
   if (Object.keys(spec).some(key => !fields.includes(key))
@@ -249,11 +252,17 @@ function parseSlideThumbnail(spec) {
   }
   const slideId = objectId ?? linkedSlide;
   if (slideId === undefined) throw new EditorFailure('EDITORS_TARGET_INVALID');
-  if (size !== undefined) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_export');
+  // The legacy URL with no preset still returns Google's original PNG. The
+  // connector shape defaults to MEDIUM. Render LARGE from the native vector
+  // export so a lower-resolution PNG never substitutes for the detail.
+  const preset = legacy && size === undefined ? undefined : size ?? 'MEDIUM';
+  const thumbnail = preset === undefined ? {} : {
+    [preset === 'LARGE' ? 'svgThumbnail' : 'pngThumbnail']: slideThumbnailPixels[preset],
+  };
   const slideReference = `${link.url}#slide=id.${slideId}`;
   const navigation = new URL(link.navigationUrl ?? link.url);
   navigation.hash = `slide=id.${slideId}`;
-  return { ...link, ...(title !== undefined && { title }), navigationUrl: navigation.href, slideReference };
+  return { ...link, ...(title !== undefined && { title }), navigationUrl: navigation.href, slideReference, ...thumbnail };
 }
 
 function copyFolderAddress(value) {
@@ -288,10 +297,10 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
     || documentTabScope !== undefined && !['current', 'all'].includes(documentTabScope)) throw new EditorFailure('EDITORS_SPEC_INVALID');
 
   const requestedMime = typeof mimeType === 'string' ? mimeType.toLowerCase() : undefined;
-  const mimeFormat = Object.keys(downloadFormats).find(candidate => candidate !== 'slide_png'
+  const mimeFormat = Object.keys(downloadFormats).find(candidate => !candidate.startsWith('slide_')
     && downloadFormats[candidate].mime === requestedMime);
   const selectedFormat = format ?? mimeFormat;
-  if (typeof selectedFormat !== 'string' || selectedFormat === 'slide_png' || !Object.hasOwn(downloadFormats, selectedFormat)
+  if (typeof selectedFormat !== 'string' || selectedFormat.startsWith('slide_') || !Object.hasOwn(downloadFormats, selectedFormat)
     || mimeType !== undefined && mimeFormat !== selectedFormat) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (layout != null && (selectedFormat !== 'pdf' || typeof layout !== 'object' || Array.isArray(layout)
     || Object.keys(layout).length !== 2 || !sheetPdfPapers.includes(layout.paper_size)
@@ -3355,7 +3364,7 @@ async function openDownloadControl(editor, format) {
   // When the two menus were found by their markers, look for the stable
   // format token first. Keep the known label fragments for menus that split
   // the format name across several rendered nodes.
-  const token = { slide_png: 'PNG', zip: 'HTML' }[format] ?? format;
+  const token = { slide_png: 'PNG', slide_svg: 'SVG', zip: 'HTML' }[format] ?? format;
   const fragments = menu.marked ? [...new Set([token, ...queries, undefined])] : queries;
   const sheetArchive = format === 'zip' && editor.spec.kind === 'spreadsheets';
   let choice;
@@ -3456,7 +3465,8 @@ async function docsExportConfirmation(editor, requested) {
   return undefined;
 }
 
-async function download(editor, format, { inlineCsv = false, consumeInternally = false, documentTabScope = 'current' } = {}) {
+async function download(editor, format,
+  { inlineCsv = false, consumeInternally = false, documentTabScope = 'current', pngThumbnail, svgThumbnail } = {}) {
   const control = await openDownloadControl(editor, format);
   const source = editor.url;
   const temporaryMimeType = consumeInternally && editor.temporaryDownloads ? downloadFormats[format].mime : null;
@@ -3465,6 +3475,8 @@ async function download(editor, format, { inlineCsv = false, consumeInternally =
   const request = ({ frame, item }) => editor.perform('download-attachment', {
     frameId: frame.frameId, x: item.x, y: item.y, ...(inlineCsv ? { inlineMimeType: 'text/csv' } : {}),
     ...(temporaryMimeType ? { temporaryMimeType } : legacyOfficeRead ? { internalOfficeExport: format } : {}),
+    ...(pngThumbnail !== undefined && { pngThumbnail }),
+    ...(svgThumbnail !== undefined && { svgThumbnail }),
   });
   let result = await request(control);
   if (editor.spec.kind === 'document') {
@@ -3494,8 +3506,11 @@ async function download(editor, format, { inlineCsv = false, consumeInternally =
   await editor.observe();
   // Compare canonical identities from the control and the read-back.
   // If a selector was previously absent, it cannot silently change here.
-  const expectedKind = inlineCsv ? 'trelio.browser-inline-text/v1' : 'trelio.browser-file/v1';
-  if (editor.url !== source || receipt.kind !== expectedKind || receipt.mimeType !== downloadFormats[format].mime
+  const derivative = pngThumbnail !== undefined || svgThumbnail !== undefined;
+  const expectedKind = derivative ? 'trelio.browser-png-file/v1'
+    : inlineCsv ? 'trelio.browser-inline-text/v1' : 'trelio.browser-file/v1';
+  const expectedMime = derivative ? 'image/png' : downloadFormats[format].mime;
+  if (editor.url !== source || receipt.kind !== expectedKind || receipt.mimeType !== expectedMime
       || inlineCsv && (receipt.reason !== 'none' || typeof receipt.text !== 'string' || !receipt.text.isWellFormed())) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
@@ -5994,7 +6009,19 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'convert-office-file') return convertOfficeFile(editor, spec);
   if (name === 'export-slide-thumbnail') {
     editor.stage = 'slide_export';
-    return download(editor, 'slide_png');
+    const { pngThumbnail, svgThumbnail } = spec;
+    const receipt = await download(editor, svgThumbnail === undefined ? 'slide_png' : 'slide_svg', { pngThumbnail, svgThumbnail });
+    // The host fits the detached file without enlarging it. Only a file
+    // whose long edge reaches the requested preset can satisfy this route.
+    const edge = pngThumbnail ?? svgThumbnail;
+    if (edge !== undefined && Math.max(receipt.width, receipt.height) !== edge) {
+      // This result is consumed, not delivered. The shared receipt reader
+      // releases only the same file after verifying its session and bytes.
+      await readExportBytes(receipt, 'image/png', editor.sessionId, 20 * 1024 * 1024,
+        { expectedKind: 'trelio.browser-png-file/v1' }).catch(() => {});
+      throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
+    }
+    return receipt;
   }
   if (directRead) {
     editor.stage = 'document_read';

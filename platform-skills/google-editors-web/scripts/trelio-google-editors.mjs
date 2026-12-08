@@ -195,9 +195,14 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
+    const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
     const orderedItemsEnabled = slideReference && host.VISUAL_ORDERED_ITEMS_API === 'trelio.visual-ordered-items/v1';
     const legacySlideMap = host.VISUAL_GOOGLE_SLIDE_MAP_API === 'trelio.visual-google-slide-map/v1';
-    if (operation === 'export-slide-thumbnail' && !slideReference) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'export-slide-thumbnail' && (!slideReference || parsed.spec.pngThumbnail !== undefined
+      && host.VISUAL_PNG_THUMBNAIL_API !== 'trelio.visual-png-thumbnail/v1' || parsed.spec.svgThumbnail !== undefined
+      && (!originalAttachment || host.VISUAL_SVG_THUMBNAIL_API !== 'trelio.visual-svg-thumbnail/v1'))) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (operation === 'insert-presentation-slides' && (!slideReference || !legacySlideMap)
       || operation === 'read-presentation-structure' && (parsed.spec.slideId !== undefined || parsed.spec.includeSlideIds)
         && (!slideReference || !orderedItemsEnabled && !legacySlideMap)) {
@@ -317,7 +322,6 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && !driveCollectionControls) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
     if (operation === 'export-file' && parsed.spec.format === 'md'
       && host.VISUAL_MARKDOWN_ATTACHMENT_API !== 'trelio.visual-markdown-attachment/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
@@ -387,7 +391,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         driveCollectionControls, driveFolderDetails, internalOfficeExports, temporaryDownloads, sheetPdfExport,
         controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory,
       });
-      if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
+      if (['trelio.browser-file/v1', 'trelio.browser-png-file/v1', 'trelio.visual-browser/v1'].includes(result.kind)) return result;
       return { schemaVersion: 1, state: 'ready', ...result };
     }
     const result = await perform(parsed.browserOperation, parsed.args);

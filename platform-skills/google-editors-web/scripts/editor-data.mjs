@@ -99,8 +99,9 @@ async function releaseInternalExport(path, opened) {
 /** Consume only a fresh file receipt from the current host call. A local path
  * from a command argument never becomes an export. Check length and digest on
  * the same open regular file before interpreting any bytes. */
-export async function readExportBytes(receipt, mimeType, sessionId, maximumBytes = MAX_TEXT_EXPORT_BYTES, { allowEmpty = mimeType === 'text/csv' } = {}) {
-  if (receipt?.kind !== 'trelio.browser-file/v1' || receipt.state !== 'ready'
+export async function readExportBytes(receipt, mimeType, sessionId, maximumBytes = MAX_TEXT_EXPORT_BYTES,
+  { allowEmpty = mimeType === 'text/csv', expectedKind = 'trelio.browser-file/v1' } = {}) {
+  if (receipt?.kind !== expectedKind || receipt.state !== 'ready'
       || typeof sessionId !== 'string' || receipt.sessionId !== sessionId || receipt.mimeType !== mimeType
       || !Number.isSafeInteger(receipt.expiresAt) || receipt.expiresAt <= Date.now()
       || !Number.isSafeInteger(receipt.sizeBytes) || receipt.sizeBytes < (allowEmpty ? 0 : 1) || receipt.sizeBytes > maximumBytes
