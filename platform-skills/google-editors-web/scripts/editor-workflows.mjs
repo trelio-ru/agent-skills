@@ -291,7 +291,7 @@ const fields = {
   'find-exported-document-range': ['search', 'offset'],
   'read-presentation-structure': ['view', 'offset', 'slide', 'slideId', 'includeSlideIds'],
   'read-workbook-structure': ['offset'],
-  'read-sheet-cells': ['sheet', 'range', 'offset', 'includeAnnotations'],
+  'read-sheet-cells': ['sheet', 'range', 'offset'],
   'create-drive-folder': ['newTitle'],
   'find-document-text': ['search'],
   'replace-document-text': ['search', 'replacement'],
@@ -369,12 +369,15 @@ function qualifiedSheetRange(value) {
   return match?.[0] === value ? { sheet: unquoteSheetName(match[1]), range: match[2] } : null;
 }
 
+const sheetCellReadOptions = ['includeAnnotations', 'includeValidation'];
+const invalidSheetCellOptions = spec => sheetCellReadOptions.some(key => Object.hasOwn(spec, key) && typeof spec[key] !== 'boolean');
+
 function parseSheetCellRanges(spec) {
-  const { url, title, ranges, offset, includeAnnotations } = spec;
-  if (Object.keys(spec).some(key => !['url', 'title', 'ranges', 'offset', 'includeAnnotations'].includes(key))
+  const { url, title, ranges, offset, includeAnnotations, includeValidation } = spec;
+  if (Object.keys(spec).some(key => !['url', 'title', 'ranges', 'offset', ...sheetCellReadOptions].includes(key))
       || typeof url !== 'string' || (title !== undefined && typeof title !== 'string')
       || !Array.isArray(ranges) || !ranges.length || (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))
-      || (includeAnnotations !== undefined && typeof includeAnnotations !== 'boolean')) {
+      || invalidSheetCellOptions(spec)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   const link = editorLink(nativeFileId.test(url) ? `${EDITORS}/spreadsheets/d/${url}/edit` : url, 'spreadsheets');
@@ -385,7 +388,7 @@ function parseSheetCellRanges(spec) {
     parseRange(qualified.range);
     return qualified;
   });
-  return { ...link, title, ranges: targets, offset, includeAnnotations };
+  return { ...link, title, ranges: targets, offset, includeAnnotations, includeValidation };
 }
 
 function parseSheetSearchSpec(spec) {
@@ -510,7 +513,7 @@ export function parseWorkflow(name, raw) {
   const structural = officeStructuralReads.includes(name);
   if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
   if (name === 'read-presentation-structure') optional.push('slideId', 'includeSlideIds');
-  if (name === 'read-sheet-cells') optional.push('includeAnnotations');
+  if (name === 'read-sheet-cells') optional.push(...sheetCellReadOptions);
   if (editorCopyCommands.includes(name)) {
     optional.push('destination');
     if (name !== 'copy-document') optional.push('newTitle');
@@ -534,7 +537,7 @@ export function parseWorkflow(name, raw) {
   if (required.includes('search') && !literalText(spec.search, 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (name === 'read-sheet-cells' && Object.hasOwn(spec, 'includeAnnotations') && typeof spec.includeAnnotations !== 'boolean') {
+  if (name === 'read-sheet-cells' && invalidSheetCellOptions(spec)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (name === 'duplicate-sheet-in-new-spreadsheet' && spec.newSheetName != null
@@ -3789,12 +3792,14 @@ async function readPresentationStructure(editor, spec) {
 async function readOfficeStructure(name, editor, spec) {
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
     const archive = await officeExport(editor, 'xlsx');
+    const { includeAnnotations, includeValidation } = spec;
+    const options = { includeAnnotations, includeValidation };
     if (spec.ranges) {
-      const items = exportedSheetCellRanges(archive, spec.ranges, { includeAnnotations: spec.includeAnnotations });
+      const items = exportedSheetCellRanges(archive, spec.ranges, options);
       return { representation: 'xlsx_export', rangeCount: spec.ranges.length, ...pageExport(items, spec.offset) };
     }
     const items = name === 'read-workbook-structure' ? exportedWorkbookMetadata(archive)
-      : exportedSheetCells(archive, spec.sheet, spec.range, { includeAnnotations: spec.includeAnnotations });
+      : exportedSheetCells(archive, spec.sheet, spec.range, options);
     return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),
       ...pageExport(items, spec.offset) };
   }

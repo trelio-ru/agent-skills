@@ -57,8 +57,8 @@ metadata:
 
 - `read-workbook-structure` читает порядок, состояния, области, закрепления
   и объединения листов. Индекс XLSX и Google gid различаются.
-- `read-sheet-cells` читает значения, формулы и формат. Передай `sheet` и
-  `range` или `ranges` вида `["Лист1!A1:B2"]`. `includeAnnotations` читает заметки и ссылки.
+- `read-sheet-cells` принимает `sheet` и `range` или `ranges` с именами листов.
+  `includeAnnotations` читает заметки и ссылки, `includeValidation` — правила ввода.
 - `read-document-structure` возвращает блоки текста и вложенные таблицы
   из DOCX. `view` принимает `blocks`, `text` или `tables`; `paragraph`
   выбирает один абзац с нумерацией от единицы. `find-exported-document-range`

@@ -446,13 +446,38 @@ test('XLSX annotation reads bind relationships to the selected sheet and include
   assert.throws(() => [...exportedSheetCells(broken, 'Notes', 'A2:C3', options)], /EDITORS_OFFICE_EXPORT_INVALID/u);
 });
 
+test('XLSX validation rules clip disjoint areas and preserve both standard and extended formulas', () => {
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Rules" r:id="rules"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rules" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData/><dataValidations>'
+      + '<dataValidation type="list" sqref="A1:B3 D3:D8 X1:X8" allowBlank="1" showDropDown="0" prompt="Выбери вариант">'
+      + '<formula1>&quot;Да,Нет&quot;</formula1></dataValidation>'
+      + '<dataValidation type="whole" operator="between" sqref="C4:C8" errorStyle="warning" showErrorMessage="true">'
+      + '<formula1>1</formula1><formula2>10</formula2></dataValidation>'
+      + '<dataValidation type="list" sqref="Z1:Z2"><formula1>Вне выборки</formula1></dataValidation>'
+      + '</dataValidations><extLst><ext><x14:dataValidations><x14:dataValidation type="custom">'
+      + '<x14:formula1><xm:f>AND(B2&gt;1,B2&lt;8)</xm:f></x14:formula1><xm:sqref>B1:B2</xm:sqref>'
+      + '</x14:dataValidation></x14:dataValidations></ext></extLst></worksheet>',
+  });
+  assert.deepEqual([...exportedSheetCells(archive, 'Rules', 'B2:D5')], []);
+  assert.deepEqual([...exportedSheetCells(archive, 'Rules', 'B2:D5', { includeValidation: true })], [
+    { kind: 'dataValidation', ranges: ['B2:B3', 'D3:D5'], type: 'list', allowBlank: '1', showDropDown: '0',
+      prompt: 'Выбери вариант', formula1: '"Да,Нет"' },
+    { kind: 'dataValidation', ranges: ['C4:C5'], type: 'whole', operator: 'between', errorStyle: 'warning',
+      showErrorMessage: 'true', formula1: '1', formula2: '10' },
+    { kind: 'dataValidation', ranges: ['B2'], type: 'custom', formula1: 'AND(B2>1,B2<8)' },
+  ]);
+});
+
 test('batch cell reads page ordered ranges from one exact workbook download at a time', async t => {
   const text = 'a'.repeat(8000), otherText = 'b'.repeat(7500);
   const archive = fixtureArchive({
     'xl/workbook.xml': '<workbook><sheets><sheet name="Notes" r:id="note"/><sheet name="O&apos;Reilly!" r:id="other"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="note" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/>'
       + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-    'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row></sheetData></worksheet>`,
+    'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${text}</t></is></c></row></sheetData>`
+      + '<dataValidations><dataValidation type="list" sqref="Z10:Z20"><formula1>&quot;Open,Closed&quot;</formula1></dataValidation></dataValidations></worksheet>',
     'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="1"><c r="B1" t="inlineStr"><is><t>${otherText}</t></is></c></row></sheetData></worksheet>`,
   });
   const target = 'synthetic_range_book';
@@ -460,6 +485,7 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
   const parse = (input = {}) => parseWorkflow('read-sheet-cells', JSON.stringify({ url: target, ranges, ...input }));
   assert.throws(() => parse({ ranges: ['A1:B1'] }), /EDITORS_RANGE_INVALID/u);
   assert.throws(() => parse({ sheet: 'Notes' }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse({ includeValidation: 'true' }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse({ ranges: ['Notes!A1:AZ999'] }), /EDITORS_RANGE_INVALID/u);
   const directory = await mkdtemp(join(tmpdir(), 'editor-sheet-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -500,6 +526,13 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
   assert.equal(downloads, 3);
   await assert.rejects(run({ ranges: [...ranges, 'Missing!A1'] }), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(downloads, 4);
+  assert.deepEqual(await run({ ranges: ['Notes!Z10', 'Notes!Z12:Z14'], includeValidation: true }), {
+    representation: 'xlsx_export', rangeCount: 2, nextOffset: null, items: [
+      { rangeIndex: 1, sheet: 'Notes', range: 'Z10', kind: 'dataValidation', ranges: ['Z10'], type: 'list', formula1: '"Open,Closed"' },
+      { rangeIndex: 2, sheet: 'Notes', range: 'Z12:Z14', kind: 'dataValidation', ranges: ['Z12:Z14'], type: 'list', formula1: '"Open,Closed"' },
+    ],
+  });
+  assert.equal(downloads, 5);
 });
 
 test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {

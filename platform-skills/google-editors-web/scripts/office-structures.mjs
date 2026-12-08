@@ -140,6 +140,13 @@ export function* exportedWorkbookMetadata(archive, { deriveUsedRange = true } = 
   }
 }
 
+function worksheetIntersection(reference, bounds) {
+  const { startRow, startColumn, endRow, endColumn } = parseRange(reference, { maximumCells: Infinity });
+  const top = Math.max(startRow, bounds.startRow), bottom = Math.min(endRow, bounds.endRow);
+  const left = Math.max(startColumn, bounds.startColumn), right = Math.min(endColumn, bounds.endColumn);
+  return top <= bottom && left <= right ? { top, bottom, left, right } : null;
+}
+
 function worksheetCellAnnotations(read, part, worksheet, bounds) {
   const annotations = new Map();
   const links = nodes(first(worksheet.inner, 'hyperlinks')?.inner ?? '', 'hyperlink');
@@ -188,10 +195,9 @@ function worksheetCellAnnotations(read, part, worksheet, bounds) {
     }
   }
   for (const { attributes } of links) {
-    const { startRow, startColumn, endRow, endColumn } = parseRange(attributes.ref, { maximumCells: Infinity });
-    const top = Math.max(startRow, bounds.startRow), bottom = Math.min(endRow, bounds.endRow);
-    const left = Math.max(startColumn, bounds.startColumn), right = Math.min(endColumn, bounds.endColumn);
-    if (top > bottom || left > right) continue;
+    const overlap = worksheetIntersection(attributes.ref, bounds);
+    if (!overlap) continue;
+    const { top, bottom, left, right } = overlap;
     const { 'r:id': id, location, display, tooltip } = attributes;
     const relation = relationships.get(id);
     if (id !== undefined && (!relation?.Target || relation.TargetMode !== 'External') || id === undefined && !location) invalid();
@@ -205,6 +211,44 @@ function worksheetCellAnnotations(read, part, worksheet, bounds) {
     }
   }
   return annotations;
+}
+
+const validationAttributes = ['type', 'operator', 'allowBlank', 'showDropDown', 'showInputMessage', 'showErrorMessage',
+  'errorStyle', 'promptTitle', 'prompt', 'errorTitle', 'error'];
+
+function* worksheetValidationRecords(worksheet) {
+  const standard = first(worksheet.inner, 'dataValidations');
+  yield* nodes(standard?.inner ?? '', 'dataValidation');
+  for (const extension of nodes(first(worksheet.inner, 'extLst')?.inner ?? '', 'ext')) {
+    yield* nodes(first(extension.inner, 'x14:dataValidations')?.inner ?? '', 'x14:dataValidation');
+  }
+}
+
+function* worksheetValidationRules(worksheet, bounds) {
+  for (const { name, attributes, inner } of worksheetValidationRecords(worksheet)) {
+    const extended = name === 'x14:dataValidation';
+    const references = (extended ? textOf(first(inner, 'xm:sqref')) : attributes.sqref)?.trim();
+    if (!references) invalid();
+    const ranges = references.split(/\s+/u).flatMap(reference => {
+      const overlap = worksheetIntersection(reference, bounds);
+      if (!overlap) return [];
+      const start = lettersForColumn(overlap.left) + overlap.top;
+      const end = lettersForColumn(overlap.right) + overlap.bottom;
+      return [start === end ? start : `${start}:${end}`];
+    });
+    if (!ranges.length) continue;
+    // Rules exist independently of any stored cell in sheetData. Return each
+    // rule with its clipped rectangles, without making a copy for every cell.
+    const rule = { kind: 'dataValidation', ranges };
+    for (const field of validationAttributes) {
+      if (Object.hasOwn(attributes, field)) rule[field] = attributes[field];
+    }
+    for (const field of ['formula1', 'formula2']) {
+      const formula = extended ? first(first(inner, `x14:${field}`)?.inner ?? '', 'xm:f') : first(inner, field);
+      if (formula) rule[field] = textOf(formula);
+    }
+    yield rule;
+  }
 }
 
 function readWorksheet(read, part) {
@@ -236,16 +280,16 @@ export function* exportedSheetCellRanges(archive, ranges, options) {
       previousPart = part;
     }
     const position = { rangeIndex: index + 1, sheet, range };
-    let hasCells = false;
-    for (const cell of sheetCells(read, part, worksheet, range, options)) {
-      hasCells = true;
-      yield { ...position, ...cell };
+    let hasItems = false;
+    for (const item of sheetCells(read, part, worksheet, range, options)) {
+      hasItems = true;
+      yield { ...position, ...item };
     }
-    if (!hasCells) yield { ...position, empty: true };
+    if (!hasItems) yield { ...position, empty: true };
   }
 }
 
-function* sheetCells(read, part, worksheet, range, { includeAnnotations = false, ...rangeOptions } = {}) {
+function* sheetCells(read, part, worksheet, range, { includeAnnotations = false, includeValidation = false, ...rangeOptions } = {}) {
   const bounds = parseRange(range, rangeOptions);
   const annotations = includeAnnotations ? worksheetCellAnnotations(read, part, worksheet, bounds) : undefined;
   const annotatedEntries = includeAnnotations ? [] : undefined;
@@ -314,15 +358,17 @@ function* sheetCells(read, part, worksheet, range, { includeAnnotations = false,
       else yield entry;
     }
   }
-  if (!annotatedEntries) return;
-  // Notes and hyperlink ranges may cover cells with no <c> entry at all.
-  // Merge those cells in physical order before the caller applies its offset.
-  for (const [cell, fields] of annotations) {
-    const { startRow: row, startColumn: column } = parseRange(cell);
-    annotatedEntries.push({ row, column, entry: { cell, ...fields } });
+  if (annotatedEntries) {
+    // Notes and hyperlink ranges may cover cells with no <c> entry at all.
+    // Merge those cells in physical order before the caller applies its offset.
+    for (const [cell, fields] of annotations) {
+      const { startRow: row, startColumn: column } = parseRange(cell);
+      annotatedEntries.push({ row, column, entry: { cell, ...fields } });
+    }
+    annotatedEntries.sort((left, right) => left.row - right.row || left.column - right.column);
+    for (const { entry } of annotatedEntries) yield entry;
   }
-  annotatedEntries.sort((left, right) => left.row - right.row || left.column - right.column);
-  for (const { entry } of annotatedEntries) yield entry;
+  if (includeValidation) yield* worksheetValidationRules(worksheet, bounds);
 }
 
 const wordText = xml => flatText(xml, 'w:t', { 'w:tab': '\t', 'w:br': '\n', 'w:cr': '\n' });
