@@ -922,7 +922,7 @@ class Editor {
   }
 
   async readFrame(args = {}) {
-    const params = { includeControls: true, ...args,
+    const params = { ...(args.controlMatch ? {} : { includeControls: true }), ...args,
       ...(this.spec.collection ? { expectedPageUrl: this.collectionPageUrl ?? this.url } : {}) };
     const first = await this.perform('read-text', params);
     if (first?.state !== 'error' || first.reason !== 'stale_frame') return first;
@@ -3524,7 +3524,10 @@ function driveViewerShowsTrash(frame, title) {
   return frame.text.split('\n').some(line => line !== title && banner.test(line));
 }
 
-async function trashDriveFile(viewer, spec) {
+const driveTrashButtonLabels = ['Отправить в корзину', 'Переместить в корзину', 'Move to trash', 'Move to bin']
+  .flatMap(label => [label, `${label} Delete`]);
+
+async function trashDriveFile(viewer, spec, selectedControlMatch) {
   viewer.stage = 'drive_trash_viewer';
   // The committed viewer address can arrive before either its File menu or
   // its read-only Trash banner. Wait for one of those two resolved states.
@@ -3544,6 +3547,12 @@ async function trashDriveFile(viewer, spec) {
   const list = new Editor(viewer.perform, collection, viewer.platform);
   list.sessionId = viewer.sessionId;
   const initial = await list.reopen();
+  // The skill supplies Drive's public row key and button names. The host
+  // repeats the exact selection check after hover before sending mouse input.
+  const actionQuery = selectedControlMatch
+    ? { controlMatch: { role: 'button', labels: driveTrashButtonLabels,
+      requiredSelection: { role: 'row', attribute: 'data-id', value: spec.id } } }
+    : { driveTrashFileId: spec.id };
   let cursor, action;
   do {
     const page = await driveOrderedPage(list, initial, { ...collection, cursor }, { includeLinks: false });
@@ -3551,8 +3560,11 @@ async function trashDriveFile(viewer, spec) {
       if (name !== title) continue;
       list.stage = 'drive_trash_selection';
       await selectDriveRow(list, name, rowIndex, page.rowCount);
-      const observed = await list.observe({ driveTrashFileId: spec.id });
-      if (observed.controls.length === 1) { action = { frame: observed, item: observed.controls[0] }; break; }
+      const observed = await list.observe(actionQuery);
+      if (observed.controls.length === 1 && !observed.scanLimited && observed.nextControlsOffset === null) {
+        action = { frame: observed, item: observed.controls[0] };
+        break;
+      }
     }
     cursor = page.nextCursor;
   } while (!action && cursor);
@@ -4467,6 +4479,7 @@ async function readDriveProfile(editor) {
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true,
   internalOfficeExports = false, temporaryDownloads = false, sheetPdfExport = true, controlMatchEnabled = false,
+  selectedControlMatch = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -4496,7 +4509,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'fetch-drive-file-version') return fetchDriveFileVersion(editor, spec);
   if (name === 'upload-drive-file-version') return uploadDriveFileVersion(editor, spec);
   if (name === 'move-drive-file') return moveDriveFile(editor, spec);
-  if (name === 'trash-drive-file') return trashDriveFile(editor, spec);
+  if (name === 'trash-drive-file') return trashDriveFile(editor, spec, selectedControlMatch);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {

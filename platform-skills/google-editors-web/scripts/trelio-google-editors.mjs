@@ -258,7 +258,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && host.VISUAL_ROW_VIEWPORT_API === 'trelio.visual-row-viewport/v1'
       && host.VISUAL_EXACT_PAGE_CONTROLS_API === 'trelio.visual-exact-page-controls/v1';
     const driveCollectionControls = exactDriveRows && captureCopyLink;
-    if (operation === 'trash-drive-file' && (!exactDriveRows || host.VISUAL_DRIVE_TRASH_FILE_API !== 'trelio.visual-drive-trash-file/v1')) {
+    const selectedControlMatch = host.VISUAL_SELECTED_CONTROL_MATCH_API === 'trelio.visual-selected-control-match/v1';
+    const legacyDriveTrash = host.VISUAL_DRIVE_TRASH_FILE_API === 'trelio.visual-drive-trash-file/v1';
+    if (operation === 'trash-drive-file' && (!exactDriveRows || !selectedControlMatch && !legacyDriveTrash)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'read-drive-profile'
@@ -333,7 +335,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const temporaryDownloads = host.VISUAL_TEMPORARY_DOWNLOAD_API === 'trelio.visual-temporary-download/v1';
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       const result = await executeWorkflow(operation, parsed.spec, perform, {
-        driveCollectionControls, driveFolderDetails, internalOfficeExports, temporaryDownloads, sheetPdfExport, controlMatchEnabled,
+        driveCollectionControls, driveFolderDetails, internalOfficeExports, temporaryDownloads, sheetPdfExport, controlMatchEnabled, selectedControlMatch,
       });
       if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };
