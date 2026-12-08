@@ -52,7 +52,7 @@ const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
-  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'read-drive-metadata', 'list-drive-file-versions',
+  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'read-drive-metadata', 'list-drive-file-versions', 'fetch-drive-file-version',
   ...driveRowCommands, ...driveCollectionCommands]);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
@@ -249,6 +249,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'download-drive-original' && !originalAttachment) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'fetch-drive-file-version' && (!originalAttachment
+      || host.VISUAL_DRIVE_VERSION_ATTACHMENT_API !== 'trelio.visual-drive-version-attachment/v1'
+      || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (['upload-drive-file', 'upload-drive-file-version'].includes(operation) && (!rowControls || !captureCopyLink || !originalAttachment
       || host.VISUAL_FILE_UPLOAD_RECEIPT_API !== 'trelio.visual-file-upload-receipt/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');

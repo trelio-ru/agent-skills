@@ -105,8 +105,8 @@ metadata:
 - `upload-drive-file` получает `{url, file}` через `parameters.skillInput`.
   Команда загружает исходник в указанную папку, сохраняет оба файла при
   конфликте имён и сверяет байты файла по новому ID.
-- `list-drive-file-versions` читает историю обычного файла Диска.
-  `upload-drive-file-version` загружает новую версию того же файла.
+- Версии файла Диска — `list-drive-file-versions`, `fetch-drive-file-version`,
+  `upload-drive-file-version`.
 - `read-file-comments` читает карточки обсуждений Документов, Таблиц и
   Презентаций. Для продолжения передай `nextCursor` в той же сессии.
 - `list-file-revisions` читает историю редакторов Google в личной сессии.

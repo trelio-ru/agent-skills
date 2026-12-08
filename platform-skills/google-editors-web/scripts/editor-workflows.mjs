@@ -163,7 +163,7 @@ export const workflowCommands = Object.freeze([
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'read-file-comments', 'list-file-revisions', 'read-drive-metadata',
-  'list-drive-file-versions', 'upload-drive-file-version',
+  'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
   'search-drive', 'recent-drive-files',
 ]);
 
@@ -178,6 +178,7 @@ const fields = {
   'upload-drive-file': ['file'],
   'upload-drive-file-version': ['file', 'folderUrl'],
   'list-drive-file-versions': ['folderUrl', 'cursor', 'limit'],
+  'fetch-drive-file-version': ['folderUrl', 'revisionRef', 'view', 'offset', 'limit'],
   'read-file-comments': ['cursor', 'limit'],
   'list-file-revisions': ['cursor', 'limit'],
   'export-slide-thumbnail': [],
@@ -239,7 +240,7 @@ export const directDocumentReads = ['read-document', 'read-document-section', 'r
   ...officeStructuralReads];
 export const driveRowCommands = ['list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item'];
 export const driveCollectionCommands = ['search-drive', 'recent-drive-files'];
-export const driveFileVersionCommands = ['list-drive-file-versions', 'upload-drive-file-version'];
+export const driveFileVersionCommands = ['list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version'];
 const pageCursorPattern = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
 
 function literalText(value, limit, allowEmpty = false) {
@@ -299,6 +300,7 @@ export function parseWorkflow(name, raw) {
   const optional = ['title'];
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
+  if (name === 'fetch-drive-file-version') optional.push('view', 'offset', 'limit');
   const structural = officeStructuralReads.includes(name);
   if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
   if (editorCopyCommands.includes(name)) {
@@ -353,6 +355,12 @@ export function parseWorkflow(name, raw) {
     || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  if (name === 'fetch-drive-file-version' && (typeof spec.revisionRef !== 'string' || !pageCursorPattern.test(spec.revisionRef)
+    || Object.hasOwn(spec, 'view') && !['text', 'original'].includes(spec.view)
+    || Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1)
+    || spec.view === 'original' && (Object.hasOwn(spec, 'offset') || Object.hasOwn(spec, 'limit')))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (structural) {
     const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables'] : ['slides', 'outline', 'tables'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
@@ -362,7 +370,7 @@ export function parseWorkflow(name, raw) {
   }
   const exactKind = { 'read-drive-folder': 'drive-folder', 'list-drive-folder-items': 'drive-folder', 'list-drive-folder-page': 'drive-folder',
     'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'upload-drive-file': 'drive-folder',
-    'upload-drive-file-version': 'drive-file', 'list-drive-file-versions': 'drive-file',
+    'upload-drive-file-version': 'drive-file', 'list-drive-file-versions': 'drive-file', 'fetch-drive-file-version': 'drive-file',
     'read-presentation': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
     'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
@@ -2333,8 +2341,12 @@ const driveFileVersionControls = {
   current: ['Current version', 'Текущая версия'],
   close: ['Close', 'Закрыть'],
 };
+const driveFileVersionMenu = [
+  /^(?:More actions|More options) for version ([1-9]\d*)$/iu,
+  /^Другие действия для версии ([1-9]\d*)$/iu,
+];
 
-async function waitForDriveVersions(list, name, expectedCount) {
+async function waitForDriveVersions(list, name, { expectedCount, ready = () => true } = {}) {
   const until = performance.now() + (expectedCount === undefined ? 6_000 : 25_000);
   do {
     const frame = await list.observe();
@@ -2349,7 +2361,9 @@ async function waitForDriveVersions(list, name, expectedCount) {
     if (heading >= 0 && end > heading && !frame.scanLimited && frame.nextOffset === null) {
       const body = lines.slice(heading + 1, end);
       const versions = body.includes(name) ? driveVersionItems(body) : null;
-      if (versions && (expectedCount === undefined || versions.length === expectedCount)) return { frame, versions };
+      if (versions && (expectedCount === undefined || versions.length === expectedCount) && ready({ frame, versions })) {
+        return { frame, versions };
+      }
     }
     await delay(120);
   } while (performance.now() < until);
@@ -2395,7 +2409,7 @@ async function listDriveFileVersions(editor, spec) {
   const after = cursor ? Number(cursor[1]) : 0;
   // Each page refers to the same file and exact visible history in this
   // session. Appending a revision changes the pagination and old references.
-  const hash = createHash('sha256').update(JSON.stringify([editor.sessionId, spec.url, versions])).digest('base64url');
+  const hash = driveVersionHistoryHash(editor, versions);
   if (cursor && (after >= versions.length || cursor[2] !== hash)) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
   }
@@ -2405,6 +2419,105 @@ async function listDriveFileVersions(editor, spec) {
     items: versions.slice(after, end).map((item, index) => ({ ...item, revisionRef: versionRef(after + index) })),
     previousRevisionRef: versions.length > 1 ? versionRef(1) : null,
     nextCursor: end < versions.length ? versionRef(end - 1) : null };
+}
+
+function driveVersionHistoryHash(editor, versions) {
+  return createHash('sha256').update(JSON.stringify([editor.sessionId, editor.spec.url, versions])).digest('base64url');
+}
+
+function driveVersionMenuNumber(label) {
+  for (const pattern of driveFileVersionMenu) {
+    const match = pattern.exec(label);
+    if (match) return match[1];
+  }
+  return undefined;
+}
+
+function driveVersionButtons(frame) {
+  return frame.controls.filter(control => control.role === 'button' && driveVersionMenuNumber(control.label) !== undefined);
+}
+
+async function fetchDriveFileVersion(editor, spec) {
+  const { list, name } = await openDriveFileVersionPanel(editor);
+  const requested = pageCursorPattern.exec(spec.revisionRef);
+  const position = Number(requested[1]) - 1;
+  const initial = await waitForDriveVersions(list, name);
+  const version = initial.versions[position];
+  const sameHistory = state => driveVersionHistoryHash(editor, state.versions) === requested[2];
+  if (!version || !sameHistory(initial)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
+
+  let saved;
+  if (version.current) {
+    editor.verifyTitle(await editor.reopen(), name);
+    saved = await downloadDriveOriginal(editor);
+    // The viewer downloads whatever is current at click time. A concurrent
+    // upload could make those bytes newer than the selected version reference.
+    // Reopen the exact file's history before associating the receipt with it.
+    const observed = await openDriveFileVersionPanel(editor);
+    if (!sameHistory(await waitForDriveVersions(observed.list, observed.name))) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', observed.list.stage);
+    }
+  } else {
+    let panel = initial;
+    const seenViewports = new Set();
+    const viewportKey = buttons => JSON.stringify(buttons.map(({ label, y }) => [label, y]));
+    for (;;) {
+      const buttons = driveVersionButtons(panel.frame);
+      const matches = buttons.filter(control => driveVersionMenuNumber(control.label) === version.displayedVersion);
+      if (matches.length > 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', list.stage);
+      if (matches.length === 1) {
+        const { label, x, y } = matches[0];
+        await list.call('click', { frameId: panel.frame.frameId, x, y, expectedButtonLabel: label });
+        break;
+      }
+      // Drive lists the history in the dialog while exposing only the
+      // visible action buttons. Move the dialog via those rows while the
+      // same ordered revision snapshot still attests the requested entry.
+      const positions = buttons.map(button => panel.versions.findIndex(item =>
+        item.displayedVersion === driveVersionMenuNumber(button.label)));
+      const next = position > Math.max(...positions), previous = position < Math.min(...positions);
+      const viewport = viewportKey(buttons);
+      if (!buttons.length || positions.includes(-1) || !next && !previous || seenViewports.has(viewport)) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
+      }
+      seenViewports.add(viewport);
+      const wheel = buttons[Math.floor(buttons.length / 2)];
+      const height = Math.abs(buttons.at(-1).y - buttons[0].y) || 48;
+      await list.call('scroll', { frameId: panel.frame.frameId, x: wheel.x, y: wheel.y,
+        deltaY: Math.min(300, Math.max(24, Math.floor(height / 2))) * (next ? 1 : -1) });
+      // Chromium can observe the old viewport while Drive is applying the
+      // wheel event. Wait for the buttons to move before scrolling
+      // again. The exact ordered history must remain the one in the reference.
+      panel = await waitForDriveVersions(list, name, { ready: state => {
+        if (!sameHistory(state)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
+        const visible = driveVersionButtons(state.frame);
+        return visible.length > 0 && viewportKey(visible) !== viewport;
+      } });
+    }
+
+    list.stage = 'drive_version_download';
+    const download = await list.localized(UI.download, 'menuitem');
+    saved = await list.call('download-attachment', { frameId: download.frame.frameId, x: download.item.x, y: download.item.y,
+      driveVersionDownload: true });
+    if (saved.kind !== 'trelio.browser-file/v1') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', list.stage);
+    await list.observe();
+  }
+  if (spec.view === 'original') return saved;
+  // Drive can serve a numbered revision with a generic binary MIME. Use the
+  // name shown on the selected history row only for explicitly textual file
+  // types. The download receipt, size, digest and UTF-8 bytes are independently
+  // checked before they can become a text result.
+  const textMimes = ['text/plain', 'text/csv'];
+  const hasTextType = textMimes.includes(saved.mimeType)
+    || saved.mimeType === 'application/octet-stream' && /\.(?:txt|csv)$/iu.test(version.fileName);
+  const bytes = await readExportBytes(saved, saved.mimeType, editor.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
+  if (!hasTextType) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', 'drive_version_text');
+  let content;
+  try { content = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'drive_version_text'); }
+  if (content.includes('\0')) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'drive_version_text');
+  const page = documentSection(content, spec.offset ?? 0, spec.limit ?? Infinity, 'drive_revision_text');
+  return { kind: 'drive-file', id: spec.id, url: spec.url, revisionRef: spec.revisionRef, ...version, ...page };
 }
 
 async function uploadDriveFileVersion(editor, spec) {
@@ -2436,7 +2549,7 @@ async function uploadDriveFileVersion(editor, spec) {
   try {
     // Native file selection can complete before Drive finishes updating its
     // dialog. A temporarily incomplete render does not end this read-back.
-    await waitForDriveVersions(list, name, count + 1);
+    await waitForDriveVersions(list, name, { expectedCount: count + 1 });
     editor.verifyTitle(await editor.reopen(), name);
     const saved = await downloadDriveOriginal(editor);
     // This was an internal read-back, so consume just its private
@@ -2633,6 +2746,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'copy-sheet-to-spreadsheet') return copySheetToSpreadsheet(editor, spec);
   if (name === 'list-file-revisions') return listFileRevisions(editor, spec);
   if (name === 'list-drive-file-versions') return listDriveFileVersions(editor, spec);
+  if (name === 'fetch-drive-file-version') return fetchDriveFileVersion(editor, spec);
   if (name === 'upload-drive-file-version') return uploadDriveFileVersion(editor, spec);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);

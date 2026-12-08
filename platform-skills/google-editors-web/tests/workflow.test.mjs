@@ -1189,7 +1189,7 @@ test('a Drive collection reports an empty result only after the expected page sh
   assert.deepEqual(result, { kind: 'drive-search', items: [], rowCount: 0, nextCursor: null });
 });
 
-test('ordinary Drive versions select the exact ID among namesakes and verify one upload by count and bytes', async t => {
+test('ordinary Drive versions select the exact ID, read an older row, and verify one upload by count and bytes', async t => {
   const fileId = 'revision_file_exact_01';
   const original = `https://drive.google.com/file/d/${fileId}/view`;
   const unrelated = 'https://drive.google.com/file/d/revision_file_decoy_01/view';
@@ -1200,11 +1200,13 @@ test('ordinary Drive versions select the exact ID among namesakes and verify one
   const receiptDir = join(directory, 'attachments');
   await mkdir(receiptDir);
   const bytes = Buffer.from('new revision bytes');
+  const previousBytes = Buffer.from('selected prior revision');
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   await writeFile(file, bytes);
   const saved = join(receiptDir, '8e308965-a56c-42d2-8e88-37dbd34f627a.txt');
   const captions = ['More actions', 'File information', 'Manage versions', 'Upload new version'];
-  let page, menu = 0, selected = 0, versions = 2, uploads = 0, wrongBytes = false, rendering = false;
+  let page, menu = 0, selected = 0, versions = 3, uploads = 0, oldDownloads = 0, wrongBytes = false, rendering = false;
+  let viewsAfterScroll, scrolls = 0, concurrentRevision = false;
   const targets = [];
   async function perform(operation, args) {
     const sessionId = 'synthetic-drive-session';
@@ -1215,14 +1217,28 @@ test('ordinary Drive versions select the exact ID among namesakes and verify one
       else assert.equal(page.href, original);
       menu = 0;
       selected = 0;
+      viewsAfterScroll = undefined;
     }
     if (operation === 'click') {
       if (args.y === 100) selected = args.x;
-      else {
+      else if (args.expectedButtonLabel) {
+        assert.equal(menu, 3);
+        assert.equal(selected, 2);
+        assert.equal(args.expectedButtonLabel, 'More actions for version 1');
+        menu = 4;
+      } else {
         assert.equal(selected, 2, 'file actions must use the exact matched ID');
         assert.equal(args.x, 100 + menu);
         menu += 1;
       }
+    }
+    if (operation === 'scroll') {
+      assert.equal(menu, 3);
+      assert.equal(selected, 2);
+      assert.ok(args.deltaY > 0);
+      scrolls += 1;
+      viewsAfterScroll = 0;
+      return ready;
     }
     if (operation === 'capture-copy-link') {
       targets.push(selected);
@@ -1238,25 +1254,41 @@ test('ordinary Drive versions select the exact ID among namesakes and verify one
       return { ...ready, kind: 'trelio.browser-upload-receipt/v1', files: [{ sizeBytes: bytes.length, sha256 }] };
     }
     if (operation === 'download-attachment') {
-      assert.equal(page.href, original);
-      await writeFile(saved, bytes);
-      return { ...ready, kind: 'trelio.browser-file/v1', reason: 'none', sizeBytes: bytes.length,
-        sha256: wrongBytes ? '0'.repeat(64) : sha256, expiresAt: Date.now() + 60_000, mimeType: 'text/plain', filePath: saved };
+      if (args.driveVersionDownload) {
+        assert.equal(page.pathname, '/drive/search');
+        assert.equal(menu, 4);
+        assert.equal(selected, 2);
+        oldDownloads += 1;
+      } else {
+        assert.equal(page.href, original);
+        if (concurrentRevision) versions += 1;
+      }
+      const content = args.driveVersionDownload ? previousBytes : bytes;
+      const digest = createHash('sha256').update(content).digest('hex');
+      await writeFile(saved, content);
+      return { ...ready, kind: 'trelio.browser-file/v1', reason: 'none', sizeBytes: content.length,
+        sha256: wrongBytes ? '0'.repeat(64) : digest, expiresAt: Date.now() + 60_000,
+        mimeType: args.driveVersionDownload ? 'application/octet-stream' : 'text/plain', filePath: saved };
     }
     const rows = args.controlView === 'rows';
     const items = Array.from({ length: versions }, (_, index) =>
-      [index === 0 ? 'Current version' : `Version ${versions - index}`, name, `13:0${versions - index}`, 'QA Editor'].join('\n'));
+      [index === 0 ? 'Current version' : `Version ${versions - index}`, index === 0 ? name : 'previous.txt',
+        `13:0${versions - index}`, 'QA Editor'].join('\n'));
+    // The first observation after the wheel still shows the previous button.
+    // A second wheel at that point would skip the oldest row.
+    const visibleVersion = viewsAfterScroll !== undefined && viewsAfterScroll++ > 0 ? 1 : 2;
     const controls = rows ? [1, 2].map(position => ({ role: 'row', label: name, rowIndex: position,
       selected: selected === position, x: position, y: 100 })) : page.href === original
       ? [{ role: 'button', label: 'Download', x: 10, y: 10 }] : [
-        { role: menu === 0 || menu === 3 ? 'button' : 'menuitem', label: captions[menu], x: 100 + menu, y: 110 },
+        { role: menu === 0 || menu === 3 ? 'button' : 'menuitem', label: menu === 4 ? 'Download' : captions[menu], x: 100 + menu, y: 110 },
+        ...(menu === 3 ? [{ role: 'button', label: `More actions for version ${visibleVersion}`, x: 160, y: 110 }] : []),
         { role: 'button', label: 'Copy link', x: 30, y: 30 },
       ];
     const body = rendering ? [`Current version\n${name}`] : items;
     rendering = false;
     return { ...ready, kind: 'trelio.browser-text/v1', frameId: 'native', documentReference: page.href,
       pageVerified: args.expectedPageUrl === page.href, title: `${name} - Google Drive`,
-      text: menu === 3 ? ['Manage versions', 'About file versions', 'Upload new version', ...body, 'Close'].join('\n') : '',
+      text: menu >= 3 ? ['Manage versions', 'About file versions', 'Upload new version', ...body, 'Close'].join('\n') : '',
       controls, scanLimited: false, nextOffset: null, nextControlsOffset: null,
       ...(rows ? { rowViewport: { rowCount: 2, top: 0, remaining: 0, height: 100 } } : {}) };
   }
@@ -1265,11 +1297,31 @@ test('ordinary Drive versions select the exact ID among namesakes and verify one
   const first = await list();
   assert.equal(first.url, original);
   assert.equal(first.items[0].displayedAuthor, 'QA Editor');
-  const second = await list({ cursor: first.nextCursor });
+  const second = await list({ cursor: first.nextCursor, limit: 2 });
   assert.equal(second.items[0].revisionRef, first.previousRevisionRef);
-  assert.equal(second.items[0].displayedVersion, '1');
+  const oldest = second.items[1];
+  assert.equal(oldest.displayedVersion, '1');
   assert.equal(second.nextCursor, null);
   assert.deepEqual(targets, [1, 2, 1, 2]);
+
+  const fetch = () => executeWorkflow('fetch-drive-file-version',
+    parser('fetch-drive-file-version', { url: fileId, revisionRef: oldest.revisionRef }), perform);
+  const fetched = await fetch();
+  assert.equal(fetched.revisionRef, oldest.revisionRef);
+  assert.equal(fetched.text, previousBytes.toString('utf8'));
+  assert.equal(fetched.displayedAuthor, oldest.displayedAuthor);
+  assert.equal(fetched.displayedDate, oldest.displayedDate);
+  await assert.rejects(readFile(saved), { code: 'ENOENT' });
+  assert.equal(oldDownloads, 1);
+  assert.equal(scrolls, 1);
+
+  const fetchCurrent = (revisionRef) => executeWorkflow('fetch-drive-file-version',
+    parser('fetch-drive-file-version', { url: fileId, revisionRef }), perform);
+  const current = await fetchCurrent(first.items[0].revisionRef);
+  assert.equal(current.text, bytes.toString('utf8'));
+  concurrentRevision = true;
+  await assert.rejects(fetchCurrent(first.items[0].revisionRef), /EDITORS_TARGET_UNVERIFIED/u);
+  concurrentRevision = false;
 
   const update = () => executeWorkflow('upload-drive-file-version', parser('upload-drive-file-version', { url: original, file }), perform);
   const result = await update();
@@ -1277,6 +1329,8 @@ test('ordinary Drive versions select the exact ID among namesakes and verify one
   await assert.rejects(readFile(saved), { code: 'ENOENT' });
   assert.equal(uploads, 1);
   await assert.rejects(list({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  await assert.rejects(fetch(), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.equal(oldDownloads, 1, 'a stale revision reference cannot download a different version');
   wrongBytes = true;
   await assert.rejects(update(), error => error.outcome === 'unknown' && error.reference?.url === original);
   assert.equal(uploads, 2, 'a mismatched receipt cannot replay the Drive upload');
