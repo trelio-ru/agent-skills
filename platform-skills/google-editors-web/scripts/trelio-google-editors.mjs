@@ -36,7 +36,7 @@ signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
 const privateInputCommands = [...clipboardCommands, 'write-sheet-formula', 'replace-document-text-batch', 'search-sheet-rows',
-  'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision'];
+  'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
@@ -174,8 +174,12 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     }
     const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
     if (operation === 'export-slide-thumbnail' && !slideReference) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    if (operation === 'read-presentation-structure' && (parsed.spec.slideId !== undefined || parsed.spec.includeSlideIds)
+    if ((operation === 'insert-presentation-slides'
+      || operation === 'read-presentation-structure' && (parsed.spec.slideId !== undefined || parsed.spec.includeSlideIds))
       && (!slideReference || host.VISUAL_GOOGLE_SLIDE_MAP_API !== 'trelio.visual-google-slide-map/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
+    if (operation === 'insert-presentation-slides' && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (['read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', ...clipboardCommands].includes(operation)

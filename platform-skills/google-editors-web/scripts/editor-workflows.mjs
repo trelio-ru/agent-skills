@@ -262,6 +262,7 @@ export const workflowCommands = Object.freeze([
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'show-document-tabs', 'copy-document',
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
   'read-drive-folder', 'read-presentation', 'create-presentation',
+  'insert-presentation-slides',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
@@ -293,6 +294,7 @@ const fields = {
   'select-file-revision': ['revisionRef'],
   'export-slide-thumbnail': [],
   'read-presentation': [],
+  'insert-presentation-slides': ['insertions'],
   'read-document-structure': ['view', 'offset', 'paragraph'],
   'find-exported-document-range': ['search', 'offset'],
   'read-presentation-structure': ['view', 'offset', 'slide', 'slideId', 'includeSlideIds', 'includePageSize'],
@@ -558,6 +560,13 @@ export function parseWorkflow(name, raw) {
         || !literalText(step.search, 512) || !literalText(step.replacement, 512, true)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  if (name === 'insert-presentation-slides' && (!Array.isArray(spec.insertions)
+    // Keep room for all verified native slide references in one response.
+    || !spec.insertions.length || spec.insertions.length > 20 || spec.insertions.some(step => !step
+      || typeof step !== 'object' || Array.isArray(step) || Object.keys(step).some(key => key !== 'insertionIndex')
+      || Object.hasOwn(step, 'insertionIndex') && (!Number.isSafeInteger(step.insertionIndex) || step.insertionIndex < 1)))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(spec, 'tabId') && (typeof spec.tabId !== 'string' || !nativeDocumentTabId.test(spec.tabId))) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -643,13 +652,14 @@ export function parseWorkflow(name, raw) {
     'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'upload-drive-file': 'drive-folder',
     'import-office-file': 'drive-folder', 'convert-office-file': 'drive-folder',
     'upload-drive-file-version': 'drive-file', 'list-drive-file-versions': 'drive-file', 'fetch-drive-file-version': 'drive-file',
-    'read-presentation': 'presentation',
+    'read-presentation': 'presentation', 'insert-presentation-slides': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-charts': 'spreadsheets',
     'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
   // These typed source IDs already identify an editor kind. Convert them to
   // native editor links and let the host verify the opened document as usual.
   const sourceKind = documentTabScoped ? 'document' : { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
+    'insert-presentation-slides': 'presentation',
     'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-format-rules': 'spreadsheets', 'read-workbook-charts': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
@@ -4009,6 +4019,130 @@ async function observeSlideOrder(editor, offset = 0) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
+function sameSlideStack(left, right) {
+  return left.orderSha256 === right.orderSha256 && left.total === right.total;
+}
+
+async function readSlideOrder(editor, first) {
+  first ??= await observeSlideOrder(editor);
+  const order = first.googleSlideMap;
+  const slideIds = [...order.slideIds];
+  let next = first.nextOffset;
+  while (next !== null) {
+    const page = await observeSlideOrder(editor, next);
+    const current = page.googleSlideMap;
+    if (!sameSlideStack(current, order) || current.selectedId !== order.selectedId
+      || next !== slideIds.length) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    slideIds.push(...current.slideIds);
+    next = page.nextOffset;
+  }
+  if (slideIds.length !== order.total || new Set(slideIds).size !== slideIds.length) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  return { ...order, slideIds };
+}
+
+async function findNewSlideButton(editor) {
+  // The neighbouring layout button has a different action. Google's New
+  // Slide toolbar button exposes its shortcut beside localized words.
+  const shortcut = /\((?:(?:ctrl|control)\s*\+\s*|⌘\s*\+?\s*)m\)$/iu;
+  for (const fragment of ['Ctrl+M', 'Control+M', '⌘']) {
+    const target = await editor.control(shortcut, 'button', fragment, undefined, true);
+    if (target.item) return target;
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function insertOneSlide(editor, before, position) {
+  editor.stage = 'slide_insert_anchor';
+  const anchor = before.slideIds[position - 1];
+  const target = `${editor.url}#slide=id.${anchor}`;
+  if (before.selectedId !== anchor) {
+    const navigation = new URL(editor.navigationUrl ?? editor.url);
+    navigation.hash = `slide=id.${anchor}`;
+    await editor.navigate(navigation.href, { knownEditor: true });
+  }
+  const anchored = (await observeSlideOrder(editor)).googleSlideMap;
+  if (!sameSlideStack(anchored, before) || anchored.selectedId !== anchor) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const { frame, item } = await findNewSlideButton(editor);
+  if (frame.documentReference !== target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+
+  editor.stage = 'slide_insert_readback';
+  let browser, selectedByClick;
+  try {
+    const receipt = await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label });
+    const prefix = `${editor.url}#slide=id.`;
+    const selected = receipt.documentReference?.startsWith(prefix) ? receipt.documentReference.slice(prefix.length) : '';
+    if (/^[A-Za-z0-9_-]{1,120}$/u.test(selected) && !before.slideIds.includes(selected)) selectedByClick = selected;
+  } catch (error) { browser = error?.browser; }
+  function insertedId(after) {
+    const id = after.slideIds[position];
+    if (id && !before.slideIds.includes(id) && after.total === before.total + 1
+      && before.slideIds.every((previous, index) => previous === after.slideIds[index < position ? index : index + 1])) return id;
+    return null;
+  }
+  try {
+    for (const wait of [0, 250, 750, 1500]) {
+      if (wait) await delay(wait);
+      const first = await observeSlideOrder(editor);
+      if (sameSlideStack(first.googleSlideMap, before) && first.googleSlideMap.selectedId === anchor) continue;
+      const after = await readSlideOrder(editor, first);
+      const created = insertedId(after);
+      // Google can draw the updated filmstrip before moving the selection
+      // off the anchor. Allow that transition to settle using reads alone.
+      if (!created) break;
+      if (after.selectedId === created) return { order: after, slideId: created };
+      if (after.selectedId !== anchor) break;
+    }
+  } catch (error) {
+    browser ??= error?.browser;
+    if (selectedByClick && error instanceof EditorFailure && error.code === 'EDITORS_TARGET_UNVERIFIED') {
+      try {
+        // The freshly inserted slide can have an address before Google has
+        // drawn its SVG thumbnail. Reopen this same deck and accept only the
+        // exact new slide that the click selected, in the verified order.
+        const deck = new URL(editor.navigationUrl ?? editor.url);
+        deck.hash = '';
+        await editor.navigate(deck.href, { knownEditor: true });
+        const after = await readSlideOrder(editor);
+        if (insertedId(after) === selectedByClick) return { order: after, slideId: selectedByClick };
+      } catch (readError) { browser ??= readError?.browser; }
+    }
+  }
+  // A lost reply or a different filmstrip permits read-back only. A second
+  // click could insert another slide even if the first already committed.
+  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', browser);
+}
+
+async function insertPresentationSlides(editor, spec) {
+  editor.stage = 'slide_order';
+  let order = await readSlideOrder(editor);
+  const report = { requested: spec.insertions.length, verified: 0, inserted: [] };
+  const failStep = (cause, index) => Object.assign(new EditorFailure(cause.code, cause.stage,
+    report.verified && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome, cause.browser),
+  { batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
+  const positions = spec.insertions.map(({ insertionIndex }, index) => {
+    const size = order.total + index;
+    const position = insertionIndex ?? size;
+    if (position > size) throw failStep(new EditorFailure('EDITORS_RANGE_INVALID', 'slide_insert_plan'), index);
+    return position;
+  });
+  for (const [index, position] of positions.entries()) {
+    try {
+      const step = await insertOneSlide(editor, order, position);
+      order = step.order;
+      report.inserted.push({ slideId: step.slideId, insertionIndex: position, url: `${spec.url}#slide=id.${step.slideId}` });
+      report.verified++;
+    } catch (error) {
+      const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
+      throw failStep(cause, index);
+    }
+  }
+  return { url: spec.url, outcome: 'verified', verification: 'native_slide_order', batch: report };
+}
+
 async function readPresentationStructure(editor, spec) {
   const representation = { representation: 'pptx_export', ...(spec.view === 'elements' && { coordinateUnit: 'emu' }) };
   const resultPage = (archive, items) => ({
@@ -4023,21 +4157,8 @@ async function readPresentationStructure(editor, spec) {
     return resultPage(archive, exportedPresentationStructure(archive, spec.slide, spec.view));
   }
   editor.stage = 'slide_order';
-  const first = await observeSlideOrder(editor);
-  const order = first.googleSlideMap;
-  const slideIds = [...order.slideIds];
-  const sameOrder = map => map.orderSha256 === order.orderSha256 && map.total === order.total
-    && map.selectedId === order.selectedId;
-  let next = first.nextOffset;
-  while (next !== null) {
-    const page = await observeSlideOrder(editor, next);
-    if (!sameOrder(page.googleSlideMap) || next !== slideIds.length) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-    slideIds.push(...page.googleSlideMap.slideIds);
-    next = page.nextOffset;
-  }
-  if (slideIds.length !== order.total || new Set(slideIds).size !== slideIds.length) {
-    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-  }
+  const order = await readSlideOrder(editor);
+  const { slideIds } = order;
   const position = spec.slideId === undefined ? spec.slide : slideIds.indexOf(spec.slideId) + 1;
   if (spec.slideId !== undefined && (!position || order.selectedId !== spec.slideId)) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
@@ -4046,7 +4167,8 @@ async function readPresentationStructure(editor, spec) {
   const archive = await officeExport(editor, 'pptx');
   // PPTX has its own slide IDs. Only an unchanged filmstrip order and the
   // same slide count let us label its positions with native Google IDs.
-  if (!sameOrder((await observeSlideOrder(editor)).googleSlideMap)) {
+  const after = (await observeSlideOrder(editor)).googleSlideMap;
+  if (!sameSlideStack(after, order) || after.selectedId !== order.selectedId) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
   const items = exportedPresentationStructure(archive, position, spec.view, order.total);
@@ -4248,6 +4370,10 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'replace-document-text' || name === 'replace-document-text-batch') {
     await editor.openExactEditor();
     return name === 'replace-document-text-batch' ? replaceDocumentBatch(editor, spec) : replaceDocument(editor, spec);
+  }
+  if (name === 'insert-presentation-slides') {
+    await editor.openExactEditor(true);
+    return insertPresentationSlides(editor, spec);
   }
   if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
     spec.kind === 'spreadsheets' && driveCollectionControls);

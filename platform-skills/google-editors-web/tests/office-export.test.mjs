@@ -481,6 +481,121 @@ test('read Slides through the localized browser export with the deck pinned thro
   assert.equal(calls.filter(operation => operation === 'download-attachment').length, 3);
 });
 
+test('ordered Slides insertions use one button click per verified anchor and return native slide references', async () => {
+  const command = 'insert-presentation-slides';
+  const deck = 'https://docs.google.com/presentation/d/synthetic_slide_batch_123/edit';
+  const reference = id => `${deck}#slide=id.${id}`;
+  const parse = insertions => parseWorkflow(command, JSON.stringify({ url: deck, insertions }));
+  assert.equal(parseCommand([command, '--input-stdin']).inputStdin, true);
+  assert.throws(() => parseCommand([command, '--spec', '{"ignored":true}']), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal((await runEditors([command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
+    'EDITORS_GUEST_READ_ONLY');
+  for (const invalid of [[], [null], [{ insertionIndex: 0 }], [{ insertionIndex: 1.5 }], [{ layout: 'TITLE' }]]) {
+    assert.throws(() => parse(invalid), { code: 'EDITORS_SPEC_INVALID' });
+  }
+
+  function fixture({ lostReply = false, changeOrder = false, wrongAnchor = false, delayedSelection = false,
+    undrawnThumbnail = false } = {}) {
+    const stack = ['first', 'second'];
+    let active = stack[1], clicks = 0, serial = 0, frameId, pendingSelection, anchorPageReads = 0;
+    let blockedFilmstrip = false, reopens = 0;
+    const anchorHistory = [];
+    const identity = () => ({ state: 'ready', sessionId: 'native-slides', documentReference: reference(active) });
+    async function perform(operation, args) {
+      if (operation === 'navigate') {
+        const slide = new URL(args.url).hash.slice('#slide=id.'.length);
+        if (!slide) {
+          blockedFilmstrip = false;
+          reopens++;
+        }
+        active = wrongAnchor ? 'second' : slide || stack[0];
+        return identity();
+      }
+      if (operation === 'read-text') {
+        // Both pages of the first observation still show the anchor selected.
+        // The next filmstrip read observes the new selection on the same IDs.
+        if (args.readGoogleSlideMap && pendingSelection && anchorPageReads-- === 0) {
+          active = pendingSelection;
+          pendingSelection = undefined;
+        }
+        frameId = 'slide-frame-' + ++serial;
+        const view = { ...identity(), frameId, kind: 'trelio.browser-text/v1', title: 'Deck - Google Slides', nextControlsOffset: null,
+          scanLimited: false, controls: [{ role: 'button', label: 'Nueva diapositiva (Ctrl+M)', x: 7, y: 8 }] };
+        if (!args.readGoogleSlideMap) return view;
+        if (blockedFilmstrip) return { ...view, controls: [], nextOffset: null, googleSlideMap: null };
+        const offset = args.offset;
+        return { ...view, controls: [], nextOffset: offset + 2 < stack.length ? offset + 2 : null,
+          googleSlideMap: { offset, total: stack.length, selectedId: active, slideIds: stack.slice(offset, offset + 2),
+            orderSha256: createHash('sha256').update(JSON.stringify(stack)).digest('hex') } };
+      }
+      assert.equal(operation, 'click');
+      assert.equal(args.frameId, frameId);
+      assert.equal(args.expectedButtonLabel, 'Nueva diapositiva (Ctrl+M)');
+      anchorHistory.push(active);
+      const newId = 'inserted-' + ++clicks;
+      stack.splice(stack.indexOf(active) + 1, 0, newId);
+      if (delayedSelection) {
+        pendingSelection = newId;
+        anchorPageReads = Math.ceil(stack.length / 2);
+      } else active = newId;
+      blockedFilmstrip = undrawnThumbnail;
+      if (changeOrder) stack.reverse();
+      if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
+      return identity();
+    }
+    return { stack, anchorHistory, get reopens() { return reopens; },
+      run: insertions => executeWorkflow(command, parse(insertions), perform) };
+  }
+
+  const batch = fixture({ lostReply: true });
+  assert.deepEqual(await batch.run([{}, { insertionIndex: 1 }]), {
+    url: deck, outcome: 'verified', verification: 'native_slide_order', batch: { requested: 2, verified: 2, inserted: [
+      { slideId: 'inserted-1', insertionIndex: 2, url: reference('inserted-1') },
+      { slideId: 'inserted-2', insertionIndex: 1, url: reference('inserted-2') },
+    ] },
+  });
+  assert.deepEqual(batch.anchorHistory, ['second', 'first']);
+  assert.deepEqual(batch.stack, ['first', 'inserted-2', 'second', 'inserted-1']);
+
+  const delayed = fixture({ delayedSelection: true });
+  const verified = await delayed.run([{}]);
+  assert.equal(verified.batch.verified, 1);
+  assert.deepEqual(delayed.anchorHistory, ['second']);
+
+  const undrawn = fixture({ undrawnThumbnail: true });
+  const recovered = await undrawn.run([{}]);
+  assert.deepEqual(recovered.batch.inserted, [{ slideId: 'inserted-1', insertionIndex: 2, url: reference('inserted-1') }]);
+  assert.deepEqual(undrawn.anchorHistory, ['second']);
+  assert.equal(undrawn.reopens, 1);
+
+  const invalidPlan = fixture();
+  await assert.rejects(invalidPlan.run([{}, { insertionIndex: 4 }]), {
+    code: 'EDITORS_RANGE_INVALID', outcome: 'not_dispatched', stage: 'slide_insert_plan',
+  });
+  assert.deepEqual(invalidPlan.anchorHistory, []);
+
+  const incorrect = fixture({ wrongAnchor: true });
+  await assert.rejects(incorrect.run([{ insertionIndex: 1 }]), {
+    code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched', stage: 'slide_insert_anchor',
+  });
+  assert.deepEqual(incorrect.anchorHistory, []);
+  const interrupted = fixture({ wrongAnchor: true });
+  await assert.rejects(interrupted.run([{}, { insertionIndex: 1 }]), {
+    code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'partial', stage: 'slide_insert_anchor',
+    batch: { requested: 2, verified: 1, stoppedAt: 2, stepOutcome: 'not_dispatched', inserted: [
+      { slideId: 'inserted-1', insertionIndex: 2, url: reference('inserted-1') },
+    ] },
+  });
+  assert.deepEqual(interrupted.anchorHistory, ['second']);
+
+  const changed = fixture({ changeOrder: true });
+  await assert.rejects(changed.run([{}, {}]), {
+    code: 'EDITORS_ACTION_UNKNOWN', outcome: 'unknown', stage: 'slide_insert_readback',
+    batch: { requested: 2, verified: 0, inserted: [], stoppedAt: 1, stepOutcome: 'unknown' },
+  });
+  assert.deepEqual(changed.anchorHistory, ['second']);
+});
+
 test('native slide links map to PPTX positions only while the browser order is unchanged', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editors-slide-identity-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
