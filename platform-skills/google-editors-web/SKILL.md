@@ -124,6 +124,6 @@ metadata:
 
 `search-sheet-rows` принимает поля коннектора в `parameters.skillInput`.
 
-`write-sheet-range` получает защищённый JSON `parameters.skillInput` с `url`, `sheet`, `range`
-и прямоугольным `rows` из строк. Перезаписывает этот диапазон одной вставкой,
-включая пустые значения, и сверяет все ячейки.
+`write-sheet-range` получает `url`, `sheet`, `range` и блок `rows` в
+`parameters.skillInput`. За одну вставку пишет строки, числа и `true`/`false`.
+Пустые строки очищают ячейки. Навык сверяет значения и типы.

@@ -79,6 +79,7 @@ test('append 680 rows below a formula with an empty display result and verify th
   const otherSheet = ['other tab'];
   let menu = 'editor', coordinate = 'A1', selected = 'A1', frameId, serial = 0, writes = 0;
   let loseResult = false, changeTarget = false, justOverwrote = false;
+  let typedWrite = false;
   const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
   async function perform(operation, args) {
     if (operation === 'navigate') return identity;
@@ -138,8 +139,19 @@ test('append 680 rows below a formula with an empty display result and verify th
     writes++;
     if (selected === 'B1:C2') {
       assert.equal([...args.html.matchAll(/<tr>/gu)].length, 2);
-      assert.match(args.html, /data-sheets-value='\{"1":2,"2":"=literal"\}'/u);
-      committed.splice(0, 2, 'left,001,=literal,right', 'still-left,new,,still-right');
+      if (typedWrite) {
+        for (const cell of [
+          `data-sheets-value='{"1":3,"3":18.25}'>18.25</td>`,
+          `data-sheets-value='{"1":4,"4":0}'>FALSE</td>`,
+          `data-sheets-value='{"1":2,"2":"001"}'>001</td>`,
+          `data-sheets-value='{"1":4,"4":1}'>TRUE</td>`,
+        ]) assert.ok(args.html.includes(cell));
+        assert.equal(args.html.includes('data-sheets-formula'), false);
+        committed.splice(0, 2, 'left,18.25,FALSE,right', 'still-left,001,TRUE,still-right');
+      } else {
+        assert.match(args.html, /data-sheets-value='\{"1":2,"2":"=literal"\}'/u);
+        committed.splice(0, 2, 'left,001,=literal,right', 'still-left,new,,still-right');
+      }
       justOverwrote = true;
       return identity;
     }
@@ -183,6 +195,32 @@ test('append 680 rows below a formula with an empty display result and verify th
   afterCells += '<c r="C2" t="str"><f>""</f><v></v></c>';
   await assert.rejects(writeRange(rectangle), { code: 'EDITORS_ACTION_UNKNOWN', range: 'B1:C2', outcome: 'unknown' });
   assert.equal(writes, 4, 'identical displayed text cannot pass verification for a retained formula');
+
+  typedWrite = true;
+  const typed = { ...rectangle, rows: [[18.25, false], ['001', true]] };
+  // Append still verifies display strings, so sending a number as a string
+  // is the only way to append it through that existing command.
+  assert.throws(() => parseWorkflow('append-sheet-rows', JSON.stringify({ url, sheet: 'Rows', rows: [[18.25]] })),
+    { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseWorkflow('write-sheet-range', JSON.stringify({ ...rectangle, range: 'B1', rows: [[{ formula: '=1+2' }]] })),
+    { code: 'EDITORS_SPEC_INVALID' });
+  const result = { outcome: 'verified', sheet: 'Rows', url, range: 'B1:C2', rowsWritten: 2 };
+  afterCells = '<c r="B1"><v>18.25</v></c><c r="C1" t="b"><v>0</v></c>'
+    + '<c r="B2" t="inlineStr"><is><t>001</t></is></c><c r="C2" t="b"><v>1</v></c>';
+  assert.deepEqual(await writeRange(typed), result);
+  assert.equal(writes, 5);
+  assert.deepEqual(committed, ['left,18.25,FALSE,right', 'still-left,001,TRUE,still-right', '']);
+  assert.deepEqual(otherSheet, ['other tab']);
+
+  const storedTyped = afterCells;
+  for (const [part, textCell] of [
+    ['<c r="B1"><v>18.25</v></c>', '<c r="B1" t="inlineStr"><is><t>18.25</t></is></c>'],
+    ['<c r="C1" t="b"><v>0</v></c>', '<c r="C1" t="inlineStr"><is><t>FALSE</t></is></c>'],
+  ]) {
+    afterCells = storedTyped.replace(part, textCell);
+    await assert.rejects(writeRange(typed), { code: 'EDITORS_ACTION_UNKNOWN', range: 'B1:C2', outcome: 'unknown' });
+  }
+  assert.equal(writes, 7, 'a persisted value of the wrong type never triggers another paste');
 });
 
 test('exported heading style joins styled runs without including ordinary paragraphs', () => {

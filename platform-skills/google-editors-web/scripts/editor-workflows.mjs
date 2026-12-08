@@ -756,15 +756,18 @@ export function parseWorkflow(name, raw) {
     }
   }
   if (name === 'append-sheet-rows' || name === 'write-sheet-range') {
-    // A rectangular block of literal strings has an exact write extent.
+    const overwrite = name === 'write-sheet-range';
+    // CSV can verify literal strings for append. Only overwrite reads back
+    // raw XLSX cell types, so it can also prove numbers and booleans.
+    const validValue = value => typeof value === 'string' ? value.isWellFormed() && !value.includes('\0')
+      : overwrite && (typeof value === 'boolean' || Number.isFinite(value));
     const { rows, column = 'A' } = spec;
     if (!Array.isArray(rows) || !rows.length || !Array.isArray(rows[0]) || !rows[0].length
-        || !rows.every(row => Array.isArray(row) && row.length === rows[0].length
-          && row.every(value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0')))) {
+        || !rows.every(row => Array.isArray(row) && row.length === rows[0].length && row.every(validValue))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
-    if (name === 'write-sheet-range') {
-      // Large writes are verified in the same bounded windows as append.
+    if (overwrite) {
+      // The requested range and the clipboard block must have the same size.
       const bounds = parseRange(spec.range, { maximumCells: Infinity });
       if (rows.length !== bounds.endRow - bounds.startRow + 1
           || rows[0].length !== bounds.endColumn - bounds.startColumn + 1) {
@@ -1529,16 +1532,17 @@ async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {})
   return { sheet, url: opened.href };
 }
 
-// The clipboard representation is Google Sheets' HTML table format. Escaping
-// both the visible cell and its literal string metadata avoids interpreting
-// source text as HTML or a formula, and preserves leading zeroes.
+// The clipboard representation is Google Sheets' HTML table format. Keep
+// the declared value separate from the display text so locale differences
+// do not turn numbers into text or strings such as =A1 into formulas.
 const escapeClipboardHtml = value => value.replace(/[&<>"']/gu, character =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 
 function sheetClipboardTable(rows) {
   return '<google-sheets-html-origin><table data-sheets-root="1"><tbody>' + rows.map(row => '<tr>' + row.map(value => {
-    const data = JSON.stringify({ 1: 2, 2: value }).replace(/[&<>']/gu, escapeClipboardHtml);
-    const visible = escapeClipboardHtml(value).replace(/\r\n|\r|\n/gu, '<br>');
+    const type = typeof value === 'number' ? 3 : typeof value === 'boolean' ? 4 : 2;
+    const data = JSON.stringify({ 1: type, [type]: type === 4 ? Number(value) : value }).replace(/[&<>']/gu, escapeClipboardHtml);
+    const visible = escapeClipboardHtml(type === 4 ? String(value).toUpperCase() : String(value)).replace(/\r\n|\r|\n/gu, '<br>');
     return `<td data-sheets-value='${data}'>${visible}</td>`;
   }).join('') + '</tr>').join('') + '</tbody></table></google-sheets-html-origin>';
 }
@@ -1890,7 +1894,7 @@ async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle) {
     try { await editor.call('paste-table', { frameId: destination.frameId, html: table }); }
     catch { /* Reconcile without replay. */ }
     if (selectRectangle) {
-      await verifyLiteralRectangle(editor, spec, range, bounds);
+      await verifyWrittenRectangle(editor, spec, range, bounds);
     } else {
       const { text } = await download(editor, 'csv', { inlineCsv: true });
       const columnWindow = Math.min(2500, spec.rows[0].length);
@@ -1916,9 +1920,9 @@ async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle) {
   }
 }
 
-async function verifyLiteralRectangle(editor, spec, range, bounds) {
-  // Rendered values can hide a formula or a typed number already present in
-  // the target. For overwrites compare the actual exported cell kind too.
+async function verifyWrittenRectangle(editor, spec, range, bounds) {
+  // Display values can hide a formula or a different value type. Strict
+  // comparison uses the exported value and rejects any surviving formula.
   const snapshot = await officeExport(editor, 'xlsx');
   const cells = new Map();
   for (const cell of exportedSheetCells(snapshot, spec.sheet, range, { maximumCells: Infinity })) {
