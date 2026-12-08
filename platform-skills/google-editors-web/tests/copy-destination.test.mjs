@@ -42,10 +42,10 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
 
   function fixture({ cross = false, named = false, wrongFolder = false, wrongPlacement = false, lostMoveReply = false,
     loseOriginal = false, changeAccess = false, lostReply = false, wrongBytes = false, shiftSelection = false,
-    copyLabel = 'Make a copy' } = {}) {
+    emptyClipboard = 0, copyLabel = 'Make a copy' } = {}) {
     let url = original, selected, menu = false, copyClicks = 0, downloads = 0;
     let panel, details, rename, renamed = copyTitle;
-    const trace = { moves: [], names: [], destinationVerified: false };
+    const trace = { moves: [], names: [], clipboardMisses: 0, destinationVerified: false };
     const identifiers = [], locationReads = [], rows = [[otherId, sourceTitle], [sourceId, sourceTitle], ['old_drive_copy_01', copyTitle]];
     const destinationRows = [[acrossNeighbor, named ? newTitle : copyTitle]];
     const ready = () => ({ state: 'ready', sessionId: 'native-copy-test' });
@@ -120,6 +120,10 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       }
       if (op === 'capture-copy-link') {
         identifiers.push(selected);
+        if (copyClicks === 1 && selected === 'old_drive_copy_01' && trace.clipboardMisses < emptyClipboard) {
+          trace.clipboardMisses++;
+          return { ...ready(), state: 'error', reason: 'clipboard_empty' };
+        }
         return { ...ready(), kind: 'trelio.browser-copied-reference/v1', url: viewer(selected) };
       }
       if (op === 'download-attachment') {
@@ -221,7 +225,8 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     export function runVisualSession({ operation, args }) { return perform(operation, args); }
   `);
   const host = await import(hostUrl);
-  for (const options of [{}, { named: true, lostMoveReply: true }, { wrongFolder: true }, { wrongBytes: true }, { wrongPlacement: true },
+  for (const options of [{}, { emptyClipboard: 1 }, { emptyClipboard: 2 }, { named: true, lostMoveReply: true },
+    { wrongFolder: true }, { wrongBytes: true }, { wrongPlacement: true },
     { loseOriginal: true }, { changeAccess: true }]) {
     const scenario = fixture({ cross: true, ...options });
     host.useFixture(scenario.perform);
@@ -245,6 +250,15 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       assert.deepEqual(scenario.trace.moves, []);
       continue;
     }
+    if (options.emptyClipboard === 2) {
+      assert.equal(result.code, 'EDITORS_ACTION_UNKNOWN');
+      assert.equal(result.stage, 'drive_copy_readback');
+      assert.equal(result.browser.reason, 'clipboard_empty');
+      assert.equal(scenario.trace.clipboardMisses, 2);
+      assert.equal(scenario.clickCount(), 1);
+      assert.deepEqual(scenario.trace.moves, []);
+      continue;
+    }
     if (options.wrongPlacement || options.loseOriginal || options.changeAccess) {
       assert.equal(result.code, 'EDITORS_ACTION_UNKNOWN');
       assert.equal(result.outcome, 'unknown');
@@ -259,6 +273,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     }
     assert.ok(scenario.destinationRows.some(([id]) => id === acrossNeighbor));
     assert.equal(scenario.clickCount(), 1);
+    assert.equal(scenario.trace.clipboardMisses, options.emptyClipboard ?? 0);
     assert.deepEqual(scenario.trace.moves, [[copied, acrossId]]);
     assert.deepEqual(scenario.trace.names, options.named ? [newTitle] : []);
   }

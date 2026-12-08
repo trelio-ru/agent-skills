@@ -2593,6 +2593,7 @@ async function verifyCreatedEditorInDriveFolder(folder, created, wantedTitle) {
 
 async function findDriveChild(folder, target, wantedTitle) {
   const opened = await folder.reopen();
+  const readReference = driveReferenceReader(folder);
   const label = displayText(wantedTitle);
   let cursor;
   do {
@@ -2603,7 +2604,7 @@ async function findDriveChild(folder, target, wantedTitle) {
       if (name !== label) continue;
       // Titles can collide. Only the exact native link of a row in this
       // folder establishes placement, even after the name has been saved.
-      const item = await driveRowReference(folder, name, rowIndex, page.rowCount);
+      const item = await readReference(name, rowIndex, page.rowCount);
       if (item.id === target.id && (!target.kind || item.kind === target.kind)) return item;
     }
     cursor = page.nextCursor;
@@ -4203,22 +4204,9 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
   // linked page, every URL comes from the same native single-row selection
   // used by Search and Recent. A failed selection cannot yield a partial page.
   if (includeLinks && (!folder || spec.includeLinks === true)) {
-    let reopenEachRow = false;
-    const reopenList = async () => openDriveList(editor, await editor.reopen(), true);
+    const readReference = driveReferenceReader(editor);
     for (const [index, { name, rowIndex }] of items.entries()) {
-      if (reopenEachRow) await reopenList();
-      try {
-        items[index] = { ...items[index], ...await driveRowReference(editor, name, rowIndex, count) };
-      } catch (error) {
-        if (reopenEachRow || error.browser?.reason !== 'clipboard_empty') throw error;
-        // Drive can report a copied link without sending another clipboard
-        // receipt in the same page. Reopen the exact list, then reselect and
-        // verify the same name, index and count before copying once.
-        // The rest of this page request uses one fresh list per row.
-        reopenEachRow = true;
-        await reopenList();
-        items[index] = { ...items[index], ...await driveRowReference(editor, name, rowIndex, count) };
-      }
+      items[index] = { ...items[index], ...await readReference(name, rowIndex, count) };
     }
   }
   return page(items, count, nextCursor);
@@ -4294,6 +4282,25 @@ async function driveRowReference(editor, name, rowIndex, expectedCount) {
   const target = editorLink(receipt.url);
   await verifySelected();
   return { kind: target.kind, name, rowIndex, id: target.id, url: target.url };
+}
+
+function driveReferenceReader(editor) {
+  let reopenEachRow = false;
+  const reopenList = async () => openDriveList(editor, await editor.reopen(), true);
+  return async (name, rowIndex, count) => {
+    if (reopenEachRow) await reopenList();
+    try {
+      return await driveRowReference(editor, name, rowIndex, count);
+    } catch (error) {
+      if (reopenEachRow || error.browser?.reason !== 'clipboard_empty') throw error;
+      // Drive can stop sending clipboard receipts in an open listing.
+      // Reopen the exact list and verify the same name, index and count.
+      // This retries reading a row link only, including after a file write.
+      reopenEachRow = true;
+      await reopenList();
+      return driveRowReference(editor, name, rowIndex, count);
+    }
+  };
 }
 
 async function openSharedDrive(editor, { name, rowIndex }, rowCount) {
@@ -4901,13 +4908,14 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
 
 async function driveCopiesInFolder(folder, matches, kind) {
   const opened = await folder.reopen();
+  const readReference = driveReferenceReader(folder);
   const candidates = [];
   let cursor;
   do {
     const page = await driveOrderedPage(folder, opened, { ...folder.spec, limit: 50, cursor }, { includeLinks: false });
     for (const { name, rowIndex } of page.items) {
       if (!matches(name)) continue;
-      const file = await driveRowReference(folder, name, rowIndex, page.rowCount);
+      const file = await readReference(name, rowIndex, page.rowCount);
       if (file.kind === kind) candidates.push(file);
     }
     cursor = page.nextCursor;
