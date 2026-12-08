@@ -874,11 +874,14 @@ export function parseWorkflow(name, raw) {
   if (ordinaryCopy) {
     if (typeof spec.sourceFolderUrl !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
     const sourceFolder = copyFolderAddress(spec.sourceFolderUrl);
-    if (destinationFolder && destinationFolder.url !== sourceFolder.url || spec.destination === 'my_drive' && !sourceFolder.collection) {
+    // The move picker binds a named destination to its folder ID. My Drive
+    // can still be the source, including for a copy that stays in the root.
+    if ((destinationFolder?.collection || spec.destination === 'my_drive') && !sourceFolder.collection) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     if (spec.newTitle != null && !validNewTitle(spec.newTitle, 'drive-file')) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    return { ...spec, ...link, sourceFolder };
+    return { ...spec, ...link, sourceFolder,
+      ...(destinationFolder && destinationFolder.url !== sourceFolder.url ? { destinationFolder } : {}) };
   }
   if (Object.hasOwn(spec, 'sourceFolderUrl') && name === 'copy-file') throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (editorCopyCommands.includes(name) && !['document', 'spreadsheets', 'presentation'].includes(link.kind)) {
@@ -4477,6 +4480,9 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
   try { await verifyBytes(original, viewer); }
   catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', viewer.stage); }
 
+  // Verify a different destination before creating anything. Then return to
+  // the source folder and obtain the exact selection for the one copy click.
+  const preparedDestination = spec.destinationFolder && await prepareDriveMoveDestination(viewer, spec.destinationFolder);
   const folder = new Editor(viewer.perform, spec.sourceFolder, viewer.platform);
   folder.sessionId = viewer.sessionId;
   const candidateNames = new Set([`Copy of ${title}`, `Копия ${title}`]);
@@ -4504,7 +4510,7 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
   // Drive includes the keyboard shortcut in the item's accessible name.
   // Match that observed label too, with the same exact page and row guard.
   const action = await readAction('menuitem', [...UI.copy, 'Создать копию, ⌘C, затем ⌘V']);
-  let reference, diagnostic;
+  let reference, diagnostic, stage = 'drive_copy_readback';
   try { await folder.click(action); } catch (error) { diagnostic = error?.browser; }
   try {
     const until = performance.now() + 8_000;
@@ -4529,12 +4535,26 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
         if (!await findDriveChild(folder, reference, named.title)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
         reference = { ...reference, name: named.title };
       }
+      if (preparedDestination) {
+        stage = 'copy_destination_readback';
+        // Move only the byte-verified new ID. The shared move path checks
+        // both parents and leaves any separate access question to the user.
+        await moveDriveFileFromVerifiedSource(copy, { ...copy.spec, sourceFolder: spec.sourceFolder,
+          destinationFolder: spec.destinationFolder }, reference, preparedDestination);
+        if (!await findDriveChild(folder, spec, title)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
+      }
       return { outcome: 'verified', kind: reference.kind, id: reference.id, url: reference.url,
-        name: reference.name, parentUrl: folder.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256 };
+        name: reference.name, parentUrl: spec.destinationFolder?.url ?? folder.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256 };
     }
-  } catch (error) { diagnostic ??= error?.browser; }
-  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_copy_readback', 'unknown', diagnostic),
-    { reference: reference?.url });
+  } catch (error) { diagnostic = error?.browser ?? diagnostic; }
+  // When placement is uncertain, the known copy is the reconciliation target.
+  // A failure before the move never authorizes creating another copy either.
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown', diagnostic), {
+    reference: reference?.url,
+    ...(stage === 'copy_destination_readback' ? {
+      copy: { targetTitle: reference.name, destinationFolderUrl: spec.destinationFolder.url },
+    } : {}),
+  });
 }
 
 const driveFileVersionControls = {
