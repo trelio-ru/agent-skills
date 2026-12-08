@@ -48,7 +48,7 @@ signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
 const sheetAddressCommands = ['write-sheet-formula', 'insert-sheet-rows', 'insert-sheet-columns', 'format-sheet-range', 'bulk-update-file-comments'];
-const privateInputCommands = [...clipboardCommands, ...sheetAddressCommands, 'replace-document-text-batch', 'delete-document-range', 'search-sheet-rows',
+const privateInputCommands = [...clipboardCommands, ...sheetAddressCommands, 'replace-document-text-batch', 'delete-document-range', 'insert-document-text', 'search-sheet-rows',
   'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},

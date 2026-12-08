@@ -1,7 +1,7 @@
 import { lettersForColumn, parseRange, parseValueRange, projectOpenRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
-  exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
+  exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -281,7 +281,7 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
 
 export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'replace-document-text-batch', 'delete-document-range',
-  'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
+  'insert-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'show-document-tabs', 'copy-document',
   'insert-sheet-rows', 'insert-sheet-columns',
@@ -332,6 +332,7 @@ const fields = {
   'replace-document-text': ['search', 'replacement'],
   'replace-document-text-batch': ['replacements'],
   'delete-document-range': ['range', 'expectedText'],
+  'insert-document-text': ['index', 'anchor', 'text'],
   'read-document': [],
   'read-document-outline': [],
   'read-document-section': ['offset', 'limit'],
@@ -379,7 +380,7 @@ const officeStructuralReads = [
   'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts', 'read-sheet-cells',
 ];
 const documentTabCommands = ['read-document', 'read-document-section', 'read-document-structure',
-  'find-exported-document-range', 'replace-document-text-batch', 'delete-document-range'];
+  'find-exported-document-range', 'replace-document-text-batch', 'delete-document-range', 'insert-document-text'];
 const editorCopyCommands = ['copy-document', 'copy-file', 'create-presentation-from-template'];
 const folderCopyCommands = ['copy-file', 'create-presentation-from-template'];
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
@@ -704,6 +705,16 @@ export function parseWorkflow(name, raw) {
         || !literalText(step.search, 512) || !literalText(step.replacement, 512, true)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  if (name === 'insert-document-text') {
+    const { index, anchor, text } = spec;
+    // The existing signed Find fields take one line and at most 512 units.
+    // The native API strips private-use characters instead of inserting them.
+    if (!positiveInteger(index) || !literalText(anchor, 512) || !literalText(text, 512)
+      || anchor.length + text.length > 512 || /[\u2028\u2029]/u.test(anchor)
+      || /[\u2028\u2029\ue000-\uf8ff]/u.test(text)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+  }
   if (name === 'delete-document-range') {
     const { range, expectedText } = spec;
     if (!range || typeof range !== 'object' || Array.isArray(range) || Object.keys(range).length !== 2
@@ -852,7 +863,7 @@ export function parseWorkflow(name, raw) {
     address.searchParams.set('tab', spec.tabId);
     link = editorLink(address.href, 'document');
   }
-  if (name === 'delete-document-range') {
+  if (name === 'delete-document-range' || name === 'insert-document-text') {
     if (!new URL(link.url).searchParams.has('tab')) throw new EditorFailure('EDITORS_TARGET_INVALID');
     return { ...spec, ...link };
   }
@@ -2986,6 +2997,60 @@ async function applyDocumentReplacement(editor, spec, before, expected, requireC
   } catch {
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
   }
+}
+
+async function insertDocumentText(editor, { index, anchor, text }) {
+  editor.stage = 'baseline_export';
+  const layout = exportedPlainDocumentLayout(await officeExport(editor, 'docx'));
+  if (!layout) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  const docxText = layout.map(paragraph => paragraph.text).join('\n');
+  const before = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+  if (before !== docxText && before !== docxText + '\n') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+
+  editor.stage = 'range_preflight';
+  const offset = index - 1;
+  if (offset < anchor.length || offset > docxText.length || docxText.slice(offset - anchor.length, offset) !== anchor) {
+    throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+  }
+  // The initial section occupies Docs index zero. Each preceding plain
+  // paragraph adds one separator as well as its UTF-16 text. Compare the
+  // position and preceding anchor on the same pair of verified exports.
+  const prefix = docxText.slice(0, offset).split('\n');
+  const paragraph = layout[prefix.length - 1];
+  const end = prefix.at(-1).length;
+  const start = end - anchor.length;
+  const segments = new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(paragraph.text);
+  const boundary = value => value === paragraph.text.length || segments.containing(value)?.index === value;
+  if (!boundary(start) || !boundary(end)) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+
+  // The ordinary Find replace can reapply the style of its first selected
+  // character. Require the whole anchor to have the preceding character's
+  // formatting. This also fixes the expected style of the inserted text.
+  let runStart = 0;
+  let run;
+  for (const chunk of paragraph.chunks) {
+    if (start >= runStart && end <= runStart + chunk.text.length) { run = chunk; break; }
+    runStart += chunk.text.length;
+  }
+  if (!run) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+
+  const edit = { search: anchor, replacement: anchor + text };
+  const expected = expectedDocumentReplacement(before, edit, editor.stage);
+  const insertion = end - runStart;
+  run.text = run.text.slice(0, insertion) + text + run.text.slice(insertion);
+  paragraph.text = paragraph.text.slice(0, end) + text + paragraph.text.slice(end);
+  await applyDocumentReplacement(editor, edit, before, expected, true);
+  try {
+    editor.stage = 'readback';
+    const after = exportedPlainDocumentLayout(await officeExport(editor, 'docx'));
+    if (JSON.stringify(after) !== JSON.stringify(layout)) throw new EditorFailure('EDITORS_READBACK_MISMATCH');
+  } catch {
+    // TXT can verify the text while a fresh DOCX fails to prove the layout.
+    // The original click may have applied and must never be repeated here.
+    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
+  }
+  return { outcome: 'verified', ...documentTabEvidence(editor), index, insertedCodeUnits: text.length,
+    verification: 'fresh_text_and_docx_layout' };
 }
 
 async function replaceDocument(editor, spec) {
@@ -5505,6 +5570,10 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (name === 'list-shared-drives') return listSharedDrives(editor);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
+  if (name === 'insert-document-text') {
+    await editor.openExactEditor();
+    return insertDocumentText(editor, spec);
+  }
   if (name === 'delete-document-range') {
     await editor.openExactEditor();
     return deleteDocumentRange(editor, spec);
