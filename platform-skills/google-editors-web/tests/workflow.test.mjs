@@ -2637,6 +2637,36 @@ test('ordinary Drive metadata is read from the exact visible properties pane onl
   assert.equal(opens, 1, 'a stale panel never substitutes another viewer');
 });
 
+test('Drive access metadata requires one positive Share button on the exact native file', async () => {
+  const command = 'read-drive-metadata';
+  const input = parser(command, { url: sheetUrl, view: 'access' });
+  const labels = ['Опубликовать. Доступно только вам.', 'Share. Private to only you.'];
+  const button = label => ({ role: 'button', label, x: 90, y: 30 });
+  function fixture({ controls = [button(labels[0])], documentReference = sheetUrl, scanLimited = false } = {}) {
+    let reads = 0;
+    return async (op, args) => {
+      assert.equal(op, 'read-text', 'a metadata read has no Share click or permission mutation');
+      if (reads++) assert.deepEqual(args.controlMatch, { role: 'button', labels });
+      return { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Review – Google Sheets', sessionId: 'private-test',
+        documentReference: reads === 1 ? sheetUrl : documentReference, frameId: 'fresh', scanLimited,
+        nextControlsOffset: null, text: labels[0], controls: args.controlMatch ? controls : [] };
+    };
+  }
+  const run = options => executeWorkflow(command, input, fixture(options), { controlMatchEnabled: true });
+  const expected = { kind: 'spreadsheets', id: 'synthetic_sheet_1234', url: sheetUrl,
+    visibleAccess: { audience: 'only_current_account', source: 'editor_share_button' } };
+  assert.deepEqual(await run(), expected);
+  assert.deepEqual(await run({ controls: [button(labels[1])] }), expected);
+  for (const bad of [{ controls: [] }, { controls: labels.map(button) }, { controls: [button('Share')] }, { scanLimited: true }]) {
+    await assert.rejects(run(bad), error => error.code === 'EDITORS_UI_UNSUPPORTED' && error.stage === 'drive_visible_access');
+  }
+  await assert.rejects(run({ documentReference: sheetUrl.replace('#gid=0', '#gid=21') }), /EDITORS_TARGET_UNVERIFIED/u);
+  await assert.rejects(executeWorkflow(command, input, () => assert.fail('an older host must not receive a browser call')),
+    /EDITORS_HOST_UPGRADE_REQUIRED/u);
+  assert.throws(() => parser(command, { url: folderUrl, view: 'access' }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parser(command, { url: sheetUrl, view: 'access', permissions: true }), /EDITORS_SPEC_INVALID/u);
+});
+
 test('editor metadata uses the exact Drive viewer and returns the original whole-file link', async () => {
   const command = 'read-drive-metadata';
   const spec = parser(command, { url: sheetUrl.replace('#gid=0', '?resourcekey=synthetic_key#gid=17'), title: 'Book' });
