@@ -517,14 +517,27 @@ const sheetCellReadOptions = ['includeAnnotations', 'includeValidation', 'includ
 const invalidSheetCellOptions = spec => sheetCellReadOptions.some(key => Object.hasOwn(spec, key) && typeof spec[key] !== 'boolean');
 
 function parseSheetCellRanges(spec) {
-  const { url, title, ranges, offset, includeAnnotations, includeValidation, includeFormatting } = spec;
-  if (Object.keys(spec).some(key => !['url', 'title', 'ranges', 'offset', ...sheetCellReadOptions].includes(key))
-      || typeof url !== 'string' || (title !== undefined && typeof title !== 'string')
+  const { url, title, ranges, offset, spreadsheet_id: id, spreadsheet_url: spreadsheetUrl, cell_fields: mask,
+    includeAnnotations, includeValidation, includeFormatting } = spec;
+  if (Object.keys(spec).some(key => !['url', 'title', 'ranges', 'offset', 'spreadsheet_id', 'spreadsheet_url',
+    'cell_fields', ...sheetCellReadOptions].includes(key))
+      || (url !== undefined && (typeof url !== 'string' || spreadsheetUrl != null)) || (title !== undefined && typeof title !== 'string')
       || !Array.isArray(ranges) || !ranges.length || (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))
       || invalidSheetCellOptions(spec)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const link = editorLink(nativeFileId.test(url) ? `${EDITORS}/spreadsheets/d/${url}/edit` : url, 'spreadsheets');
+  const link = spreadsheetReadLink(id, url ?? spreadsheetUrl);
+  let cellFields;
+  if (Object.hasOwn(spec, 'cell_fields')) {
+    // Accept the fields that the native XLSX can substantiate. Silently
+    // ignoring another field would return a successful but incomplete result.
+    const fields = typeof mask === 'string' ? mask.split(',').map(field => field.trim()) : [];
+    if (!fields.length || fields.some(field => field !== 'userEnteredValue' && field !== 'note')) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    cellFields = new Set(fields);
+    useSpreadsheetTabNavigation(link);
+  }
   const targets = ranges.map(value => {
     const qualified = qualifiedSheetRange(value);
     if (!qualified) throw new EditorFailure('EDITORS_RANGE_INVALID');
@@ -532,7 +545,8 @@ function parseSheetCellRanges(spec) {
     parseRange(qualified.range);
     return qualified;
   });
-  return { ...link, title, ranges: targets, offset, includeAnnotations, includeValidation, includeFormatting };
+  return { ...link, title, ranges: targets, offset, includeAnnotations, includeValidation, includeFormatting,
+    ...(cellFields && { cellFields }) };
 }
 
 function parseSheetSearchSpec(spec) {
@@ -5588,8 +5602,10 @@ async function readOfficeStructure(name, editor, spec) {
       return { representation: 'xlsx_export', ...pageExport(exportedWorkbookNamedRanges(archive), spec.offset) };
     }
     if (name === 'read-workbook-structure' && spec.includeSheetIds) return readWorkbookSheetReferences(editor, spec, archive);
-    const { includeAnnotations, includeValidation, includeFormatting } = spec;
-    const options = { includeAnnotations, includeValidation, includeFormatting };
+    const { includeAnnotations, includeValidation, includeFormatting, cellFields } = spec;
+    // The mask controls both the fields decoded from XLSX and the fields
+    // returned. Legacy flags still apply to requests without a mask.
+    const options = cellFields ? { cellFields } : { includeAnnotations, includeValidation, includeFormatting };
     if (spec.ranges) {
       const items = exportedSheetCellRanges(archive, spec.ranges, options);
       return { representation: 'xlsx_export', rangeCount: spec.ranges.length, ...pageExport(items, spec.offset) };

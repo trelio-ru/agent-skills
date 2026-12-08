@@ -56,8 +56,9 @@ metadata:
 - `read-workbook-format-rules` читает условное форматирование.
 - `read-workbook-charts` читает встроенные диаграммы и отдельные вкладки XLSX.
   `exportId` локален для выгрузки. В обеих командах `sheet` фильтрует лист.
-- `read-sheet-cells` принимает `sheet` и `range` или `ranges` с именами листов.
-  `includeAnnotations` — заметки и ссылки, `includeValidation` — правила, `includeFormatting` — оформление.
+- `read-sheet-cells` — `sheet` + `range` или `ranges` с листами.
+  `cell_fields` для `ranges` — `userEnteredValue`, `note`.
+  Без маски — `includeAnnotations`, `includeValidation`, `includeFormatting`.
 - `read-document-structure` читает DOCX по ссылке или ID и `tabId`.
   Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
   Абзац задаёт `paragraph` либо `exportedIndexWithin`. Для точной вкладки

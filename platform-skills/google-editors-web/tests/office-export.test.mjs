@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
 import { fixtureArchive } from './fixture-archive.mjs';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
@@ -1528,6 +1529,117 @@ test('XLSX annotation reads bind relationships to the selected sheet and include
     .replace('../comments2.xml', '../../../source.xml') });
   assert.deepEqual([...exportedSheetCells(broken, 'Notes', 'A2:C3')], [{ cell: 'A2', value: '001' }]);
   assert.throws(() => [...exportedSheetCells(broken, 'Notes', 'A2:C3', options)], /EDITORS_OFFICE_EXPORT_INVALID/u);
+});
+
+test('the packaged Sheets CellData mask selects entered values and notes before pagination', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-sheet-cell-mask-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
+  const output = join(directory, 'package');
+  for (const item of JSON.parse(packageBytes).files) {
+    const file = join(output, item.path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
+  const id = 'synthetic_cells_mask_book';
+  const url = 'https://docs.google.com/spreadsheets/d/' + id + '/edit';
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="O&apos;Reilly" r:id="main"/><sheet name="Adjacent" r:id="other"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
+      + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData>'
+      + '<row r="1"><c r="B1"><f t="shared" si="0" ref="B1:B2">A1+1</f><v>4</v></c></row>'
+      + '<row r="2"><c r="B2"><f t="shared" si="0"/><v>5</v></c><c r="C2" t="b"><v>0</v></c>'
+      + '<c r="D2" t="inlineStr"><is><t>001</t></is></c></row>'
+      + '<row r="3"><c r="B3"><v>7</v></c><c r="C3"><f t="array" ref="C3:C4">TRANSPOSE({1,2})</f><v>1</v></c></row>'
+      + '<row r="4"><c r="C4"><v>2</v></c></row></sheetData>'
+      + '<hyperlinks><hyperlink ref="B2" r:id="web"/></hyperlinks></worksheet>',
+    'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="B2"><v>10</v></c></row>'
+      + '<row r="8"><c r="H8"><f t="shared" si="9"/><v>17</v></c><c r="I8" t="e"><v>#N/A</v></c></row></sheetData></worksheet>',
+    'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships><Relationship Id="legacy" Type="ooxml/comments" Target="../comments1.xml"/>'
+      + '<Relationship Id="web" Type="ooxml/hyperlink" Target="https://example.test/guide" TargetMode="External"/></Relationships>',
+    'xl/worksheets/_rels/sheet2.xml.rels': '<Relationships><Relationship Id="legacy" Type="ooxml/comments" Target="../comments2.xml"/></Relationships>',
+    'xl/comments1.xml': '<comments><commentList><comment ref="B2"><text><t>First tab</t></text></comment>'
+      + '<comment ref="C4"><text><t>Note on array follower</t></text></comment>'
+      + '<comment ref="D4"><text><t>Note on empty cell</t></text></comment></commentList></comments>',
+    'xl/comments2.xml': '<comments><commentList><comment ref="B2"><text><t>Second tab</t></text></comment>'
+      + '<comment ref="H8"><text><t>Unresolved mask-independent note</t></text></comment></commentList></comments>',
+  });
+  const filePath = join(directory, 'fixture.xlsx');
+  await writeFile(filePath, archive);
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
+  const hostFile = join(directory, 'host.mjs');
+  await writeFile(hostFile, markers.map(name => 'export const VISUAL_' + name + '_API = "trelio.visual-'
+    + name.toLowerCase().replaceAll('_', '-') + '/v1";').join('\n')
+    + '\nexport let runVisualSession; export function setBrowser(call) { runVisualSession = call; }');
+  const hostUrl = pathToFileURL(hostFile);
+  const host = await import(hostUrl.href);
+  const run = spec => runPackaged(['read-sheet-cells', '--spec', JSON.stringify(spec)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl.href,
+  });
+  let menu = 0, downloads = 0;
+  const nav = [];
+  const ready = { state: 'ready', reason: 'none', sessionId: 'native-cell-mask', documentReference: url + '#gid=8',
+    title: 'Fixture - Google Sheets', kind: 'trelio.browser-text/v1', scanLimited: false, nextControlsOffset: null };
+  host.setBrowser(async ({ operation, args, referenceRoutes }) => {
+    assert.ok(referenceRoutes.some(route => route.selector === 'gid'));
+    if (operation === 'navigate') { nav.push(args.url); return ready; }
+    if (operation === 'read-text') return { ...ready, frameId: String(menu),
+      controls: [{ label: ['File', 'Download', 'Microsoft Excel (.xlsx)'][menu], role: 'menuitem', x: menu + 10, y: 1 }] };
+    assert.equal(args.frameId, String(menu));
+    assert.equal(args.x, menu + 10);
+    if (operation === 'click') { menu++; return ready; }
+    assert.equal(operation, 'download-attachment');
+    assert.equal(menu, 2);
+    menu = 0;
+    downloads++;
+    return { ...ready, kind: 'trelio.browser-file/v1', filePath, sizeBytes: archive.length, expiresAt: Date.now() + 60_000,
+      sha256: createHash('sha256').update(archive).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+  });
+
+  const input = { spreadsheet_id: id, spreadsheet_url: url + '#gid=8&range=Z9',
+    ranges: ["'O''Reilly'!B2:D4", 'Adjacent!B2', 'Adjacent!A1'], cell_fields: 'note, userEnteredValue' };
+  const expected = [
+    { cell: 'B2', note: 'First tab', userEnteredValue: { formulaValue: '=A2+1' } },
+    { cell: 'C2', userEnteredValue: { boolValue: false } },
+    { cell: 'D2', userEnteredValue: { stringValue: '001' } },
+    { cell: 'B3', userEnteredValue: { numberValue: 7 } },
+    { cell: 'C3', userEnteredValue: { formulaValue: '=TRANSPOSE({1,2})' } },
+    { cell: 'C4', note: 'Note on array follower' },
+    { cell: 'D4', note: 'Note on empty cell' },
+  ].map(item => ({ rangeIndex: 1, sheet: "O'Reilly", range: 'B2:D4', ...item })).concat([
+    { rangeIndex: 2, sheet: 'Adjacent', range: 'B2', cell: 'B2', note: 'Second tab', userEnteredValue: { numberValue: 10 } },
+    { rangeIndex: 3, sheet: 'Adjacent', range: 'A1', empty: true },
+  ]);
+  const envelope = { schemaVersion: 1, state: 'ready', representation: 'xlsx_export', nextOffset: null };
+  assert.deepEqual(await run(input), { ...envelope, rangeCount: 3, items: expected });
+  assert.equal(downloads, 1, 'a page of disjoint ranges is one XLSX download');
+  assert.deepEqual(nav, [url + '#gid=8'], 'the requested range comes from the spec and the native gid stays pinned');
+  assert.deepEqual(await run({ ...input, offset: 5 }), { ...envelope, rangeCount: 3, items: expected.slice(5) });
+  assert.deepEqual(await run({ spreadsheet_id: id, ranges: ["'O''Reilly'!C4"], cell_fields: 'userEnteredValue' }), {
+    ...envelope, rangeCount: 1, items: [{ rangeIndex: 1, sheet: "O'Reilly", range: 'C4', empty: true }],
+  }, 'a sliced array follower has no entered value, even with its master outside the slice');
+  assert.deepEqual(await run({ spreadsheet_id: id, ranges: ['Adjacent!B2', 'Adjacent!H8:I8'], cell_fields: 'note' }), {
+    ...envelope, rangeCount: 2, items: [
+      { rangeIndex: 1, sheet: 'Adjacent', range: 'B2', cell: 'B2', note: 'Second tab' },
+      { rangeIndex: 2, sheet: 'Adjacent', range: 'H8:I8', cell: 'H8', note: 'Unresolved mask-independent note' },
+    ],
+  });
+  for (const cell of ['H8', 'I8']) {
+    assert.equal((await run({ ...input, ranges: ['Adjacent!' + cell] })).code, 'EDITORS_EXPORT_UNVERIFIED');
+  }
+  const beforeInvalid = nav.length;
+  for (const cell_fields of [null, '', 'note,', 'format', 'userEnteredFormat(textFormat)', ['note']]) {
+    assert.equal((await run({ ...input, cell_fields })).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.equal((await run({ ...input, spreadsheet_id: 'synthetic_wrong_cells_book' })).code, 'EDITORS_TARGET_INVALID');
+  assert.equal(nav.length, beforeInvalid, 'invalid masks and conflicting identities fail before a browser read');
+  const legacy = await run({ url, ranges: ["'O''Reilly'!B2"], includeAnnotations: true });
+  assert.deepEqual(legacy, { ...envelope, rangeCount: 1, items: [
+    { rangeIndex: 1, sheet: "O'Reilly", range: 'B2', cell: 'B2', formula: '=A2+1', value: 5,
+      note: 'First tab', hyperlink: { target: 'https://example.test/guide' } },
+  ] });
 });
 
 test('XLSX cell formatting preserves selected style records, theme colors and explicit overrides', () => {

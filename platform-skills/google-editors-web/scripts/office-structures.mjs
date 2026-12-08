@@ -206,9 +206,9 @@ function worksheetIntersection(reference, bounds) {
   return top <= bottom && left <= right ? { top, bottom, left, right } : null;
 }
 
-function worksheetCellAnnotations(read, part, worksheet, bounds) {
+function worksheetCellAnnotations(read, part, worksheet, bounds, { includeHyperlinks }) {
   const annotations = new Map();
-  const links = nodes(first(worksheet.inner, 'hyperlinks')?.inner ?? '', 'hyperlink');
+  const links = includeHyperlinks ? nodes(first(worksheet.inner, 'hyperlinks')?.inner ?? '', 'hyperlink') : [];
   const relationshipPart = posix.join(posix.dirname(part), '_rels', posix.basename(part) + '.rels');
   const relationships = new Map();
   let commentsPart;
@@ -223,7 +223,7 @@ function worksheetCellAnnotations(read, part, worksheet, bounds) {
         const target = relation.Target.startsWith('/') ? relation.Target.slice(1) : posix.join(posix.dirname(part), relation.Target);
         if (!/^xl\/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.xml$/u.test(target)) invalid();
         commentsPart = target;
-      } else if (relation.Type?.endsWith('/hyperlink')) {
+      } else if (includeHyperlinks && relation.Type?.endsWith('/hyperlink')) {
         if (!relation.Id || relationships.has(relation.Id)) invalid();
         relationships.set(relation.Id, relation);
       }
@@ -323,6 +323,22 @@ export function* exportedSheetCells(archive, sheetName, range, options) {
   yield* sheetCells(read, sheet.part, readWorkbookSheet(read, sheet.part), range, options);
 }
 
+function selectedCellData(item, fields) {
+  const { cell, note, formula, error, value } = item;
+  const result = { cell };
+  if (fields.has('note') && note !== undefined) result.note = note;
+  if (fields.has('userEnteredValue')) {
+    if (typeof formula === 'string') result.userEnteredValue = { formulaValue: formula };
+    // An unresolved shared expression or an error cache cannot establish
+    // the entered content. Never report either as a literal string.
+    else if (formula === null || error) throw Error('EDITORS_EXPORT_UNVERIFIED');
+    else if (typeof value === 'string') result.userEnteredValue = { stringValue: value };
+    else if (typeof value === 'boolean') result.userEnteredValue = { boolValue: value };
+    else if (typeof value === 'number') result.userEnteredValue = { numberValue: value };
+  }
+  return Object.keys(result).length > 1 ? result : undefined;
+}
+
 export function* exportedSheetCellRanges(archive, ranges, options) {
   const read = openOfficeParts(archive);
   const partsByName = new Map(workbookSheets(read).filter(sheet => !sheet.chartSheet).map(sheet => [sheet.name, sheet.part]));
@@ -341,8 +357,10 @@ export function* exportedSheetCellRanges(archive, ranges, options) {
     const position = { rangeIndex: index + 1, sheet, range };
     let hasItems = false;
     for (const item of sheetCells(read, part, worksheet, range, options)) {
+      const selected = options?.cellFields ? selectedCellData(item, options.cellFields) : item;
+      if (!selected) continue;
       hasItems = true;
-      yield { ...position, ...item };
+      yield { ...position, ...selected };
     }
     if (!hasItems) yield { ...position, empty: true };
   }
@@ -488,12 +506,36 @@ function xlsxFormatting(stylesheet, records) {
   };
 }
 
+function arrayFormulaFollowers(rows, bounds) {
+  const followers = new Set();
+  if (!/\st\s*=\s*(["'])array\1/u.test(rows)) return followers;
+  for (const row of nodes(rows, 'row')) {
+    for (const cell of nodes(row.inner, 'c')) {
+      const { attributes } = first(cell.inner, 'f') ?? {};
+      if (attributes?.t !== 'array') continue;
+      if (!attributes.ref) throw Error('EDITORS_EXPORT_UNVERIFIED');
+      const overlap = worksheetIntersection(attributes.ref, bounds);
+      if (!overlap) continue;
+      // The master can precede the requested rectangle. XLSX can store
+      // the rest of the group's calculated results as bare cell values.
+      for (let followerRow = overlap.top; followerRow <= overlap.bottom; followerRow++) {
+        for (let column = overlap.left; column <= overlap.right; column++) {
+          const address = lettersForColumn(column) + followerRow;
+          if (address !== cell.attributes.r) followers.add(address);
+        }
+      }
+    }
+  }
+  return followers;
+}
+
 function* sheetCells(read, part, worksheet, range, {
-  includeAnnotations = false, includeValidation = false, includeFormatting = false, ...rangeOptions
+  includeAnnotations = false, includeValidation = false, includeFormatting = false, cellFields, ...rangeOptions
 } = {}) {
   const bounds = parseRange(range, rangeOptions);
-  const annotations = includeAnnotations ? worksheetCellAnnotations(read, part, worksheet, bounds) : undefined;
-  const annotatedEntries = includeAnnotations ? [] : undefined;
+  const includeNotes = cellFields ? cellFields.has('note') : includeAnnotations;
+  const annotations = includeNotes ? worksheetCellAnnotations(read, part, worksheet, bounds, { includeHyperlinks: !cellFields }) : undefined;
+  const annotatedEntries = annotations ? [] : undefined;
   const strings = new Map();
   let stringTable;
   let styles, formatting;
@@ -523,7 +565,11 @@ function* sheetCells(read, part, worksheet, range, {
   const seen = new Set();
   const rows = first(worksheet.inner, 'sheetData')?.inner ?? '';
   const readFormula = worksheetFormulaReader(rows);
-  for (const row of nodes(rows, 'row')) {
+  // A note-only mask can use the separate comments part directly, including
+  // addresses with no worksheet cell record at all.
+  const includeValues = !cellFields || cellFields.has('userEnteredValue');
+  const followers = cellFields && includeValues ? arrayFormulaFollowers(rows, bounds) : undefined;
+  for (const row of includeValues ? nodes(rows, 'row') : []) {
     const rowIndex = integer(row.attributes.r);
     if (rowIndex && (rowIndex < bounds.startRow || rowIndex > bounds.endRow)) continue;
     for (const cell of nodes(row.inner, 'c')) {
@@ -533,9 +579,10 @@ function* sheetCells(read, part, worksheet, range, {
         || startColumn < bounds.startColumn || startColumn > bounds.endColumn) continue;
       if (seen.has(address)) invalid();
       seen.add(address);
+      const formula = first(cell.inner, 'f');
+      if (!formula && followers?.has(address)) continue;
       const entry = { cell: address, ...annotations?.get(address) };
       annotations?.delete(address);
-      const formula = first(cell.inner, 'f');
       if (formula) entry.formula = readFormula(startColumn, startRow, formula.attributes, textOf(formula));
       const raw = first(cell.inner, 'v');
       const type = cell.attributes.t ?? 'n';
@@ -555,7 +602,7 @@ function* sheetCells(read, part, worksheet, range, {
           if (type === 'e') entry.error = true;
         }
       } else if (type === 'str' && raw) entry.value = '';
-      if (cell.attributes.s !== undefined) {
+      if (!cellFields && cell.attributes.s !== undefined) {
         const format = styleAt(integer(cell.attributes.s));
         if (format) Object.assign(entry, format);
       }
