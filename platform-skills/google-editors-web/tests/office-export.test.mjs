@@ -46,7 +46,7 @@ function fixtureArchive(files) {
   return Buffer.concat([...originals, directory, end]);
 }
 
-test('Sheets comment target uses one verified export when the only visible sheet has no menu', async t => {
+test('Sheets comment target verifies an omitted active tab against one workbook export', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-comment-tab-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const url = 'https://docs.google.com/spreadsheets/d/synthetic_comments_1234/edit#gid=99';
@@ -55,13 +55,16 @@ test('Sheets comment target uses one verified export when the only visible sheet
   const spec = parseWorkflow(command, JSON.stringify({ url, comments: [comment, comment] }));
   for (const [mode, code, stage] of [
     ['only_visible', 'EDITORS_UI_UNSUPPORTED', 'sheet_comment_selection'],
+    ['active_omitted', 'EDITORS_UI_UNSUPPORTED', 'sheet_comment_selection'],
     ['different_name', 'EDITORS_TARGET_UNVERIFIED', 'sheet_comment_target'],
-    ['second_visible', 'EDITORS_TARGET_UNVERIFIED', 'sheet_comment_target'],
+    ['second_visible', 'EDITORS_UI_UNSUPPORTED', 'sheet_comment_target'],
+    ['unexpected_neighbor', 'EDITORS_TARGET_UNVERIFIED', 'sheet_comment_target'],
     ['changed_gid', 'EDITORS_TARGET_UNVERIFIED', 'sheet_comment_target'],
   ]) {
+    const showMenu = ['active_omitted', 'unexpected_neighbor'].includes(mode);
     const bytes = fixtureArchive({
       'xl/workbook.xml': `<workbook><sheets><sheet name="${mode === 'different_name' ? 'Other' : 'Current'}" sheetId="5" r:id="main"/>`
-        + `<sheet name="Neighbor" state="${mode === 'second_visible' ? 'visible' : 'hidden'}" sheetId="9" r:id="other"/></sheets></workbook>`,
+        + `<sheet name="Neighbor" state="${showMenu || mode === 'second_visible' ? 'visible' : 'hidden'}" sheetId="9" r:id="other"/></sheets></workbook>`,
       'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
         + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
       'xl/worksheets/sheet1.xml': '<worksheet><sheetData/></worksheet>',
@@ -73,9 +76,11 @@ test('Sheets comment target uses one verified export when the only visible sheet
     const clicks = [];
     const identity = () => ({ state: 'ready', reason: 'none', sessionId: 'native-test', documentReference: address });
     const controls = {
-      editor: [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'Show all comments', role: 'button', x: 4 }],
+      editor: [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'Show all comments', role: 'button', x: 4 },
+        ...(showMenu ? [{ label: 'All sheets', role: 'button', x: 5 }] : [])],
       file: [{ label: 'Download ►', role: 'menuitem', x: 2 }],
       download: [{ label: 'Microsoft Excel (.xlsx)', role: 'menuitem', x: 3 }],
+      tabs: [{ label: mode === 'unexpected_neighbor' ? 'Elsewhere' : 'Neighbor', role: 'menuitem', x: 6 }],
     };
     const perform = async (op, params) => {
       if (op === 'read-text') return { ...identity(), frameId: 'frame', kind: 'trelio.browser-text/v1',
@@ -86,7 +91,13 @@ test('Sheets comment target uses one verified export when the only visible sheet
       if (op === 'click') {
         clicks.push(params.x);
         if (params.x === 4) panel = !panel;
-        else view = { 1: 'file', 2: 'download' }[params.x];
+        else view = { 1: 'file', 2: 'download', 5: 'tabs' }[params.x];
+        return identity();
+      }
+      if (op === 'key') {
+        assert.equal(view, 'tabs');
+        assert.equal(params.key, 'Escape');
+        view = 'editor';
         return identity();
       }
       assert.equal(op, 'download-attachment');
@@ -101,7 +112,11 @@ test('Sheets comment target uses one verified export when the only visible sheet
     await assert.rejects(executeWorkflow(command, spec, perform), error => error.code === code
       && error.stage === stage && error.outcome === 'not_dispatched');
     assert.equal(downloaded, 1, mode);
-    assert.deepEqual(clicks, mode === 'only_visible' ? [1, 2, 4, 4] : [1, 2], mode);
+    const expectedClicks = {
+      only_visible: [1, 2, 4, 4], active_omitted: [5, 1, 2, 5, 4, 5, 5, 4], unexpected_neighbor: [5, 1, 2, 5],
+    };
+    assert.deepEqual(clicks, expectedClicks[mode] ?? [1, 2], mode);
+    assert.equal(view, 'editor', 'even an unverified tab roster should be closed');
   }
 });
 
