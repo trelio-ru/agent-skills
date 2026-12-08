@@ -7,6 +7,12 @@ import { createHash, randomUUID } from 'node:crypto';
 
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
+const officeImport = Object.freeze({
+  docx: { kind: 'document', convert: ['Save as Google Docs', 'Сохранить как документ Google'], types: ['Google Docs', 'Google Документы'] },
+  xlsx: { kind: 'spreadsheets', convert: ['Save as Google Sheets', 'Сохранить как таблицу Google'], types: ['Google Sheets', 'Google Таблицы'] },
+  pptx: { kind: 'presentation', convert: ['Save as Google Slides', 'Сохранить как презентацию Google'], types: ['Google Slides', 'Google Презентации'] },
+});
+const officeFormat = name => /\.(docx|xlsx|pptx)$/iu.exec(name)?.[1]?.toLowerCase();
 export const drivePropertiesPath = '/odp/embed';
 export const driveMovePickerPath = '/picker/minpick/main';
 export const sheetPickerPath = '/picker';
@@ -176,7 +182,8 @@ export const workflowCommands = Object.freeze([
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
-  'download-drive-original', 'upload-drive-file', 'move-drive-file', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
+  'download-drive-original', 'upload-drive-file', 'import-office-file', 'convert-office-file', 'move-drive-file',
+  'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
   'search-drive', 'recent-drive-files',
 ]);
@@ -191,6 +198,8 @@ const fields = {
   'read-drive-metadata': [],
   'move-drive-file': ['sourceFolderUrl', 'destinationFolderUrl'],
   'upload-drive-file': ['file'],
+  'import-office-file': ['file', 'newTitle'],
+  'convert-office-file': ['originalUrl', 'originalName', 'newTitle'],
   'upload-drive-file-version': ['file', 'folderUrl'],
   'list-drive-file-versions': ['folderUrl', 'cursor', 'limit'],
   'fetch-drive-file-version': ['folderUrl', 'revisionRef', 'view', 'offset', 'limit'],
@@ -331,6 +340,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
   if (['list-drive-folder-page', 'read-file-comments', 'list-file-revisions'].includes(name)) optional.push('limit', 'cursor');
   if (name === 'list-drive-folder-page') optional.push('includeLinks', 'includeDetails');
+  if (['import-office-file', 'convert-office-file'].includes(name)) optional.push('newTitle');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -397,6 +407,7 @@ export function parseWorkflow(name, raw) {
   }
   const exactKind = { 'read-drive-folder': 'drive-folder', 'list-drive-folder-items': 'drive-folder', 'list-drive-folder-page': 'drive-folder',
     'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'upload-drive-file': 'drive-folder',
+    'import-office-file': 'drive-folder', 'convert-office-file': 'drive-folder',
     'upload-drive-file-version': 'drive-file', 'list-drive-file-versions': 'drive-file', 'fetch-drive-file-version': 'drive-file',
     'read-presentation': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
@@ -437,9 +448,25 @@ export function parseWorkflow(name, raw) {
   if (editorCopyCommands.includes(name) && !['document', 'spreadsheets', 'presentation'].includes(link.kind)) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
-  if (['upload-drive-file', 'upload-drive-file-version'].includes(name) && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
+  if (['upload-drive-file', 'upload-drive-file-version', 'import-office-file'].includes(name) && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
     || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (name === 'import-office-file') {
+    const format = officeFormat(basename(spec.file));
+    if (!format || Object.hasOwn(spec, 'newTitle') && !validNewTitle(spec.newTitle, officeImport[format].kind)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    return { ...spec, ...link, format };
+  }
+  if (name === 'convert-office-file') {
+    const format = literalText(spec.originalName, 240) && officeFormat(spec.originalName);
+    if (!format || Object.hasOwn(spec, 'newTitle') && !validNewTitle(spec.newTitle, officeImport[format].kind)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const original = editorLink(spec.originalUrl);
+    if (!['drive-file', officeImport[format].kind].includes(original.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return { ...spec, ...link, format, original };
   }
   if (driveFileVersionCommands.includes(name) && Object.hasOwn(spec, 'folderUrl')) {
     link.folder = editorLink(spec.folderUrl, 'drive-folder');
@@ -1795,7 +1822,9 @@ async function findDriveChild(folder, target, wantedTitle) {
   const label = displayText(wantedTitle);
   let cursor;
   do {
-    const page = await driveOrderedPage(folder, opened, { ...folder.spec, cursor });
+    // Enumerate visible names and positions without copying unrelated links.
+    // Resolve the native link only for rows that can match the target.
+    const page = await driveOrderedPage(folder, opened, { ...folder.spec, cursor }, { includeLinks: false });
     for (const { name, rowIndex } of page.items) {
       if (name !== label) continue;
       // Titles can collide. Only the exact native link of a row in this
@@ -2680,7 +2709,7 @@ async function driveRowReference(editor, name, rowIndex, expectedCount) {
   return { kind: target.kind, name, rowIndex, id: target.id, url: target.url };
 }
 
-async function downloadDriveOriginal(editor) {
+async function downloadDriveOriginal(editor, internalDriveRead = false) {
   editor.stage = 'drive_original_download';
   const downloadFromCurrentFrame = async () => {
     const until = performance.now() + 6_000;
@@ -2693,7 +2722,9 @@ async function downloadDriveOriginal(editor) {
         if (frame.nextControlsOffset !== null || frame.scanLimited || buttons[0]?.y === buttons[1]?.y && buttons.length > 1) {
           throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
         }
-        if (buttons.length) return editor.perform('download-attachment', { frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y });
+        if (buttons.length) return editor.perform('download-attachment', {
+          frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y, ...(internalDriveRead ? { internalDriveRead: true } : {}),
+        });
       }
       // On a cold viewer the file title precedes the Download control.
       // Keep observing the same document. No download has been dispatched.
@@ -2961,7 +2992,7 @@ async function uploadDriveFileVersion(editor, spec) {
     // dialog. A temporarily incomplete render does not end this read-back.
     await waitForDriveVersions(list, name, { expectedCount: count + 1 });
     editor.verifyTitle(await editor.reopen(), name);
-    const saved = await downloadDriveOriginal(editor);
+    const saved = await downloadDriveOriginal(editor, true);
     // This was an internal read-back, so consume just its private
     // receipt. An explicit download still retains the requested file.
     await readExportBytes(saved, saved.mimeType, editor.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
@@ -2973,7 +3004,7 @@ async function uploadDriveFileVersion(editor, spec) {
   throw unknown(list.stage);
 }
 
-async function uploadDriveFile(editor, opened, spec) {
+async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true) {
   editor.stage = 'drive_upload_prepare';
   await openDriveList(editor, opened);
   const name = displayText(basename(spec.file));
@@ -3008,7 +3039,7 @@ async function uploadDriveFile(editor, opened, spec) {
   editor.pinSession(uploaded);
   const expected = uploaded.files[0];
   let until = performance.now() + 22_000;
-  let reference, confirmedConflict = false;
+  let reference, browser, confirmedConflict = false;
   try {
     do {
       editor.stage = 'drive_upload_readback';
@@ -3041,19 +3072,137 @@ async function uploadDriveFile(editor, opened, spec) {
         if (candidates.length > 1) throw Error('ambiguous new file');
         if (candidates.length === 1) {
           reference = await driveRowReference(editor, candidates[0].label, candidates[0].rowIndex);
-          if (reference.kind !== 'drive-file') throw Error('original not available for verification');
-          const target = new Editor(editor.perform, editorLink(reference.url, 'drive-file'), editor.platform, true);
+          const format = officeFormat(name);
+          if (reference.kind !== 'drive-file' && (!format || officeImport[format].kind !== reference.kind)) {
+            throw Error('original not available for verification');
+          }
+          // For conversion the accepted native file input and new exact
+          // folder row identify the Office source. Its Save-as operation
+          // separately proves the new Google file. Only original uploads
+          // promise a byte-for-byte read-back of the stored source.
+          if (!verifyOriginalBytes) return reference;
+          // Drive may copy a Docs/Sheets/Slides compatibility-editor link to
+          // an Office original. Download the same ID from its Drive viewer
+          // and keep the original only if its bytes match the frozen input.
+          const viewer = `${DRIVE}/file/d/${reference.id}/view`;
+          const target = new Editor(editor.perform, editorLink(viewer, 'drive-file'), editor.platform, true);
           target.sessionId = editor.sessionId;
-          target.verifyTitle(await target.reopen(), reference.name);
-          const saved = await downloadDriveOriginal(target);
+          await target.reopen();
+          const saved = await downloadDriveOriginal(target, true);
+          await readExportBytes(saved, saved.mimeType, target.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
           if (saved.sha256 !== expected.sha256 || saved.sizeBytes !== expected.sizeBytes) throw Error('outgoing bytes differ');
-          return { ...reference, parentUrl: editor.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256, outcome: 'verified' };
+          return { ...reference, kind: 'drive-file', url: viewer, parentUrl: editor.url,
+            sizeBytes: saved.sizeBytes, sha256: saved.sha256, outcome: 'verified' };
         }
       }
       await delay(350);
     } while (performance.now() < until);
-  } catch { /* Preserve any exact reference without retrying the selection. */ }
-  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_upload_readback', 'unknown'), { reference });
+  } catch (error) {
+    // Keep the fixed browser failure and the same original reference while
+    // fencing the possibly successful upload from another dispatch.
+    browser = error?.browser;
+  }
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_upload_readback', 'unknown', browser), { reference });
+}
+
+async function officeCopiesInFolder(folder, title, kind) {
+  const opened = await folder.reopen();
+  const candidates = [];
+  let cursor;
+  do {
+    const page = await driveOrderedPage(folder, opened, { limit: 50, cursor }, { includeLinks: false });
+    for (const { name, rowIndex } of page.items) {
+      if (name !== title) continue;
+      const file = await driveRowReference(folder, name, rowIndex, page.rowCount);
+      if (file.kind === kind) candidates.push(file);
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  return candidates;
+}
+
+async function convertUploadedOfficeFile(folder, original, spec) {
+  const { kind, convert, types } = officeImport[spec.format];
+  // Drive's Save-as command leaves the verified uploaded original in this
+  // folder. The new native file normally gets the filename without its
+  // extension, including any suffix assigned by Drive during upload.
+  const title = original.name.slice(0, -spec.format.length - 1);
+  const originalReference = { kind: 'drive-file', id: original.id, name: original.name, url: `${DRIVE}/file/d/${original.id}/view` };
+  let candidate, converted;
+  const source = new Editor(folder.perform, editorLink(`${EDITORS}/${kind}/d/${original.id}/edit`, kind), folder.platform);
+  source.sessionId = folder.sessionId;
+  try {
+    source.stage = 'office_conversion_prepare';
+    const before = new Set((await officeCopiesInFolder(folder, title, kind)).map(file => file.id));
+    const warm = await source.reopen();
+    await waitForDriveObservation(source, warm, frame => frame.nextControlsOffset !== null
+      || frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)));
+    await source.click(await source.localized(UI.file, 'menuitem'));
+    let action;
+    for (const label of convert) {
+      action = await source.control(convert, 'menuitem', label, undefined, true);
+      if (action.item) break;
+    }
+    if (!action?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', source.stage);
+    source.stage = 'office_conversion_readback';
+    try { await source.click(action); } catch { /* Reconcile this dispatch only. */ }
+    const until = performance.now() + 8_000;
+    do {
+      const observed = await source.readFrame({ includeControls: false });
+      if (observed?.state === 'error' && observed.reason === 'document_blocked'
+        && observed.documentDiagnostic?.stage === 'browser_error_page') {
+        // Chromium can lose the new tab after Google has committed Save-as.
+        // The exact source folder can reconcile the single original input.
+        source.pinSession(observed);
+        break;
+      }
+      const frame = source.acceptReady('read-text', observed);
+      if (frame.documentReference) {
+        const observedFile = editorLink(frame.documentReference, kind);
+        if (observedFile.id !== original.id) { candidate = observedFile; break; }
+      }
+      await delay(250);
+    } while (performance.now() < until);
+    const found = (await officeCopiesInFolder(folder, title, kind))
+      .filter(file => file.id !== original.id && !before.has(file.id) && (!candidate || candidate.id === file.id));
+    if (found.length !== 1) throw new EditorFailure('EDITORS_ACTION_UNKNOWN', source.stage, 'unknown');
+    [converted] = found;
+    // Both an Office original and a native Google file can advertise an
+    // editor URL. The new ID and the Drive type must both confirm conversion.
+    const inspection = new Editor(folder.perform, driveMetadataSpec(editorLink(converted.url, kind)), folder.platform);
+    inspection.sessionId = source.sessionId;
+    const details = await openDriveMetadata(inspection, true);
+    if (!types.includes(details.properties.typeDisplay)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', source.stage);
+    if (spec.newTitle !== undefined && spec.newTitle !== title) {
+      source.stage = 'office_conversion_rename';
+      const target = new Editor(folder.perform, { ...editorLink(converted.url, kind), title }, folder.platform);
+      target.sessionId = source.sessionId;
+      target.verifyTitle(await target.reopen());
+      const renamed = await renameFile(target, spec.newTitle);
+      converted = { ...converted, name: renamed.title, url: renamed.url };
+    }
+    return { kind, id: converted.id, title: converted.name, url: converted.url, parentUrl: spec.url,
+      outcome: 'verified', original: originalReference };
+  } catch (error) {
+    // At this point the original already exists even when Save-as was never
+    // offered. Preserve its locator and any observed copy for reconciliation.
+    const failure = spec.original && source.stage === 'office_conversion_prepare' && error instanceof EditorFailure
+      ? error : new EditorFailure('EDITORS_ACTION_UNKNOWN', source.stage, 'unknown', error?.browser);
+    failure.reference = converted ?? candidate ?? originalReference;
+    throw failure;
+  }
+}
+
+async function importOfficeFile(folder, opened, spec) {
+  const original = await uploadDriveFile(folder, opened, spec, false);
+  return convertUploadedOfficeFile(folder, original, spec);
+}
+
+async function convertOfficeFile(folder, spec) {
+  folder.stage = 'office_conversion_source';
+  const original = await findDriveChild(folder, { id: spec.original.id }, spec.originalName);
+  if (!original) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', folder.stage);
+  return convertUploadedOfficeFile(folder, original, spec);
 }
 
 function pageExport(items, offset = 0) {
@@ -3182,6 +3331,8 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
   if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
+  if (name === 'import-office-file') return importOfficeFile(editor, opened, spec);
+  if (name === 'convert-office-file') return convertOfficeFile(editor, spec);
   if (name === 'export-slide-thumbnail') {
     editor.stage = 'slide_export';
     return download(editor, 'slide_png');

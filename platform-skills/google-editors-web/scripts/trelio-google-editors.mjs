@@ -35,7 +35,7 @@ signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
-const privateInputCommands = [...clipboardCommands, 'upload-drive-file', 'upload-drive-file-version', 'copy-file-revision'];
+const privateInputCommands = [...clipboardCommands, 'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
@@ -272,16 +272,22 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (['upload-drive-file', 'upload-drive-file-version'].includes(operation) && (!rowControls || !captureCopyLink || !originalAttachment
-      || host.VISUAL_FILE_UPLOAD_RECEIPT_API !== 'trelio.visual-file-upload-receipt/v1')) {
+    const uploadsOriginal = ['upload-drive-file', 'upload-drive-file-version'].includes(operation);
+    if ((uploadsOriginal || operation === 'import-office-file') && (!rowControls || !captureCopyLink
+      || host.VISUAL_FILE_UPLOAD_RECEIPT_API !== 'trelio.visual-file-upload-receipt/v1'
+      || uploadsOriginal && !originalAttachment)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    const perform = (op, args) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
+    const autoDriveRead = host.VISUAL_INTERNAL_DRIVE_READ_API === 'trelio.visual-internal-drive-read/v1';
+    if (['import-office-file', 'convert-office-file'].includes(operation)
+      && (!driveCollectionControls || !embeddedText)) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    const perform = (op, { internalDriveRead, ...args }) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
       semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes: sessionReferences, attachmentDownloads: true,
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
       ...(captureCopyLink ? { captureCopyLink } : {}),
       ...(originalAttachment ? { attachmentFilePolicy: { origins: [] } } : {}),
-      ...(guest ? { externalNavigation: false } : tablePaste ? { tablePaste: true } : {}), operation: op, args, env });
+      ...(guest ? { externalNavigation: false } : tablePaste ? { tablePaste: true } : {}),
+      operation: op, args: internalDriveRead && autoDriveRead ? { ...args, internalDriveRead: true } : args, env });
     dispatched = true;
     if (parsed.spec) {
       const driveFolderDetails = rowControls && host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';

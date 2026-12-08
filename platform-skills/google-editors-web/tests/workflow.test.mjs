@@ -1944,9 +1944,14 @@ test('original Drive files use the exact viewer and a fresh Download control aft
   assert.equal(downloads, 1, 'a stale viewer does not authorize downloading a different ID');
 });
 
-test('upload keeps the original when Drive opens a conflict and checks the new ID against the frozen SHA-256', async () => {
+test('upload keeps the original when Drive opens a conflict and checks the new ID against the frozen SHA-256', async t => {
   const file = resolve('source.bin');
-  const source = { sizeBytes: 4, sha256: 'a'.repeat(64) };
+  const contents = Buffer.from([1, 2, 3, 4]);
+  const source = { sizeBytes: contents.length, sha256: createHash('sha256').update(contents).digest('hex') };
+  const directory = await mkdtemp(join(tmpdir(), 'editor-original-readback-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'source.bin');
+  await writeFile(filePath, contents);
   const copyUrl = 'https://drive.google.com/file/d/new_attachment_1234/view';
   const spec = parser('upload-drive-file', { url: folderUrl, file });
   let page = 'folder', dialog = false, chosen = false, selected = false, saved = false, menuOpen = false;
@@ -1992,7 +1997,9 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
     if (op === 'capture-copy-link') return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: copyUrl };
     if (op === 'download-attachment') {
       readBacks++;
-      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', ...source, ...(wrongBytes ? { sha256: 'b'.repeat(64) } : {}) };
+      assert.equal(args.internalDriveRead, true);
+      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', filePath,
+        mimeType: 'application/octet-stream', expiresAt: Date.now() + 60_000, ...source, ...(wrongBytes ? { sha256: 'b'.repeat(64) } : {}) };
     }
     if (op === 'read-text' && completing && --completing === 0) { dialog = false; saved = true; }
     return frame(args);
@@ -2010,6 +2017,21 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
   wrongBytes = true;
   await assert.rejects(run(), error => error.outcome === 'unknown' && error.reference?.url === copyUrl);
   assert.deepEqual([uploads, keeps, saves], [1, 1, 1], 'a failed hash check must not repeat upload');
+});
+
+test('Office imports accept a protected source path and an exact Drive folder', () => {
+  const operation = 'import-office-file';
+  for (const format of ['DOCX', 'xlsx', 'pptx']) {
+    const file = resolve('source.' + format);
+    assert.equal(parser(operation, { url: folderUrl, file }).format, format.toLowerCase());
+  }
+  assert.throws(() => parser(operation, { url: folderUrl, file: resolve('source.pdf') }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parser(operation, { url: docUrl, file: resolve('source.docx') }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parseCommand([operation, '--spec', '{}']), /EDITORS_COMMAND_INVALID/u);
+  assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
+  const saved = { url: folderUrl, originalUrl: docUrl, originalName: 'source.docx' };
+  assert.equal(parser('convert-office-file', saved).original.url, docUrl);
+  assert.throws(() => parser('convert-office-file', { ...saved, originalUrl: sheetUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
 
