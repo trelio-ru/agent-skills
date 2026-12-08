@@ -35,7 +35,7 @@ signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
-const privateInputCommands = [...clipboardCommands, 'upload-drive-file', 'upload-drive-file-version'];
+const privateInputCommands = [...clipboardCommands, 'upload-drive-file', 'upload-drive-file-version', 'copy-file-revision'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
@@ -198,6 +198,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const businessFields = embeddedInput ? { ...baseFields, labels: [...baseFields.labels, ...pickerFieldLabels] } : baseFields;
     if (operation === 'read-drive-metadata' && !embeddedText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (['list-file-revisions', 'select-file-revision'].includes(operation) && !revisionHistory) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
+    if (operation === 'copy-file-revision' && (!revisionHistory
+      || host.VISUAL_GOOGLE_REVISION_MENU_API !== 'trelio.visual-google-revision-menu/v1'
+      || host.VISUAL_DRIVE_REVISION_FOLDER_API !== 'trelio.visual-drive-revision-folder/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     // The policy stays the same for every command in one signed owner session.

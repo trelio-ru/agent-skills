@@ -157,7 +157,7 @@ export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'show-document-tabs', 'copy-document',
-  'copy-file', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
+  'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
@@ -208,6 +208,7 @@ const fields = {
   'show-document-tabs': [],
   'copy-document': ['newTitle', 'destination'],
   'copy-file': ['newTitle', 'destination'],
+  'copy-file-revision': ['revisionRef', 'newTitle'],
   'create-presentation-from-template': ['newTitle', 'destination'],
   'duplicate-sheet-in-new-spreadsheet': ['sheet', 'newTitle', 'newSheetName'],
 };
@@ -410,17 +411,18 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-drive-metadata' && link.kind !== 'drive-file') {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
-  if (name === 'read-file-comments' || name === 'list-file-revisions' || name === 'select-file-revision') {
+  const revisionReference = name === 'select-file-revision' || name === 'copy-file-revision';
+  if (name === 'read-file-comments' || name === 'list-file-revisions' || revisionReference) {
     if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
     if (Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
       || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
   }
-  if (name === 'select-file-revision' && (typeof spec.revisionRef !== 'string' || !pageCursorPattern.test(spec.revisionRef))) {
+  if (revisionReference && (typeof spec.revisionRef !== 'string' || !pageCursorPattern.test(spec.revisionRef))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  if (name === 'list-file-revisions' || name === 'select-file-revision') {
+  if (name === 'list-file-revisions' || revisionReference) {
     // History belongs to the whole file even when the caller supplied a tab.
     const root = new URL(link.url);
     root.search = '';
@@ -1617,8 +1619,33 @@ const myDriveCopyLabels = [
   'Кнопка для выбора папки. Сейчас выбрана папка "Мой диск".',
   'Folder picker. Currently selected folder is "My Drive".',
 ];
+const folderPickerLabel = /^(?:Кнопка для выбора папки\. Сейчас выбрана папка |Folder picker\. Currently selected folder is )".+"\.$/u;
 
-async function findSpreadsheetCopy(editor, temporaryTitle) {
+async function selectRevisionCopyDestination(editor) {
+  const dialog = await editor.observe();
+  const pickers = dialog.controls.filter(item => item.role === 'button' && folderPickerLabel.test(item.label));
+  if (dialog.scanLimited || dialog.nextControlsOffset !== null || pickers.length !== 1) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  const [picker] = pickers;
+  if (myDriveCopyLabels.includes(picker.label)) return;
+  editor.stage = 'copy_revision_destination';
+  await editor.click({ frame: dialog, item: picker });
+  // The host activates exactly one named control in the cross-origin Drive
+  // picker at a time. No step commits a copy. The final dialog must still
+  // attest My Drive in the same frame as the name and sharing checks.
+  for (const step of ['locations', 'root', 'confirm']) {
+    const frame = await editor.observe();
+    try { await editor.call('drive-revision-folder', { frameId: frame.frameId, step }); }
+    catch (error) {
+      if (error.browser?.reason !== 'panel_input_not_dispatched') throw error;
+      const fresh = await editor.observe();
+      await editor.call('drive-revision-folder', { frameId: fresh.frameId, step });
+    }
+  }
+}
+
+async function findEditorCopy(editor, temporaryTitle) {
   const search = parseWorkflow('search-drive', JSON.stringify({ query: `title:"${temporaryTitle}"`, limit: 1 }));
   const finder = new Editor(editor.perform, search, editor.platform);
   finder.sessionId = editor.sessionId;
@@ -1628,30 +1655,39 @@ async function findSpreadsheetCopy(editor, temporaryTitle) {
     const [row] = page.items;
     if (page.rowCount !== 1 || row?.name !== temporaryTitle) break;
     const item = await driveRowReference(finder, row.name, row.rowIndex, page.rowCount);
-    if (item.kind === 'spreadsheets' && item.id !== editor.spec.id) return editorLink(item.url, 'spreadsheets');
+    if (item.kind === editor.spec.kind && item.id !== editor.spec.id) return editorLink(item.url, editor.spec.kind);
     break;
   }
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'copy_search', 'unknown');
 }
 
-async function copyEditorFile(editor, spec, opened, command, recoverSpreadsheetCopy) {
+async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive) {
+  const revisionCopy = command === 'copy-file-revision';
+  if (revisionCopy) {
+    const { live: { frame, item } } = await chooseFileRevision(editor, spec);
+    editor.stage = 'copy_revision_menu';
+    await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, selectedRevisionMenu: true });
+    await editor.click(await editor.localized(UI.copy, 'menuitem'));
+    await selectRevisionCopyDestination(editor);
+  } else {
+    editor.stage = 'copy_dialog';
+    await editor.click(await editor.localized(UI.file, 'menuitem'));
+    if (spec.kind === 'presentation') {
+      // Copy the whole deck even when the link started on one slide.
+      const submenus = UI.copy.flatMap(label => [label + ' ►', label + ' ▸']);
+      await editor.click(await editor.localized(submenus, 'menuitem'));
+      await editor.click(await editor.localized(UI.copyPresentation, 'menuitem'));
+    } else await editor.click(await editor.localized(UI.copy, 'menuitem'));
+  }
   editor.stage = 'copy_dialog';
-  await editor.click(await editor.localized(UI.file, 'menuitem'));
-  if (spec.kind === 'presentation') {
-    // Slides defaults its copy menu to a choice between the whole presentation
-    // and selected slides. Copy the whole deck even from a URL with a slide.
-    const submenus = UI.copy.flatMap(label => [label + ' ►', label + ' ▸']);
-    await editor.click(await editor.localized(submenus, 'menuitem'));
-    await editor.click(await editor.localized(UI.copyPresentation, 'menuitem'));
-  } else await editor.click(await editor.localized(UI.copy, 'menuitem'));
-  const russian = opened.title.endsWith(titleLabels[spec.kind][1]);
+  const russian = opened?.title.endsWith(titleLabels[spec.kind][1]);
   const newTitle = spec.newTitle ?? (russian ? 'Копия ' : 'Copy of ')
     + visibleEditorTitle(opened.title, spec.kind);
   if (!validNewTitle(newTitle, spec.kind)) throw new EditorFailure('EDITORS_SPEC_INVALID', editor.stage);
   // Sheets can save a copy while Chromium loses its popup URL. Give that
   // one creation its own temporary name so a read-only search cannot mistake
   // an existing or concurrently created copy with the requested final name.
-  const temporaryTitle = recoverSpreadsheetCopy ? `Trelio copy ${randomUUID()}` : undefined;
+  const temporaryTitle = recoverThroughDrive ? `Trelio copy ${randomUUID()}` : undefined;
   const copyTitle = temporaryTitle ?? newTitle;
   const name = await editor.setField(UI.copyName, copyTitle, 'copy_title');
   // Tying all checks to the same observation avoids copying inherited
@@ -1659,7 +1695,7 @@ async function copyEditorFile(editor, spec, opened, command, recoverSpreadsheetC
   const dialog = await editor.observe({ checks: [name] });
   const checks = [UI.copyShares, UI.copyComments].every(labels => {
     const options = dialog.controls.filter(item => item.role === 'checkbox' && labels.includes(item.label));
-    return options.length === 1 && options[0].checked === false;
+    return (revisionCopy && options.length === 0) || options.length === 1 && options[0].checked === false;
   });
   const destination = dialog.controls.filter(item => item.role === 'button' && myDriveCopyLabels.includes(item.label));
   const confirm = dialog.controls.filter(item => item.role === 'button' && UI.copy.includes(item.label));
@@ -1689,7 +1725,7 @@ async function copyEditorFile(editor, spec, opened, command, recoverSpreadsheetC
   try {
     if (!copied && canLookUp) {
       stage = 'copy_search';
-      copied = await findSpreadsheetCopy(editor, temporaryTitle);
+      copied = await findEditorCopy(editor, temporaryTitle);
     }
     if (!copied) throw Error('unverified copy');
     if (temporaryTitle) {
@@ -1701,7 +1737,8 @@ async function copyEditorFile(editor, spec, opened, command, recoverSpreadsheetC
       copied.url = renamed.url;
     }
     return { outcome: 'verified', title: newTitle, url: copied.url,
-      ...(command === 'copy-document' ? {} : { id: copied.id, kind: spec.kind }) };
+      ...(command === 'copy-document' ? {} : { id: copied.id, kind: spec.kind }),
+      ...(revisionCopy ? { sourceUrl: spec.url, revisionRef: spec.revisionRef } : {}) };
   } catch {
     // The creation and any possible rename stay single-dispatch, even if a
     // later browser read fails. Keep the known locator for reconciliation.
@@ -2102,7 +2139,7 @@ async function listFileRevisions(editor, spec) {
     nextCursor: moreInPanel || end < ordered.length ? referenceAt(end - 1) : null };
 }
 
-async function selectFileRevision(editor, spec) {
+async function chooseFileRevision(editor, spec) {
   const [, ordinal, hash] = pageCursorPattern.exec(spec.revisionRef);
   const number = Number(ordinal);
   const { observeCards, first } = await openFileRevisions(editor);
@@ -2133,21 +2170,29 @@ async function selectFileRevision(editor, spec) {
   };
   editor.stage = 'file_revision_selection';
   let live = await freshCard();
-  if (!live.item.selected) {
+  for (let attempt = 0; !live.item.selected && attempt < 2; attempt++) {
     const { frame, item } = live;
     const clicked = await editor.perform('click', { frameId: frame.frameId, x: item.x, y: item.y });
-    if (clicked?.state === 'error' && clicked.reason === 'stale_frame') editor.pinSession(clicked);
+    const stale = clicked?.state === 'error' && clicked.reason === 'stale_frame';
+    if (stale) editor.pinSession(clicked);
     else editor.acceptReady('click', clicked);
     // The click may reach the renderer before its frame changes. Observe
-    // the same card until Google marks it selected. Never repeat the click.
-    const until = performance.now() + 5_000;
+    // the same card. A cold history can also replace the frame before input.
+    // One fresh attempt may select that same card while it is still unselected.
+    const until = performance.now() + (stale ? 650 : 5_000);
     do {
       live = await freshCard();
       if (live.item.selected) break;
       await delay(80);
     } while (performance.now() < until);
-    if (!live.item.selected) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    if (!stale) break;
   }
+  if (!live.item.selected) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  return { live, freshCard };
+}
+
+async function selectFileRevision(editor, spec) {
+  let { live, freshCard } = await chooseFileRevision(editor, spec);
   if (spec.kind === 'spreadsheets') {
     // History normally hides unchanged rows, including entire unchanged
     // sheets. This checkbox changes the preview of the selected version.
@@ -2820,6 +2865,7 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   }
   if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
     spec.kind === 'spreadsheets' && driveCollectionControls);
+  if (name === 'copy-file-revision') return copyEditorFile(editor, spec, null, name, driveCollectionControls);
   if (name === 'duplicate-sheet-in-new-spreadsheet') return duplicateSheetInNewSpreadsheet(editor, spec);
   if (name === 'copy-sheet-to-spreadsheet') return copySheetToSpreadsheet(editor, spec);
   if (name === 'list-file-revisions') return listFileRevisions(editor, spec);

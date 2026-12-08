@@ -35,6 +35,11 @@ test('validate the exact editor URL and command before touching the host', async
     assert.throws(() => parseWorkflow('inspect-file', JSON.stringify({ url, title: 'Fixture' })), /EDITORS_TARGET_INVALID/u);
   }
   assert.throws(() => parseWorkflow('copy-document', JSON.stringify({ url: docUrl, title: 'Fixture', newTitle: 'Copy', destination: 'shared_drive' })), /EDITORS_SPEC_INVALID/u);
+  const revisionCopy = { url: docUrl + '?tab=t.0', revisionRef: '2.' + 'x'.repeat(43), newTitle: 'Historical copy' };
+  assert.equal(parseWorkflow('copy-file-revision', JSON.stringify(revisionCopy)).url, docUrl);
+  assert.throws(() => parseWorkflow('copy-file-revision', JSON.stringify({ ...revisionCopy, newTitle: '' })), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parseCommand(['copy-file-revision', '--spec', JSON.stringify(revisionCopy)]), /EDITORS_COMMAND_INVALID/u);
+  assert.equal(parseCommand(['copy-file-revision', '--input-stdin']).inputStdin, true);
   assert.throws(() => parseCommand(['upload-file', '--frameId', 'frame', '--x', '1', '--y', '2', '--file', 'relative.csv']), /EDITORS_COMMAND_INVALID/u);
   assert.throws(() => parseWorkflow('find-sheet-rows', JSON.stringify({
     url: sheetUrl, title: 'Fixture', sheet: 'Test', range: 'C2:D5', column: 2, value: 'value',
@@ -1497,6 +1502,79 @@ test('selecting a spreadsheet revision shows unchanged rows in the selected vers
   assert.equal((await run('select-file-revision', { revisionRef: selectedRef })).selected, true);
   assert.equal((await run('select-file-revision', { revisionRef: selectedRef })).selected, true);
   assert.deepEqual(clicks, [200, checkbox.y]);
+});
+
+test('copying an older revision uses its selected menu and fences the single final save', async () => {
+  const copied = docUrl.replace('document_1234', 'historical_copy_5678');
+  const name = 'Exact revision copy';
+  const cards = ['Current version', '7 Dec, 10:00'].map((label, index) => ({
+    role: 'listitem', label, itemText: 'Reviewer', current: index === 0, selected: index === 0,
+    itemTop: 60 * index, x: 700, y: 120 + 60 * index,
+  }));
+  const steps = [];
+  let contents = 'Default name', scene = 'history', checked = true, submits = 0, cardMenus = 0, inMyDrive = false;
+  const observations = (args = {}) => {
+    const render = (role, label, x, state = {}) => ({ role, label, x, y: 22, ...state });
+    const controls = args.controlView ? cards : scene === 'history' ? [render('combobox', 'Version history', 8)]
+      : scene === 'menu' ? [render('menuitem', 'Make a copy', 24)] : scene === 'dialog' ? [
+        render('textbox', 'Name', 40), render('button',
+          `Folder picker. Currently selected folder is "${inMyDrive ? 'My Drive' : 'Source folder'}".`, 48),
+        render('checkbox', 'Share it with the same people', 56, { checked }), render('button', 'Make a copy', 64),
+      ] : [];
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private-copy-owner',
+      title: (scene === 'copied' ? contents : 'Fixture') + ' - Google Docs', documentReference: scene === 'copied' ? copied : docUrl,
+      frameId: 'copy-step', text: '', controls, scanLimited: false, nextControlsOffset: null,
+      ...(args.controlView ? { googleRevisionHistory: true, listViewport: { top: 0, remaining: 0, height: 260 } } : {}),
+      ...(args.checks ? { fieldChecks: args.checks.map(check => ({ id: check.id,
+        state: check.values.includes(contents) ? 'matches' : 'different' })) } : {}) };
+  };
+  const perform = async (operation, args) => {
+    if (operation === 'click') {
+      if (args.selectedRevisionMenu) {
+        assert.equal(scene, 'history');
+        assert.equal(cards[1].selected, true);
+        assert.deepEqual({x: args.x, y: args.y}, {x: cards[1].x, y: cards[1].y});
+        cardMenus++;
+        scene = 'menu';
+      } else if (scene === 'history') {
+        assert.equal(args.y, cards[1].y);
+        cards[0].selected = false;
+        cards[1].selected = true;
+      } else if (scene === 'menu') {
+        assert.equal(args.x, 24);
+        scene = 'dialog';
+      } else if (args.x === 48) {
+        scene = 'picker';
+      } else if (args.x === 64) {
+        assert.equal(checked, false);
+        assert.equal(contents, name);
+        submits++;
+        scene = 'copied';
+      } else assert.equal(args.x, 40);
+    }
+    if (operation === 'drive-revision-folder') {
+      assert.equal(scene, 'picker');
+      steps.push(args.step);
+      if (args.step === 'confirm') {
+        inMyDrive = true;
+        scene = 'dialog';
+      }
+    }
+    if (operation === 'type-text') contents = args.text;
+    return observations(args);
+  };
+  const sources = await executeWorkflow('list-file-revisions', parser('list-file-revisions', { url: docUrl }), perform);
+  const spec = parser('copy-file-revision', { url: docUrl, revisionRef: sources.previousRevisionRef, newTitle: name });
+  const run = () => executeWorkflow('copy-file-revision', spec, perform);
+  await assert.rejects(run(), error => error.code === 'EDITORS_UI_UNSUPPORTED' && error.outcome === 'not_dispatched');
+  assert.equal(submits, 0);
+  scene = 'history';
+  checked = false;
+  assert.deepEqual(await run(), { outcome: 'verified', title: name, id: 'synthetic_historical_copy_5678', kind: 'document',
+    url: copied, sourceUrl: docUrl, revisionRef: spec.revisionRef });
+  assert.equal(cardMenus, 2);
+  assert.equal(submits, 1);
+  assert.deepEqual(steps, ['locations', 'root', 'confirm']);
 });
 
 test('Drive rows keep duplicate names and resolve only the freshly selected position', async () => {
