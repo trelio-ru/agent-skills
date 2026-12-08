@@ -129,7 +129,7 @@ metadata:
 - `search-sheet-rows` — поля коннектора.
 - `replace-document-text-batch` — `{url, tabId, replacements:[{search,replacement}]}`. См. `batch`.
 - `delete-document-range` — `{url, tabId?, range:{startIndex,endIndex}, expectedText}`.
-  Первый простой абзац, UTF-16 с 1.
+  Один простой абзац, UTF-16 с 1.
   `tabId` или `?tab=` обязателен. При `unknown` перечитай вкладку.
 - `write-sheet-range`: `{url, sheet, range, rows}`. Одна вставка строк, чисел
   и `true`/`false`. `""` очищает ячейку. Сверяются значения и типы.
