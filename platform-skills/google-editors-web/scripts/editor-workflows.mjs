@@ -917,7 +917,8 @@ class Editor {
   }
 
   async readFrame(args = {}) {
-    const params = { includeControls: true, ...args, ...(this.spec.collection ? { expectedPageUrl: this.url } : {}) };
+    const params = { includeControls: true, ...args,
+      ...(this.spec.collection ? { expectedPageUrl: this.collectionPageUrl ?? this.url } : {}) };
     const first = await this.perform('read-text', params);
     if (first?.state !== 'error' || first.reason !== 'stale_frame') return first;
     // Chromium retired only this observation. Sample the same session once
@@ -999,6 +1000,23 @@ class Editor {
     return this.verifyTitle(await this.reopen());
   }
 
+  async observeNavigation(frame) {
+    if (this.spec.kind === 'drive-shared-drives') {
+      // Google may commit the catalogue with its first account slot in the
+      // address. The skill recognizes both public routes, then asks Chromium
+      // to bind every row and later click to the one actually opened.
+      const actual = frame?.pageUrl ?? (await this.call('read-text', { includeControls: false })).pageUrl;
+      const slotZero = new URL('/drive/u/0/shared-drives', DRIVE).href;
+      if (actual !== undefined && actual !== this.url && actual !== slotZero) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
+      }
+      // An older host can omit the public address. Its exact-page observation
+      // still has to attest the canonical route before a row can be used.
+      this.collectionPageUrl = actual ?? this.url;
+    }
+    return this.observe();
+  }
+
   async navigate(url, { knownEditor = false } = {}) {
     // A cold owner can acknowledge navigation before the browser boots.
     // Wait for this original dispatch; never re-issue it as a retry.
@@ -1015,7 +1033,7 @@ class Editor {
           // and exact target using one read. A stored snapshot without an owner
           // is insufficient, and a browser refusal still reaches the caller.
           this.pinSession(started);
-          return this.observe();
+          return this.observeNavigation(started);
         }
         if (!['preparing', 'saved_unverified'].includes(started?.state)) break;
         await delay(250);
@@ -1027,7 +1045,7 @@ class Editor {
       // the intended file and its selector before the workflow may proceed.
       this.pinSession(started);
     } else this.acceptReady(operation, started);
-    return knownEditor ? this.observe() : started;
+    return knownEditor ? this.observeNavigation(started) : started;
   }
 
   async control(labels, role, query = undefined, predicate = () => true, allowMissing = false) {

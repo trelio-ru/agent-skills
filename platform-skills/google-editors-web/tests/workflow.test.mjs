@@ -270,7 +270,8 @@ test('shared drives come from one selected catalogue row and the resulting nativ
   for (const extra of [{ url: page }, { includeDetails: true }, { limit: 0 }, { cursor: 'invalid' }]) {
     assert.throws(() => input(extra), { code: 'EDITORS_SPEC_INVALID' });
   }
-  function fixture({ available = drives, pageVerified = true, unrelated = false } = {}) {
+  function fixture({ available = drives, pageVerified = true, unrelated = false, committed = page,
+    addressAfterNavigation = false } = {}) {
     let catalogue = false, selected, response, sequence = 0, selectionFrame;
     const opened = [];
     const perform = async (op, args) => {
@@ -280,7 +281,7 @@ test('shared drives come from one selected catalogue row and the resulting nativ
         assert.equal(args.url, page);
         catalogue = true;
         selected = undefined;
-        return frame;
+        return addressAfterNavigation ? frame : { ...frame, pageUrl: committed };
       }
       if (op === 'click') {
         assert.ok(catalogue);
@@ -302,7 +303,12 @@ test('shared drives come from one selected catalogue row and the resulting nativ
         return { ...frame, title: response.name + ' - Google Drive',
           documentReference: unrelated ? docUrl : response.url };
       }
-      assert.equal(args.expectedPageUrl, page);
+      if (args.expectedPageUrl === undefined) {
+        assert.deepEqual(args, { includeControls: false });
+        assert.ok(addressAfterNavigation);
+        return { ...frame, pageUrl: committed };
+      }
+      assert.equal(args.expectedPageUrl, committed);
       if (selected !== undefined && args.controlView === 'rows') selectionFrame = frame.frameId;
       return { ...frame, pageVerified, rowViewport: { rowCount: available.length, top: 0, remaining: 0, height: 300 },
         controls: args.controlView === 'rows' ? available.map((item, index) => {
@@ -324,6 +330,18 @@ test('shared drives come from one selected catalogue row and the resulting nativ
   assert.deepEqual(await fixture({ available: [] }).run(), {
     drives: [], rowCount: 0, nextCursor: null, visibility: 'visible',
   });
+  const slotZero = 'https://drive.google.com/drive/u/0/shared-drives';
+  for (const addressAfterNavigation of [false, true]) {
+    const aliased = fixture({ committed: slotZero, addressAfterNavigation });
+    assert.deepEqual((await aliased.run()).drives, drives);
+    assert.deepEqual(aliased.opened, drives.map(drive => drive.id));
+  }
+  for (const committed of [slotZero.replace('/u/0/', '/u/1/'), slotZero + '?q=other',
+    page.replace('/shared-drives', '/shared-with-me')]) {
+    const differentPage = fixture({ committed });
+    await assert.rejects(differentPage.run(), { code: 'EDITORS_TARGET_UNVERIFIED' });
+    assert.deepEqual(differentPage.opened, []);
+  }
   const stale = fixture({ pageVerified: false });
   await assert.rejects(stale.run(), { code: 'EDITORS_TARGET_UNVERIFIED' });
   assert.deepEqual(stale.opened, []);

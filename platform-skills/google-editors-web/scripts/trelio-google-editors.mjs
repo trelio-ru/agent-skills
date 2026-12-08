@@ -265,7 +265,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'list-shared-drives' && (!rowControls
       || host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1'
-      || host.VISUAL_DRIVE_SHARED_DRIVES_PAGE_API !== 'trelio.visual-drive-shared-drives-page/v1')) {
+      || host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'move-drive-file' && (!driveMovePicker || !embeddedText || !driveCollectionControls
