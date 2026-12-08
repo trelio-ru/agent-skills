@@ -686,6 +686,16 @@ export function parseWorkflow(name, raw) {
     // the Drive API cannot bypass the later file, session and history check.
     spec = { url, ...(limit === undefined ? {} : { limit }), ...(cursor == null ? {} : { cursor }) };
   }
+  if (name === 'rename-file' && (Object.hasOwn(spec, 'fileId') || Object.hasOwn(spec, 'name'))) {
+    // The connector uses null for an omitted replacement, MIME or parent
+    // change. An active change requires its own workflow and read-back.
+    const { fileId: url, name: newTitle, ...extra } = spec;
+    const inactiveFields = ['file_uri', 'mime_type', 'addParents', 'removeParents'];
+    if (Object.entries(extra).some(([field, value]) => value !== null || !inactiveFields.includes(field))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    spec = { url, newTitle };
+  }
   if (name === 'read-drive-metadata' && ['access', 'trash'].includes(spec.view)) {
     if (Object.keys(spec).some(key => !['url', 'view', 'title'].includes(key)) || typeof spec.url !== 'string'
       || (Object.hasOwn(spec, 'title') && typeof spec.title !== 'string')) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -972,9 +982,10 @@ export function parseWorkflow(name, raw) {
     'insert-sheet-columns': 'spreadsheets',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-format-rules': 'spreadsheets', 'read-workbook-charts': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
-  if (rawId && ['read-drive-metadata', 'list-file-revisions'].includes(name)) {
+  if (rawId && ['read-drive-metadata', 'list-file-revisions', 'rename-file'].includes(name)) {
     // Let the user's Drive UI choose the resource type. The requested ID
     // still has to match the browser's verified destination after redirect.
+    if (name === 'rename-file' && !validNewTitle(spec.newTitle, 'drive-file')) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { ...spec, id: spec.url, url: `${DRIVE}/open?id=${spec.url}`, openByDriveId: true };
   }
   const source = sourceKind && rawId ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit`
@@ -1599,6 +1610,31 @@ async function renameDriveOriginal(editor, opened, newTitle) {
     } while (performance.now() < until);
   } catch { /* The same file could not be confirmed after the original input. */ }
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+}
+
+async function renameByDriveId(resolver, spec, labelledButton) {
+  resolver.stage = 'drive_rename_target';
+  const opened = await resolver.reopen();
+  const link = editorLink(opened.documentReference);
+  if (link.kind === 'drive-folder' || !validNewTitle(spec.newTitle, link.kind)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID', resolver.stage);
+  }
+  if (link.kind === 'drive-file' && !labelledButton) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', resolver.stage);
+
+  // The resolver already compared the requested ID with the redirected
+  // page. Reuse that frame and session for the kind-specific native action.
+  const target = new Editor(resolver.perform, { ...link, title: spec.title }, resolver.platform);
+  target.pinSession(opened);
+  target.verifyTitle(target.verifyTarget(opened));
+  try {
+    if (link.kind === 'drive-file') return await renameDriveOriginal(target, opened, spec.newTitle);
+    return { ...await renameFile(target, spec.newTitle), id: link.id };
+  } catch (error) {
+    // Read-back after an uncertain rename starts with the already verified
+    // file, without another attempt to apply the requested name.
+    if (error instanceof EditorFailure && error.outcome === 'unknown') error.reference = link.url;
+    throw error;
+  }
 }
 
 const drivePropertyNames = {
@@ -5968,7 +6004,7 @@ async function readDriveProfile(editor) {
 }
 
 export async function executeWorkflow(name, spec, perform, {
-  platform = process.platform, driveCollectionControls = false, driveFolderDetails = true,
+  platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
   internalOfficeExports = false, temporaryDownloads = false, sheetPdfExport = true, controlMatchEnabled = false,
   selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
 } = {}) {
@@ -6038,6 +6074,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'read-drive-metadata') return spec.view === 'access' ? readVisibleDriveAccess(editor) : openDriveMetadata(editor, driveFolderDetails);
   if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
   if (name === 'export-file') return exportFile(editor, sheetPdfExport);
+  if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') return readSheetRange(editor, spec, name === 'find-sheet-rows');

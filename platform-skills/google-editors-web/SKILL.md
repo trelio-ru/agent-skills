@@ -86,8 +86,8 @@ metadata:
   Тип, размер, папка, владелец и даты — из панели Google. Для `sizeBytes`
   нужно точное число байтов в панели.
 - `read-drive-profile` без параметров читает имя и адрес текущего аккаунта.
-- `rename-file` принимает `{url, newTitle, title?}`. Для обычного файла
-  Диска команда проверяет сохранённое имя по прежнему ID.
+- `rename-file` принимает `{url, newTitle, title?}` или `{fileId, name}`.
+  ID сверяется до ввода и после сохранения. При `unknown` перечитай тот же файл.
 - `move-drive-file` принимает `{url, sourceFolderUrl, destinationFolderUrl}`.
   Источник может быть `root`.
 - `trash-drive-file {url, folderUrl?}` отправляет точный файл в Корзину.

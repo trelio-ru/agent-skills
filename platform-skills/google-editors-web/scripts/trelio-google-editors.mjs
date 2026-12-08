@@ -383,12 +383,13 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       operation: op, args: internalDriveRead && autoDriveRead ? { ...args, internalDriveRead: true } : args, env });
     dispatched = true;
     if (parsed.spec) {
-      const driveFolderDetails = rowControls && host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';
+      const labelledButton = host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';
+      const driveFolderDetails = rowControls && labelledButton;
       const internalOfficeExports = host.VISUAL_INTERNAL_OFFICE_EXPORT_API === 'trelio.visual-internal-office-export/v1';
       const temporaryDownloads = host.VISUAL_TEMPORARY_DOWNLOAD_API === 'trelio.visual-temporary-download/v1';
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       const result = await executeWorkflow(operation, parsed.spec, perform, {
-        driveCollectionControls, driveFolderDetails, internalOfficeExports, temporaryDownloads, sheetPdfExport,
+        driveCollectionControls, driveFolderDetails, labelledButton, internalOfficeExports, temporaryDownloads, sheetPdfExport,
         controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory,
       });
       if (['trelio.browser-file/v1', 'trelio.browser-png-file/v1', 'trelio.visual-browser/v1'].includes(result.kind)) return result;

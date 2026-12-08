@@ -3023,6 +3023,103 @@ test('renaming an original Drive file pins its viewer and saves its own native d
   assert.equal(navigations, 2);
 });
 
+test('the rename CLI resolves a raw fileId before input and preserves the exact file when the outcome is uncertain', async t => {
+  const command = 'rename-file', id = 'synthetic_original_1234';
+  const opener = `https://drive.google.com/open?id=${id}`;
+  const viewer = `https://drive.google.com/file/d/${id}/view`;
+  const editor = `https://docs.google.com/document/d/${id}/edit`;
+  const title = 'Original title', renamed = 'Renamed title';
+  assert.equal(parser(command, { fileId: id, name: renamed }).url, opener);
+  assert.equal(parser(command, { fileId: viewer, name: renamed }).url, viewer);
+  assert.equal(parser(command, { url: id, newTitle: renamed }).id, id);
+  assert.deepEqual(parser(command, { fileId: id, name: renamed,
+    file_uri: null, mime_type: null, addParents: null, removeParents: null }), parser(command, { fileId: id, name: renamed }));
+  for (const extra of [{ url: viewer }, { url: null }, { addParents: id }, { removeParents: id },
+    { file_uri: '/tmp/synthetic.bin' }, { mime_type: 'application/octet-stream' }, { description: 'other metadata' }]) {
+    assert.throws(() => parser(command, { fileId: id, name: renamed, ...extra }), /EDITORS_SPEC_INVALID/u);
+  }
+
+  const directory = await mkdtemp(join(tmpdir(), 'rename-native-id-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const hostFile = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE',
+    'LABELLED_BUTTON'];
+  await writeFile(new URL(hostFile), markers.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    let perform;
+    export function useFixture(value) { perform = value; }
+    export function runVisualSession({ operation, args }) { return perform(operation, args); }
+  `);
+  const host = await import(hostFile);
+  const wrong = viewer.replace(id, 'synthetic_shortcut_target_01');
+  for (const [destination, fault] of [[viewer, 'lost'], [editor, 'clean'], [wrong, 'redirect']]) {
+    let url = destination, modal = false, focus = false, proposed, text = title, readsRetired = false;
+    const navigations = [], writes = [], saves = [];
+    host.useFixture(async (operation, args) => {
+      switch (operation) {
+        case 'navigate':
+          navigations.push(args.url);
+          url = args.url === opener ? destination : args.url;
+          break;
+        case 'click':
+          if (url === editor) {
+            assert.equal(args.x, 10);
+            focus = true;
+          } else if (modal) {
+            assert.equal(args.expectedButtonLabel, 'OK');
+            saves.push(url);
+            readsRetired = fault === 'lost';
+            return { state: 'error', sessionId: 'private', reason: 'operation_failed' };
+          } else {
+            assert.equal(url, viewer);
+            assert.equal(args.expectedButtonLabel, `Rename file ${title}`);
+            modal = true;
+          }
+          break;
+        case 'key':
+          if (args.key === 'Enter') { saves.push(url); text = proposed; }
+          else assert.match(args.key, /^(Control|Meta)\+A$/u);
+          break;
+        case 'type-text':
+          assert.ok(modal || focus);
+          assert.equal(args.text, renamed);
+          writes.push(url);
+          proposed = args.text;
+          break;
+        default: assert.equal(operation, 'read-text');
+      }
+      if (readsRetired) return { state: 'error', sessionId: 'private', reason: 'document_blocked' };
+      const control = (role, label, x) => ({ role, label, x, y: 30 });
+      const controls = url === editor ? [control('textbox', 'Rename', 10), control('button', 'Document status: Saved to Drive', 20)]
+        : modal ? [control('button', 'Cancel', 30), control('button', 'OK', 40)]
+        : [control('button', `Rename file ${text}`, 10)];
+      return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'fresh',
+        title: text + (url === editor ? ' - Google Docs' : ' - Google Drive'), documentReference: url,
+        text: modal ? 'Rename\nCancel\nOK' : text, controls, scanLimited: false, nextControlsOffset: null,
+        ...(args.checks ? { fieldChecks: args.checks.map(check => ({ id: check.id, state: check.values[0] === proposed ? 'matches' : 'different' })) } : {}) };
+    });
+    const result = await runEditors([command, '--spec', JSON.stringify({ fileId: id, name: renamed })], {
+      TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostFile,
+    });
+    if (fault === 'redirect') {
+      assert.equal(result.code, 'EDITORS_TARGET_UNVERIFIED');
+      assert.equal(result.stage, 'drive_rename_target');
+      assert.equal(result.outcome, 'not_dispatched');
+      assert.deepEqual(writes, []);
+      assert.deepEqual(saves, []);
+    } else {
+      assert.deepEqual(writes, [destination]);
+      assert.deepEqual(saves, [destination]);
+      if (fault === 'lost') {
+        assert.equal(result.code, 'EDITORS_ACTION_UNKNOWN');
+        assert.equal(result.outcome, 'unknown');
+        assert.equal(result.reference, viewer);
+      } else assert.deepEqual(result, { schemaVersion: 1, state: 'ready', outcome: 'verified', id, title: renamed, url: editor });
+    }
+    assert.deepEqual(navigations, fault === 'clean' ? [opener, editor] : [opener]);
+  }
+});
+
 test('moving an editor file binds its viewer and both exact folders', () => {
   const command = 'move-drive-file';
   const destinationFolderUrl = folderUrl.replace('synthetic_folder_1234', 'different_folder_1234');
