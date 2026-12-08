@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { fixtureArchive } from './fixture-archive.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
@@ -505,10 +506,9 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
   unexpectedEdit = '', createPage = false, copyWithSharing = false, openedReference = null, targetReference = docUrl,
   blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false,
   copyFolder = 'My Drive', searchScope, neighbor, resetScopeBeforeStep, unrelatedEditAt = 1, internalText = false,
-  namedSearchScope = false } = {}) {
+  namedSearchScope = false, exportDocx } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const filePath = join(directory, 'fixture.txt');
   let document = initial;
   let serial = 0;
   let page = 'editor';
@@ -542,7 +542,10 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       if (!withoutDownload) control('menuitem', 'Download ►', () => { page = 'download'; });
       control('menuitem', 'Make a copy', () => { page = 'copy'; });
     }
-    if (page === 'download' && !withoutTextFormat) control('menuitem', 'Plain Text (.txt)');
+    if (page === 'download') {
+      if (!withoutTextFormat) control('menuitem', 'Plain Text (.txt)');
+      if (exportDocx) control('menuitem', 'Microsoft Word (.docx)');
+    }
     if (page === 'copy') {
       control('textbox', 'Name', () => { field = 'Name'; });
       control('button', `Folder picker. Currently selected folder is "${copyFolder}".`);
@@ -620,14 +623,18 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
     }
     if (op === 'download-attachment') {
       assert.equal(page, 'download');
-      assert.equal(args.x, 0);
-      assert.equal(args.temporaryMimeType, internalText ? 'text/plain' : undefined);
+      assert.ok(args.x === 0 || args.x === 1 && exportDocx);
+      const docx = Boolean(exportDocx && (withoutTextFormat || args.x === 1));
+      const mimeType = docx ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'text/plain';
+      assert.equal(args.temporaryMimeType, internalText ? mimeType : undefined);
       if (blockedExport) return { state: 'error', reason: 'document_blocked' };
       page = 'editor';
       exports += 1;
-      const bytes = Buffer.from(staleFirstReadback && exports === 2 && writes ? initial : document);
-      await writeFile(filePath, bytes);
-      return { ...result, kind: 'trelio.browser-file/v1', mimeType: 'text/plain', filePath,
+      const bytes = docx ? exportDocx(document, writes)
+        : Buffer.from(staleFirstReadback && exports === 2 && writes ? initial : document);
+      const filePath = join(directory, docx ? 'fixture.docx' : 'fixture.txt');
+      await writeFile(filePath, bytes, { mode: 0o600 });
+      return { ...result, kind: 'trelio.browser-file/v1', mimeType, filePath,
         sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
     }
     if (op === 'key') {
@@ -753,6 +760,75 @@ test('a document batch rejects a bad plan before editing and never replays or co
     batch: { requested: 3, verified: 1, replacementsApplied: 1, stoppedAt: 2, stepOutcome: 'unknown' },
   });
   assert.deepEqual(concurrent.state(), { document: 'Beta | Delta | concurrent update', writes: 2, navigations: 0, exports: 3 });
+});
+
+// Model a normal native Word export with run and paragraph layout properties.
+function plainWordFixture(text, prefix = '') {
+  const block = paragraph => '<w:p><w:pPr><w:spacing w:after="120"/></w:pPr>'
+    + '<w:r><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr><w:t xml:space="preserve">'
+    + paragraph.replaceAll('&', '&amp;').replaceAll('<', '&lt;') + '</w:t></w:r></w:p>';
+  return fixtureArchive({ 'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+    + '<w:body>' + prefix + text.split('\n').map(block).join('') + '<w:sectPr/></w:body></w:document>' });
+}
+
+test('delete-document-range uses UTF-16 in one exact tab and verifies both native exports', async t => {
+  const command = 'delete-document-range', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const input = { url: docUrl, tabId, range: { startIndex: 9, endIndex: 14 }, expectedText: 'CUTME' };
+  const initial = '𝄞 keep CUTME tail\nkeep second';
+  const neighbor = 'CUTME in another tab';
+  const fake = await docsFixture(t, { initial, targetReference: url, openedReference: url, searchScope: 'All Tabs',
+    neighbor, internalText: true, namedSearchScope: true, exportDocx: text => plainWordFixture(text) });
+  assert.equal(parseCommand([command, '--input-stdin']).inputStdin, true);
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), /EDITORS_COMMAND_INVALID/u);
+  assert.equal((await runEditors([command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  const spec = parseWorkflow(command, JSON.stringify(input));
+  assert.deepEqual(await executeWorkflow(command, spec, fake.perform, { temporaryDownloads: true }), {
+    outcome: 'verified', tabId, url, range: input.range, deletedCodeUnits: 5, verification: 'fresh_text_and_docx_export',
+  });
+  assert.deepEqual(fake.state(), { document: '𝄞 keep  tail\nkeep second', writes: 1, navigations: 0, exports: 4 });
+  for (const invalid of [
+    { ...input, tabId: undefined }, { ...input, url, tabId: 't.other' },
+    { ...input, range: { startIndex: 0, endIndex: 5 } },
+    { ...input, range: { startIndex: 9, endIndex: 14, segmentId: 'header' } },
+    { ...input, expectedText: 'CUT' },
+  ]) assert.throws(() => parseWorkflow(command, JSON.stringify(invalid)), /EDITORS_(?:SPEC|TARGET)_INVALID/u);
+});
+
+test('delete-document-range stops before the edit for uncertain indexing or selection', async t => {
+  const command = 'delete-document-range', url = docUrl + '?tab=t.fixture';
+  const run = (range, expectedText, fixture) => executeWorkflow(command,
+    parseWorkflow(command, JSON.stringify({ url, range, expectedText })), fixture.perform);
+  const fixture = options => docsFixture(t, { targetReference: url, openedReference: url, searchScope: 'Current Tab',
+    exportDocx: text => plainWordFixture(text), ...options });
+
+  for (const [options, startIndex, expectedText, code] of [
+    [{ initial: 'CUTME CUTME' }, 1, 'CUTME', 'EDITORS_TARGET_AMBIGUOUS'],
+    [{ initial: 'intro\nCUTME' }, 7, 'CUTME', 'EDITORS_RANGE_INVALID'],
+    [{ initial: 'a\u0301 keep' }, 1, 'a', 'EDITORS_RANGE_INVALID'],
+    [{ initial: 'CUTME' }, 1, 'OTHER', 'EDITORS_RANGE_INVALID'],
+    [{ initial: 'CUTME' }, 1, 'CUTME', 'EDITORS_UI_UNSUPPORTED'],
+    [{ initial: 'CUTME', exportDocx: text => plainWordFixture(text, '<w:tbl/>') }, 1, 'CUTME', 'EDITORS_UI_UNSUPPORTED'],
+    [{ initial: 'CUTME', exportDocx: text => plainWordFixture(text, '<w:p><w:pPr><w:numPr/></w:pPr></w:p>') }, 1, 'CUTME', 'EDITORS_UI_UNSUPPORTED'],
+    [{ initial: 'CUTME', exportDocx: text => plainWordFixture(text, '<w:p><w:r><w:fldChar/></w:r></w:p>') }, 1, 'CUTME', 'EDITORS_UI_UNSUPPORTED'],
+    [{ initial: 'CUTME', exportDocx: () => plainWordFixture('wrong tab') }, 1, 'CUTME', 'EDITORS_EXPORT_UNVERIFIED'],
+  ]) {
+    const fake = await fixture(options);
+    await assert.rejects(run({ startIndex, endIndex: startIndex + expectedText.length }, expectedText, fake),
+      { code, outcome: 'not_dispatched' });
+    assert.equal(fake.state().document, options.initial);
+    assert.equal(fake.state().writes, 0);
+  }
+});
+
+test('delete-document-range reconciles a late DOCX mismatch without replaying the click', async t => {
+  const command = 'delete-document-range', url = docUrl + '?tab=t.fixture';
+  const initial = 'CUTME tail\nkeep second';
+  const fake = await docsFixture(t, { initial, targetReference: url, openedReference: url, searchScope: 'Current Tab',
+    exportDocx: (text, writes) => plainWordFixture(writes ? initial : text) });
+  const spec = parseWorkflow(command, JSON.stringify({ url, range: { startIndex: 1, endIndex: 6 }, expectedText: 'CUTME' }));
+  await assert.rejects(executeWorkflow(command, spec, fake.perform),
+    { code: 'EDITORS_ACTION_UNKNOWN', stage: 'readback', outcome: 'unknown' });
+  assert.deepEqual(fake.state(), { document: ' tail\nkeep second', writes: 1, navigations: 0, exports: 4 });
 });
 
 test('viewer without Download returns the visible page and can scroll the same document', async t => {

@@ -726,6 +726,37 @@ export function exportedDocumentStructure(archive) {
   return wordBlocks(documentBody(openOfficeParts(archive)));
 }
 
+// Unlike the presentation of DOCX blocks, an offset-based edit must prove
+// the complete plain paragraph sequence. A silently dropped table, drawing,
+// field or tracked edit can shift a provider's document positions.
+export function exportedPlainDocumentParagraphs(archive) {
+  const blocks = children(documentBody(openOfficeParts(archive)));
+  if (blocks.at(-1)?.name === 'w:sectPr') blocks.pop();
+  if (!blocks.length) return null;
+  const paragraphs = [];
+  for (const paragraph of blocks) {
+    if (paragraph.name !== 'w:p') return null;
+    const runs = children(paragraph.inner);
+    if (runs[0]?.name === 'w:pPr' && children(runs.shift().inner)
+      .some(property => ['w:numPr', 'w:sectPr', 'w:pPrChange'].includes(property.name))) return null;
+    let text = '';
+    for (const run of runs) {
+      if (run.name !== 'w:r') return null;
+      const content = children(run.inner);
+      if (content[0]?.name === 'w:rPr' && children(content.shift().inner)
+        .some(property => ['w:vanish', 'w:specVanish', 'w:webHidden', 'w:rPrChange'].includes(property.name))) return null;
+      for (const token of content) {
+        if (token.name !== 'w:t' || token.inner.includes('<')) return null;
+        text += textOf(token);
+      }
+    }
+    // A soft line break would look like a paragraph separator in TXT.
+    if (!text.isWellFormed() || /[\u0000-\u001f\u007f]/u.test(text)) return null;
+    paragraphs.push(text);
+  }
+  return paragraphs;
+}
+
 function wordBoolean(value) {
   if (['0', 'false', 'off'].includes(value)) return false;
   return ['1', 'true', 'on'].includes(value) ? true : undefined;

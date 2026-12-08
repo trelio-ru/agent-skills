@@ -1,7 +1,7 @@
 import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
-  exportedPresentationPageSize, exportedPresentationStructure,
+  exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -269,7 +269,8 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
 }
 
 export const workflowCommands = Object.freeze([
-  'inspect-file', 'find-document-text', 'replace-document-text', 'replace-document-text-batch', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
+  'inspect-file', 'find-document-text', 'replace-document-text', 'replace-document-text-batch', 'delete-document-range',
+  'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'show-document-tabs', 'copy-document',
   'insert-sheet-rows',
@@ -318,6 +319,7 @@ const fields = {
   'find-document-text': ['search'],
   'replace-document-text': ['search', 'replacement'],
   'replace-document-text-batch': ['replacements'],
+  'delete-document-range': ['range', 'expectedText'],
   'read-document': [],
   'read-document-outline': [],
   'read-document-section': ['offset', 'limit'],
@@ -363,7 +365,7 @@ const officeStructuralReads = [
   'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts', 'read-sheet-cells',
 ];
 const documentTabCommands = ['read-document', 'read-document-section', 'read-document-structure',
-  'find-exported-document-range', 'replace-document-text-batch'];
+  'find-exported-document-range', 'replace-document-text-batch', 'delete-document-range'];
 const editorCopyCommands = ['copy-document', 'copy-file', 'create-presentation-from-template'];
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original',
@@ -643,6 +645,14 @@ export function parseWorkflow(name, raw) {
         || !literalText(step.search, 512) || !literalText(step.replacement, 512, true)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  if (name === 'delete-document-range') {
+    const { range, expectedText } = spec;
+    if (!range || typeof range !== 'object' || Array.isArray(range) || Object.keys(range).length !== 2
+      || !positiveInteger(range.startIndex) || !positiveInteger(range.endIndex) || range.endIndex <= range.startIndex
+      || !literalText(expectedText, 512) || expectedText.length !== range.endIndex - range.startIndex) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+  }
   if (name === 'insert-presentation-slides' && (!Array.isArray(spec.insertions)
     // Keep room for all verified native slide references in one response.
     || !spec.insertions.length || spec.insertions.length > 20 || spec.insertions.some(step => !step
@@ -766,6 +776,10 @@ export function parseWorkflow(name, raw) {
     const address = new URL(link.navigationUrl ?? link.url);
     address.searchParams.set('tab', spec.tabId);
     link = editorLink(address.href, 'document');
+  }
+  if (name === 'delete-document-range') {
+    if (!new URL(link.url).searchParams.has('tab')) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return { ...spec, ...link };
   }
   if (name === 'read-drive-metadata') return driveMetadataSpec(link, spec.title);
   if (name === 'trash-drive-file') {
@@ -2714,6 +2728,51 @@ async function replaceDocumentBatch(editor, spec) {
     report.verified++;
   }
   return { outcome: 'verified', ...documentTabEvidence(editor), batch: report, verification: 'fresh_text_export' };
+}
+
+async function deleteDocumentRange(editor, { range, expectedText }) {
+  editor.stage = 'baseline_export';
+  const paragraphs = exportedPlainDocumentParagraphs(await officeExport(editor, 'docx'));
+  if (!paragraphs) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  const before = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+  const docxText = paragraphs.join('\n');
+  if (before !== docxText && before !== docxText + '\n') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+
+  editor.stage = 'range_preflight';
+  const [first, ...later] = paragraphs;
+  // The initial section occupies Docs index zero. Only the plain first
+  // paragraph can use this mapping. Offset claims in the ordinary DOCX
+  // projections include other structures and have a different contract.
+  const start = range.startIndex - 1, end = range.endIndex - 1;
+  const segments = new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(first);
+  const boundary = offset => offset === first.length || segments.containing(offset)?.index === offset;
+  if (end > first.length || !boundary(start) || !boundary(end)
+    || first.slice(start, end) !== expectedText) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+
+  // Both independent exports anchor the requested text. The one-match
+  // dialog additionally proves Google's actual selection in this exact tab.
+  const edit = { search: expectedText, replacement: '' };
+  const expected = expectedDocumentReplacement(before, edit, editor.stage);
+  const expectedParagraphs = [first.slice(0, start) + first.slice(end), ...later];
+  // The protected TXT reader cannot verify a zero-byte native export.
+  if (!expectedParagraphs.some(paragraph => paragraph.length)) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  await applyDocumentReplacement(editor, edit, before, expected, true);
+  try {
+    editor.stage = 'readback';
+    const verified = exportedPlainDocumentParagraphs(await officeExport(editor, 'docx'));
+    if (!verified || verified.length !== expectedParagraphs.length
+      || verified.some((paragraph, index) => paragraph !== expectedParagraphs[index])) {
+      throw new EditorFailure('EDITORS_READBACK_MISMATCH');
+    }
+  } catch {
+    // The replacement already ran. A missing or different file can only
+    // leave the result unknown. It cannot authorize another deletion.
+    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
+  }
+  return { outcome: 'verified', ...documentTabEvidence(editor), range,
+    deletedCodeUnits: end - start, verification: 'fresh_text_and_docx_export' };
 }
 
 async function openDownloadControl(editor, format) {
@@ -4745,6 +4804,10 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (name === 'list-shared-drives') return listSharedDrives(editor);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
+  if (name === 'delete-document-range') {
+    await editor.openExactEditor();
+    return deleteDocumentRange(editor, spec);
+  }
   if (name === 'replace-document-text' || name === 'replace-document-text-batch') {
     await editor.openExactEditor();
     return name === 'replace-document-text-batch' ? replaceDocumentBatch(editor, spec) : replaceDocument(editor, spec);

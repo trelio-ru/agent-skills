@@ -127,13 +127,12 @@ metadata:
   используется «Мой диск». Команда возвращает `parentUrl` и проверенный `url`.
   При `EDITORS_ACTION_UNKNOWN` перечитай родителя без повторного создания.
 
-`search-sheet-rows` принимает поля коннектора в `parameters.skillInput`.
-
-`replace-document-text-batch` получает `url`, `tabId` и
-`replacements: [{search, replacement}]` из `parameters.skillInput`.
-При сбое используй квитанцию `batch`.
-
-В `parameters.skillInput` передай:
+`parameters.skillInput`
+- `search-sheet-rows` — поля коннектора.
+- `replace-document-text-batch` — `{url, tabId, replacements:[{search,replacement}]}`. См. `batch`.
+- `delete-document-range` — `{url, tabId?, range:{startIndex,endIndex}, expectedText}`.
+  Первый простой абзац, UTF-16 с 1.
+  `tabId` или `?tab=` обязателен. При `unknown` перечитай вкладку.
 - `write-sheet-range`: `{url, sheet, range, rows}`. Одна вставка строк, чисел
   и `true`/`false`. `""` очищает ячейку. Сверяются значения и типы.
 - `write-sheet-formula`: `{url, sheet, cell, formula}`. Сверка формулы по XLSX.
