@@ -262,13 +262,14 @@ function drawingTables(xml) {
   return tables;
 }
 
-export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides') {
+export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {
   const read = openOfficeParts(archive);
   const links = byRelationship(read, 'ppt/_rels/presentation.xml.rels', 'slide', 'ppt',
     /^\/?(?:ppt\/)?slides\/slide[1-9]\d*\.xml$/u);
   const main = first(read('ppt/presentation.xml'), 'p:presentation');
   const slideIds = nodes(first(main?.inner ?? '', 'p:sldIdLst')?.inner ?? '', 'p:sldId');
   if (!slideIds.length && links.size) invalid();
+  if (expectedCount !== undefined && slideIds.length !== expectedCount) throw Error('EDITORS_EXPORT_UNVERIFIED');
   if (slide !== undefined && slide > slideIds.length) throw Error('EDITORS_RANGE_INVALID');
   for (const [index, { attributes: id }] of slideIds.entries()) {
     if (slide !== undefined && slide !== index + 1) continue;
