@@ -1539,6 +1539,106 @@ test('native slide links map to PPTX positions only while the browser order is u
   assert.deepEqual(orderedOffsets, []);
 });
 
+test('connector presentation tables page the whole deck from a pinned slide URL', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editors-presentation-tables-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'tables.pptx');
+  // Both slides deliberately reuse the exported object ID, title and cell
+  // text. Only the PPTX order and the native filmstrip establish identity.
+  const text = 'Same cell. '.repeat(700);
+  const slide = (x, width) => '<p:sld><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="1"/>'
+    + '<p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Same title</a:t>'
+    + '</a:r></a:p></p:txBody></p:sp><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4"/>'
+    + `</p:nvGraphicFramePr><p:xfrm><a:off x="${x}" y="22"/><a:ext cx="${width}" cy="60"/></p:xfrm>`
+    + `<a:graphic><a:graphicData><a:tbl><a:tblGrid><a:gridCol w="${width}"/></a:tblGrid><a:tr h="60">`
+    + `<a:tc><a:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></a:txBody></a:tc>`
+    + '</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>';
+  const bytes = fixtureArchive({
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="early"/><p:sldId r:id="late"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
+      + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide2.xml': slide(-15, 75),
+    'ppt/slides/slide1.xml': slide(90, 120),
+  });
+  const firstUrl = `${presentationUrl}#slide=id.first`;
+  const selectedUrl = `${presentationUrl}#slide=id.second`;
+  const input = { presentation_url: `${presentationUrl}?resourcekey=0-tables#slide=id.second` };
+  const command = 'read-presentation-structure';
+  const parse = spec => parseWorkflow(command, JSON.stringify(spec));
+  assert.deepEqual(parse(input), { kind: 'presentation', id: new URL(presentationUrl).pathname.split('/')[3],
+    url: presentationUrl, navigationUrl: input.presentation_url, view: 'tables', includeSlideIds: true, slideReference: selectedUrl });
+  assert.equal(parse({ ...input, view: 'tables', offset: 1 }).offset, 1);
+  for (const invalid of [
+    { ...input, url: presentationUrl }, { ...input, slideId: 'second' }, { ...input, view: 'outline' },
+    { ...input, includeSlideIds: false }, { ...input, offset: -1 }, { presentation_url: null },
+  ]) assert.throws(() => parse(invalid), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ presentation_url: selectedUrl + '&slide=id.first' }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => parse({ presentation_url: 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit' }),
+    { code: 'EDITORS_TARGET_INVALID' });
+
+  function fixture({ wrongFile = false, changeOrder = false } = {}) {
+    let panel = 'editor', downloads = 0;
+    const offsets = [];
+    async function perform(operation, args) {
+      const identity = { state: 'ready', sessionId: 'connector-slides', documentReference: wrongFile
+        ? 'https://docs.google.com/presentation/d/synthetic_different_deck/edit#slide=id.second' : selectedUrl };
+      if (operation === 'navigate') {
+        assert.ok([input.presentation_url, firstUrl, selectedUrl].includes(args.url));
+        return identity;
+      }
+      if (operation === 'read-text') {
+        assert.equal(args.readGoogleSlideMap, undefined);
+        if (args.readOrderedItems) {
+          offsets.push(args.offset);
+          const currentIds = changeOrder && downloads ? ['second', 'first'] : ['first', 'second'];
+          return { ...identity, orderedItems: { ids: [currentIds[args.offset]], total: 2, offset: args.offset,
+            selectedId: 'second', orderSha256: (changeOrder && downloads ? 'b' : 'a').repeat(64) },
+          controls: [], text: '', nextOffset: args.offset === 0 ? 1 : null };
+        }
+        return { ...identity, frameId: 'observed-control', controls: [
+          { role: 'menuitem', label: { editor: 'Файл', file: 'Скачать ►', download: 'Microsoft PowerPoint (.ppt x )' }[panel], x: 1, y: 1 },
+        ], scanLimited: false, nextControlsOffset: null };
+      }
+      if (operation === 'click') { panel = { editor: 'file', file: 'download' }[panel]; return identity; }
+      assert.equal(operation, 'download-attachment');
+      downloads++;
+      panel = 'editor';
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+    }
+    return { offsets, downloads: () => downloads, run: async spec => {
+      await writeFile(filePath, bytes);
+      return executeWorkflow(command, parse(spec), perform, { orderedItemsEnabled: true });
+    } };
+  }
+  const table = (x, width) => ({ exportId: '4', transform: { offset: { x, y: 22 }, size: { width, height: 60 } },
+    columnWidths: [width], rowHeights: [60], rows: [[{ column: 1, columnSpan: 1, rowSpan: 1, text }]] });
+  const browser = fixture();
+  const first = await browser.run(input);
+  assert.deepEqual(first, { representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: 1,
+    items: [{ slide: 1, slideId: 'first', url: firstUrl, title: 'Same title', tables: [table(-15, 75)] }] });
+  assert.deepEqual(browser.offsets, [0, 1, 0]);
+  // A continuation reads its own exact export and rechecks the full order.
+  const second = fixture();
+  assert.deepEqual(await second.run({ ...input, offset: first.nextOffset }), {
+    representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: null,
+    items: [{ slide: 2, slideId: 'second', url: selectedUrl, title: 'Same title', tables: [table(90, 120)] }],
+  });
+  assert.deepEqual(second.offsets, [0, 1, 0]);
+
+  const wrongFile = fixture({ wrongFile: true });
+  await assert.rejects(wrongFile.run(input), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  assert.equal(wrongFile.downloads(), 0);
+  const wrongSlide = fixture();
+  await assert.rejects(wrongSlide.run({ url: firstUrl, view: 'tables' }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(wrongSlide.run({ presentation_url: firstUrl }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  assert.equal(wrongSlide.downloads(), 0);
+  const changed = fixture({ changeOrder: true });
+  await assert.rejects(changed.run(input), { code: 'EDITORS_EXPORT_UNVERIFIED', stage: 'document_read' });
+  assert.equal(changed.downloads(), 1);
+});
+
 test('the CLI selects signed ordered Slides only for exact structure and keeps legacy hosts', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editors-slide-capabilities-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -1581,6 +1681,11 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
 
   const orderedOnly = await run('ordered-only', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], exact);
   assert.deepEqual(orderedOnly.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
+  const connectorTables = await run('connector-tables', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], { presentation_url: presentationUrl });
+  assert.deepEqual(connectorTables.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
+  const connectorWithoutNativeIds = await run('connector-tables-no-map', ['SLIDE_REFERENCE'], { presentation_url: presentationUrl });
+  assert.equal(connectorWithoutNativeIds.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(connectorWithoutNativeIds.calls, []);
   const legacy = await run('legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], exact);
   assert.deepEqual(legacy.calls.at(-1).args, { readGoogleSlideMap: true, offset: 0 });
   assert.ok(legacy.calls.every(call => call.referenceRoutes.every(route => !Object.hasOwn(route, 'orderedItems'))));

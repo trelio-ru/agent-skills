@@ -775,6 +775,17 @@ export function parseWorkflow(name, raw) {
     spec = { url: source.navigationUrl ?? source.url, sheet, newTitle, ...(newSheetName == null ? {} : { newSheetName }) };
   }
   if (name === 'export-slide-thumbnail') return parseSlideThumbnail(spec);
+  if (name === 'read-presentation-structure' && Object.hasOwn(spec, 'presentation_url')) {
+    const { presentation_url: url, view = 'tables', offset, ...extra } = spec;
+    if (typeof url !== 'string' || view !== 'tables' || Object.keys(extra).length
+      || offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const link = editorLink(url, 'presentation');
+    const anchor = nativeSlideAnchor(url);
+    // The connector reads the whole deck. A slide link may pin the editor's
+    // selection, but must not set slideId and filter the exported tables.
+    return { ...link, view, includeSlideIds: true, ...(offset === undefined ? {} : { offset }),
+      ...(anchor ? { slideReference: `${link.url}#slide=id.${anchor}` } : {}) };
+  }
   const sharedDrives = name === 'list-shared-drives';
   if (sharedDrives || driveCollectionCommands.includes(name)) {
     const search = name === 'search-drive';

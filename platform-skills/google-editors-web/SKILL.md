@@ -69,6 +69,7 @@ metadata:
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,
   `includePageSize` — EMU, `exportId` — в PPTX.
+  `presentation_url` — все таблицы с нативными ссылками слайдов.
 - Передавай `nextOffset` в `spec.offset` с теми же аргументами.
   После изменения файла начни чтение заново.
 - `list-drive-folder-page` читает папку или `root` («Мой диск»).
