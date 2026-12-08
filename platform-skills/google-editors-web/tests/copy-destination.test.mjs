@@ -1,0 +1,269 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
+import { runEditors } from '../scripts/trelio-google-editors.mjs';
+
+const root = 'https://drive.google.com/drive/my-drive';
+const folderId = 'intended_destination_01';
+const folder = 'https://drive.google.com/drive/folders/' + folderId;
+const sourceId = 'unrelated_source_01';
+const copyId = 'new_verified_copy_01';
+const otherId = 'same_named_old_copy_01';
+const title = 'Requested copy';
+const kind = { 'copy-file': 'spreadsheets', 'create-presentation-from-template': 'presentation' };
+const editorUrl = (type, id) => 'https://docs.google.com/' + type + '/d/' + id + '/edit';
+const parse = (command, spec) => parseWorkflow(command, JSON.stringify(spec));
+
+test('native copy destinations accept exact folder links, native IDs and My Drive', () => {
+  for (const [command, type] of Object.entries(kind)) {
+    const url = editorUrl(type, sourceId);
+    for (const destinationFolderUrl of [folderId, folder, folder.replace('/drive/', '/drive/u/2/')]) {
+      assert.deepEqual(parse(command, { url, destinationFolderUrl }).destinationFolder, { url: folder, id: folderId, kind: 'drive-folder' });
+    }
+    for (const destinationFolderUrl of [root, 'root']) {
+      assert.deepEqual(parse(command, { url, destinationFolderUrl }).destinationFolder, { url: root, kind: 'drive-folder', collection: true });
+    }
+    assert.equal(parse(command, { url, destination: 'my_drive', destinationFolderUrl: null }).destinationFolder, undefined);
+    assert.throws(() => parse(command, { url, destination: 'my_drive', destinationFolderUrl: folder }), /EDITORS_SPEC_INVALID/u);
+    assert.throws(() => parse(command, { url, destinationFolderUrl: url }), /EDITORS_TARGET_INVALID/u);
+    assert.throws(() => parse(command, { url, destinationFolderUrl: 'https://example.test/download' }), /EDITORS_TARGET_INVALID/u);
+  }
+});
+
+function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrongReadback, stagingFault } = {}) {
+  const type = kind[command];
+  const original = editorUrl(type, sourceId), copied = editorUrl(type, copyId), other = editorUrl(type, otherId);
+  const viewer = 'https://drive.google.com/file/d/' + copyId + '/view';
+  const suffix = type === 'spreadsheets' ? 'Google Sheets' : 'Google Slides';
+  const popupFailure = () => ({ state: 'error', sessionId: 'private-copy-owner', reason: 'document_blocked',
+    documentDiagnostic: { stage: 'browser_error_page' } });
+  let url = original, view = 'editor', selected, details = false, focus, submitted, stored, copiedInRoot = false, copiedInFolder = false;
+  let usesMyDrive = false, fullDeck = false, panel = null, selectedFolder = null, frameId = 0, actions;
+  const trace = { rootPicker: [], copies: 0, renamed: [], moves: [], captured: [], confirms: 0, searches: 0 };
+
+  function observe(args = {}) {
+    if (view === 'popup') return popupFailure();
+    if (args.embeddedControlPath && !panel) {
+      // The chooser disappears when a separate access decision replaces it.
+      return { state: 'error', sessionId: 'private-copy-owner', reason: 'stale_frame' };
+    }
+    const controls = [];
+    actions = new Map();
+    const add = (role, label, action, attrs = {}) => {
+      const x = controls.length + 20;
+      if (action) actions.set(x, action);
+      controls.push({ x, y: 30, role, label, ...attrs });
+    };
+    let text = '', rendered = 'Synthetic origin';
+    const list = url === root || url === folder || view === 'search';
+    const collection = url === root || view === 'search';
+    if (list) {
+      rendered = url === folder ? 'Destination - Google Drive' : 'Google Drive';
+      text = url === folder && details ? 'Destination\nDetails\nActivity' : '';
+      if (args.embeddedTextPath) {
+        assert.equal(url, folder, 'capture the destination folder before creating anything');
+        assert.equal(trace.copies, 0);
+        assert.ok(details);
+        text = 'Folder details\nType\nGoogle Drive folder';
+      }
+      if (url === folder) add('button', details ? 'Hide details' : 'View details', () => { details = true; });
+      if (args.controlView === 'rows') {
+        controls.length = 0;
+        actions.clear();
+        const rows = view === 'search' ? [[copied, submitted]] : [[other, title]];
+        if (url === root && copiedInRoot || url === folder && copiedInFolder && !wrongReadback) {
+          rows.push([copied, stored]);
+        }
+        for (const [index, [link, label]] of rows.entries()) {
+          add('row', label, () => { selected = link; }, { rowIndex: index + 1, selected: selected === link });
+        }
+      } else if (selected) add('button', 'Copy link', () => {});
+    } else if (url === viewer) {
+      rendered = stored + ' - Google Drive';
+      if (!args.embeddedControlPath && view === 'access') {
+        add('button', 'Change access', () => { trace.confirms++; });
+      } else if (!args.embeddedControlPath) add('button', 'Move', () => { panel = 'start'; });
+      else if (args.driveFolderChoice) {
+        assert.equal(panel, 'results');
+        const { folderId: expected, action } = args.driveFolderChoice;
+        assert.equal(expected, folderId);
+        if (action === 'select') add('button', 'Select Drive folder', () => { selectedFolder = expected; });
+        else {
+          assert.equal(action, 'move');
+          assert.equal(selectedFolder, expected);
+          add('button', 'Move', () => {
+            trace.moves.push({ from: url, idOfDestination: selectedFolder });
+            panel = null;
+            if (changeAccess) view = 'access';
+            else {
+              copiedInRoot = false;
+              copiedInFolder = true;
+            }
+          });
+        }
+      } else if (panel === 'start') add('button', 'Search', () => { panel = 'query'; });
+      else if (panel === 'query') add('textbox', 'Search', () => { focus = 'search'; });
+    } else {
+      rendered = (url === copied ? stored : 'Template') + ' - ' + suffix;
+      if (url === copied) {
+        add('textbox', 'Rename', () => { focus = 'rename'; });
+        add('button', 'Document status: Saved to Drive');
+      } else if (view === 'editor') add('menuitem', 'File', () => { view = 'file'; });
+      else if (view === 'file') {
+        add('menuitem', type === 'presentation' ? 'Make a copy ►' : 'Make a copy', () => {
+          view = type === 'presentation' ? 'slides_choice' : 'copy_dialog';
+        });
+      } else if (view === 'slides_choice') {
+        add('menuitem', 'Entire presentation', () => { fullDeck = true; view = 'copy_dialog'; });
+        add('menuitem', 'Selected slides', () => assert.fail('do not copy just the active template slide'));
+      } else if (view === 'copy_dialog') {
+        const safeFolder = usesMyDrive && !(stagingFault === 'folder' && submitted);
+        add('textbox', 'Name', () => { focus = 'copy'; });
+        add('button', 'Folder picker. Currently selected folder is "' + (safeFolder ? 'My Drive' : 'Template folder') + '".',
+          () => { view = 'root_picker'; });
+        add('checkbox', 'Share it with the same people', undefined, { checked: stagingFault === 'sharing' });
+        add('checkbox', 'Copy comments', undefined, { checked: stagingFault === 'comments' });
+        add('button', 'Make a copy', () => {
+          assert.equal(usesMyDrive, true);
+          assert.equal(fullDeck, type === 'presentation');
+          assert.match(submitted, /^Trelio copy [a-f0-9-]{36}$/u);
+          trace.copies++;
+          copiedInRoot = true;
+          stored = submitted;
+          if (failPopup) {
+            view = 'popup';
+            return popupFailure();
+          }
+          url = copied;
+          view = 'editor';
+        });
+      }
+    }
+    const rowViewport = args.controlView === 'rows' ? { rowCount: controls.length, top: 0, remaining: 0, height: 100 } : undefined;
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-copy-owner', frameId: String(++frameId),
+      title: rendered, text, scanLimited: false, nextOffset: null, nextControlsOffset: null,
+      ...(collection ? { pageVerified: args.expectedPageUrl === url } : {
+        documentReference: wrongDestination && url === folder ? folder.replace(folderId, 'unrelated_destination_01') : url,
+      }),
+      ...(rowViewport ? { rowViewport } : {}),
+      ...(args.embeddedControlPath ? { embeddedControlPath: args.embeddedControlPath } : {}),
+      ...(args.embeddedTextPath ? { embeddedTextPath: args.embeddedTextPath } : {}),
+      ...(args.checks ? { fieldChecks: args.checks.map(check => ({
+        id: check.id, state: check.values[0] === (focus === 'copy' ? submitted : stored) ? 'matches' : 'different',
+      })) } : {}),
+      controls: controls.filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())),
+    };
+  }
+
+  async function perform(operation, args) {
+    if (args.frameId !== undefined) assert.equal(args.frameId, String(frameId));
+    if (operation === 'navigate') {
+      url = args.url;
+      selected = undefined;
+      if (url.startsWith('https://drive.google.com/drive/search')) {
+        assert.equal(new URL(url).searchParams.get('q'), `title:"${submitted}"`);
+        trace.searches++;
+        view = 'search';
+      } else {
+        assert.ok([original, copied, root, folder, viewer].includes(url), 'never open an unrelated same-name file');
+        view = 'editor';
+      }
+    } else if (operation === 'drive-revision-folder') {
+      assert.equal(url, original);
+      assert.equal(view, 'root_picker');
+      assert.equal(args.step, ['locations', 'root', 'confirm'][trace.rootPicker.length]);
+      trace.rootPicker.push(args.step);
+      if (args.step === 'confirm') {
+        usesMyDrive = true;
+        view = 'copy_dialog';
+      }
+    } else if (operation === 'click') {
+      const action = actions.get(args.x);
+      assert.ok(action, 'only a freshly observed control can be activated');
+      const result = action();
+      if (result) return result;
+    } else if (operation === 'type-text') {
+      if (focus === 'copy') {
+        assert.equal(url, original);
+        submitted = args.text;
+      } else if (focus === 'search') assert.equal(args.text, 'Destination');
+      else {
+        assert.equal(url, copied);
+        assert.equal(focus, 'rename');
+        stored = args.text;
+        trace.renamed.push(url);
+      }
+    } else if (operation === 'key' && focus === 'search') {
+      assert.equal(args.key, 'Enter');
+      panel = 'results';
+    } else if (operation === 'capture-copy-link') {
+      assert.ok(selected);
+      trace.captured.push([url, selected]);
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private-copy-owner', url: selected };
+    } else assert.ok(['read-text', 'key'].includes(operation), operation);
+    return observe(args);
+  }
+  return { perform, trace, original, copied, other, viewer };
+}
+
+test('a guest or a mismatched private staging frame cannot create a copy', async () => {
+  for (const [command, type] of Object.entries(kind)) {
+    const spec = { url: editorUrl(type, sourceId), newTitle: title, destinationFolderUrl: folder };
+    const blocked = await runEditors([command, '--spec', JSON.stringify(spec)], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' });
+    assert.equal(blocked.code, 'EDITORS_GUEST_READ_ONLY');
+  }
+  const command = 'create-presentation-from-template';
+  for (const stagingFault of ['sharing', 'comments', 'folder']) {
+    const fixture = copyFixture(command, { stagingFault });
+    const spec = parse(command, { url: fixture.original, newTitle: title, destinationFolderUrl: folder });
+    await assert.rejects(executeWorkflow(command, spec, fixture.perform,
+      { driveCollectionControls: true, driveRootPicker: true }), { code: 'EDITORS_UI_UNSUPPORTED', outcome: 'not_dispatched' });
+    assert.deepEqual(fixture.trace.rootPicker, ['locations', 'root', 'confirm']);
+    assert.equal(fixture.trace.copies, 0, stagingFault);
+    assert.deepEqual(fixture.trace.moves, []);
+  }
+});
+
+test('copy and template placement retain the exact ID even with an existing same-name file', async t => {
+  for (const [command, options, destinationFolderUrl] of [
+    ['copy-file', { failPopup: true }, folder],
+    ['create-presentation-from-template', {}, folder],
+    ['create-presentation-from-template', {}, 'root'],
+    ['create-presentation-from-template', { changeAccess: true }, folder],
+    ['copy-file', { wrongReadback: true }, folder],
+    ['copy-file', { wrongDestination: true }, folder],
+  ]) await t.test(command + ' ' + JSON.stringify(options) + ' ' + destinationFolderUrl, async () => {
+    const { perform, trace, original, copied, other, viewer } = copyFixture(command, options);
+    const spec = parse(command, { url: original, newTitle: title, destinationFolderUrl });
+    const run = executeWorkflow(command, spec, perform, { driveCollectionControls: true, driveRootPicker: true });
+    if (options.wrongDestination) {
+      await assert.rejects(run, { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
+      assert.equal(trace.copies, 0);
+      assert.deepEqual(trace.moves, []);
+      return;
+    }
+    if (options.changeAccess || options.wrongReadback) {
+      await assert.rejects(run, error => {
+        assert.equal(error.code, 'EDITORS_ACTION_UNKNOWN');
+        assert.equal(error.outcome, 'unknown');
+        assert.equal(error.stage, 'copy_destination_readback');
+        assert.equal(error.reference, copied);
+        assert.equal(error.copy.destinationFolderUrl, folder);
+        return true;
+      });
+    } else {
+      assert.deepEqual(await run, { outcome: 'verified', kind: kind[command], title, id: copyId, url: copied,
+        destinationFolderUrl: destinationFolderUrl === 'root' ? root : folder });
+      assert.ok(trace.captured.some(([from, link]) => from === (destinationFolderUrl === 'root' ? root : folder) && link === copied));
+      if (destinationFolderUrl !== 'root') {
+        assert.ok(trace.captured.some(([from, link]) => from === folder && link === other), 'equal titles cannot prove destination placement');
+      }
+    }
+    assert.deepEqual(trace.rootPicker, ['locations', 'root', 'confirm']);
+    assert.equal(trace.copies, 1, 'never create a second copy after an uncertain browser reply');
+    assert.equal(trace.searches, options.failPopup ? 1 : 0);
+    assert.deepEqual(trace.renamed, [copied]);
+    assert.deepEqual(trace.moves, destinationFolderUrl === 'root' ? [] : [{ from: viewer, idOfDestination: folderId }]);
+    assert.equal(trace.confirms, 0, 'placement never approves a separate sharing change');
+  });
+});

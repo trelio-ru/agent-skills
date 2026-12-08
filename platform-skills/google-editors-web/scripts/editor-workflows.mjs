@@ -11,6 +11,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
+const myDrive = DRIVE + '/drive/my-drive';
 const officeImport = Object.freeze({
   docx: { kind: 'document', convert: ['Save as Google Docs', 'Сохранить как документ Google'], types: ['Google Docs', 'Google Документы'] },
   xlsx: { kind: 'spreadsheets', convert: ['Save as Google Sheets', 'Сохранить как таблицу Google'], types: ['Google Sheets', 'Google Таблицы'] },
@@ -367,6 +368,7 @@ const officeStructuralReads = [
 const documentTabCommands = ['read-document', 'read-document-section', 'read-document-structure',
   'find-exported-document-range', 'replace-document-text-batch', 'delete-document-range'];
 const editorCopyCommands = ['copy-document', 'copy-file', 'create-presentation-from-template'];
+const folderCopyCommands = ['copy-file', 'create-presentation-from-template'];
 export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original',
   ...officeStructuralReads];
@@ -622,6 +624,7 @@ export function parseWorkflow(name, raw) {
     optional.push('destination');
     if (name !== 'copy-document') optional.push('newTitle');
   }
+  if (folderCopyCommands.includes(name)) optional.push('destinationFolderUrl');
   if (name === 'append-sheet-rows') optional.push('column');
   if (name === 'duplicate-sheet-in-new-spreadsheet') optional.push('newSheetName');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
@@ -685,6 +688,15 @@ export function parseWorkflow(name, raw) {
   if (editorCopyCommands.includes(name) && Object.hasOwn(spec, 'destination') && spec.destination !== 'my_drive') {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  let destinationFolder;
+  if (folderCopyCommands.includes(name) && spec.destinationFolderUrl != null) {
+    const value = spec.destinationFolderUrl;
+    if (typeof value !== 'string' || Object.hasOwn(spec, 'destination') && ![myDrive, 'root'].includes(value)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    destinationFolder = [myDrive, 'root'].includes(value) ? { kind: 'drive-folder', url: myDrive, collection: true }
+      : editorLink(nativeFileId.test(value) ? DRIVE + '/drive/folders/' + value : value, 'drive-folder');
+  }
   if (visiblePage && !['current', 'next', 'previous'].includes(spec.view)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'read-document-section' && !visiblePage && (!Number.isSafeInteger(spec.offset) || spec.offset < 0
       || !Number.isSafeInteger(spec.limit) || spec.limit < 1)) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -717,7 +729,6 @@ export function parseWorkflow(name, raw) {
   if (name === 'upload-drive-file' && Object.hasOwn(spec, 'newTitle') && !validNewTitle(spec.newTitle, 'drive-file')) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const myDrive = DRIVE + '/drive/my-drive';
   if (['list-drive-folder-page', 'upload-drive-file'].includes(name) && [myDrive, 'root'].includes(spec.url)) {
     // My Drive has no folder ID in its URL. The host pins each observation
     // and the chooser input to this exact page in the selected personal session.
@@ -936,7 +947,7 @@ export function parseWorkflow(name, raw) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
   }
-  return { ...spec, ...link };
+  return { ...spec, ...link, ...(destinationFolder ? { destinationFolder } : {}) };
 }
 
 // Chromium collapses spaces and caps the displayed title at 240 characters.
@@ -1569,8 +1580,19 @@ async function clickMovePickerControl(editor, read) {
   }
 }
 
+async function prepareDriveMoveDestination(editor, spec) {
+  const folder = new Editor(editor.perform, spec, editor.platform);
+  folder.sessionId = editor.sessionId;
+  const { name } = await openDriveMetadata(folder, true);
+  editor.sessionId = folder.sessionId;
+  return { folder, name };
+}
+
 async function moveDriveFile(editor, spec) {
-  const initial = await openDriveMetadata(editor, true);
+  return moveDriveFileFromVerifiedSource(editor, spec, await openDriveMetadata(editor, true));
+}
+
+async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination) {
   const result = { outcome: 'verified', kind: initial.kind, id: spec.id, url: initial.url, name: initial.name,
     sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
   const originalFolder = new Editor(editor.perform, spec.sourceFolder, editor.platform);
@@ -1580,9 +1602,8 @@ async function moveDriveFile(editor, spec) {
   }
   if (spec.sourceFolder.id === spec.destinationFolder.id) return { ...result, outcome: 'unchanged' };
 
-  const destination = new Editor(editor.perform, spec.destinationFolder, editor.platform);
-  destination.sessionId = editor.sessionId;
-  const { name: folderName } = await openDriveMetadata(destination, true);
+  const { folder: destination, name: folderName } = preparedDestination
+    ?? await prepareDriveMoveDestination(editor, spec.destinationFolder);
   editor.stage = 'drive_move_picker';
   const moveLabels = ['Переместить', 'Move'];
   const isMoveButton = item => item.role === 'button' && moveLabels.includes(item.label);
@@ -2447,7 +2468,7 @@ const myDriveCopyLabels = [
 ];
 const folderPickerLabel = /^(?:Кнопка для выбора папки\. Сейчас выбрана папка |Folder picker\. Currently selected folder is )".+"\.$/u;
 
-async function selectRevisionCopyDestination(editor) {
+async function selectMyDriveCopyDestination(editor, stage, canOpenPicker) {
   const dialog = await editor.observe();
   const pickers = dialog.controls.filter(item => item.role === 'button' && folderPickerLabel.test(item.label));
   if (dialog.scanLimited || dialog.nextControlsOffset !== null || pickers.length !== 1) {
@@ -2455,7 +2476,8 @@ async function selectRevisionCopyDestination(editor) {
   }
   const [picker] = pickers;
   if (myDriveCopyLabels.includes(picker.label)) return;
-  editor.stage = 'copy_revision_destination';
+  editor.stage = stage;
+  if (!canOpenPicker) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
   await editor.click({ frame: dialog, item: picker });
   // The host activates exactly one named control in the cross-origin Drive
   // picker at a time. No step commits a copy. The final dialog must still
@@ -2487,14 +2509,14 @@ async function findEditorCopy(editor, temporaryTitle) {
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'copy_search', 'unknown');
 }
 
-async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive) {
+async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive, { preparedDestination, driveRootPicker } = {}) {
   const revisionCopy = command === 'copy-file-revision';
   if (revisionCopy) {
     const { live: { frame, item } } = await chooseFileRevision(editor, spec);
     editor.stage = 'copy_revision_menu';
     await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, selectedRevisionMenu: true });
     await editor.click(await editor.localized(UI.copy, 'menuitem'));
-    await selectRevisionCopyDestination(editor);
+    await selectMyDriveCopyDestination(editor, 'copy_revision_destination', true);
   } else {
     editor.stage = 'copy_dialog';
     await editor.click(await editor.localized(UI.file, 'menuitem'));
@@ -2504,15 +2526,15 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
       await editor.click(await editor.localized(submenus, 'menuitem'));
       await editor.click(await editor.localized(UI.copyPresentation, 'menuitem'));
     } else await editor.click(await editor.localized(UI.copy, 'menuitem'));
+    if (spec.destinationFolder) await selectMyDriveCopyDestination(editor, 'copy_destination', driveRootPicker);
   }
   editor.stage = 'copy_dialog';
   const russian = opened?.title.endsWith(titleLabels[spec.kind][1]);
   const newTitle = spec.newTitle ?? (russian ? 'Копия ' : 'Copy of ')
     + visibleEditorTitle(opened.title, spec.kind);
   if (!validNewTitle(newTitle, spec.kind)) throw new EditorFailure('EDITORS_SPEC_INVALID', editor.stage);
-  // Sheets can save a copy while Chromium loses its popup URL. Give that
-  // one creation its own temporary name so a read-only search cannot mistake
-  // an existing or concurrently created copy with the requested final name.
+  // When the popup fails, recover only a uniquely named creation. A folder
+  // copy also needs this identity before moving a new file out of My Drive.
   const temporaryTitle = recoverThroughDrive ? `Trelio copy ${randomUUID()}` : undefined;
   const copyTitle = temporaryTitle ?? newTitle;
   const name = await editor.setField(UI.copyName, copyTitle, 'copy_title');
@@ -2562,15 +2584,34 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
       const renamed = await renameFile(created, newTitle);
       copied.url = renamed.url;
     }
+    if (spec.destinationFolder) {
+      stage = 'copy_destination_readback';
+      // The exact-folder picker is available in Drive's native file viewer.
+      // Stage the verified copy in My Drive, then move only its new ID.
+      // The same protected picker rejects a separate access confirmation.
+      const sourceFolder = { kind: 'drive-folder', url: myDrive, collection: true };
+      if (preparedDestination) {
+        const viewer = new Editor(editor.perform, driveMetadataSpec(copied, newTitle), editor.platform);
+        viewer.sessionId = editor.sessionId;
+        await moveDriveFileFromVerifiedSource(viewer, { ...viewer.spec, sourceFolder, destinationFolder: spec.destinationFolder },
+          { kind: copied.kind, url: copied.url, name: newTitle }, preparedDestination);
+      } else {
+        const root = new Editor(editor.perform, sourceFolder, editor.platform);
+        root.sessionId = editor.sessionId;
+        if (!await findDriveChild(root, copied, newTitle)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+      }
+    }
     return { outcome: 'verified', title: newTitle, url: copied.url,
       ...(command === 'copy-document' ? {} : { id: copied.id, kind: spec.kind }),
+      ...(spec.destinationFolder ? { destinationFolderUrl: spec.destinationFolder.url } : {}),
       ...(revisionCopy ? { sourceUrl: spec.url, revisionRef: spec.revisionRef } : {}) };
-  } catch {
-    // The creation and any possible rename stay single-dispatch, even if a
-    // later browser read fails. Keep the known locator for reconciliation.
-    const failure = new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown');
+  } catch (error) {
+    // Never replay creation when rename or placement cannot be verified.
+    // The known copy, staging name and requested folder identify reconciliation.
+    const failure = new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown', error instanceof EditorFailure ? error.browser : undefined);
     if (copied) failure.reference = copied.url;
-    if (temporaryTitle) failure.copy = { temporaryTitle, targetTitle: newTitle };
+    if (temporaryTitle) failure.copy = { temporaryTitle, targetTitle: newTitle,
+      ...(spec.destinationFolder ? { destinationFolderUrl: spec.destinationFolder.url } : {}) };
     throw failure;
   }
 }
@@ -4793,7 +4834,7 @@ async function readDriveProfile(editor) {
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true,
   internalOfficeExports = false, temporaryDownloads = false, sheetPdfExport = true, controlMatchEnabled = false,
-  selectedControlMatch = false, orderedItemsEnabled = false,
+  selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -4816,8 +4857,12 @@ export async function executeWorkflow(name, spec, perform, {
     await editor.openExactEditor(true);
     return insertPresentationSlides(editor, spec);
   }
-  if (editorCopyCommands.includes(name)) return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
-    spec.kind === 'spreadsheets' && driveCollectionControls);
+  if (editorCopyCommands.includes(name)) {
+    const preparedDestination = spec.destinationFolder && !spec.destinationFolder.collection
+      ? await prepareDriveMoveDestination(editor, spec.destinationFolder) : undefined;
+    return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
+      Boolean(spec.destinationFolder) || spec.kind === 'spreadsheets' && driveCollectionControls, { preparedDestination, driveRootPicker });
+  }
   if (name === 'copy-file-revision') return copyEditorFile(editor, spec, null, name, driveCollectionControls);
   if (name === 'duplicate-sheet-in-new-spreadsheet') return duplicateSheetInNewSpreadsheet(editor, spec);
   if (name === 'copy-sheet-to-spreadsheet') return copySheetToSpreadsheet(editor, spec);

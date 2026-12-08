@@ -229,6 +229,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const embeddedText = !guest && host.VISUAL_EMBEDDED_TEXT_API === 'trelio.visual-embedded-text/v1';
     const embeddedInput = !guest && host.VISUAL_EMBEDDED_CONTROL_INPUT_API === 'trelio.visual-embedded-control-input/v1';
     const revisionHistory = !guest && host.VISUAL_GOOGLE_REVISIONS_API === 'trelio.visual-google-revisions/v1';
+    const driveRootPicker = revisionHistory && host.VISUAL_DRIVE_REVISION_FOLDER_API === 'trelio.visual-drive-revision-folder/v1';
     const baseFields = tablePaste ? fieldCheckPolicy
       : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
     // Keep old hosts and guest sessions on their existing field policy.
@@ -237,9 +238,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (['list-file-revisions', 'select-file-revision'].includes(operation) && !revisionHistory) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'copy-file-revision' && (!revisionHistory
-      || host.VISUAL_GOOGLE_REVISION_MENU_API !== 'trelio.visual-google-revision-menu/v1'
-      || host.VISUAL_DRIVE_REVISION_FOLDER_API !== 'trelio.visual-drive-revision-folder/v1')) {
+    if (operation === 'copy-file-revision' && (!driveRootPicker
+      || host.VISUAL_GOOGLE_REVISION_MENU_API !== 'trelio.visual-google-revision-menu/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     // The policy stays the same for every command in one signed owner session.
@@ -300,7 +300,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       || host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'move-drive-file' && (!driveMovePicker || !embeddedText || !driveCollectionControls
+    const copyDestination = parsed.spec?.destinationFolder;
+    if (copyDestination && !driveCollectionControls) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if ((operation === 'move-drive-file' || copyDestination && !copyDestination.collection)
+      && (!driveMovePicker || !embeddedText || !driveCollectionControls
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if ((driveCollectionCommands.includes(operation) || driveFileVersionCommands.includes(operation) && !parsed.spec?.folder)
       && !driveCollectionControls) {
@@ -365,8 +368,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const temporaryDownloads = host.VISUAL_TEMPORARY_DOWNLOAD_API === 'trelio.visual-temporary-download/v1';
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       const result = await executeWorkflow(operation, parsed.spec, perform, {
-        driveCollectionControls, driveFolderDetails, internalOfficeExports, temporaryDownloads, sheetPdfExport, controlMatchEnabled, selectedControlMatch,
-        orderedItemsEnabled,
+        driveCollectionControls, driveFolderDetails, internalOfficeExports, temporaryDownloads, sheetPdfExport,
+        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker,
       });
       if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };
