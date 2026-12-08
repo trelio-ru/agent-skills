@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserFailure, directDocumentReads, driveCollectionCommands, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, pickerFieldLabels, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
+import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, pickerFieldLabels, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
 export const SKILL_VERSION = '1.4.1';
@@ -35,7 +35,7 @@ signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
-const privateInputCommands = [...clipboardCommands, 'upload-drive-file'];
+const privateInputCommands = [...clipboardCommands, 'upload-drive-file', 'upload-drive-file-version'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-home': { editor: 'string', query: 'string?' }, navigate: { url: 'string' }, screenshot: {},
@@ -52,7 +52,8 @@ const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
-  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'read-drive-metadata', ...driveRowCommands, ...driveCollectionCommands]);
+  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'read-drive-metadata', 'list-drive-file-versions',
+  ...driveRowCommands, ...driveCollectionCommands]);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
   'EDITORS_SPEC_INVALID', 'EDITORS_RANGE_INVALID', 'EDITORS_CSV_INVALID', 'EDITORS_EXPORT_UNVERIFIED',
@@ -232,7 +233,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const driveCollectionControls = rowControls && captureCopyLink
       && host.VISUAL_ROW_VIEWPORT_API === 'trelio.visual-row-viewport/v1'
       && host.VISUAL_EXACT_PAGE_CONTROLS_API === 'trelio.visual-exact-page-controls/v1';
-    if (driveCollectionCommands.includes(operation) && !driveCollectionControls) {
+    if ((driveCollectionCommands.includes(operation) || driveFileVersionCommands.includes(operation) && !parsed.spec?.folder)
+      && !driveCollectionControls) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
@@ -247,7 +249,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'download-drive-original' && !originalAttachment) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    if (operation === 'upload-drive-file' && (!rowControls || !captureCopyLink || !originalAttachment
+    if (['upload-drive-file', 'upload-drive-file-version'].includes(operation) && (!rowControls || !captureCopyLink || !originalAttachment
       || host.VISUAL_FILE_UPLOAD_RECEIPT_API !== 'trelio.visual-file-upload-receipt/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }

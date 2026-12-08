@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -1187,6 +1187,100 @@ test('a Drive collection reports an empty result only after the expected page sh
       pageVerified: navigated, controls: [], text: 'По вашему запросу не найдено ни одного объекта', scanLimited: false, nextControlsOffset: null };
   });
   assert.deepEqual(result, { kind: 'drive-search', items: [], rowCount: 0, nextCursor: null });
+});
+
+test('ordinary Drive versions select the exact ID among namesakes and verify one upload by count and bytes', async t => {
+  const fileId = 'revision_file_exact_01';
+  const original = `https://drive.google.com/file/d/${fileId}/view`;
+  const unrelated = 'https://drive.google.com/file/d/revision_file_decoy_01/view';
+  const name = 'Version 1';
+  const directory = await mkdtemp(join(tmpdir(), 'editor-drive-revision-'));
+  t.after(() => rm(directory, { force: true, recursive: true }));
+  const file = join(directory, name);
+  const receiptDir = join(directory, 'attachments');
+  await mkdir(receiptDir);
+  const bytes = Buffer.from('new revision bytes');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  await writeFile(file, bytes);
+  const saved = join(receiptDir, '8e308965-a56c-42d2-8e88-37dbd34f627a.txt');
+  const captions = ['More actions', 'File information', 'Manage versions', 'Upload new version'];
+  let page, menu = 0, selected = 0, versions = 2, uploads = 0, wrongBytes = false, rendering = false;
+  const targets = [];
+  async function perform(operation, args) {
+    const sessionId = 'synthetic-drive-session';
+    const ready = { state: 'ready', sessionId };
+    if (operation === 'navigate') {
+      page = new URL(args.url);
+      if (page.pathname === '/drive/search') assert.equal(page.searchParams.get('q'), `title:"${name}"`);
+      else assert.equal(page.href, original);
+      menu = 0;
+      selected = 0;
+    }
+    if (operation === 'click') {
+      if (args.y === 100) selected = args.x;
+      else {
+        assert.equal(selected, 2, 'file actions must use the exact matched ID');
+        assert.equal(args.x, 100 + menu);
+        menu += 1;
+      }
+    }
+    if (operation === 'capture-copy-link') {
+      targets.push(selected);
+      return { ...ready, kind: 'trelio.browser-copied-reference/v1', url: selected === 1 ? unrelated : original };
+    }
+    if (operation === 'upload-files-with-receipt') {
+      assert.equal(menu, 3);
+      assert.equal(selected, 2);
+      assert.deepEqual(args.files, [file]);
+      uploads += 1;
+      versions += 1;
+      rendering = true;
+      return { ...ready, kind: 'trelio.browser-upload-receipt/v1', files: [{ sizeBytes: bytes.length, sha256 }] };
+    }
+    if (operation === 'download-attachment') {
+      assert.equal(page.href, original);
+      await writeFile(saved, bytes);
+      return { ...ready, kind: 'trelio.browser-file/v1', reason: 'none', sizeBytes: bytes.length,
+        sha256: wrongBytes ? '0'.repeat(64) : sha256, expiresAt: Date.now() + 60_000, mimeType: 'text/plain', filePath: saved };
+    }
+    const rows = args.controlView === 'rows';
+    const items = Array.from({ length: versions }, (_, index) =>
+      [index === 0 ? 'Current version' : `Version ${versions - index}`, name, `13:0${versions - index}`, 'QA Editor'].join('\n'));
+    const controls = rows ? [1, 2].map(position => ({ role: 'row', label: name, rowIndex: position,
+      selected: selected === position, x: position, y: 100 })) : page.href === original
+      ? [{ role: 'button', label: 'Download', x: 10, y: 10 }] : [
+        { role: menu === 0 || menu === 3 ? 'button' : 'menuitem', label: captions[menu], x: 100 + menu, y: 110 },
+        { role: 'button', label: 'Copy link', x: 30, y: 30 },
+      ];
+    const body = rendering ? [`Current version\n${name}`] : items;
+    rendering = false;
+    return { ...ready, kind: 'trelio.browser-text/v1', frameId: 'native', documentReference: page.href,
+      pageVerified: args.expectedPageUrl === page.href, title: `${name} - Google Drive`,
+      text: menu === 3 ? ['Manage versions', 'About file versions', 'Upload new version', ...body, 'Close'].join('\n') : '',
+      controls, scanLimited: false, nextOffset: null, nextControlsOffset: null,
+      ...(rows ? { rowViewport: { rowCount: 2, top: 0, remaining: 0, height: 100 } } : {}) };
+  }
+  const list = (options = {}) => executeWorkflow('list-drive-file-versions',
+    parser('list-drive-file-versions', { url: fileId, limit: 1, ...options }), perform);
+  const first = await list();
+  assert.equal(first.url, original);
+  assert.equal(first.items[0].displayedAuthor, 'QA Editor');
+  const second = await list({ cursor: first.nextCursor });
+  assert.equal(second.items[0].revisionRef, first.previousRevisionRef);
+  assert.equal(second.items[0].displayedVersion, '1');
+  assert.equal(second.nextCursor, null);
+  assert.deepEqual(targets, [1, 2, 1, 2]);
+
+  const update = () => executeWorkflow('upload-drive-file-version', parser('upload-drive-file-version', { url: original, file }), perform);
+  const result = await update();
+  assert.deepEqual(result, { kind: 'drive-file', id: fileId, name, url: original, outcome: 'verified', sizeBytes: bytes.length, sha256 });
+  await assert.rejects(readFile(saved), { code: 'ENOENT' });
+  assert.equal(uploads, 1);
+  await assert.rejects(list({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  wrongBytes = true;
+  await assert.rejects(update(), error => error.outcome === 'unknown' && error.reference?.url === original);
+  assert.equal(uploads, 2, 'a mismatched receipt cannot replay the Drive upload');
+  assert.throws(() => parser('list-drive-file-versions', { url: docUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
 test('comments read the exact editor panel and group replies before issuing a bounded cursor', async () => {

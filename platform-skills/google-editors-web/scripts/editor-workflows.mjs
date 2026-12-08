@@ -163,6 +163,7 @@ export const workflowCommands = Object.freeze([
   'read-workbook-structure', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'read-file-comments', 'list-file-revisions', 'read-drive-metadata',
+  'list-drive-file-versions', 'upload-drive-file-version',
   'search-drive', 'recent-drive-files',
 ]);
 
@@ -175,6 +176,8 @@ const fields = {
   'download-drive-original': [],
   'read-drive-metadata': [],
   'upload-drive-file': ['file'],
+  'upload-drive-file-version': ['file', 'folderUrl'],
+  'list-drive-file-versions': ['folderUrl', 'cursor', 'limit'],
   'read-file-comments': ['cursor', 'limit'],
   'list-file-revisions': ['cursor', 'limit'],
   'export-slide-thumbnail': [],
@@ -236,6 +239,7 @@ export const directDocumentReads = ['read-document', 'read-document-section', 'r
   ...officeStructuralReads];
 export const driveRowCommands = ['list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item'];
 export const driveCollectionCommands = ['search-drive', 'recent-drive-files'];
+export const driveFileVersionCommands = ['list-drive-file-versions', 'upload-drive-file-version'];
 const pageCursorPattern = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
 
 function literalText(value, limit, allowEmpty = false) {
@@ -293,6 +297,8 @@ export function parseWorkflow(name, raw) {
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const optional = ['title'];
+  if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
+  if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
   const structural = officeStructuralReads.includes(name);
   if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
   if (editorCopyCommands.includes(name)) {
@@ -342,6 +348,11 @@ export function parseWorkflow(name, raw) {
     || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  if (name === 'list-drive-file-versions' && (Object.hasOwn(spec, 'limit')
+    && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
+    || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor)))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (structural) {
     const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables'] : ['slides', 'outline', 'tables'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
@@ -351,14 +362,16 @@ export function parseWorkflow(name, raw) {
   }
   const exactKind = { 'read-drive-folder': 'drive-folder', 'list-drive-folder-items': 'drive-folder', 'list-drive-folder-page': 'drive-folder',
     'resolve-drive-folder-item': 'drive-folder', 'download-drive-original': 'drive-file', 'upload-drive-file': 'drive-folder',
+    'upload-drive-file-version': 'drive-file', 'list-drive-file-versions': 'drive-file',
     'read-presentation': 'presentation',
     'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation', 'read-workbook-structure': 'spreadsheets',
     'create-drive-folder': 'drive-folder', 'create-presentation-from-template': 'presentation' }[name];
   // These typed source IDs already identify an editor kind. Convert them to
   // native editor links and let the host verify the opened document as usual.
   const sourceKind = { 'create-presentation-from-template': 'presentation', 'duplicate-sheet-in-new-spreadsheet': 'spreadsheets' }[name];
-  const source = sourceKind && /^[A-Za-z0-9_-]{12,180}$/u.test(spec.url)
-    ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit` : spec.url;
+  const rawId = /^[A-Za-z0-9_-]{12,180}$/u.test(spec.url);
+  const source = sourceKind && rawId ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit`
+    : driveFileVersionCommands.includes(name) && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
   const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
   if (name === 'copy-file' || name === 'create-presentation-from-template') {
     // Both operations copy the entire file. Strip the presentation position
@@ -378,9 +391,12 @@ export function parseWorkflow(name, raw) {
   if (editorCopyCommands.includes(name) && !['document', 'spreadsheets', 'presentation'].includes(link.kind)) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
-  if (name === 'upload-drive-file' && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
+  if (['upload-drive-file', 'upload-drive-file-version'].includes(name) && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
     || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (driveFileVersionCommands.includes(name) && Object.hasOwn(spec, 'folderUrl')) {
+    link.folder = editorLink(spec.folderUrl, 'drive-folder');
   }
   if (name === 'read-drive-metadata' && link.kind !== 'drive-file') {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -2283,6 +2299,157 @@ async function downloadDriveOriginal(editor) {
   return result;
 }
 
+async function selectDriveFileForAction(editor) {
+  editor.stage = 'drive_file_lookup';
+  const opened = editor.verifyTitle(await editor.reopen());
+  const name = visibleEditorTitle(opened.title, 'drive-file');
+  if (!name) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  // The viewer supplies a name for searching, not an identity. Files with
+  // duplicate names can share the result page. Compare the native Copy link
+  // receipt on each matching row with the original file ID before acting.
+  const query = `title:"${name.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+  const collection = editor.spec.folder ?? parseWorkflow('search-drive', JSON.stringify({ query }));
+  const list = new Editor(editor.perform, collection, editor.platform);
+  list.sessionId = editor.sessionId;
+  const results = await list.reopen();
+  let cursor;
+  do {
+    const page = await driveOrderedPage(list, results, { ...collection, cursor }, { includeLinks: false });
+    for (const row of page.items) {
+      if (row.name !== name) continue;
+      const selected = await driveRowReference(list, name, row.rowIndex, page.rowCount);
+      if (selected.kind === 'drive-file' && selected.id === editor.spec.id) return { list, name };
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
+const driveFileVersionControls = {
+  more: ['More actions', 'Другие действия'],
+  info: ['File information', 'Информация о файле'],
+  manage: ['Manage versions', 'Управление версиями'],
+  upload: ['Upload new version', 'Загрузить новую версию'],
+  current: ['Current version', 'Текущая версия'],
+  close: ['Close', 'Закрыть'],
+};
+
+async function waitForDriveVersions(list, name, expectedCount) {
+  const until = performance.now() + (expectedCount === undefined ? 6_000 : 25_000);
+  do {
+    const frame = await list.observe();
+    const lines = frame.text.split('\n');
+    // The same list URL can host a dialog for any selected file. Retain the
+    // exact dialog heading and a version carrying this filename, in addition
+    // to the preceding exact Copy link receipt from the selected Drive row.
+    const firstHeading = lines.findIndex(label => driveFileVersionControls.manage.includes(label));
+    const current = lines.findIndex((label, index) => index > firstHeading && driveFileVersionControls.current.includes(label));
+    const heading = lines.findLastIndex((label, index) => index < current && driveFileVersionControls.manage.includes(label));
+    const end = lines.findLastIndex((label, index) => index > current && driveFileVersionControls.close.includes(label));
+    if (heading >= 0 && end > heading && !frame.scanLimited && frame.nextOffset === null) {
+      const body = lines.slice(heading + 1, end);
+      const versions = body.includes(name) ? driveVersionItems(body) : null;
+      if (versions && (expectedCount === undefined || versions.length === expectedCount)) return { frame, versions };
+    }
+    await delay(120);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
+}
+
+function driveVersionItems(body) {
+  const isCurrent = label => driveFileVersionControls.current.includes(label);
+  const numbered = /^(?:Version|Версия) ([1-9]\d*)$/u;
+  const result = [], alreadySeen = new Set();
+  for (let index = body.findIndex(isCurrent); index >= 0;) {
+    const [label, fileName, displayedDate, displayedAuthor] = body.slice(index, index + 4);
+    const current = isCurrent(label);
+    const displayedVersion = numbered.exec(label)?.[1];
+    if (!displayedAuthor || current !== (result.length === 0) || displayedVersion && alreadySeen.has(displayedVersion)) {
+      return null;
+    }
+    if (displayedVersion) alreadySeen.add(displayedVersion);
+    // Consume this row's three visible fields before looking for the next
+    // heading. An ordinary filename or author can itself look like "Version 1".
+    const next = body.findIndex((line, at) => at >= index + 4 && (isCurrent(line) || numbered.test(line)));
+    const details = body.slice(index + 4, next < 0 ? undefined : next);
+    result.push({ label, current, ...(displayedVersion ? { displayedVersion } : {}), fileName, displayedDate, displayedAuthor,
+      ...(details.length ? { details } : {}) });
+    index = next;
+  }
+  return result.length ? result : null;
+}
+
+async function openDriveFileVersionPanel(editor) {
+  const { list, name } = await selectDriveFileForAction(editor);
+  list.stage = 'drive_file_versions';
+  await list.click(await list.localized(driveFileVersionControls.more, 'button'));
+  await list.click(await list.localized(driveFileVersionControls.info, 'menuitem'));
+  await list.click(await list.localized(driveFileVersionControls.manage, 'menuitem'));
+  return { list, name };
+}
+
+async function listDriveFileVersions(editor, spec) {
+  const { list, name } = await openDriveFileVersionPanel(editor);
+  const { versions } = await waitForDriveVersions(list, name);
+  const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
+  const after = cursor ? Number(cursor[1]) : 0;
+  // Each page refers to the same file and exact visible history in this
+  // session. Appending a revision changes the pagination and old references.
+  const hash = createHash('sha256').update(JSON.stringify([editor.sessionId, spec.url, versions])).digest('base64url');
+  if (cursor && (after >= versions.length || cursor[2] !== hash)) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
+  }
+  const end = Math.min(versions.length, after + (spec.limit ?? 10));
+  const versionRef = index => `${index + 1}.${hash}`;
+  return { kind: 'drive-file', id: spec.id, url: spec.url,
+    items: versions.slice(after, end).map((item, index) => ({ ...item, revisionRef: versionRef(after + index) })),
+    previousRevisionRef: versions.length > 1 ? versionRef(1) : null,
+    nextCursor: end < versions.length ? versionRef(end - 1) : null };
+}
+
+async function uploadDriveFileVersion(editor, spec) {
+  const { list, name } = await openDriveFileVersionPanel(editor);
+  const before = await waitForDriveVersions(list, name);
+  const count = before.versions.length;
+  const choices = before.frame.controls.filter(control => control.role === 'button' && driveFileVersionControls.upload.includes(control.label));
+  if (choices.length !== 1) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
+
+  list.stage = 'drive_version_upload';
+  const unknown = (stage, browser) => Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown', browser), {
+    reference: { kind: 'drive-file', id: spec.id, name, url: spec.url },
+  });
+  let uploaded;
+  try {
+    uploaded = await list.perform('upload-files-with-receipt', { frameId: before.frame.frameId,
+      x: choices[0].x, y: choices[0].y, files: [spec.file] });
+  } catch { throw unknown(list.stage); }
+  // A pre-input rejection means the chooser did not accept any file. Every
+  // other outcome is reconciled on the same file and is never uploaded again.
+  if (uploaded?.state === 'error' && ['upload_file_invalid', 'upload_file_changed', 'upload_too_large', 'upload_limit_reached',
+    'upload_timed_out', 'stale_frame'].includes(uploaded.reason)) list.acceptReady('upload-files-with-receipt', uploaded);
+  if (uploaded?.kind !== 'trelio.browser-upload-receipt/v1' || uploaded.state !== 'ready' || uploaded.files?.length !== 1) {
+    throw unknown(list.stage);
+  }
+  list.pinSession(uploaded);
+  const expected = uploaded.files[0];
+  list.stage = 'drive_version_readback';
+  try {
+    // Native file selection can complete before Drive finishes updating its
+    // dialog. A temporarily incomplete render does not end this read-back.
+    await waitForDriveVersions(list, name, count + 1);
+    editor.verifyTitle(await editor.reopen(), name);
+    const saved = await downloadDriveOriginal(editor);
+    // This was an internal read-back, so consume just its private
+    // receipt. An explicit download still retains the requested file.
+    await readExportBytes(saved, saved.mimeType, editor.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
+    if (saved.sha256 === expected.sha256 && saved.sizeBytes === expected.sizeBytes) {
+      return { kind: 'drive-file', id: spec.id, name, url: spec.url, sizeBytes: saved.sizeBytes,
+        sha256: saved.sha256, outcome: 'verified' };
+    }
+  } catch (error) { throw unknown(list.stage, error.browser); }
+  throw unknown(list.stage);
+}
+
 async function uploadDriveFile(editor, opened, spec) {
   editor.stage = 'drive_upload_prepare';
   await openDriveList(editor, opened);
@@ -2465,6 +2632,8 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
   if (name === 'duplicate-sheet-in-new-spreadsheet') return duplicateSheetInNewSpreadsheet(editor, spec);
   if (name === 'copy-sheet-to-spreadsheet') return copySheetToSpreadsheet(editor, spec);
   if (name === 'list-file-revisions') return listFileRevisions(editor, spec);
+  if (name === 'list-drive-file-versions') return listDriveFileVersions(editor, spec);
+  if (name === 'upload-drive-file-version') return uploadDriveFileVersion(editor, spec);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {
