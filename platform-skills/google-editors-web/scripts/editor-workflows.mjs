@@ -4360,14 +4360,21 @@ function* documentMatches(paragraphs, search) {
   }
 }
 
-async function observeSlideOrder(editor, offset = 0) {
+async function observeSlideOrder(editor, offset = 0, orderedItems = false) {
+  // Select the wire mode from the signed host's capability before reading.
+  // An error in the ordered reader is never a reason to change modes.
+  const args = orderedItems ? { readOrderedItems: true, offset } : { readGoogleSlideMap: true, offset };
   const until = performance.now() + 8_000;
   do {
-    const result = await editor.perform('read-text', { readGoogleSlideMap: true, offset });
+    const result = await editor.perform('read-text', args);
     if (result?.state === 'error' && result.reason === 'stale_frame') editor.pinSession(result);
     else {
       const frame = editor.verifyTarget(editor.acceptReady('read-text', result));
-      if (frame.googleSlideMap && frame.googleSlideMap.offset === offset) return frame;
+      if (!orderedItems && frame.googleSlideMap?.offset === offset) return frame;
+      if (orderedItems && frame.orderedItems?.offset === offset) {
+        const { ids: slideIds, ...order } = frame.orderedItems;
+        return { ...frame, googleSlideMap: { ...order, slideIds } };
+      }
     }
     await delay(200);
   } while (performance.now() < until);
@@ -4378,15 +4385,16 @@ function sameSlideStack(left, right) {
   return left.orderSha256 === right.orderSha256 && left.total === right.total;
 }
 
-async function readSlideOrder(editor, first) {
-  first ??= await observeSlideOrder(editor);
+async function readSlideOrder(editor, first, { orderedItems = false, documentReference } = {}) {
+  first ??= await observeSlideOrder(editor, 0, orderedItems);
   const order = first.googleSlideMap;
   const slideIds = [...order.slideIds];
   let next = first.nextOffset;
   while (next !== null) {
-    const page = await observeSlideOrder(editor, next);
+    const page = await observeSlideOrder(editor, next, orderedItems);
     const current = page.googleSlideMap;
     if (!sameSlideStack(current, order) || current.selectedId !== order.selectedId
+      || documentReference && page.documentReference !== documentReference
       || next !== slideIds.length) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     slideIds.push(...current.slideIds);
     next = page.nextOffset;
@@ -4498,7 +4506,7 @@ async function insertPresentationSlides(editor, spec) {
   return { url: spec.url, outcome: 'verified', verification: 'native_slide_order', batch: report };
 }
 
-async function readPresentationStructure(editor, spec) {
+async function readPresentationStructure(editor, spec, orderedItems) {
   const representation = { representation: 'pptx_export', ...(spec.view === 'elements' && { coordinateUnit: 'emu' }) };
   const resultPage = (archive, items) => ({
     ...representation,
@@ -4512,18 +4520,23 @@ async function readPresentationStructure(editor, spec) {
     return resultPage(archive, exportedPresentationStructure(archive, spec.slide, spec.view));
   }
   editor.stage = 'slide_order';
-  const order = await readSlideOrder(editor);
+  const first = await observeSlideOrder(editor, 0, orderedItems);
+  const documentReference = `${spec.url}#slide=id.${first.googleSlideMap.selectedId}`;
+  if (first.documentReference !== documentReference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const order = await readSlideOrder(editor, first, { orderedItems, documentReference });
   const { slideIds } = order;
-  const position = spec.slideId === undefined ? spec.slide : slideIds.indexOf(spec.slideId) + 1;
-  if (spec.slideId !== undefined && (!position || order.selectedId !== spec.slideId)) {
+  const activePosition = slideIds.indexOf(order.selectedId) + 1;
+  if (!activePosition || spec.slideId !== undefined && order.selectedId !== spec.slideId) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
+  const position = spec.slideId === undefined ? spec.slide : activePosition;
   editor.stage = 'document_read';
   const archive = await officeExport(editor, 'pptx');
-  // PPTX has its own slide IDs. Only an unchanged filmstrip order and the
-  // same slide count let us label its positions with native Google IDs.
-  const after = (await observeSlideOrder(editor)).googleSlideMap;
-  if (!sameSlideStack(after, order) || after.selectedId !== order.selectedId) {
+  // The host hashes the entire visible order before paging. The same
+  // selection and native link must still identify the export's slide.
+  const after = await observeSlideOrder(editor, 0, orderedItems);
+  if (after.documentReference !== documentReference || !sameSlideStack(after.googleSlideMap, order)
+    || after.googleSlideMap.selectedId !== order.selectedId) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
   const items = exportedPresentationStructure(archive, position, spec.view, order.total);
@@ -4623,7 +4636,6 @@ async function readOfficeStructure(name, editor, spec) {
     return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),
       ...pageExport(items, spec.offset) };
   }
-  if (name === 'read-presentation-structure') return readPresentationStructure(editor, spec);
   const archive = await officeExport(editor, 'docx');
   if (spec.view === 'footnotes') {
     return { representation: 'docx_export', offsetUnit: 'utf16_footnote_paragraph_text', ...documentTabEvidence(editor),
@@ -4664,7 +4676,8 @@ async function readOfficeStructure(name, editor, spec) {
     ...pageExport(result, spec.offset) };
 }
 
-async function readDirectDocument(name, editor, spec) {
+async function readDirectDocument(name, editor, spec, orderedItemsEnabled) {
+  if (name === 'read-presentation-structure') return readPresentationStructure(editor, spec, orderedItemsEnabled);
   if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   const allTabs = spec.documentTabScope === 'all';
@@ -4721,7 +4734,7 @@ async function readDriveProfile(editor) {
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true,
   internalOfficeExports = false, temporaryDownloads = false, sheetPdfExport = true, controlMatchEnabled = false,
-  selectedControlMatch = false,
+  selectedControlMatch = false, orderedItemsEnabled = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -4785,7 +4798,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (directRead) {
     editor.stage = 'document_read';
-    return readDirectDocument(name, editor, spec);
+    return readDirectDocument(name, editor, spec, orderedItemsEnabled);
   }
   if (name === 'inspect-file') return {
     kind: spec.kind, title: visibleEditorTitle(opened.title, spec.kind), url: editor.url,

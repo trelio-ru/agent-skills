@@ -24,6 +24,18 @@ const referenceRoutes = [
   { origin: 'https://drive.google.com', prefix: '/file/d/', suffix: '/view', selector: 'none' },
   { origin: 'https://drive.google.com', prefix: '/file/u/0/d/', suffix: '/view', selector: 'none' },
 ];
+// Only this signed route describes Google's slide filmstrip. The native
+// selection marker lives on the visible number. The direct path to the
+// preview's root group excludes child objects with a similar DOM ID.
+const presentationOrderedItems = {
+  root: [{ id: 'filmstrip' }, { tag: 'svg', className: 'punch-filmstrip-thumbnails' }],
+  item: { tag: 'g', className: 'punch-filmstrip-thumbnail' },
+  number: { tag: 'text', className: 'punch-filmstrip-thumbnail-pagenumber' },
+  selectedClass: 'punch-filmstrip-selected-thumbnail-pagenumber',
+  idPath: [{ tag: 'g' }, { tag: 'svg' }, { tag: 'g' }, { tag: 'g' }],
+  idPrefix: 'filmstrip-slide-',
+  indexSeparator: '-',
+};
 const startPages = {
   document: 'https://docs.google.com/document/u/0/',
   spreadsheet: 'https://docs.google.com/spreadsheets/u/0/',
@@ -181,10 +193,12 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
+    const orderedItemsEnabled = slideReference && host.VISUAL_ORDERED_ITEMS_API === 'trelio.visual-ordered-items/v1';
+    const legacySlideMap = host.VISUAL_GOOGLE_SLIDE_MAP_API === 'trelio.visual-google-slide-map/v1';
     if (operation === 'export-slide-thumbnail' && !slideReference) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    if ((operation === 'insert-presentation-slides'
-      || operation === 'read-presentation-structure' && (parsed.spec.slideId !== undefined || parsed.spec.includeSlideIds))
-      && (!slideReference || host.VISUAL_GOOGLE_SLIDE_MAP_API !== 'trelio.visual-google-slide-map/v1')) {
+    if (operation === 'insert-presentation-slides' && (!slideReference || !legacySlideMap)
+      || operation === 'read-presentation-structure' && (parsed.spec.slideId !== undefined || parsed.spec.includeSlideIds)
+        && (!slideReference || !orderedItemsEnabled && !legacySlideMap)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'insert-presentation-slides' && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') {
@@ -236,7 +250,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       if (revisionHistory && route.origin === 'https://docs.google.com' && route.suffix === '/edit') {
         route = { ...route, readGoogleRevisions: true };
       }
-      if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: 'slide' };
+      if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: 'slide',
+        ...(orderedItemsEnabled ? { orderedItems: presentationOrderedItems } : {}) };
       if (embeddedText && route.origin === 'https://drive.google.com' && (route.suffix === '/view' || route.prefix.endsWith('/folders/'))) {
         return { ...route, readPanelPaths: [drivePropertiesPath],
           ...(driveMovePicker && route.suffix === '/view' ? { controlPanelPaths: [driveMovePickerPath], inputPanelPaths: [driveMovePickerPath] } : {}) };
@@ -351,6 +366,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       const result = await executeWorkflow(operation, parsed.spec, perform, {
         driveCollectionControls, driveFolderDetails, internalOfficeExports, temporaryDownloads, sheetPdfExport, controlMatchEnabled, selectedControlMatch,
+        orderedItemsEnabled,
       });
       if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };

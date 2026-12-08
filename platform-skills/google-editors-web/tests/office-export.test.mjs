@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
@@ -752,6 +753,7 @@ test('ordered Slides insertions use one button click per verified anchor and ret
         return identity();
       }
       if (operation === 'read-text') {
+        assert.ok(!args.readOrderedItems, 'Slide insertion still uses the legacy filmstrip reader.');
         // Both pages of the first observation still show the anchor selected.
         // The next filmstrip read observes the new selection on the same IDs.
         if (args.readGoogleSlideMap && pendingSelection && anchorPageReads-- === 0) {
@@ -784,7 +786,7 @@ test('ordered Slides insertions use one button click per verified anchor and ret
       return identity();
     }
     return { stack, anchorHistory, get reopens() { return reopens; },
-      run: insertions => executeWorkflow(command, parse(insertions), perform) };
+      run: insertions => executeWorkflow(command, parse(insertions), perform, { orderedItemsEnabled: true }) };
   }
 
   const batch = fixture({ lostReply: true });
@@ -863,16 +865,35 @@ test('native slide links map to PPTX positions only while the browser order is u
   assert.equal(parse({ url: 'synthetic_deck_1234', slideId: 'second' }).slideReference, url);
   assert.throws(() => parse({ url, slideId: 'first' }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse({ url, includePageSize: 'true' }), /EDITORS_SPEC_INVALID/u);
-  let page = 'editor', mapReads = 0, orderChanges = false, miscount = false;
+  let page = 'editor', mapReads = 0, downloads = 0, orderChanges = false, miscount = false;
+  let useOrderedItems = false, orderedFault;
+  const orderedOffsets = [];
   const identity = { state: 'ready', sessionId: 'slide-identity', documentReference: url };
   async function perform(operation, args) {
-    if (operation === 'navigate') { assert.equal(args.url, url); return identity; }
+    if (operation === 'navigate') {
+      assert.ok([url, presentationUrl].includes(args.url));
+      return identity;
+    }
     if (operation === 'read-text') {
       if (args.readGoogleSlideMap) {
+        assert.equal(useOrderedItems, false, 'A declared orderedItems capability never falls back to the legacy reader.');
         mapReads++;
         const slideIds = miscount ? ['p', 'second', 'another'] : ['p', 'second'];
         return { ...identity, googleSlideMap: { offset: 0, total: slideIds.length, slideIds, selectedId: 'second',
           orderSha256: (orderChanges && mapReads === 2 ? 'b' : 'a').repeat(64) }, nextOffset: null };
+      }
+      if (args.readOrderedItems) {
+        assert.equal(useOrderedItems, true);
+        assert.deepEqual(args, { readOrderedItems: true, offset: args.offset });
+        orderedOffsets.push(args.offset);
+        if (orderedFault === 'unsupported') return { ...identity, state: 'error', reason: 'invalid_input' };
+        const after = orderedOffsets.length === 3;
+        const documentReference = orderedFault === 'page-link' && args.offset === 1
+          || orderedFault === 'export-link' && after ? `${presentationUrl}#slide=id.p` : url;
+        const orderSha256 = (orderedFault === 'export-order' && after ? 'b' : 'a').repeat(64);
+        return { ...identity, documentReference, controls: [], text: '', nextOffset: args.offset === 0 ? 1 : null,
+          orderedItems: { offset: args.offset, total: 2, ids: [args.offset === 0 ? 'p' : 'second'],
+            selectedId: 'second', orderSha256 } };
       }
       const label = { editor: 'Файл', file: 'Скачать ►', download: 'Microsoft PowerPoint (.ppt x )' }[page];
       return { ...identity, frameId: 'read', controls: [{ role: 'menuitem', label, x: 1, y: 1 }],
@@ -880,12 +901,14 @@ test('native slide links map to PPTX positions only while the browser order is u
     }
     if (operation === 'click') { page = { editor: 'file', file: 'download' }[page]; return identity; }
     assert.equal(operation, 'download-attachment');
+    downloads++;
     page = 'editor';
     return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
       sha256: createHash('sha256').update(bytes).digest('hex'),
       mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
   }
-  const read = (options = {}) => executeWorkflow(command, parse({ url, view: 'outline', ...options }), perform);
+  const read = (options = {}) => executeWorkflow(command, parse({ url, view: 'outline', ...options }), perform,
+    { orderedItemsEnabled: useOrderedItems });
   const rewriteFixture = () => writeFile(filePath, bytes);
   assert.deepEqual((await read()).items, [{ slide: 2, title: 'Second', slideId: 'second', url }]);
   await rewriteFixture();
@@ -918,8 +941,93 @@ test('native slide links map to PPTX positions only while the browser order is u
   orderChanges = false;
   miscount = true;
   await assert.rejects(read(), /EDITORS_EXPORT_UNVERIFIED/u);
+
+  const allSlides = { url: presentationUrl, includeSlideIds: true };
+  useOrderedItems = true;
+  await rewriteFixture();
+  assert.deepEqual((await read()).items, [{ slide: 2, title: 'Second', slideId: 'second', url }]);
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+  await rewriteFixture();
+  assert.deepEqual((await read(allSlides)).items, [
+    { slide: 1, title: 'First', slideId: 'p', url: `${presentationUrl}#slide=id.p` },
+    { slide: 2, title: 'Second', slideId: 'second', url },
+  ]);
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+
+  const readsWithoutExport = downloads;
+  orderedFault = 'page-link';
+  await assert.rejects(read(allSlides), { code: 'EDITORS_TARGET_UNVERIFIED', stage: 'slide_order' });
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1]);
+  orderedFault = 'unsupported';
+  await assert.rejects(read(allSlides), { code: 'EDITORS_BROWSER_UNAVAILABLE', stage: 'slide_order' });
+  assert.deepEqual(orderedOffsets.splice(0), [0]);
+  assert.equal(downloads, readsWithoutExport);
+
+  for (const fault of ['export-link', 'export-order']) {
+    orderedFault = fault;
+    await rewriteFixture();
+    await assert.rejects(read(allSlides), { code: 'EDITORS_EXPORT_UNVERIFIED', stage: 'document_read' });
+    assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+  }
+  await rewriteFixture();
+  assert.deepEqual((await read({ url: presentationUrl })).items, [
+    { slide: 1, title: 'First' }, { slide: 2, title: 'Second' },
+  ]);
+  assert.deepEqual(orderedOffsets, []);
 });
 
+test('the CLI selects signed ordered Slides only for exact structure and keeps legacy hosts', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editors-slide-capabilities-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const baseMarkers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
+  const marker = name => `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`;
+  const run = async (label, capabilities, input) => {
+    const file = join(directory, label + '.mjs');
+    const source = `
+      export const calls = [];
+      export function runVisualSession({ operation, args, referenceRoutes }) {
+        calls.push({ operation, args, referenceRoutes });
+        const identity = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'slide-cli',
+          documentReference: '${presentationUrl}#slide=id.second', title: '', text: '', controls: [],
+          nextControlsOffset: null, scanLimited: false };
+        if (operation === 'navigate' || operation === 'read-text' && !args.readGoogleSlideMap && !args.readOrderedItems) return identity;
+        return { ...identity, state: 'error', reason: 'invalid_input' };
+      }`;
+    await writeFile(file, [...baseMarkers, ...capabilities].map(marker).join('\n') + source);
+    const module = pathToFileURL(file);
+    const result = await runEditors(['read-presentation-structure', '--spec', JSON.stringify(input)], {
+      TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: module.href,
+    });
+    return { result, calls: (await import(module)).calls };
+  };
+  const exact = { url: presentationUrl, slideId: 'second' };
+  const ordered = await run('ordered', ['SLIDE_REFERENCE', 'ORDERED_ITEMS', 'GOOGLE_SLIDE_MAP'], exact);
+  assert.equal(ordered.result.code, 'EDITORS_BROWSER_UNAVAILABLE');
+  assert.deepEqual(ordered.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
+  assert.ok(ordered.calls.every(call => !call.args.readGoogleSlideMap));
+  const slideRoute = ordered.calls.at(-1).referenceRoutes.find(route => route.selector === 'slide');
+  assert.deepEqual(slideRoute.orderedItems, {
+    root: [{ id: 'filmstrip' }, { tag: 'svg', className: 'punch-filmstrip-thumbnails' }],
+    item: { tag: 'g', className: 'punch-filmstrip-thumbnail' },
+    number: { tag: 'text', className: 'punch-filmstrip-thumbnail-pagenumber' },
+    selectedClass: 'punch-filmstrip-selected-thumbnail-pagenumber',
+    idPath: [{ tag: 'g' }, { tag: 'svg' }, { tag: 'g' }, { tag: 'g' }],
+    idPrefix: 'filmstrip-slide-', indexSeparator: '-',
+  });
+  assert.ok(ordered.calls.every(call => JSON.stringify(call.referenceRoutes) === JSON.stringify(ordered.calls[0].referenceRoutes)));
+
+  const orderedOnly = await run('ordered-only', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], exact);
+  assert.deepEqual(orderedOnly.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
+  const legacy = await run('legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], exact);
+  assert.deepEqual(legacy.calls.at(-1).args, { readGoogleSlideMap: true, offset: 0 });
+  assert.ok(legacy.calls.every(call => call.referenceRoutes.every(route => !Object.hasOwn(route, 'orderedItems'))));
+  const unsupported = await run('unsupported', ['SLIDE_REFERENCE'], { url: presentationUrl, includeSlideIds: true });
+  assert.equal(unsupported.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(unsupported.calls, []);
+  const viewer = await run('viewer', [], { url: presentationUrl });
+  assert.ok(viewer.calls.some(call => call.operation === 'navigate'));
+  assert.ok(viewer.calls.every(call => !call.args.readOrderedItems && !call.args.readGoogleSlideMap));
+});
 
 test('a thumbnail downloads one native PNG with the exact slide pinned before and after the click', async () => {
   const url = `${presentationUrl}#slide=id.synthetic_slide`;
