@@ -4452,7 +4452,9 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
   // copy item is the only publishing click and Chromium rechecks the ID
   // after hovering the item, so an equal title cannot become the source.
   await folder.click(await readAction('button', driveFileVersionControls.more));
-  const action = await readAction('menuitem', UI.copy);
+  // Drive includes the keyboard shortcut in the item's accessible name.
+  // Match that observed label too, with the same exact page and row guard.
+  const action = await readAction('menuitem', [...UI.copy, 'Создать копию, ⌘C, затем ⌘V']);
   let reference, diagnostic;
   try { await folder.click(action); } catch (error) { diagnostic = error?.browser; }
   try {

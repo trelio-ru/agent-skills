@@ -33,7 +33,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   assert.throws(() => parse(command, { url: editorUrl('document', sourceId), sourceFolderUrl: folderId }), /EDITORS_SPEC_INVALID/u);
   assert.equal(parse(command, { url: original, sourceFolderUrl: 'root' }).sourceFolder.url, root);
 
-  function fixture({ lostReply = false, wrongBytes = false, shiftSelection = false } = {}) {
+  function fixture({ lostReply = false, wrongBytes = false, shiftSelection = false, copyLabel = 'Make a copy' } = {}) {
     let url = original, selected, menu = false, copyClicks = 0, downloads = 0;
     const identifiers = [], locationReads = [], rows = [[otherId, sourceTitle], [sourceId, sourceTitle], ['old_drive_copy_01', copyTitle]];
     const ready = () => ({ state: 'ready', sessionId: 'native-copy-test' });
@@ -86,8 +86,8 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           assert.ok(labels.includes('More actions'));
           controls = [control(role, 'More actions', 50)];
         } else {
-          assert.ok(menu && labels.includes('Make a copy'));
-          controls = shiftSelection ? [] : [control(role, 'Make a copy', 60)];
+          assert.ok(menu && labels.includes(copyLabel));
+          controls = shiftSelection ? [] : [control(role, copyLabel, 60)];
         }
       } else if (args.controlView === 'rows') {
         controls = rows.map(([id, name], index) => ({ ...control('row', name, index + 1, 100),
@@ -111,6 +111,9 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   assert.equal(once.clickCount(), 1);
   assert.ok(once.identifiers.includes(otherId) && once.identifiers.includes('old_drive_copy_01'));
   assert.ok(!once.locationReads.includes(viewer(otherId)), 'names cannot authorize a different viewer or action');
+  const withShortcut = fixture({ copyLabel: 'Создать копию, ⌘C, затем ⌘V' });
+  assert.deepEqual(await withShortcut.run(), expected);
+  assert.equal(withShortcut.clickCount(), 1);
   const shifted = fixture({ shiftSelection: true });
   await assert.rejects(shifted.run(), { code: 'EDITORS_UI_UNSUPPORTED', outcome: 'not_dispatched' });
   assert.equal(shifted.clickCount(), 0);
