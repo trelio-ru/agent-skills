@@ -121,7 +121,8 @@ metadata:
 - `bulk-update-file-comments` для Sheets: `parameters.skillInput` с `url` или
   `id` и до 20 `comments:[{content,sheet_cell_range:"'Лист 1'!C7"}]`.
   Одна ячейка и одна строка до 512 символов. Сверка — `read-file-comments`.
-- История редакторов — `list-file-revisions`, `select-file-revision`.
+- `list-file-revisions` принимает `{fileId, pageSize?, pageToken?}`.
+  `select-file-revision` открывает карточку редактора.
 - `create-drive-folder` принимает `{name, parent_folder?}` или `{newTitle, url?}`.
   Родитель — ссылка, ID папки или `root`. Если он опущен или равен `null`,
   используется «Мой диск». Команда возвращает `parentUrl` и проверенный `url`.

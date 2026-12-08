@@ -563,6 +563,13 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'list-file-revisions' && ['fileId', 'pageSize', 'pageToken'].some(key => Object.hasOwn(spec, key))) {
+    const { fileId: url, pageSize: limit, pageToken: cursor, ...extra } = spec;
+    if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    // Both entry shapes use this skill's own browser cursor. A token from
+    // the Drive API cannot bypass the later file, session and history check.
+    spec = { url, ...(limit === undefined ? {} : { limit }), ...(cursor == null ? {} : { cursor }) };
+  }
   if (name === 'read-drive-metadata' && spec.view === 'access') {
     if (Object.keys(spec).some(key => !['url', 'view', 'title'].includes(key)) || typeof spec.url !== 'string'
       || (Object.hasOwn(spec, 'title') && typeof spec.title !== 'string')) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -789,7 +796,7 @@ export function parseWorkflow(name, raw) {
     // and the chooser input to this exact page in the selected personal session.
     return { ...spec, kind: 'drive-folder', url: myDrive, collection: true };
   }
-  if (name === 'list-drive-file-versions' && (Object.hasOwn(spec, 'limit')
+  if (['list-drive-file-versions', 'list-file-revisions'].includes(name) && (Object.hasOwn(spec, 'limit')
     && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
     || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -827,7 +834,7 @@ export function parseWorkflow(name, raw) {
     'insert-sheet-columns': 'spreadsheets',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-format-rules': 'spreadsheets', 'read-workbook-charts': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
-  if (name === 'read-drive-metadata' && rawId) {
+  if (rawId && ['read-drive-metadata', 'list-file-revisions'].includes(name)) {
     // Let the user's Drive UI choose the resource type. The requested ID
     // still has to match the browser's verified destination after redirect.
     return { ...spec, id: spec.url, url: `${DRIVE}/open?id=${spec.url}`, openByDriveId: true };
@@ -921,7 +928,8 @@ export function parseWorkflow(name, raw) {
     link.folder = editorLink(spec.folderUrl, 'drive-folder');
   }
   const revisionReference = name === 'select-file-revision' || name === 'copy-file-revision';
-  if (name === 'read-file-comments' || name === 'list-file-revisions' || revisionReference) {
+  if (name === 'list-file-revisions' && link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+  if (name === 'read-file-comments' || revisionReference) {
     if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
     if (Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
       || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))) {
@@ -3991,6 +3999,27 @@ async function listFileRevisions(editor, spec) {
     nextCursor: moreInPanel || end < ordered.length ? referenceAt(end - 1) : null };
 }
 
+async function listRevisionsForDriveTarget(editor, spec, revisionHistory, driveCollectionControls) {
+  let opened;
+  if (spec.openByDriveId) {
+    editor.stage = 'file_revisions_target';
+    opened = await editor.reopen();
+    // The verified redirect proves the same ID. Reuse the URL parser so an
+    // active tab cannot change the whole-file cursor or its legacy URL form.
+    spec = parseWorkflow('list-file-revisions', JSON.stringify({
+      url: opened.documentReference, title: spec.title, limit: spec.limit, cursor: spec.cursor,
+    }));
+    editor = new Editor(editor.perform, spec, editor.platform);
+    editor.pinSession(opened);
+  }
+  if (spec.kind === 'drive-file') {
+    if (!driveCollectionControls) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'file_revisions_target');
+    return listDriveFileVersions(editor, spec, opened);
+  }
+  if (!revisionHistory) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'file_revisions_target');
+  return listFileRevisions(editor, spec);
+}
+
 async function chooseFileRevision(editor, spec) {
   const [, ordinal, hash] = pageCursorPattern.exec(spec.revisionRef);
   const number = Number(ordinal);
@@ -4464,9 +4493,9 @@ async function downloadDriveOriginal(editor, internalDriveRead = false) {
   return result;
 }
 
-async function selectDriveFileForAction(editor) {
+async function selectDriveFileForAction(editor, initial) {
   editor.stage = 'drive_file_lookup';
-  const opened = editor.verifyTitle(await editor.reopen());
+  const opened = editor.verifyTitle(initial ? editor.verifyTarget(initial) : await editor.reopen());
   const name = visibleEditorTitle(opened.title, 'drive-file');
   if (!name) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   // The viewer supplies a name for searching, not an identity. Files with
@@ -4638,8 +4667,8 @@ function driveVersionItems(body) {
   return result.length ? result : null;
 }
 
-async function openDriveFileVersionPanel(editor) {
-  const { list, name } = await selectDriveFileForAction(editor);
+async function openDriveFileVersionPanel(editor, initial) {
+  const { list, name } = await selectDriveFileForAction(editor, initial);
   list.stage = 'drive_file_versions';
   await list.click(await list.localized(driveFileVersionControls.more, 'button'));
   await list.click(await list.localized(driveFileVersionControls.info, 'menuitem'));
@@ -4647,8 +4676,8 @@ async function openDriveFileVersionPanel(editor) {
   return { list, name };
 }
 
-async function listDriveFileVersions(editor, spec) {
-  const { list, name } = await openDriveFileVersionPanel(editor);
+async function listDriveFileVersions(editor, spec, initial) {
+  const { list, name } = await openDriveFileVersionPanel(editor, initial);
   const { versions } = await waitForDriveVersions(list, name);
   const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
   const after = cursor ? Number(cursor[1]) : 0;
@@ -5456,7 +5485,7 @@ async function readDriveProfile(editor) {
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true,
   internalOfficeExports = false, temporaryDownloads = false, sheetPdfExport = true, controlMatchEnabled = false,
-  selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false,
+  selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -5495,7 +5524,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'copy-file-revision') return copyEditorFile(editor, spec, null, name, driveCollectionControls);
   if (name === 'duplicate-sheet-in-new-spreadsheet') return duplicateSheetInNewSpreadsheet(editor, spec);
   if (name === 'copy-sheet-to-spreadsheet') return copySheetToSpreadsheet(editor, spec);
-  if (name === 'list-file-revisions') return listFileRevisions(editor, spec);
+  if (name === 'list-file-revisions') return listRevisionsForDriveTarget(editor, spec, revisionHistory, driveCollectionControls);
   if (name === 'select-file-revision') return selectFileRevision(editor, spec);
   if (name === 'list-drive-file-versions') return listDriveFileVersions(editor, spec);
   if (name === 'fetch-drive-file-version') return fetchDriveFileVersion(editor, spec);

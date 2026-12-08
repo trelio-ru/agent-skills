@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fixtureArchive } from './fixture-archive.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
 
@@ -2261,6 +2262,140 @@ test('version history opens the native read panel and binds each page to the exa
   assert.deepEqual(clicks, [10, 30, 50, selected.label]);
   assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
   assert.throws(() => parser('select-file-revision', { url: docUrl, revisionRef: 'native-id' }), /EDITORS_SPEC_INVALID/u);
+});
+
+test('the materialized revisions CLI resolves an exact fileId and keeps legacy whole-file cursors', async t => {
+  const command = 'list-file-revisions', id = 'revision_exact_native_id_01';
+  const opener = `https://drive.google.com/open?id=${id}`;
+  const viewer = `https://drive.google.com/file/d/${id}/view`;
+  const decoy = viewer.replace(id, 'revision_different_id_01');
+  const root = (kind) => `https://docs.google.com/${kind}/d/${id}/edit`;
+  const input = { fileId: id, pageSize: 1, pageToken: null };
+  assert.equal(parser(command, input).url, opener);
+  assert.equal(parser(command, { ...input, fileId: viewer }).kind, 'drive-file');
+  for (const extra of [{ url: viewer }, { pageSize: 21 }, { pageToken: 'arbitrary_token' }]) {
+    assert.throws(() => parser(command, { ...input, ...extra }), /EDITORS_SPEC_INVALID/u);
+  }
+
+  const directory = await mkdtemp(join(tmpdir(), 'revisions-native-id-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const artifact = JSON.parse(buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url))).packageBytes);
+  for (const item of artifact.files) {
+    const target = pathToFileURL(join(directory, item.path));
+    await mkdir(new URL('.', target), { recursive: true });
+    await writeFile(target, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const packaged = await import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')).href);
+  const common = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
+  const markers = (features) => [...common, ...features].map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
+
+  const cards = ['Current entry', 'Earlier entry'].map((label, index) => ({
+    role: 'listitem', label, itemText: 'Editor from visible history', current: index === 0, selected: index === 0,
+    x: 200, y: 30 + 40 * index, itemTop: 40 * index,
+  }));
+  const openMenu = ['File', 'Version history', 'See version history', 'Version history'];
+  for (const [kind, suffix, selector] of [['document', 'Google Docs', '?tab=t.0'],
+    ['spreadsheets', 'Google Sheets', '#gid=17'], ['presentation', 'Google Slides', ''], ['drive-file', 'Google Drive', '']]) {
+    const ordinary = kind === 'drive-file';
+    const canonical = ordinary ? viewer : root(kind);
+    const destination = canonical + selector;
+    const capabilities = ordinary ? ['ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE'] : ['GOOGLE_REVISIONS'];
+    const hostUrl = pathToFileURL(join(directory, `host-${kind}.mjs`)).href;
+    await writeFile(new URL(hostUrl), markers(capabilities) + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+    const host = await import(hostUrl);
+    const run = (spec, operation = command) => packaged.runEditors([operation, '--spec', JSON.stringify(spec)], {
+      TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+    });
+
+    let url = destination, menu = 0, selected;
+    const trace = { navigations: [], histories: 0, copiedLinks: [] };
+    const ready = { state: 'ready', sessionId: 'original-qa-owner' };
+    const control = (role, label, x, y = 30) => ({ role, label, x, y });
+    host.useFixture(async ({ operation, args, referenceRoutes }) => {
+      if (operation === 'navigate') {
+        trace.navigations.push(args.url);
+        url = args.url === opener ? destination : args.url;
+        selected = undefined;
+        menu = 0;
+      }
+      const onSearch = ordinary && new URL(url).pathname === '/drive/search';
+      if (onSearch) assert.equal(new URL(url).searchParams.get('q'), 'title:"Binary.txt"');
+      if (operation === 'click') {
+        if (onSearch && args.y === 100) selected = args.x;
+        else {
+          assert.equal(args.x, 100 + menu);
+          if (ordinary) assert.equal(selected, 2, 'the equal-name decoy never receives the file menu');
+          assert.ok(menu < 3, 'read-only history never selects a revision or a write action');
+          if (++menu === 3) trace.histories++;
+        }
+      }
+      if (operation === 'capture-copy-link') {
+        assert.ok(onSearch);
+        const copy = selected === 1 ? decoy : viewer;
+        trace.copiedLinks.push(copy);
+        return { ...ready, kind: 'trelio.browser-copied-reference/v1', url: copy };
+      }
+      assert.ok(['navigate', 'read-text', 'click'].includes(operation), operation);
+      if (args.controlView === 'google-revisions') {
+        assert.equal(menu, 3);
+        assert.ok(referenceRoutes.some(route => route.origin === 'https://docs.google.com' && route.readGoogleRevisions === true));
+      }
+      const rows = args.controlView === 'rows';
+      const controls = rows ? [1, 2].map(position => ({ ...control('row', 'Binary.txt', position, 100),
+        rowIndex: position, selected: selected === position }))
+        : onSearch ? [control(menu === 0 ? 'button' : 'menuitem', ['More actions', 'File information', 'Manage versions', 'Close'][menu], 100 + menu),
+          ...(selected ? [control('button', 'Copy link', 20)] : [])]
+        : ordinary ? [] : args.controlView === 'google-revisions' ? cards
+          : [control(menu === 3 ? 'combobox' : 'menuitem', openMenu[menu], 100 + menu)];
+      return { ...ready, kind: 'trelio.browser-text/v1', frameId: 'frame', documentReference: url,
+        title: (ordinary ? 'Binary.txt' : 'Native editor') + ' - ' + suffix, controls, scanLimited: false,
+        nextControlsOffset: null, nextOffset: null,
+        text: onSearch && menu === 3 ? 'Manage versions\nAbout file versions\nCurrent version\nBinary.txt\nToday\nOwner\nVersion 1\nOriginal.txt\nYesterday\nReviewer\nClose' : '',
+        ...(onSearch ? { pageVerified: args.expectedPageUrl === url } : {}),
+        ...(rows ? { rowViewport: { rowCount: 2, top: 0, remaining: 0, height: 100 } } : {}),
+        ...(args.controlView === 'google-revisions' ? { googleRevisionHistory: true, listViewport: { top: 0, remaining: 0, height: 240 } } : {}),
+      };
+    });
+    const first = await run(input);
+    assert.equal(first.state, 'ready', JSON.stringify(first));
+    assert.equal(first.kind, kind);
+    assert.equal(first.url, canonical);
+    assert.equal(first.items.length, 1);
+    assert.equal(first.items[0].current, true);
+    assert.equal(first.previousRevisionId, undefined);
+    assert.equal(first.items[0].revisionId, undefined);
+    assert.ok(first.nextCursor);
+    assert.equal(trace.navigations[0], opener);
+    assert.equal(trace.histories, 1);
+    if (ordinary) {
+      assert.ok(!trace.navigations.includes(viewer), 'reuse the confirmed Drive viewer before searching');
+      assert.deepEqual(trace.copiedLinks, [decoy, viewer]);
+    } else assert.deepEqual(trace.navigations, [opener]);
+
+    const legacy = await run({ url: destination, cursor: first.nextCursor, limit: 1 }, ordinary ? 'list-drive-file-versions' : command);
+    assert.equal(legacy.state, 'ready');
+    assert.equal(legacy.items[0].revisionRef, first.previousRevisionRef);
+    const paged = await run({ ...input, pageToken: first.nextCursor });
+    assert.equal(paged.state, 'ready');
+    assert.equal(paged.items[0].revisionRef, first.previousRevisionRef);
+    assert.equal(paged.nextCursor, null);
+
+    const before = trace.navigations.length;
+    host.useFixture(({ operation }) => {
+      assert.ok(['navigate', 'read-text'].includes(operation), 'refuse a shortcut target before history controls');
+      if (operation === 'navigate') trace.navigations.push(opener);
+      return { ...ready, kind: 'trelio.browser-text/v1', documentReference: decoy };
+    });
+    const refused = await run(input);
+    assert.equal(refused.code, 'EDITORS_TARGET_UNVERIFIED');
+    assert.equal(refused.stage, 'file_revisions_target');
+    assert.equal(trace.navigations.length, before + 1);
+  }
 });
 
 test('selecting a spreadsheet revision shows unchanged rows in the selected version', async () => {

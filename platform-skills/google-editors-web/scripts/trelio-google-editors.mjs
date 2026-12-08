@@ -238,7 +238,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (operation === 'read-drive-metadata' && parsed.spec.view !== 'access' && !embeddedText) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (['list-file-revisions', 'select-file-revision'].includes(operation) && !revisionHistory) {
+    if ((operation === 'select-file-revision' || operation === 'list-file-revisions' && parsed.spec.kind !== undefined
+      && parsed.spec.kind !== 'drive-file') && !revisionHistory) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'copy-file-revision' && (!driveRootPicker
@@ -380,7 +381,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       const result = await executeWorkflow(operation, parsed.spec, perform, {
         driveCollectionControls, driveFolderDetails, internalOfficeExports, temporaryDownloads, sheetPdfExport,
-        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker,
+        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory,
       });
       if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };
