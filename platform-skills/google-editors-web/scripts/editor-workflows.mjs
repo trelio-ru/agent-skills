@@ -1705,7 +1705,9 @@ async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {})
       || before.controls.some(item => item.role === 'menuitem' && item.label === sheet)) {
     throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
   }
-  await editor.click(await editor.localized(UI.allSheets, 'button'));
+  const menu = await editor.localized(UI.allSheets, 'button', allowMissingMenuItem);
+  if (!menu.item) return null;
+  await editor.click(menu);
   let target;
   try {
     target = await editor.control([sheet], 'menuitem', sheet, undefined, allowMissingMenuItem);
@@ -3489,15 +3491,27 @@ async function bulkUpdateFileComments(editor, spec) {
   const planned = new Map();
   const pinned = new URL(spec.url).hash;
   const report = { requested: spec.comments.length, verified: 0, created: [] };
+  let exportedTabs;
   const select = async sheet => {
     editor.stage = 'sheet_comment_target';
-    const target = await selectSheet(editor, sheet);
-    if ((pinned && pinned !== new URL(target.url).hash) || (planned.has(sheet) && planned.get(sheet) !== target.url)) {
+    const target = await selectSheet(editor, sheet, { allowMissingMenuItem: true });
+    const url = target?.url ?? editor.url;
+    if ((pinned && pinned !== new URL(url).hash) || (planned.has(sheet) && planned.get(sheet) !== url)) {
       throw new EditorFailure('EDITORS_TARGET_INVALID', editor.stage);
     }
-    editor.url = target.url;
+    if (!target) {
+      // Google can omit both the selected option and the All sheets button.
+      // One visible worksheet in the verified workbook can be tied to the
+      // browser's active gid. Excel's internal sheet ID is unrelated.
+      exportedTabs ??= exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
+      const visible = exportedTabs.filter(tab => tab.state === 'visible');
+      if (visible.length !== 1 || visible[0].name !== sheet || visible[0].chartSheet) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+    }
+    editor.url = url;
     editor.navigationUrl = undefined;
-    return target.url;
+    return url;
   };
   for (const { sheet } of spec.comments) {
     if (!planned.has(sheet)) planned.set(sheet, await select(sheet));
