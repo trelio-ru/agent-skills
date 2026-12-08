@@ -1975,6 +1975,88 @@ test('comments read the exact editor panel and group replies before issuing a bo
   assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
+test('Sheets comment batch binds one publication click to the selected cell and verifies the entire discussion delta', async () => {
+  const command = 'bulk-update-file-comments';
+  const url = 'https://docs.google.com/spreadsheets/d/syntheticSheet123456/edit#gid=17';
+  const headers = 'Комментарии\nВсе комментарии\nКомментарии для вас\nВсе типы\nВсе листы';
+  const card = (address, content) => ({
+    label: 'Комментарии. Статус комментария: Открытое. Автор: Reviewer. Ответов: 0. Новых ответов: 0.',
+    itemText: `Лист 1\n·\n${address}\nReviewer\n13:05 Сегодня\n${content}`,
+  });
+  const input = { url, comments: [{ content: 'Точный текст', sheet_cell_range: "'Лист 1'!$c$7" },
+    { content: 'Вторая запись', sheet_cell_range: "'Лист 1'!C8" }] };
+  const spec = parser(command, input);
+  assert.deepEqual(spec.comments.map(step => step.address), ['C7', 'C8']);
+  for (const step of [{ sheet_cell_range: 'A1' }, { sheet_cell_range: "'Лист 1'!C7:D7" }, { anchor: 'opaque' },
+    { content: 'two\nlines' }, { content: 'double  space' }]) {
+    assert.throws(() => parser(command, { ...input, comments: [{ ...input.comments[0], ...step }] }), /EDITORS_(?:SPEC|RANGE)_INVALID/u);
+  }
+  assert.throws(() => parser(command, { ...input, replies: [{ comment_id: 'example', content: 'reply' }] }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parser(command, { ...input, id: 'differentFile12345' }), /EDITORS_TARGET_INVALID/u);
+
+  function fixture({ loseFirstReply = false, changePrior = false, wrongAnchor = false, wrongBody = false } = {}) {
+    const stored = [card('A1', 'Старый комментарий'), card('C7', 'Точный текст')];
+    const control = (label, role, x, properties = {}) => ({ label, role, x, y: 30, ...properties });
+    const clicks = [];
+    let panel = false, insert = false, draft = false, visible = '', address = 'A1', field = null;
+    async function perform(operation, args) {
+      assert.notEqual(operation, 'navigate', 'the already selected book stays in the same live session');
+      if (operation === 'click') {
+        clicks.push(args.x);
+        if (args.x === 1) { assert.equal(args.expectedButtonLabel, 'Показать все комментарии'); panel = !panel; }
+        if (args.x === 2) field = 'name';
+        if (args.x === 3) insert = true;
+        if (args.x === 4) { assert.ok(insert); insert = false; draft = true; visible = ''; }
+        if (args.x === 5) { assert.ok(draft); field = 'body'; }
+        if (args.x === 6) {
+          assert.ok(draft);
+          assert.equal(args.expectedButtonLabel, 'Добавить комментарий');
+          if (changePrior) stored[0] = card('A1', 'Соседнее обсуждение изменилось');
+          stored.push(card(wrongAnchor ? 'C70' : address, visible));
+          draft = false;
+          if (loseFirstReply && stored.length === 3) return { state: 'error', sessionId: 'private-test', reason: 'stale_frame' };
+        }
+      }
+      if (operation === 'key') assert.ok(['Control+A', 'Enter'].includes(args.key));
+      if (operation === 'type-text') {
+        assert.ok(field === 'name' || (field === 'body' && draft));
+        if (field === 'name') address = args.text;
+        else visible = wrongBody ? 'Изменённый текст' : args.text;
+      }
+      const list = args.controlView === 'list-items';
+      if (list) assert.ok(panel);
+      const controls = list ? stored.map((item, index) => ({ ...item, role: 'listitem', x: 8, y: 80 + index * 35, itemTop: index * 35 }))
+        : [control('Показать все комментарии', 'button', 1), control('Sheet address', 'textbox', 2),
+          control('Вставка', 'menuitem', 3), control('Лист 1', 'option', 7, { selected: true }),
+          ...(insert ? [control('Комментарий Ctrl+Alt+M', 'menuitem', 4)] : []),
+          ...(draft ? [control('Комментарий', 'textbox', 5), control('Добавить комментарий', 'button', 6)] : []),
+        ].filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase()));
+      const values = { 'Sheet address': address, 'Комментарий': draft ? visible : null };
+      return { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Review – Google Sheets', sessionId: 'private-test',
+        documentReference: url, frameId: 'fresh-frame', scanLimited: false, nextControlsOffset: null,
+        text: panel ? headers : 'Таблица', controls,
+        ...(list ? { listViewport: { top: 0, remaining: 0, height: 300 } } : {}),
+        fieldChecks: args.checks?.map(check => ({ id: check.id, state: check.values.includes(values[check.label]) ? 'matches' : 'mismatch' })),
+      };
+    }
+    return { clicks, stored, run: () => executeWorkflow(command, spec, perform, { platform: 'linux' }) };
+  }
+  const complete = fixture({ loseFirstReply: true });
+  const result = await complete.run();
+  assert.equal(result.outcome, 'verified');
+  assert.deepEqual(result.batch.created, ['C7', 'C8'].map(address => ({ sheet: 'Лист 1', address, url })));
+  assert.equal(complete.clicks.filter(x => x === 6).length, 2, 'one submission per verified step even when an acknowledgement is lost');
+  assert.deepEqual(complete.stored.slice(0, 2), [card('A1', 'Старый комментарий'), card('C7', 'Точный текст')]);
+  for (const mode of [{ changePrior: true }, { wrongAnchor: true }]) {
+    const uncertain = fixture(mode);
+    await assert.rejects(uncertain.run(), error => error.outcome === 'unknown' && error.batch.stoppedAt === 1);
+    assert.equal(uncertain.clicks.filter(x => x === 6).length, 1);
+  }
+  const invalid = fixture({ wrongBody: true });
+  await assert.rejects(invalid.run(), error => error.outcome === 'not_dispatched' && error.batch.stoppedAt === 1);
+  assert.ok(!invalid.clicks.includes(6), 'a changed draft must never be published');
+});
+
 test('version history opens the native read panel and binds each page to the exact file and ordered cards', async () => {
   const command = 'list-file-revisions';
   const controls = [
