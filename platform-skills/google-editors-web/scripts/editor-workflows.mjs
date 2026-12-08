@@ -1,4 +1,4 @@
-import { parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
+import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1014,14 +1014,6 @@ function sheetClipboardTable(rows) {
   }).join('') + '</tr>').join('') + '</tbody></table></google-sheets-html-origin>';
 }
 
-function lettersForColumn(column) {
-  let letters = '';
-  for (let current = column; current > 0; current = Math.floor((current - 1) / 26)) {
-    letters = String.fromCharCode(65 + (current - 1) % 26) + letters;
-  }
-  return letters;
-}
-
 async function selectExactSheet(editor, spec) {
   // The rendered tab can be an ordinary button. The post-click document
   // reference confirms its gid, which must also match any caller-supplied gid.
@@ -1434,7 +1426,7 @@ async function writeSheetRange(editor, spec) {
   editor.stage = 'range_baseline';
   // Google can expand a selection over merged cells. Exported merge bounds
   // let us reject this case before the paste can modify adjacent cells.
-  const workbook = exportedWorkbookMetadata(await officeExport(editor, 'xlsx'));
+  const workbook = exportedWorkbookMetadata(await officeExport(editor, 'xlsx'), { deriveUsedRange: false });
   let target;
   for (const sheet of workbook) {
     if (sheet.name === spec.sheet) { target = sheet; break; }

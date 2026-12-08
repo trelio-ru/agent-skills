@@ -13,6 +13,14 @@ function columnNumber(letters) {
   return [...letters.toUpperCase()].reduce((column, letter) => column * 26 + letter.charCodeAt(0) - 64, 0);
 }
 
+export function lettersForColumn(column) {
+  let letters = '';
+  for (let current = column; current > 0; current = Math.floor((current - 1) / 26)) {
+    letters = String.fromCharCode(65 + (current - 1) % 26) + letters;
+  }
+  return letters;
+}
+
 /** A physical rectangle on one already verified sheet. Sheet names, open
  * ranges and unions would make the slice depend on UI state or implicit bounds. */
 export function parseRange(value, { maximumCells = MAX_RETURNED_CELLS } = {}) {

@@ -1,5 +1,5 @@
 import { posix } from 'node:path';
-import { parseRange } from './editor-data.mjs';
+import { lettersForColumn, parseRange } from './editor-data.mjs';
 import { openOfficeParts, xmlAttributes, decodeXml } from './office-export.mjs';
 
 const invalid = () => { throw Error('EDITORS_OFFICE_EXPORT_INVALID'); };
@@ -92,20 +92,45 @@ function workbookSheets(read) {
   });
 }
 
+function boundingWorksheetRange(sheetData, mergedRanges) {
+  let firstColumn = Infinity, firstRow = Infinity, lastColumn = 0, lastRow = 0;
+  const include = reference => {
+    const { startColumn, startRow, endColumn, endRow } = parseRange(reference, { maximumCells: Infinity });
+    firstColumn = Math.min(firstColumn, startColumn);
+    firstRow = Math.min(firstRow, startRow);
+    lastColumn = Math.max(lastColumn, endColumn);
+    lastRow = Math.max(lastRow, endRow);
+  };
+  // Google can omit the optional dimension element even on a populated
+  // sheet. Count the coordinates present in the file, including formula and
+  // formatting cells. Merges can extend beyond their one stored anchor.
+  for (const row of nodes(sheetData?.inner ?? '', 'row')) {
+    for (const cell of nodes(row.inner, 'c')) include(cell.attributes.r);
+  }
+  for (const range of mergedRanges) include(range);
+  if (!lastRow) return null;
+  const start = lettersForColumn(firstColumn) + firstRow;
+  const end = lettersForColumn(lastColumn) + lastRow;
+  return start === end ? start : start + ':' + end;
+}
+
 // Workbooks don't guarantee that an XLSX sheetId equals the Google gid.
 // Choose the user-visible sheet name and keep export positions separate.
-export function* exportedWorkbookMetadata(archive) {
+export function* exportedWorkbookMetadata(archive, { deriveUsedRange = true } = {}) {
   const read = openOfficeParts(archive);
   for (const { part, ...sheet } of workbookSheets(read)) {
     const root = first(read(part), 'worksheet');
     if (!root) invalid();
-    const usedRange = first(root.inner, 'dimension')?.attributes.ref ?? null;
-    const viewport = first(first(root.inner, 'sheetViews')?.inner ?? '', 'sheetView');
+    const sections = children(root.inner);
+    const viewport = first(sections.find(section => section.name === 'sheetViews')?.inner ?? '', 'sheetView');
     const pane = viewport && first(viewport.inner, 'pane');
-    const merged = first(root.inner, 'mergeCells');
+    const merged = sections.find(section => section.name === 'mergeCells');
+    const mergedRanges = merged ? nodes(merged.inner, 'mergeCell').map(cell => cell.attributes.ref) : [];
+    const declaredRange = sections.find(section => section.name === 'dimension')?.attributes.ref;
+    const usedRange = declaredRange ?? (deriveUsedRange
+      ? boundingWorksheetRange(sections.find(section => section.name === 'sheetData'), mergedRanges) : null);
     const frozen = /^frozen/u.test(pane?.attributes.state ?? '') ? pane.attributes : {};
-    yield { ...sheet, usedRange, frozenRows: frozenPaneCount(frozen.ySplit), frozenColumns: frozenPaneCount(frozen.xSplit),
-      mergedRanges: merged ? nodes(merged.inner, 'mergeCell').map(cell => cell.attributes.ref) : [] };
+    yield { ...sheet, usedRange, frozenRows: frozenPaneCount(frozen.ySplit), frozenColumns: frozenPaneCount(frozen.xSplit), mergedRanges };
   }
 }
 
