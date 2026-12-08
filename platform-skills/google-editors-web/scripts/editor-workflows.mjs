@@ -4437,7 +4437,10 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
   folder.stage = 'drive_copy_selection';
   const requiredSelection = { role: 'row', attribute: 'data-id', value: spec.id };
   const readAction = async (role, labels) => {
-    const frame = await folder.observe({ controlMatch: { role, labels, requiredSelection } });
+    // A selected row is meaningful only on the exact committed Drive page.
+    // Named folders do not use collection mode, so pass the page explicitly
+    // for the host to recheck together with the selected ID after hover.
+    const frame = await folder.observe({ expectedPageUrl: folder.url, controlMatch: { role, labels, requiredSelection } });
     const [item] = frame.controls;
     if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length !== 1
       || item.role !== role || !labels.includes(item.label)) {

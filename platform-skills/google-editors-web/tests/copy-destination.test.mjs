@@ -79,6 +79,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       assert.equal(op, 'read-text');
       let controls;
       if (args.controlMatch) {
+        assert.equal(args.expectedPageUrl, folder);
         const { role, labels, requiredSelection } = args.controlMatch;
         assert.deepEqual(requiredSelection, { role: 'row', attribute: 'data-id', value: sourceId });
         if (role === 'button') {
