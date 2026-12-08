@@ -552,6 +552,13 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'read-drive-metadata' && spec.view === 'access') {
+    if (Object.keys(spec).some(key => !['url', 'view', 'title'].includes(key)) || typeof spec.url !== 'string'
+      || (Object.hasOwn(spec, 'title') && typeof spec.title !== 'string')) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const link = editorLink(spec.url);
+    if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return { ...spec, ...link };
+  }
   if (name === 'export-file') return parseExportSpec(spec);
   if (name === 'read-sheet-range') return parseSheetRangeRead(spec);
   if (name === 'bulk-update-file-comments') return parseSheetCommentBatch(spec);
@@ -1575,6 +1582,25 @@ async function openDriveMetadata(editor, driveFolderDetails) {
     return readDriveMetadata(editor, opened ?? await editor.reopen());
   }
   return readDriveMetadata(editor, editor.verifyTitle(opened ?? await editor.reopen()));
+}
+
+const privateEditorShareControl = Object.freeze({ role: 'button',
+  labels: ['Опубликовать. Доступно только вам.', 'Share. Private to only you.'] });
+
+async function readVisibleDriveAccess(editor) {
+  if (!editor.controlMatchEnabled) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+  await editor.openExactEditor();
+  editor.stage = 'drive_visible_access';
+  // The protected native editor exposes a positive summary in its Share
+  // control. Its label does not prove a recipient list or permission role.
+  // Match complete labels in one observation, without opening the dialog.
+  const frame = await editor.observe({ controlMatch: privateEditorShareControl });
+  if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length !== 1
+    || frame.controls[0].role !== 'button' || !privateEditorShareControl.labels.includes(frame.controls[0].label)) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  return { kind: editor.spec.kind, id: editor.spec.id, url: editor.url,
+    visibleAccess: { audience: 'only_current_account', source: 'editor_share_button' } };
 }
 
 async function movePickerFrame(editor, args = {}) {
@@ -5173,7 +5199,7 @@ export async function executeWorkflow(name, spec, perform, {
     }
     return downloadDriveOriginal(editor);
   }
-  if (name === 'read-drive-metadata') return openDriveMetadata(editor, driveFolderDetails);
+  if (name === 'read-drive-metadata') return spec.view === 'access' ? readVisibleDriveAccess(editor) : openDriveMetadata(editor, driveFolderDetails);
   if (name === 'export-file') return exportFile(editor, sheetPdfExport);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
