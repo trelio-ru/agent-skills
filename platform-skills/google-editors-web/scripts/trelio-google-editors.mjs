@@ -228,8 +228,6 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     }
     if (operation === 'rename-file' && parsed.spec.kind === 'drive-file'
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    if (operation === 'read-drive-metadata' && parsed.spec.kind === 'drive-folder'
-      && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'duplicate-sheet-in-new-spreadsheet' && (host.VISUAL_ALT_SHIFT_S_API !== 'trelio.visual-alt-shift-s/v1'
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1'
       || parsed.spec.newSheetName != null && host.VISUAL_FOCUSED_TEXTBOX_API !== 'trelio.visual-focused-textbox/v1')) {
@@ -282,7 +280,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       ...(guest ? { externalNavigation: false } : tablePaste ? { tablePaste: true } : {}), operation: op, args, env });
     dispatched = true;
     if (parsed.spec) {
-      const result = await executeWorkflow(operation, parsed.spec, perform, { driveCollectionControls });
+      const driveFolderDetails = rowControls && host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';
+      const result = await executeWorkflow(operation, parsed.spec, perform, { driveCollectionControls, driveFolderDetails });
       if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };
     }

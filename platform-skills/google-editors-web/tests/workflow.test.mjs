@@ -1777,7 +1777,7 @@ test('ordinary Drive metadata is read from the exact visible properties pane onl
   const command = 'read-drive-metadata';
   const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
   const spec = parser(command, { url });
-  assert.equal(parser(command, { url: 'synthetic_original_1234' }).url, url);
+  assert.equal(parser(command, { url: 'synthetic_original_1234' }).url, 'https://drive.google.com/open?id=synthetic_original_1234');
   let menu = false, panel = false, wrongViewer = false, opens = 0, panelReads = 0;
   const perform = async (op, args) => {
     const frame = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
@@ -1824,15 +1824,40 @@ test('editor metadata uses the exact Drive viewer and returns the original whole
     url: 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit', properties: { typeDisplay: 'Google Sheets' } });
 });
 
+test('a bare editor ID uses the resolved file identity without its active selector', async () => {
+  const command = 'read-drive-metadata';
+  const id = 'synthetic_sheet_1234';
+  const spec = parser(command, { url: id });
+  const opener = `https://drive.google.com/open?id=${id}`;
+  const viewer = `https://drive.google.com/file/d/${id}/view`;
+  const traversed = [];
+  let destination;
+  const perform = async (op, args) => {
+    if (op === 'navigate') {
+      traversed.push(args.url);
+      destination = args.url === opener ? sheetUrl.replace('#gid=0', '#gid=17') : viewer;
+    }
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
+      title: 'Book - Google Drive', documentReference: destination, nextControlsOffset: null, scanLimited: false,
+      nextOffset: null, controls: [], text: args.embeddedTextPath ? 'File details\nType\nGoogle Sheets' : '',
+      ...(args.embeddedTextPath ? { embeddedTextPath: args.embeddedTextPath } : {}) };
+  };
+  assert.deepEqual(await executeWorkflow(command, spec, perform), { kind: 'spreadsheets', id, name: 'Book',
+    url: `https://docs.google.com/spreadsheets/d/${id}/edit`, properties: { typeDisplay: 'Google Sheets' } });
+  assert.deepEqual(traversed, [opener, viewer]);
+});
+
 test('folder metadata comes from its own pane even when a child folder has the same name', async () => {
   const command = 'read-drive-metadata';
   const spec = parser(command, { url: folderUrl, title: 'Folder' });
+  const byId = parser(command, { url: 'synthetic_folder_1234', title: 'Folder' });
   let open = false, selected = false, staleAfterOpen = false, toggles = 0;
+  let destination = folderUrl;
   const perform = async (op, args) => {
     const frame = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private', frameId: 'native',
-      title: 'Folder - Google Drive', documentReference: folderUrl, nextControlsOffset: null, nextOffset: null, scanLimited: false };
+      title: 'Folder - Google Drive', documentReference: destination, nextControlsOffset: null, nextOffset: null, scanLimited: false };
     if (op === 'navigate') {
-      assert.equal(args.url, folderUrl);
+      assert.ok([byId.url, folderUrl].includes(args.url));
       return { ...frame, title: 'Google Drive', text: '', controls: [] };
     }
     if (op === 'click') {
@@ -1869,6 +1894,11 @@ test('folder metadata comes from its own pane even when a child folder has the s
   await assert.rejects(executeWorkflow(command, spec, perform), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(toggles, 2, 'retry only after a click that left the pane closed');
   selected = false;
+  assert.deepEqual(await executeWorkflow(command, byId, perform), result);
+  assert.equal(toggles, 2);
+  destination = folderUrl.replace('synthetic_folder_1234', 'different_folder_1234');
+  await assert.rejects(executeWorkflow(command, byId, perform), { code: 'EDITORS_TARGET_UNVERIFIED', stage: 'drive_metadata_target' });
+  destination = folderUrl;
   open = false;
   staleAfterOpen = true;
   assert.deepEqual(await executeWorkflow(command, spec, perform), result);

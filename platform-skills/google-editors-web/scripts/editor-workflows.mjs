@@ -153,6 +153,19 @@ export function editorLink(value, requiredKind) {
   return { kind, id, url: url.href, ...(navigation.href !== url.href ? { navigationUrl: navigation.href } : {}) };
 }
 
+function driveMetadataSpec(link, title) {
+  const options = title === undefined ? {} : { title };
+  if (link.kind === 'drive-file' || link.kind === 'drive-folder') return { ...link, ...options };
+  // The viewer displays properties of the whole editor file. Keep only the
+  // resource key for navigation and give the caller a canonical file link.
+  const original = new URL(link.url), viewer = new URL(`${DRIVE}/file/d/${link.id}/view`);
+  const resourceKey = new URL(link.navigationUrl ?? link.url).searchParams.get('resourcekey');
+  if (resourceKey) viewer.searchParams.set('resourcekey', resourceKey);
+  original.search = '';
+  original.hash = '';
+  return { ...editorLink(viewer.href, 'drive-file'), ...options, metadataTarget: { kind: link.kind, url: original.href } };
+}
+
 export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'export-file',
   'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
@@ -390,21 +403,15 @@ export function parseWorkflow(name, raw) {
   // native editor links and let the host verify the opened document as usual.
   const sourceKind = { 'create-presentation-from-template': 'presentation', 'duplicate-sheet-in-new-spreadsheet': 'spreadsheets' }[name];
   const rawId = /^[A-Za-z0-9_-]{12,180}$/u.test(spec.url);
-  const source = sourceKind && rawId ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit`
-    : (driveFileVersionCommands.includes(name) || name === 'read-drive-metadata') && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
-  const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
-  if (name === 'read-drive-metadata') {
-    if (link.kind === 'drive-file' || link.kind === 'drive-folder') return { ...spec, ...link };
-    // Google opens the same file ID in its native Drive viewer. Its
-    // properties belong to the whole file even when the editor link points
-    // to a tab, cell or slide. Keep only the resource key for navigation.
-    const original = new URL(link.url), viewer = new URL(`${DRIVE}/file/d/${link.id}/view`);
-    const resourceKey = new URL(link.navigationUrl ?? link.url).searchParams.get('resourcekey');
-    if (resourceKey) viewer.searchParams.set('resourcekey', resourceKey);
-    original.search = '';
-    original.hash = '';
-    return { ...spec, ...editorLink(viewer.href, 'drive-file'), metadataTarget: { kind: link.kind, url: original.href } };
+  if (name === 'read-drive-metadata' && rawId) {
+    // Let the user's Drive UI choose the resource type. The requested ID
+    // still has to match the browser's verified destination after redirect.
+    return { ...spec, id: spec.url, url: `${DRIVE}/open?id=${spec.url}`, openByDriveId: true };
   }
+  const source = sourceKind && rawId ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit`
+    : driveFileVersionCommands.includes(name) && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
+  const link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
+  if (name === 'read-drive-metadata') return driveMetadataSpec(link, spec.title);
   if (name === 'copy-file' || name === 'create-presentation-from-template') {
     // Both operations copy the entire file. Strip the presentation position
     // and tab selectors, while keeping any resource key in the navigation URL.
@@ -609,6 +616,12 @@ class Editor {
     let observed;
     try { observed = editorLink(frame.documentReference, this.spec.kind); }
     catch { throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage); }
+    if (this.spec.openByDriveId) {
+      // A shortcut can open a different file. Its properties must never be
+      // returned as the properties of the ID that the user supplied.
+      if (observed.id !== this.spec.id) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
+      return frame;
+    }
     const target = new URL(this.url);
     const address = new URL(observed.url);
     if (target.pathname !== address.pathname
@@ -1044,6 +1057,28 @@ async function readDriveMetadata(editor, opened) {
     await delay(180);
   } while (performance.now() < until);
   throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function openDriveMetadata(editor, driveFolderDetails) {
+  let opened;
+  if (editor.spec.openByDriveId) {
+    editor.stage = 'drive_metadata_target';
+    const observed = await editor.reopen();
+    const link = editorLink(observed.documentReference);
+    const exact = new Editor(editor.perform, driveMetadataSpec(link, editor.spec.title), editor.platform);
+    exact.pinSession(observed);
+    // A folder or regular file is already open on its exact Drive route.
+    // Native editors still need the viewer of that same ID for its panel.
+    if (!exact.spec.metadataTarget) opened = exact.verifyTarget(observed);
+    editor = exact;
+  }
+  if (editor.spec.kind === 'drive-folder') {
+    if (!driveFolderDetails) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    // The title of the folder is sometimes still generic at first paint.
+    // The properties read checks the loaded page and its native pane together.
+    return readDriveMetadata(editor, opened ?? await editor.reopen());
+  }
+  return readDriveMetadata(editor, editor.verifyTitle(opened ?? await editor.reopen()));
 }
 
 async function addSheet(editor) {
@@ -2992,7 +3027,7 @@ async function readDirectDocument(name, editor, spec) {
   }
 }
 
-export async function executeWorkflow(name, spec, perform, { platform = process.platform, driveCollectionControls = false } = {}) {
+export async function executeWorkflow(name, spec, perform, { platform = process.platform, driveCollectionControls = false, driveFolderDetails = true } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
   const editor = new Editor(perform, spec, platform, directRead);
@@ -3025,14 +3060,9 @@ export async function executeWorkflow(name, spec, perform, { platform = process.
     }
     return downloadDriveOriginal(editor);
   }
-  if (name === 'read-drive-metadata' && spec.kind === 'drive-folder') {
-    // The title of the folder is sometimes still generic at first paint.
-    // The properties read checks the loaded page and its native pane together.
-    return readDriveMetadata(editor, await editor.reopen());
-  }
+  if (name === 'read-drive-metadata') return openDriveMetadata(editor, driveFolderDetails);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
-  if (name === 'read-drive-metadata') return readDriveMetadata(editor, opened);
   if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
   if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
