@@ -213,6 +213,11 @@ function driveMetadataSpec(link, title) {
   return { ...editorLink(viewer.href, 'drive-file'), ...options, metadataTarget: { kind: link.kind, url: original.href } };
 }
 
+function copyFolderAddress(value) {
+  return [myDrive, 'root'].includes(value) ? { kind: 'drive-folder', url: myDrive, collection: true }
+    : editorLink(nativeFileId.test(value) ? DRIVE + '/drive/folders/' + value : value, 'drive-folder');
+}
+
 function assertExportKind(kind, format, layout, documentTabScope) {
   const rule = downloadFormats[format];
   if (!(rule.kinds ?? [rule.kind]).includes(kind) || layout != null && kind !== 'spreadsheets'
@@ -657,6 +662,7 @@ export function parseWorkflow(name, raw) {
     if (name !== 'copy-document') optional.push('newTitle');
   }
   if (folderCopyCommands.includes(name)) optional.push('destinationFolderUrl');
+  if (name === 'copy-file') optional.push('sourceFolderUrl');
   if (name === 'append-sheet-rows') optional.push('column');
   if (name === 'duplicate-sheet-in-new-spreadsheet') optional.push('newSheetName');
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
@@ -726,8 +732,7 @@ export function parseWorkflow(name, raw) {
     if (typeof value !== 'string' || Object.hasOwn(spec, 'destination') && ![myDrive, 'root'].includes(value)) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
-    destinationFolder = [myDrive, 'root'].includes(value) ? { kind: 'drive-folder', url: myDrive, collection: true }
-      : editorLink(nativeFileId.test(value) ? DRIVE + '/drive/folders/' + value : value, 'drive-folder');
+    destinationFolder = copyFolderAddress(value);
   }
   if (visiblePage && !['current', 'next', 'previous'].includes(spec.view)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'read-document-section' && !visiblePage && (!Number.isSafeInteger(spec.offset) || spec.offset < 0
@@ -856,6 +861,17 @@ export function parseWorkflow(name, raw) {
       link.navigationUrl = navigation.href;
     }
   }
+  const ordinaryCopy = name === 'copy-file' && link.kind === 'drive-file';
+  if (ordinaryCopy) {
+    if (typeof spec.sourceFolderUrl !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const sourceFolder = copyFolderAddress(spec.sourceFolderUrl);
+    if (destinationFolder && destinationFolder.url !== sourceFolder.url || spec.destination === 'my_drive' && !sourceFolder.collection) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    if (spec.newTitle != null && !validNewTitle(spec.newTitle, 'drive-file')) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return { ...spec, ...link, sourceFolder };
+  }
+  if (Object.hasOwn(spec, 'sourceFolderUrl') && name === 'copy-file') throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (editorCopyCommands.includes(name) && !['document', 'spreadsheets', 'presentation'].includes(link.kind)) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
@@ -4401,6 +4417,72 @@ async function selectDriveFileForAction(editor) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
+async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, selectedControlMatch) {
+  if (!driveCollectionControls || !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+  viewer.stage = 'drive_copy_original';
+  const opened = viewer.verifyTitle(await viewer.reopen());
+  const title = visibleEditorTitle(opened.title, 'drive-file');
+  if (!title) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', viewer.stage);
+  const original = await downloadDriveOriginal(viewer, true);
+  const verifyBytes = (file, editor) => readExportBytes(file, file.mimeType, editor.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
+  try { await verifyBytes(original, viewer); }
+  catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', viewer.stage); }
+
+  const folder = new Editor(viewer.perform, spec.sourceFolder, viewer.platform);
+  folder.sessionId = viewer.sessionId;
+  const candidateNames = new Set([`Copy of ${title}`, `Копия ${title}`]);
+  const before = new Set((await driveCopiesInFolder(folder, name => candidateNames.has(name), spec.kind)).map(file => file.id));
+  if (!await findDriveChild(folder, spec, title)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_copy_selection');
+
+  folder.stage = 'drive_copy_selection';
+  const requiredSelection = { role: 'row', attribute: 'data-id', value: spec.id };
+  const readAction = async (role, labels) => {
+    const frame = await folder.observe({ controlMatch: { role, labels, requiredSelection } });
+    const [item] = frame.controls;
+    if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length !== 1
+      || item.role !== role || !labels.includes(item.label)) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', folder.stage);
+    }
+    return { frame, item };
+  };
+  // Open the same selected-row menu used by Drive versions. Its Make a
+  // copy item is the only publishing click and Chromium rechecks the ID
+  // after hovering the item, so an equal title cannot become the source.
+  await folder.click(await readAction('button', driveFileVersionControls.more));
+  const action = await readAction('menuitem', UI.copy);
+  let reference, diagnostic;
+  try { await folder.click(action); } catch (error) { diagnostic = error?.browser; }
+  try {
+    const until = performance.now() + 8_000;
+    do {
+      const current = await driveCopiesInFolder(folder, name => candidateNames.has(name), spec.kind);
+      const ids = new Set(current.map(file => file.id));
+      const fresh = current.filter(file => file.id !== spec.id && !before.has(file.id));
+      if (fresh.length > 1 || [...before].some(id => !ids.has(id))) break;
+      if (fresh.length) { [reference] = fresh; break; }
+      await delay(240);
+    } while (performance.now() < until);
+    if (reference) {
+      if (!await findDriveChild(folder, spec, title)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
+      const copy = new Editor(viewer.perform, editorLink(reference.url, 'drive-file'), viewer.platform);
+      copy.sessionId = viewer.sessionId;
+      await copy.reopen();
+      const saved = await downloadDriveOriginal(copy, true);
+      await verifyBytes(saved, copy);
+      if (saved.sha256 !== original.sha256 || saved.sizeBytes !== original.sizeBytes) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
+      if (spec.newTitle != null) {
+        const named = await renameDriveOriginal(copy, await copy.observe(), spec.newTitle);
+        if (!await findDriveChild(folder, reference, named.title)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
+        reference = { ...reference, name: named.title };
+      }
+      return { outcome: 'verified', kind: reference.kind, id: reference.id, url: reference.url,
+        name: reference.name, parentUrl: folder.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256 };
+    }
+  } catch (error) { diagnostic ??= error?.browser; }
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_copy_readback', 'unknown', diagnostic),
+    { reference: reference?.url });
+}
+
 const driveFileVersionControls = {
   more: ['More actions', 'Другие действия'],
   info: ['File information', 'Информация о файле'],
@@ -4743,14 +4825,14 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
   throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown', browser), { reference });
 }
 
-async function officeCopiesInFolder(folder, title, kind) {
+async function driveCopiesInFolder(folder, matches, kind) {
   const opened = await folder.reopen();
   const candidates = [];
   let cursor;
   do {
-    const page = await driveOrderedPage(folder, opened, { limit: 50, cursor }, { includeLinks: false });
+    const page = await driveOrderedPage(folder, opened, { ...folder.spec, limit: 50, cursor }, { includeLinks: false });
     for (const { name, rowIndex } of page.items) {
-      if (name !== title) continue;
+      if (!matches(name)) continue;
       const file = await driveRowReference(folder, name, rowIndex, page.rowCount);
       if (file.kind === kind) candidates.push(file);
     }
@@ -4771,7 +4853,7 @@ async function convertUploadedOfficeFile(folder, original, spec) {
   source.sessionId = folder.sessionId;
   try {
     source.stage = 'office_conversion_prepare';
-    const before = new Set((await officeCopiesInFolder(folder, title, kind)).map(file => file.id));
+    const before = new Set((await driveCopiesInFolder(folder, name => name === title, kind)).map(file => file.id));
     const warm = await source.reopen();
     await waitForDriveObservation(source, warm, frame => frame.nextControlsOffset !== null
       || frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)));
@@ -4801,7 +4883,7 @@ async function convertUploadedOfficeFile(folder, original, spec) {
       }
       await delay(250);
     } while (performance.now() < until);
-    const found = (await officeCopiesInFolder(folder, title, kind))
+    const found = (await driveCopiesInFolder(folder, name => name === title, kind))
       .filter(file => file.id !== original.id && !before.has(file.id) && (!candidate || candidate.id === file.id));
     if (found.length !== 1) throw new EditorFailure('EDITORS_ACTION_UNKNOWN', source.stage, 'unknown');
     [converted] = found;
@@ -5271,6 +5353,9 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'bulk-update-file-comments') {
     await editor.openExactEditor();
     return bulkUpdateFileComments(editor, spec);
+  }
+  if (name === 'copy-file' && spec.kind === 'drive-file') {
+    return copyOrdinaryDriveFile(editor, spec, driveCollectionControls, selectedControlMatch);
   }
   if (editorCopyCommands.includes(name)) {
     const preparedDestination = spec.destinationFolder && !spec.destinationFolder.collection

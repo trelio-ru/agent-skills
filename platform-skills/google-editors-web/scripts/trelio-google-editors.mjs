@@ -356,6 +356,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const autoDriveRead = host.VISUAL_INTERNAL_DRIVE_READ_API === 'trelio.visual-internal-drive-read/v1';
+    if (operation === 'copy-file' && parsed.spec.kind === 'drive-file' && (!driveCollectionControls || !selectedControlMatch
+      || !autoDriveRead || !originalAttachment || parsed.spec.newTitle != null
+      && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (['import-office-file', 'convert-office-file'].includes(operation)
       && (!driveCollectionControls || !embeddedText)) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     const perform = (op, { internalDriveRead, ...args }) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',

@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { runEditors } from '../scripts/trelio-google-editors.mjs';
@@ -13,6 +17,106 @@ const title = 'Requested copy';
 const kind = { 'copy-file': 'spreadsheets', 'create-presentation-from-template': 'presentation' };
 const editorUrl = (type, id) => 'https://docs.google.com/' + type + '/d/' + id + '/edit';
 const parse = (command, spec) => parseWorkflow(command, JSON.stringify(spec));
+
+test('ordinary Drive copy fences the source row and verifies a new ID and bytes in that folder', async t => {
+  const command = 'copy-file';
+  const sourceTitle = 'Original.txt';
+  const copyTitle = 'Copy of ' + sourceTitle;
+  const viewer = id => 'https://drive.google.com/file/d/' + id + '/view';
+  const original = viewer(sourceId), copied = viewer(copyId);
+  const bytes = Buffer.from('exact source bytes'), checksum = createHash('sha256').update(bytes).digest('hex');
+  const directory = await mkdtemp(join(tmpdir(), 'ordinary-drive-copy-'));
+  t.after(() => rm(directory, { force: true, recursive: true }));
+  const spec = parse(command, { url: original, sourceFolderUrl: folderId, destinationFolderUrl: folder });
+  assert.throws(() => parse(command, { url: original }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse(command, { url: original, sourceFolderUrl: folderId, destinationFolderUrl: root }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse(command, { url: editorUrl('document', sourceId), sourceFolderUrl: folderId }), /EDITORS_SPEC_INVALID/u);
+  assert.equal(parse(command, { url: original, sourceFolderUrl: 'root' }).sourceFolder.url, root);
+
+  function fixture({ lostReply = false, wrongBytes = false, shiftSelection = false } = {}) {
+    let url = original, selected, menu = false, copyClicks = 0, downloads = 0;
+    const identifiers = [], locationReads = [], rows = [[otherId, sourceTitle], [sourceId, sourceTitle], ['old_drive_copy_01', copyTitle]];
+    const ready = () => ({ state: 'ready', sessionId: 'native-copy-test' });
+    const control = (role, label, x, y = 30) => ({ role, label, x, y });
+    async function perform(op, args) {
+      if (op === 'navigate') {
+        assert.ok([original, copied, folder].includes(args.url));
+        url = args.url;
+        locationReads.push(url);
+        menu = false;
+        selected = undefined;
+        return ready();
+      }
+      if (op === 'click') {
+        assert.equal(url, folder);
+        if (args.y === 100) selected = rows[args.x - 1][0];
+        else if (args.x === 50) {
+          assert.equal(selected, sourceId);
+          menu = true;
+        } else {
+          assert.equal(args.x, 60);
+          assert.equal(selected, sourceId);
+          assert.ok(menu);
+          assert.equal(++copyClicks, 1);
+          rows.push([copyId, copyTitle]);
+          menu = false;
+          if (lostReply) return { ...ready(), state: 'error', reason: 'stale_frame' };
+        }
+        return ready();
+      }
+      if (op === 'capture-copy-link') {
+        identifiers.push(selected);
+        return { ...ready(), kind: 'trelio.browser-copied-reference/v1', url: viewer(selected) };
+      }
+      if (op === 'download-attachment') {
+        assert.equal(args.internalDriveRead, true);
+        const content = wrongBytes && url === copied ? Buffer.from('different source bytes') : bytes;
+        const filePath = join(directory, `${wrongBytes}-${++downloads}.txt`);
+        await writeFile(filePath, content);
+        return { ...ready(), kind: 'trelio.browser-file/v1', sizeBytes: content.length, filePath, expiresAt: Date.now() + 90_000,
+          sha256: createHash('sha256').update(content).digest('hex'), mimeType: 'text/plain' };
+      }
+      assert.equal(op, 'read-text');
+      let controls;
+      if (args.controlMatch) {
+        const { role, labels, requiredSelection } = args.controlMatch;
+        assert.deepEqual(requiredSelection, { role: 'row', attribute: 'data-id', value: sourceId });
+        if (role === 'button') {
+          assert.ok(labels.includes('More actions'));
+          controls = [control(role, 'More actions', 50)];
+        } else {
+          assert.ok(menu && labels.includes('Make a copy'));
+          controls = shiftSelection ? [] : [control(role, 'Make a copy', 60)];
+        }
+      } else if (args.controlView === 'rows') {
+        controls = rows.map(([id, name], index) => ({ ...control('row', name, index + 1, 100),
+          rowIndex: index + 1, selected: selected === id }));
+      } else controls = url !== folder ? [control('button', 'Download', 12)]
+        : selected ? [control('button', 'Copy link', 20)] : [];
+      return { ...ready(), kind: 'trelio.browser-text/v1', documentReference: url,
+        frameId: 'frame', title: (url === original ? sourceTitle : url === copied ? copyTitle : 'Destination') + ' - Google Drive',
+        text: '', controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+        scanLimited: false, nextControlsOffset: null,
+        ...(args.controlView === 'rows' ? { rowViewport: { rowCount: rows.length, top: 0, remaining: 0, height: 100 } } : {}),
+      };
+    }
+    return { identifiers, locationReads, clickCount: () => copyClicks,
+      run: () => executeWorkflow(command, spec, perform, { driveCollectionControls: true, selectedControlMatch: true }) };
+  }
+  const once = fixture({ lostReply: true });
+  const expected = { outcome: 'verified', kind: 'drive-file', id: copyId, url: copied, name: copyTitle,
+    parentUrl: folder, sizeBytes: bytes.length, sha256: checksum };
+  assert.deepEqual(await once.run(), expected);
+  assert.equal(once.clickCount(), 1);
+  assert.ok(once.identifiers.includes(otherId) && once.identifiers.includes('old_drive_copy_01'));
+  assert.ok(!once.locationReads.includes(viewer(otherId)), 'names cannot authorize a different viewer or action');
+  const shifted = fixture({ shiftSelection: true });
+  await assert.rejects(shifted.run(), { code: 'EDITORS_UI_UNSUPPORTED', outcome: 'not_dispatched' });
+  assert.equal(shifted.clickCount(), 0);
+  const mismatched = fixture({ wrongBytes: true });
+  await assert.rejects(mismatched.run(), { code: 'EDITORS_ACTION_UNKNOWN', reference: copied });
+  assert.equal(mismatched.clickCount(), 1);
+});
 
 test('native copy destinations accept exact folder links, native IDs and My Drive', () => {
   for (const [command, type] of Object.entries(kind)) {
