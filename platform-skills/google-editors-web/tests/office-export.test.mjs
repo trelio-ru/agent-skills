@@ -7,7 +7,8 @@ import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure, exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
+import { exportedDocumentFootnotes, exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure,
+  exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
 
 // Assemble minimal synthetic directory/local records with real raw Deflate.
@@ -1038,7 +1039,9 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
     'word/document.xml': '<w:document><w:body>'
       + '<w:p><w:r><w:t>A😀</w:t></w:r></w:p>'
       + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table text does not shift the paragraph sequence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
-      + '<w:p/><w:p><w:r><w:t>last</w:t></w:r></w:p></w:body></w:document>',
+      + '<w:p/><w:p><w:r><w:t>last</w:t><w:footnoteReference w:id="4"/></w:r></w:p></w:body></w:document>',
+    'word/_rels/document.xml.rels': '<Relationships><Relationship Id="linked" Type="ooxml/footnotes" Target="footnotes.xml"/></Relationships>',
+    'word/footnotes.xml': '<w:footnotes><w:footnote w:id="4"><w:p><w:r><w:t>Source 📄</w:t></w:r></w:p></w:footnote></w:footnotes>',
   });
   await writeFile(filePath, archive);
   const id = 'synthetic_doc_tab_book', tabId = 't.check', command = 'read-document-structure';
@@ -1053,6 +1056,7 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   assert.throws(() => parse({ tabId: 'other' }), { code: 'EDITORS_TARGET_INVALID' });
   assert.throws(() => parse({ exportedIndexWithin: 0, paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ exportedIndexWithin: -1 }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ view: 'footnotes', paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
 
   function run(spec, tool = command, { wrongTab = false, changeAfter = false } = {}) {
     let menu = 0, frameId = 0, downloaded = false;
@@ -1087,6 +1091,12 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   ];
   const envelope = { representation: 'docx_export', offsetUnit: 'utf16_paragraph_text', tabId, url, nextOffset: null };
   assert.deepEqual(await run({ ...spec, view: 'text' }), { ...envelope, items: paragraphs });
+  const footnotes = parse({ view: 'footnotes' });
+  const footnoteEnvelope = { ...envelope, offsetUnit: 'utf16_footnote_paragraph_text' };
+  assert.deepEqual(await run(footnotes, command), { ...footnoteEnvelope, items: [{ exportId: '4', blocks: [
+    { kind: 'paragraph', text: 'Source 📄', offset: 0, endOffset: 9 },
+  ] }] });
+  assert.deepEqual(await run({ ...footnotes, offset: 1 }), { ...footnoteEnvelope, items: [] });
   for (const [exportedIndexWithin, paragraph] of [[2, 0], [3, 0], [4, 1], [5, 2], [9, 2]]) {
     assert.deepEqual(await run(parse({ exportedIndexWithin })), { ...envelope, items: [paragraphs[paragraph]] });
   }
@@ -1096,7 +1106,39 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
     ...envelope, items: [{ paragraph: 3, startOffset: 5, endOffset: 9 }],
   });
   await assert.rejects(run(spec, command, { wrongTab: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
-  await assert.rejects(run(spec, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(run(footnotes, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+});
+
+test('DOCX footnotes follow body reference order and only expand the related internal part', () => {
+  const paragraph = content => '<w:p><w:r>' + content + '</w:r></w:p>';
+  const reference = id => `<w:footnoteReference w:id="${id}"/>`;
+  const note = (id, body, type = 'normal') => `<w:footnote w:id="${id}" w:type="${type}">${body}</w:footnote>`;
+  const wrap = body => '<w:document><w:body>' + body + '</w:body></w:document>';
+  const link = (target, mode = 'Internal') => '<Relationships><Relationship Id="notePart" Type="ooxml/footnotes" '
+    + `Target="${target}" TargetMode="${mode}"/></Relationships>`;
+  const files = {
+    'word/document.xml': wrap('<w:p><w:del><w:r>' + reference(99) + '</w:r></w:del><w:r>' + reference(7)
+      + '</w:r></w:p><w:tbl><w:tr><w:tc>' + paragraph(reference(0)) + '</w:tc></w:tr></w:tbl>' + paragraph(reference(7))),
+    'word/_rels/document.xml.rels': link('/word/footnotes3.xml'),
+    'word/footnotes.xml': '<w:footnotes>' + note(7, paragraph('<w:t>Wrong part</w:t>')) + '</w:footnotes>',
+    'word/footnotes3.xml': '<w:footnotes>' + note(-1, paragraph('<w:separator/>'), 'separator')
+      + note(0, paragraph('<w:footnoteRef/><w:t>Second</w:t>'))
+      + note(7, paragraph('<w:footnoteRef/><w:t>First</w:t>') + paragraph('<w:t>Line two</w:t>'))
+      + note(99, paragraph('<w:t>Orphaned from deletion</w:t>')) + '</w:footnotes>',
+  };
+  const read = () => [...exportedDocumentFootnotes(fixtureArchive(files))];
+  assert.deepEqual(read(), [
+    { exportId: '7', blocks: [{ kind: 'paragraph', text: 'First', offset: 0, endOffset: 5 },
+      { kind: 'paragraph', text: 'Line two', offset: 6, endOffset: 14 }] },
+    { exportId: '0', blocks: [{ kind: 'paragraph', text: 'Second', offset: 0, endOffset: 6 }] },
+  ]);
+  files['word/_rels/document.xml.rels'] = link('https://example.invalid/footnotes.xml', 'External');
+  assert.throws(read, /EDITORS_OFFICE_EXPORT_INVALID/u);
+  files['word/_rels/document.xml.rels'] = link('footnotes.xml');
+  assert.throws(read, /EDITORS_OFFICE_EXPORT_INVALID/u);
+  files['word/document.xml'] = wrap(paragraph('<w:t>Plain</w:t>'));
+  delete files['word/_rels/document.xml.rels'];
+  assert.deepEqual(read(), []);
 });
 
 test('DOCX structure keeps UTF-16 paragraph locations and nested merged tables separate', () => {

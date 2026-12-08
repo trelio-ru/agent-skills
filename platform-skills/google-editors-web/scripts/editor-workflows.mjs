@@ -1,6 +1,7 @@
 import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
-import { exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure, exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
+import { exportedDocumentFootnotes, exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure,
+  exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, isAbsolute } from 'node:path';
@@ -609,9 +610,10 @@ export function parseWorkflow(name, raw) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (structural) {
-    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables']
+    const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables', 'footnotes']
       : ['slides', 'outline', 'tables', 'elements', 'notes', 'properties'];
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
+      || spec.view === 'footnotes' && (Object.hasOwn(spec, 'paragraph') || Object.hasOwn(spec, 'exportedIndexWithin'))
       || ['slide', 'paragraph'].some(key => Object.hasOwn(spec, key) && (!Number.isSafeInteger(spec[key]) || spec[key] < 1))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
@@ -4003,6 +4005,10 @@ async function readOfficeStructure(name, editor, spec) {
   if (name === 'read-presentation-structure') return readPresentationStructure(editor, spec);
   const paragraphs = [];
   const archive = await officeExport(editor, 'docx');
+  if (spec.view === 'footnotes') {
+    return { representation: 'docx_export', offsetUnit: 'utf16_footnote_paragraph_text', ...documentTabEvidence(editor),
+      ...pageExport(exportedDocumentFootnotes(archive), spec.offset) };
+  }
   const blocks = exportedDocumentStructure(archive).map(block => {
     if (block.kind !== 'paragraph') return block;
     const item = { ...block, paragraph: paragraphs.length + 1 };

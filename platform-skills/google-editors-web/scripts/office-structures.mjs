@@ -649,13 +649,17 @@ function wordTable(body) {
   });
 }
 
-export function exportedDocumentStructure(archive) {
-  const document = first(openOfficeParts(archive)('word/document.xml'), 'w:document');
+function documentBody(read) {
+  const document = first(read('word/document.xml'), 'w:document');
   const body = document && first(document.inner, 'w:body');
   if (!body) invalid();
+  return body.inner;
+}
+
+function wordBlocks(fragment) {
   const blocks = [];
   let offset = 0;
-  for (const block of children(body.inner)) {
+  for (const block of children(fragment)) {
     if (block.name === 'w:p') {
       const text = wordText(block.inner);
       const props = first(block.inner, 'w:pPr');
@@ -668,6 +672,53 @@ export function exportedDocumentStructure(archive) {
     }
   }
   return blocks;
+}
+
+export function exportedDocumentStructure(archive) {
+  return wordBlocks(documentBody(openOfficeParts(archive)));
+}
+
+function footnoteId(attributes) {
+  const value = attributes['w:id'];
+  const id = Number(value);
+  if (!/^[+-]?\d+$/u.test(value ?? '') || !Number.isSafeInteger(id)) invalid();
+  return id;
+}
+
+export function* exportedDocumentFootnotes(archive) {
+  const read = openOfficeParts(archive);
+  const order = new Set();
+  let removed = 0;
+  for (const [token, name] of documentBody(read).matchAll(tag)) {
+    // Keep references in body order, including ones in table cells. Deleted
+    // runs and the source of a tracked move cannot attach a visible footnote.
+    if (name === 'w:del' || name === 'w:moveFrom') {
+      if (!token.endsWith('/>')) removed += token.startsWith('</') ? -1 : 1;
+    } else if (!removed && name === 'w:footnoteReference' && !token.startsWith('</')) {
+      order.add(footnoteId(xmlAttributes(token)));
+    }
+  }
+  if (!order.size) return;
+  const parts = relationshipRecords(read, 'word/_rels/document.xml.rels')
+    .filter(({ attributes }) => attributes.Type?.endsWith('/footnotes'));
+  if (parts.length !== 1) invalid();
+  const { Target, TargetMode } = parts[0].attributes;
+  const part = /^\/?(?:word\/)?(footnotes\d*\.xml)$/u.exec(Target ?? '')?.[1];
+  if (!part || TargetMode && TargetMode !== 'Internal') invalid();
+  const root = first(read('word/' + part), 'w:footnotes');
+  if (!root) invalid();
+  const notes = new Map();
+  for (const note of nodes(root.inner, 'w:footnote')) {
+    const type = note.attributes['w:type'] ?? 'normal';
+    const id = footnoteId(note.attributes);
+    if (!order.has(id)) continue;
+    if (type !== 'normal' || notes.has(id)) invalid();
+    notes.set(id, note);
+  }
+  if (notes.size !== order.size) invalid();
+  // Only definitions linked from this body are content. Separator entries,
+  // orphan definitions and other archive parts never become footnotes.
+  for (const id of order) yield { exportId: String(id), blocks: wordBlocks(notes.get(id).inner) };
 }
 
 function drawingTables(xml) {
