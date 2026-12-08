@@ -3116,11 +3116,11 @@ async function exportSheetPdf(editor, layout) {
   return receipt;
 }
 
-async function selectSheetForRead(editor, sheet, knownTabs) {
+async function selectSheetForRead(editor, sheet, readTabs = async () => exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'))) {
   editor.requireActiveSheet();
   let selected = sheet === null ? null : await selectSheet(editor, sheet, { allowMissingMenuItem: true });
   if (!selected) {
-    const tabs = knownTabs ?? exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
+    const tabs = await readTabs();
     const target = sheet === null ? tabs[0] : tabs.find(tab => displayText(tab.name) === sheet);
     if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     // All sheets exposes visible tabs only. Unhiding a physical first tab
@@ -3142,7 +3142,7 @@ async function selectSheetForRead(editor, sheet, knownTabs) {
       // button without a selected flag. Prove the omission against the full
       // set of other visible tabs from the same verified workbook.
       const offered = await listSheetMenuNames(editor);
-      if (offered.length !== others.length || !others.every(name => offered.includes(name))) {
+      if (offered.length !== others.length || new Set(others).size !== others.length || !others.every(name => offered.includes(name))) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
     }
@@ -3566,23 +3566,19 @@ async function bulkUpdateFileComments(editor, spec) {
   let exportedTabs;
   const select = async sheet => {
     editor.stage = 'sheet_comment_target';
-    const target = await selectSheet(editor, sheet, { allowMissingMenuItem: true });
-    const url = target?.url ?? editor.url;
+    await selectSheetForRead(editor, sheet, async () => {
+      // Some layouts omit the active sheet from the All sheets menu. Reuse
+      // the complete omitted-tab proof against one verified workbook export.
+      // The exact name must also refer to a grid in the original workbook.
+      exportedTabs ??= exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
+      const worksheet = exportedTabs.find(tab => tab.name === sheet && tab.state === 'visible');
+      if (!worksheet || worksheet.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      return exportedTabs;
+    });
+    const url = editor.url;
     if ((pinned && pinned !== new URL(url).hash) || (planned.has(sheet) && planned.get(sheet) !== url)) {
       throw new EditorFailure('EDITORS_TARGET_INVALID', editor.stage);
     }
-    if (!target) {
-      // Google can omit both the selected option and the All sheets button.
-      // One visible worksheet in the verified workbook can be tied to the
-      // browser's active gid. Excel's internal sheet ID is unrelated.
-      exportedTabs ??= exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
-      const visible = exportedTabs.filter(tab => tab.state === 'visible');
-      if (visible.length !== 1 || visible[0].name !== sheet || visible[0].chartSheet) {
-        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-      }
-    }
-    editor.url = url;
-    editor.navigationUrl = undefined;
     return url;
   };
   for (const { sheet } of spec.comments) {
@@ -4938,7 +4934,7 @@ async function readWorkbookSheetReferences(editor, spec, archive) {
     if (sheet.state !== 'visible') { items.push(sheet); continue; }
     editor.requireActiveSheet();
     const before = editor.url;
-    if (visible.length > 1) await selectSheetForRead(editor, displayText(sheet.name), sheets);
+    if (visible.length > 1) await selectSheetForRead(editor, displayText(sheet.name), () => sheets);
     changedTab ||= editor.url !== before;
     const url = editorLink(editor.url, 'spreadsheets').url;
     const gid = new URLSearchParams(new URL(url).hash.slice(1)).get('gid');
