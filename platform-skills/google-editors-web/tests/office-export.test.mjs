@@ -1441,9 +1441,22 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
 
 test('a thumbnail downloads one native PNG with the exact slide pinned before and after the click', async () => {
   const url = `${presentationUrl}#slide=id.synthetic_slide`;
-  const parse = address => parseWorkflow('export-slide-thumbnail', JSON.stringify({ url: address }));
-  assert.throws(() => parse(presentationUrl), /EDITORS_TARGET_INVALID/u);
-  assert.throws(() => parse(`${url}&slide=id.second`), /EDITORS_TARGET_INVALID/u);
+  const parse = spec => parseWorkflow('export-slide-thumbnail', JSON.stringify(spec));
+  const id = new URL(presentationUrl).pathname.split('/')[3];
+  const connector = { presentation_id: id, slide_object_id: 'synthetic_slide' };
+  const expected = parse({ url });
+  assert.deepEqual(parse(connector), expected);
+  assert.deepEqual(parse({ presentation_url: id, slide_object_id: 'synthetic_slide' }), expected);
+  assert.deepEqual(parse({ ...connector, presentation_url: url }), expected);
+  assert.equal(parse({ ...connector, presentation_url: `${presentationUrl}?resourcekey=0-test` }).navigationUrl,
+    `${presentationUrl}?resourcekey=0-test#slide=id.synthetic_slide`);
+  assert.throws(() => parse({ url: presentationUrl }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parse({ url: `${url}&slide=id.second` }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parse({ ...connector, presentation_url: `${presentationUrl}#slide=id.second` }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parse({ ...connector, presentation_id: 'other_presentation_id', presentation_url: url }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parse({ ...connector, presentation_url: 'https://other.invalid/presentation/d/' + id + '/edit' }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parse({ ...connector, slide_object_id: 1 }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse({ ...connector, thumbnail_size: 'MEDIUM' }), /EDITORS_UI_UNSUPPORTED/u);
   let page = 'editor', slide = url, downloads = 0, changeAfter = false;
   async function perform(operation, args) {
     const frame = { state: 'ready', sessionId: 'native', documentReference: slide };
@@ -1460,13 +1473,13 @@ test('a thumbnail downloads one native PNG with the exact slide pinned before an
     if (changeAfter) slide = `${presentationUrl}#slide=id.second`;
     return { ...frame, kind: 'trelio.browser-file/v1', mimeType: 'image/png' };
   }
-  const result = await executeWorkflow('export-slide-thumbnail', parse(url), perform);
+  const result = await executeWorkflow('export-slide-thumbnail', parse(connector), perform);
   assert.equal(result.mimeType, 'image/png');
   assert.equal(downloads, 1);
   changeAfter = true;
-  await assert.rejects(executeWorkflow('export-slide-thumbnail', parse(url), perform), /EDITORS_TARGET_UNVERIFIED/u);
+  await assert.rejects(executeWorkflow('export-slide-thumbnail', expected, perform), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(downloads, 2);
-  await assert.rejects(executeWorkflow('export-slide-thumbnail', parse(url), perform), /EDITORS_TARGET_UNVERIFIED/u);
+  await assert.rejects(executeWorkflow('export-slide-thumbnail', parse(connector), perform), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(downloads, 2, 'a neighboring slide must never receive the PNG click');
 });
 

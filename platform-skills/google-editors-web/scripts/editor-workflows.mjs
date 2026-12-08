@@ -217,6 +217,45 @@ function driveMetadataSpec(link, title) {
   return { ...editorLink(viewer.href, 'drive-file'), ...options, metadataTarget: { kind: link.kind, url: original.href } };
 }
 
+function nativeSlideAnchor(source) {
+  const anchors = new URL(source).hash.slice(1);
+  const values = new URLSearchParams(anchors).getAll('slide');
+  const id = values[0]?.match(/^id\.([A-Za-z0-9_-]{1,120})$/u)?.[1];
+  if (values.length > 1 || values.length === 1 && !id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  return id;
+}
+
+function parseSlideThumbnail(spec) {
+  const legacy = Object.hasOwn(spec, 'url');
+  const fields = legacy ? ['url', 'title'] : ['presentation_id', 'presentation_url', 'slide_object_id', 'thumbnail_size'];
+  const { url, title, presentation_id: presentationId, presentation_url: presentationUrl,
+    slide_object_id: objectId, thumbnail_size: size } = spec;
+  if (Object.keys(spec).some(key => !fields.includes(key))
+    || legacy && (typeof url !== 'string' || title !== undefined && typeof title !== 'string')
+    || !legacy && (typeof objectId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(objectId)
+      || presentationId != null && (typeof presentationId !== 'string' || !nativeFileId.test(presentationId))
+      || presentationUrl != null && typeof presentationUrl !== 'string')
+    || size !== undefined && !['SMALL', 'MEDIUM', 'LARGE'].includes(size)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const reference = legacy ? url : presentationUrl ?? presentationId;
+  if (reference == null) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const source = !legacy && nativeFileId.test(reference) ? `${EDITORS}/presentation/d/${reference}/edit` : reference;
+  const link = editorLink(source, 'presentation');
+  const linkedSlide = nativeSlideAnchor(source);
+  // The URL and each explicitly supplied ID must identify the same objects.
+  // Preserve resource keys for navigation but pin the file and slide at the
+  // native observation boundary before and after the original PNG click.
+  if (presentationId != null && presentationId !== link.id || objectId !== undefined && linkedSlide && objectId !== linkedSlide) {
+    throw new EditorFailure('EDITORS_TARGET_INVALID');
+  }
+  const slideId = objectId ?? linkedSlide;
+  if (slideId === undefined) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  if (size !== undefined) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_export');
+  const slideReference = `${link.url}#slide=id.${slideId}`;
+  const navigation = new URL(link.navigationUrl ?? link.url);
+  navigation.hash = `slide=id.${slideId}`;
+  return { ...link, ...(title !== undefined && { title }), navigationUrl: navigation.href, slideReference };
+}
+
 function copyFolderAddress(value) {
   return [myDrive, 'root'].includes(value) ? { kind: 'drive-folder', url: myDrive, collection: true }
     : editorLink(nativeFileId.test(value) ? DRIVE + '/drive/folders/' + value : value, 'drive-folder');
@@ -339,7 +378,6 @@ const fields = {
   'fetch-drive-file-version': ['folderUrl', 'revisionRef', 'view', 'offset', 'limit'],
   'list-file-revisions': ['cursor', 'limit'],
   'select-file-revision': ['revisionRef'],
-  'export-slide-thumbnail': [],
   'read-presentation': [],
   'insert-presentation-slides': ['insertions'],
   'read-document-structure': ['view', 'offset', 'paragraph'],
@@ -689,6 +727,7 @@ export function parseWorkflow(name, raw) {
     return { ...source, url: address.href, navigationUrl: navigation.href,
       destination, pickerUrl: destinationBook.href };
   }
+  if (name === 'export-slide-thumbnail') return parseSlideThumbnail(spec);
   const sharedDrives = name === 'list-shared-drives';
   if (sharedDrives || driveCollectionCommands.includes(name)) {
     const search = name === 'search-drive';
@@ -891,7 +930,7 @@ export function parseWorkflow(name, raw) {
     'import-office-file': 'drive-folder', 'convert-office-file': 'drive-folder',
     'upload-drive-file-version': 'drive-file', 'list-drive-file-versions': 'drive-file', 'fetch-drive-file-version': 'drive-file',
     'read-presentation': 'presentation', 'insert-presentation-slides': 'presentation',
-    'read-presentation-structure': 'presentation', 'export-slide-thumbnail': 'presentation',
+    'read-presentation-structure': 'presentation',
     'read-workbook-structure': 'spreadsheets', 'read-workbook-charts': 'spreadsheets',
     'create-presentation-from-template': 'presentation' }[name];
   // These typed source IDs already identify an editor kind. Convert them to
@@ -1022,17 +1061,8 @@ export function parseWorkflow(name, raw) {
     }
   }
   if (link.kind === 'spreadsheets') useSpreadsheetTabNavigation(link);
-  if (name === 'export-slide-thumbnail') {
-    const fragments = new URLSearchParams(new URL(spec.url).hash.slice(1)).getAll('slide');
-    if (fragments.length !== 1 || !/^id\.[A-Za-z0-9_-]{1,120}$/u.test(fragments[0])) {
-      throw new EditorFailure('EDITORS_TARGET_INVALID');
-    }
-    return { ...spec, ...link, slideReference: `${link.url}#slide=${fragments[0]}` };
-  }
   if (name === 'read-presentation-structure') {
-    const fragments = new URLSearchParams(new URL(source).hash.slice(1)).getAll('slide');
-    const fragment = fragments[0]?.match(/^id\.([A-Za-z0-9_-]{1,120})$/u)?.[1];
-    if (fragments.length > 1 || fragments.length && !fragment) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    const fragment = nativeSlideAnchor(source);
     if (Object.hasOwn(spec, 'slideId') && (typeof spec.slideId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(spec.slideId)
       || spec.slide !== undefined || fragment && fragment !== spec.slideId)
       || ['includeSlideIds', 'includePageSize'].some(key => Object.hasOwn(spec, key) && typeof spec[key] !== 'boolean')) {
