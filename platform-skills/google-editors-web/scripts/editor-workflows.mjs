@@ -3397,8 +3397,9 @@ function sheetDiscussionDelta(before, after, { sheet, address, content }) {
   if (!added.length && !remaining.size) return 'unchanged';
   if (added.length !== 1 || remaining.size) return 'conflict';
   const [item] = added;
-  const anchor = item.anchorText?.split('\n');
-  const exactAnchor = anchor?.length === 3 && anchor[0] === sheet && anchor[1] !== '' && anchor[2] === address;
+  // Sheets renders the sheet name and A1 address as separate lines with
+  // this punctuation separator. Match the entire native anchor verbatim.
+  const exactAnchor = item.anchorText === `${sheet}\n·\n${address}`;
   const exactMessage = item.comment?.text === content && item.replyCount === 0 && ['Open', 'Открытое'].includes(item.state);
   return exactAnchor && exactMessage ? 'verified' : 'conflict';
 }
