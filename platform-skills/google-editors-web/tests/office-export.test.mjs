@@ -7,7 +7,8 @@ import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from '../scripts/office-structures.mjs';
+import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata,
+  exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
 
 // Assemble minimal synthetic directory/local records with real raw Deflate.
 // They contain only supplied XML and no identifiers, accounts or archive files.
@@ -366,6 +367,9 @@ test('structured XLSX reads preserve physical positions, merged cells and native
     { name: 'Types', index: 0, state: 'visible', usedRange: 'A1:E3', frozenRows: 1, frozenColumns: 2, mergedRanges: ['B3:C3'] },
     { name: 'Hidden', index: 1, state: 'hidden', usedRange: null, frozenRows: 0, frozenColumns: 0, mergedRanges: [] },
   ]);
+  assert.deepEqual(exportedWorkbookTabOrder(archive), [
+    { name: 'Types', state: 'visible' }, { name: 'Hidden', state: 'hidden' },
+  ]);
   const [mergePreflight] = exportedWorkbookMetadata(archive, { deriveUsedRange: false });
   assert.equal(mergePreflight.usedRange, null);
   assert.deepEqual(mergePreflight.mergedRanges, ['B3:C3']);
@@ -373,6 +377,81 @@ test('structured XLSX reads preserve physical positions, merged cells and native
     { cell: 'A1', value: '001' }, { cell: 'B1', value: 2.5, numberFormatId: 165, numberFormat: '0.000' },
     { cell: 'C1', value: true }, { cell: 'D1', formula: '=""', value: '' }, { cell: 'E1', value: '=literal' },
   ]);
+});
+
+test('CSV MIME exports the physical first tab while legacy format follows the supplied gid', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-csv-first-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const book = 'https://docs.google.com/spreadsheets/d/synthetic_csv_book/edit';
+  const firstUrl = book + '#gid=987';
+  const secondUrl = book + '#gid=0';
+  const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const first = 'First physical sheet', second = 'Selected sheet';
+  for (const [mode, firstState, openedUrl, currentMenuLabel, wanted, errorCode, secondState = 'visible'] of [
+    ['mime_type', 'visible', secondUrl, second, ['xlsx', firstUrl]],
+    ['mime_type', 'visible', firstUrl, second, ['xlsx', firstUrl]],
+    ['mime_type', 'visible', firstUrl, 'Unexpected sheet', ['xlsx'], 'EDITORS_TARGET_UNVERIFIED'],
+    ['format', 'visible', secondUrl, second, [secondUrl]],
+    ['mime_type', 'hidden', secondUrl, second, ['xlsx'], 'EDITORS_FIRST_SHEET_HIDDEN'],
+    ['mime_type', 'visible', firstUrl, second, ['xlsx', firstUrl], undefined, 'hidden'],
+  ]) {
+    const archive = fixtureArchive({
+      'xl/workbook.xml': `<workbook><sheets><sheet name="${first}" r:id="main" state="${firstState}"/><sheet name="${second}" r:id="other" state="${secondState}"/></sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    });
+    const filename = join(directory, 'internal.xlsx');
+    let url = openedUrl, view = 'editor';
+    const transfers = [];
+    const item = (label, x, role = 'menuitem') => ({ label, role, x, y: 1 });
+    const perform = async (op, args) => {
+      const observed = { state: 'ready', sessionId: 'csv-test', title: 'Book', frameId: 'frame',
+        documentReference: url, nextControlsOffset: null, scanLimited: false, text: '' };
+      if (op === 'navigate') { assert.equal(args.url, openedUrl); return observed; }
+      if (op === 'key') {
+        assert.equal(args.key, 'Escape');
+        assert.equal(view, 'sheets');
+        view = 'editor';
+        return observed;
+      }
+      if (op === 'click') {
+        switch (args.x) {
+          case 1: view = 'file'; break;
+          case 2: view = 'download'; break;
+          case 3: assert.equal(secondState, 'visible'); view = 'sheets'; break;
+          case 4: url = firstUrl; view = 'editor'; break;
+          default: assert.fail('Unexpected editor input');
+        }
+        return observed;
+      }
+      if (op === 'download-attachment') {
+        view = 'editor';
+        if (args.x === 5) {
+          assert.equal(args.internalOfficeExport, 'xlsx');
+          transfers.push('xlsx');
+          await writeFile(filename, archive);
+          return { ...observed, kind: 'trelio.browser-file/v1', mimeType: xlsxMime, filePath: filename,
+            expiresAt: Date.now() + 60_000, sizeBytes: archive.length, sha256: createHash('sha256').update(archive).digest('hex') };
+        }
+        assert.equal(args.x, 6);
+        transfers.push(url);
+        return { ...observed, kind: 'trelio.browser-file/v1', mimeType: 'text/csv' };
+      }
+      assert.equal(op, 'read-text');
+      const menus = {
+        editor: [item('File', 1), item('All sheets', 3, 'button'), item(first, 9, 'button')],
+        file: [item('Download', 2)],
+        download: [item('Microsoft Excel (.xlsx)', 5), item('Comma-separated values (.csv)', 6)],
+        sheets: url === firstUrl ? [item(currentMenuLabel, 7)] : [item(first, 4)],
+      };
+      return { ...observed, controls: menus[view].filter(control => !args.controlQuery
+        || control.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
+    };
+    const spec = parseWorkflow('export-file', JSON.stringify({ url: openedUrl, [mode]: mode === 'format' ? 'csv' : 'text/csv' }));
+    const output = executeWorkflow('export-file', spec, perform, { internalOfficeExports: true });
+    if (errorCode) await assert.rejects(output, { code: errorCode, stage: 'csv_first_sheet' });
+    else assert.equal((await output).mimeType, 'text/csv');
+    assert.deepEqual(transfers, wanted);
+  }
 });
 
 test('DOCX structure keeps UTF-16 paragraph locations and nested merged tables separate', () => {

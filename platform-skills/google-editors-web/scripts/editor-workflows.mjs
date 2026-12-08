@@ -1,6 +1,7 @@
 import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
-import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata } from './office-structures.mjs';
+import { exportedDocumentStructure, exportedPresentationStructure, exportedSheetCells, exportedWorkbookMetadata,
+  exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -220,7 +221,10 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
     || !sheetPdfOrientations.includes(layout.orientation))) throw new EditorFailure('EDITORS_SPEC_INVALID');
 
   const options = { format: selectedFormat, ...(title !== undefined ? { title } : {}),
-    ...(layout !== undefined ? { print_layout: layout } : {}) };
+    ...(layout !== undefined ? { print_layout: layout } : {}),
+    // The connector's file-level CSV export picks the first tab. Preserve the
+    // original short-format command for callers targeting the active tab.
+    ...(requestedMime === 'text/csv' ? { firstSheet: true } : {}) };
   const link = url == null ? null : exportLink(url);
   if (link?.kind === 'drive-folder' || link && id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
   if (link && link.kind !== 'drive-file') {
@@ -1339,7 +1343,7 @@ async function addSheet(editor) {
   }
 }
 
-async function selectSheet(editor, sheet) {
+async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {}) {
   editor.requireActiveSheet();
   // Google exposes menu items across the whole page. Select only an item that
   // appeared when All sheets opened, never an already-visible editor action
@@ -1355,13 +1359,17 @@ async function selectSheet(editor, sheet) {
   await editor.click(await editor.localized(UI.allSheets, 'button'));
   let target;
   try {
-    target = await editor.control([sheet], 'menuitem', sheet);
+    target = await editor.control([sheet], 'menuitem', sheet, undefined, allowMissingMenuItem);
   } catch (error) {
     // Opening the sheet menu is local UI state. Close it on the original
     // file so the visual fallback can inspect the tabs instead of guessing.
     const frame = await editor.observe();
     await editor.call('key', { frameId: frame.frameId, key: 'Escape' });
     throw error;
+  }
+  if (!target.item) {
+    await editor.call('key', { frameId: target.frame.frameId, key: 'Escape' });
+    return null;
   }
   await editor.click(target);
   const selected = await editor.observe({ controlQuery: sheet }, { allowNewSheet: true });
@@ -2311,7 +2319,9 @@ async function exportFile(editor, sheetPdfExport) {
     // same browser session and active tab without a second navigation.
     const link = editorLink(opened.documentReference);
     assertExportKind(link.kind, format, layout);
-    editor = new Editor(editor.perform, { ...editor.spec, ...link, openByDriveId: false }, editor.platform);
+    const resolved = new Editor(editor.perform, { ...editor.spec, ...link, openByDriveId: false }, editor.platform);
+    resolved.internalOfficeExports = editor.internalOfficeExports;
+    editor = resolved;
     editor.stage = 'export_target';
     editor.pinSession(opened);
     editor.verifyTarget(opened);
@@ -2320,6 +2330,36 @@ async function exportFile(editor, sheetPdfExport) {
   if (editor.spec.kind === 'spreadsheets' && format === 'pdf') {
     if (!sheetPdfExport) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
     return exportSheetPdf(editor, layout);
+  }
+  if (editor.spec.firstSheet) {
+    editor.stage = 'csv_first_sheet';
+    const tabs = exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
+    const [first] = tabs;
+    // All sheets offers visible tabs. A hidden physical first tab cannot be
+    // opened by that read-only action, and unhiding would change the workbook.
+    if (!first) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    if (first.state !== 'visible') throw new EditorFailure('EDITORS_FIRST_SHEET_HIDDEN', editor.stage);
+    const label = displayText(first.name);
+    if (tabs.filter(tab => displayText(tab.name) === label).length !== 1) {
+      throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    }
+    const others = tabs.slice(1).filter(tab => tab.state === 'visible').map(tab => displayText(tab.name));
+    editor.requireActiveSheet();
+    if (others.length) {
+      const selected = await selectSheet(editor, label, { allowMissingMenuItem: true });
+      if (selected) {
+        editor.url = selected.url;
+        editor.navigationUrl = undefined;
+      } else {
+        // All sheets can omit the active tab and expose its tab button
+        // without a selected flag. Prove that omission by reconciling the
+        // entire native menu with the other visible tabs in this workbook.
+        const offered = await listSheetMenuNames(editor);
+        if (offered.length !== others.length || !others.every(name => offered.includes(name))) {
+          throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+        }
+      }
+    }
   }
   editor.stage = 'export_menu';
   return download(editor, format);

@@ -92,6 +92,12 @@ function workbookSheets(read) {
   });
 }
 
+// Sheet order and visibility live in the workbook part. Selecting the first
+// tab does not need to parse any worksheet cells or infer a Google gid.
+export function exportedWorkbookTabOrder(archive) {
+  return workbookSheets(openOfficeParts(archive)).map(({ name, state }) => ({ name, state }));
+}
+
 function boundingWorksheetRange(sheetData, mergedRanges) {
   let firstColumn = Infinity, firstRow = Infinity, lastColumn = 0, lastRow = 0;
   const include = reference => {

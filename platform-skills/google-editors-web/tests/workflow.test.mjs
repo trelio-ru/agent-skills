@@ -18,7 +18,8 @@ test('editor exports resolve Drive IDs and MIME types without losing the source 
   const id = 'synthetic_document_1234';
   const open = 'https://drive.google.com/open?id=' + id;
   assert.deepEqual(parseWorkflow(command, JSON.stringify({ url: sheetUrl, format: 'csv', mime_type: 'text/csv' })),
-    { kind: 'spreadsheets', id: 'synthetic_sheet_1234', url: sheetUrl, format: 'csv' });
+    { kind: 'spreadsheets', id: 'synthetic_sheet_1234', url: sheetUrl, format: 'csv', firstSheet: true });
+  assert.equal(parseWorkflow(command, JSON.stringify({ url: sheetUrl, format: 'csv' })).firstSheet, undefined);
   for (const url of [
     'https://drive.google.com/file/d/' + id + '/view?resourcekey=test-key',
     open + '&resourcekey=test-key',
