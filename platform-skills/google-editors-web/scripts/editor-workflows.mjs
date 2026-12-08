@@ -283,6 +283,7 @@ export const workflowCommands = Object.freeze([
   'insert-presentation-slides',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
+  'format-sheet-range',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'import-office-file', 'convert-office-file', 'move-drive-file',
   'trash-drive-file',
@@ -336,6 +337,7 @@ const fields = {
   'append-sheet-rows': ['sheet', 'rows', 'column'],
   'write-sheet-range': ['sheet', 'range', 'rows'],
   'write-sheet-formula': ['sheet', 'cell', 'formula'],
+  'format-sheet-range': ['sheet', 'range', 'bold'],
   'insert-sheet-rows': ['sheet', 'beforeRow', 'rowCount'],
   'insert-sheet-columns': ['sheet', 'beforeColumn', 'columnCount'],
   'show-document-tabs': [],
@@ -949,6 +951,13 @@ export function parseWorkflow(name, raw) {
     const bounds = parseRange(spec.cell);
     const cell = lettersForColumn(bounds.startColumn) + bounds.startRow;
     return { ...spec, ...link, cell, bounds };
+  }
+  if (name === 'format-sheet-range') {
+    if (link.kind !== 'spreadsheets' || typeof spec.bold !== 'boolean') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const bounds = parseRange(spec.range);
+    const first = lettersForColumn(bounds.startColumn) + bounds.startRow;
+    const last = lettersForColumn(bounds.endColumn) + bounds.endRow;
+    return { ...spec, ...link, bounds, address: first === last ? first : `${first}:${last}` };
   }
   if (name === 'append-sheet-rows' || name === 'write-sheet-range') {
     const overwrite = name === 'write-sheet-range';
@@ -2319,20 +2328,24 @@ async function insertSheetGrid(editor, spec, axis) {
   }
 }
 
-async function checkUnmergedSheetWrite(editor, spec) {
+function checkUnmergedSheetRange(archive, spec, stage) {
   // Sheets handles a merged region as one cell. Refuse an address inside
   // that region so a write cannot land at a different anchor.
-  const workbook = exportedWorkbookMetadata(await officeExport(editor, 'xlsx'), { deriveUsedRange: false });
+  const workbook = exportedWorkbookMetadata(archive, { deriveUsedRange: false });
   const target = workbook.find(sheet => sheet.name === spec.sheet);
-  if (!target || target.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  if (!target || target.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
   const { bounds } = spec;
   for (const range of target.mergedRanges) {
     const merged = parseRange(range, { maximumCells: Infinity });
     if (bounds.startRow <= merged.endRow && merged.startRow <= bounds.endRow
         && bounds.startColumn <= merged.endColumn && merged.startColumn <= bounds.endColumn) {
-      throw new EditorFailure('EDITORS_RANGE_MERGED', editor.stage);
+      throw new EditorFailure('EDITORS_RANGE_MERGED', stage);
     }
   }
+}
+
+async function checkUnmergedSheetWrite(editor, spec) {
+  checkUnmergedSheetRange(await officeExport(editor, 'xlsx'), spec, editor.stage);
 }
 
 async function writeSheetRange(editor, spec) {
@@ -2366,6 +2379,80 @@ async function writeSheetFormula(editor, spec) {
     error.range = spec.cell;
     throw error;
   }
+}
+
+function sheetBoldSnapshot(archive, spec, stage) {
+  const tabs = exportedWorkbookTabOrder(archive);
+  const ranges = tabs.filter(tab => !tab.chartSheet).map(tab => ({ sheet: tab.name, range: 'A1:ZZZ10000000' }));
+  const signature = createHash('sha256').update(JSON.stringify(tabs) + '\n');
+  const { startRow, endRow, startColumn, endColumn } = spec.bounds;
+  const expectedCells = (endRow - startRow + 1) * (endColumn - startColumn + 1);
+  let selected = 0, bold = 0;
+  for (const { sheet, cell, formula, error, value, numberFormatId, numberFormat, format, empty }
+    of exportedSheetCellRanges(archive, ranges, { maximumCells: Infinity, includeFormatting: true })) {
+    // The tab order already records worksheets without cell records.
+    if (empty) continue;
+    const coordinate = parseRange(cell);
+    const inRange = sheet === spec.sheet && coordinate.startRow >= startRow && coordinate.startRow <= endRow
+      && coordinate.startColumn >= startColumn && coordinate.startColumn <= endColumn;
+    let style = format;
+    if (inRange) {
+      // The toolbar is a toggle. A missing font record cannot establish
+      // the original state of a cell, so do not treat it as unformatted.
+      if (!format?.font) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+      const { bold: fontBold, ...font } = format.font;
+      style = { ...format, font };
+      selected++;
+      if (fontBold === true) bold++;
+    }
+    // Formula caches can recalculate during export. Compare literal values,
+    // formula expressions, and all observed formatting except the requested
+    // bold flag within the selected rectangle.
+    const content = formula === undefined ? ['value', value, error] : ['formula', formula];
+    signature.update(JSON.stringify([sheet, cell, content, numberFormat ?? numberFormatId, style]) + '\n');
+  }
+  if (selected !== expectedCells) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+  return { signature: signature.digest('hex'), selected, bold };
+}
+
+async function formatSheetRange(editor, spec) {
+  editor.stage = 'format_range_target';
+  await selectExactSheet(editor, spec);
+  editor.stage = 'format_range_baseline';
+  const archive = await officeExport(editor, 'xlsx');
+  checkUnmergedSheetRange(archive, spec, editor.stage);
+  const before = sheetBoldSnapshot(archive, spec, editor.stage);
+  const result = { sheet: spec.sheet, url: editor.url, range: spec.address, bold: spec.bold, verification: 'xlsx_workbook_formatting' };
+  const expectedBold = spec.bold ? before.selected : 0;
+  if (before.bold === expectedBold) return { ...result, outcome: 'unchanged' };
+  if (before.bold !== 0 && before.bold !== before.selected) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+
+  const { check } = await selectSheetWriteAddress(editor, spec.address, 'format_range');
+  const label = /^(?:Bold|Жирный|Полужирный)(?:\s*\([^)]+\))?$/iu;
+  for (const query of ['Полужирный', 'Жирный', 'Bold']) {
+    const frame = await editor.observe({ controlQuery: query, checks: [check] });
+    if (!matchedField(frame, check) || frame.scanLimited || frame.nextControlsOffset !== null) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    const actions = frame.controls.filter(item => item.role === 'button' && label.test(item.label));
+    if (!actions.length) continue;
+    if (actions.length !== 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    const [item] = actions;
+    editor.stage = 'format_range_readback';
+    let dispatchFailure;
+    try {
+      try { await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label }); }
+      catch (error) { dispatchFailure = error; }
+      const after = sheetBoldSnapshot(await officeExport(editor, 'xlsx'), spec, editor.stage);
+      if (after.bold === expectedBold && after.signature === before.signature) return { ...result, outcome: 'verified' };
+    } catch (error) { dispatchFailure ??= error; }
+    // A lost response can follow a persisted toggle. Never click it again.
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', dispatchFailure?.browser),
+      { range: spec.address });
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
 async function showDocumentTabs(editor) {
@@ -5248,6 +5335,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'insert-sheet-columns') return insertSheetGrid(editor, spec, 'column');
   if (name === 'write-sheet-range') return writeSheetRange(editor, spec);
   if (name === 'write-sheet-formula') return writeSheetFormula(editor, spec);
+  if (name === 'format-sheet-range') return formatSheetRange(editor, spec);
   if (name === 'open-sheet-import') {
     editor.requireActiveSheet();
     await editor.click(await editor.localized(UI.file, 'menuitem'));

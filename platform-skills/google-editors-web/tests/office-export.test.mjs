@@ -264,6 +264,95 @@ test('a Sheets formula is pasted once at the verified cell and checked as a form
   assert.deepEqual(merged.state, { pastes: 0, downloads: 1 });
 });
 
+test('a Sheets bold toggle reconciles a lost click response without touching other cells', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-bold-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'bold.xlsx');
+  const url = 'https://docs.google.com/spreadsheets/d/synthetic_format_1234/edit#gid=99';
+  const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
+  const button = 'Полужирный (⌘B)';
+  const nameBox = 'Sheet address';
+  const operation = 'format-sheet-range';
+  const input = { url, sheet: 'Rows', range: '$B$2', bold: true };
+  assert.throws(() => parseCommand([operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
+  assert.throws(() => parseWorkflow(operation, JSON.stringify({ ...input, bold: 'true' })), { code: 'EDITORS_SPEC_INVALID' });
+
+  function fixture({ alreadyBold = false, changeNeighbor = false } = {}) {
+    let bold = alreadyBold, clicks = 0, downloads = 0, serial = 0, address = 'A1', selected, menu = 'editor';
+    const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
+    const views = {
+      editor: [control('File', 'menuitem', 0), control('Rows', 'option', 1, { selected: true }),
+        control(nameBox, 'textbox', 2), control(button, 'button', 3)],
+      file: [control('Download ►', 'menuitem', 4)],
+      download: [control('Microsoft Excel (.xlsx)', 'menuitem', 5)],
+    };
+    const perform = async (op, args) => {
+      if (op === 'navigate') return identity;
+      if (op === 'read-text') {
+        return { ...identity, frameId: String(++serial), kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
+          scanLimited: false, nextControlsOffset: null,
+          controls: views[menu].filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.label === nameBox && check.values.includes(address) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (op === 'click') {
+        if (args.x === 3) {
+          assert.equal(args.expectedButtonLabel, button);
+          assert.equal(selected, 'B2');
+          clicks++;
+          bold = !bold;
+          return { ...identity, state: 'error', reason: 'response_lost' };
+        }
+        menu = { 0: 'file', 2: 'editor', 4: 'download' }[args.x];
+        assert.ok(menu);
+        return identity;
+      }
+      if (op === 'key') {
+        if (args.key === 'Enter') selected = address;
+        else assert.equal(args.key, 'Control+A');
+        return identity;
+      }
+      if (op === 'type-text') {
+        address = args.text;
+        return identity;
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      downloads++;
+      const neighbor = changeNeighbor && clicks ? 43 : 42;
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Neighbor" r:id="neighbor"/><sheet name="Empty" r:id="empty"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="neighbor" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="empty" Type="ooxml/worksheet" Target="worksheets/sheet3.xml"/></Relationships>',
+        'xl/styles.xml': '<styleSheet><fonts><font><name val="Arial"/></font><font><name val="Arial"/><b/></font></fonts>'
+          + '<cellXfs><xf numFmtId="0" fontId="0"/><xf numFmtId="0" fontId="1"/></cellXfs></styleSheet>',
+        'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row><c r="A2"><v>7</v></c><c r="B2" s="${bold ? 1 : 0}"><f>A2+3</f><v>10</v></c></row></sheetData></worksheet>`,
+        'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row><c r="A1"><v>${neighbor}</v></c></row></sheetData></worksheet>`,
+        'xl/worksheets/sheet3.xml': '<worksheet><sheetData/></worksheet>',
+      });
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    };
+    return { counts: () => ({ clicks, downloads }),
+      run: () => executeWorkflow(operation, parseWorkflow(operation, JSON.stringify(input)), perform, { platform: 'linux' }) };
+  }
+
+  const changed = fixture();
+  assert.deepEqual(await changed.run(), { sheet: 'Rows', url, range: 'B2', bold: true,
+    verification: 'xlsx_workbook_formatting', outcome: 'verified' });
+  assert.deepEqual(changed.counts(), { clicks: 1, downloads: 2 });
+  const already = fixture({ alreadyBold: true });
+  assert.equal((await already.run()).outcome, 'unchanged');
+  assert.deepEqual(already.counts(), { clicks: 0, downloads: 1 });
+  const otherSheet = fixture({ changeNeighbor: true });
+  await assert.rejects(otherSheet.run(), { code: 'EDITORS_ACTION_UNKNOWN', range: 'B2', outcome: 'unknown' });
+  assert.deepEqual(otherSheet.counts(), { clicks: 1, downloads: 2 });
+});
+
 test('a Sheets row insertion preserves literals and projects all workbook formula references', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'row-insertion-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

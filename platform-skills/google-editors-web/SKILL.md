@@ -133,3 +133,4 @@ metadata:
 - `write-sheet-range`: `{url, sheet, range, rows}`. Одна вставка строк, чисел
   и `true`/`false`. `""` очищает ячейку. Сверяются значения и типы.
 - `write-sheet-formula`: `{url, sheet, cell, formula}`. Сверка формулы по XLSX.
+- `format-sheet-range`: `{url, sheet, range, bold}`. Однородный формат, сверка XLSX.

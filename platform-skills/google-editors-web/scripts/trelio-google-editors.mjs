@@ -47,7 +47,7 @@ signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
-const sheetAddressCommands = ['write-sheet-formula', 'insert-sheet-rows', 'insert-sheet-columns', 'bulk-update-file-comments'];
+const sheetAddressCommands = ['write-sheet-formula', 'insert-sheet-rows', 'insert-sheet-columns', 'format-sheet-range', 'bulk-update-file-comments'];
 const privateInputCommands = [...clipboardCommands, ...sheetAddressCommands, 'replace-document-text-batch', 'delete-document-range', 'search-sheet-rows',
   'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides'];
 const commands = Object.freeze({
@@ -343,6 +343,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (operation === 'fetch-drive-file-version' && (!originalAttachment
       || host.VISUAL_DRIVE_VERSION_ATTACHMENT_API !== 'trelio.visual-drive-version-attachment/v1'
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
+    if (operation === 'format-sheet-range' && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const uploadsOriginal = ['upload-drive-file', 'upload-drive-file-version'].includes(operation);
