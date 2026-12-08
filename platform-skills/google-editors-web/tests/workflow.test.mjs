@@ -1409,15 +1409,28 @@ test('version history opens the native read panel and binds each page to the exa
     // The File-menu click took effect despite the layout update.
     // Repeating it would close the menu and fail to reach the read panel.
     if (operation === 'click') {
+      if (menu === 3) {
+        const selected = cards.find(card => card.x === args.x && card.y === args.y);
+        assert.ok(selected);
+        assert.equal(args.frameId, 'native-2', 'the selected card belongs to the current second control page');
+        for (const card of cards) card.selected = card === selected;
+        clicks.push(selected.label);
+        // A fresh history observation can attest the selection even when the
+        // pre-click frame was replaced before Chromium acknowledged the input.
+        return { state: 'error', sessionId, reason: 'stale_frame' };
+      }
       assert.equal(args.x, controls[menu].x);
       clicks.push(args.x);
       menu += 1;
       if (menu === 1) return { state: 'error', sessionId, reason: 'stale_frame' };
     }
     if (args.controlView) assert.equal(menu, 3);
+    const offset = args.controlOffset ?? 0;
+    const visible = args.controlView && emptyReads-- <= 0 ? cards.slice(offset, offset + 2) : [];
     return { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Review – Google Docs', sessionId,
-      frameId: 'native', documentReference: docUrl, text: '', scanLimited: false, nextControlsOffset: null,
-      ...(args.controlView ? { controls: emptyReads-- > 0 ? [] : cards,
+      frameId: `native-${offset}`, documentReference: docUrl, text: '', scanLimited: false,
+      nextControlsOffset: visible.length && offset + 2 < cards.length ? offset + 2 : null,
+      ...(args.controlView ? { controls: visible,
         listViewport: { top: 0, remaining: 0, height: 240 }, googleRevisionHistory: history }
         : { controls: [controls[menu]] }) };
   }
@@ -1431,12 +1444,59 @@ test('version history opens the native read panel and binds each page to the exa
   assert.deepEqual(next.items.map(item => item.label), ['Named version', 'Yesterday, 08:55']);
   assert.equal(first.previousRevisionRef, next.items[0].revisionRef);
   assert.equal(next.nextCursor, null);
+  const select = revisionRef => executeWorkflow('select-file-revision',
+    parser('select-file-revision', { url: docUrl, revisionRef }), perform);
+  const selected = await select(next.items[1].revisionRef);
+  assert.deepEqual(selected, { kind: 'document', url: docUrl, ...next.items[1], selected: true });
+  assert.deepEqual(await select(selected.revisionRef), selected);
+  assert.deepEqual(clicks, [10, 30, 50, selected.label]);
+  // Named versions can move. A different ordered prefix must stop selection
+  // even when the requested label is still visible at the old coordinate.
+  cards[1].label = 'Changed middle entry';
+  await assert.rejects(select(selected.revisionRef), /EDITORS_TARGET_UNVERIFIED/u);
+  cards[1].label = 'Named version';
   sessionId = 'different-revision-owner';
   await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
+  await assert.rejects(select(selected.revisionRef), /EDITORS_TARGET_UNVERIFIED/u);
   history = false;
   await assert.rejects(run(), /EDITORS_TARGET_UNVERIFIED/u);
-  assert.deepEqual(clicks, [10, 30, 50]);
+  assert.deepEqual(clicks, [10, 30, 50, selected.label]);
   assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parser('select-file-revision', { url: docUrl, revisionRef: 'native-id' }), /EDITORS_SPEC_INVALID/u);
+});
+
+test('selecting a spreadsheet revision shows unchanged rows in the selected version', async () => {
+  const url = sheetUrl.split('#')[0];
+  const history = { label: 'Version history', role: 'combobox', x: 70, y: 25 };
+  const checkbox = { label: 'Показать неизмененные строки', role: 'checkbox', x: 500, y: 300 };
+  let selected = 0, showUnmodified = false;
+  const clicks = [];
+  async function perform(operation, args) {
+    if (operation === 'click') {
+      clicks.push(args.y);
+      if (args.y === 200) selected = 1;
+      else {
+        assert.equal(args.y, checkbox.y);
+        assert.equal(selected, 1);
+        assert.equal(showUnmodified, false);
+        showUnmodified = true;
+      }
+    }
+    const cards = ['Current version', 'Previous version'].map((label, index) => ({
+      role: 'listitem', label, itemText: 'Editor', current: index === 0, selected: index === selected,
+      x: 450, y: 100 + 100 * index, itemTop: 100 * index,
+    }));
+    return { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Review – Google Sheets', sessionId: 'sheet-history-owner',
+      frameId: 'native', documentReference: url, text: '', scanLimited: false, nextControlsOffset: null,
+      ...(args.controlView ? { controls: cards, listViewport: { top: 0, remaining: 0, height: 240 }, googleRevisionHistory: true }
+        : { controls: [history, { ...checkbox, checked: showUnmodified }] }) };
+  }
+  const run = (command, input) => executeWorkflow(command, parser(command, { url: sheetUrl, ...input }), perform);
+  const listed = await run('list-file-revisions');
+  const selectedRef = listed.previousRevisionRef;
+  assert.equal((await run('select-file-revision', { revisionRef: selectedRef })).selected, true);
+  assert.equal((await run('select-file-revision', { revisionRef: selectedRef })).selected, true);
+  assert.deepEqual(clicks, [200, checkbox.y]);
 });
 
 test('Drive rows keep duplicate names and resolve only the freshly selected position', async () => {

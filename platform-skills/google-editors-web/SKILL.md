@@ -109,7 +109,7 @@ metadata:
   `upload-drive-file-version`.
 - `read-file-comments` читает карточки обсуждений Документов, Таблиц и
   Презентаций. Для продолжения передай `nextCursor` в той же сессии.
-- `list-file-revisions` читает историю редакторов Google в личной сессии.
+- История редакторов — `list-file-revisions`, `select-file-revision`.
 - `create-drive-folder` получает ссылку на родительскую папку и
   `newTitle`. Использует «Новая папка» и возвращает подтверждённую
   ссылку на результат. При `EDITORS_ACTION_UNKNOWN` перечитай родительскую

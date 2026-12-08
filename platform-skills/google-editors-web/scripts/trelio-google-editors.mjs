@@ -52,7 +52,8 @@ const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows',
   'read-document', 'export-file', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
-  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'read-drive-metadata', 'list-drive-file-versions', 'fetch-drive-file-version',
+  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
+  'list-drive-file-versions', 'fetch-drive-file-version',
   ...driveRowCommands, ...driveCollectionCommands]);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
@@ -196,7 +197,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     // Keep old hosts and guest sessions on their existing field policy.
     const businessFields = embeddedInput ? { ...baseFields, labels: [...baseFields.labels, ...pickerFieldLabels] } : baseFields;
     if (operation === 'read-drive-metadata' && !embeddedText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    if (operation === 'list-file-revisions' && !revisionHistory) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (['list-file-revisions', 'select-file-revision'].includes(operation) && !revisionHistory) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     // The policy stays the same for every command in one signed owner session.
     // Drive shares the properties frame across the two supported viewer routes.
     const sessionReferences = referenceRoutes.map(route => {
