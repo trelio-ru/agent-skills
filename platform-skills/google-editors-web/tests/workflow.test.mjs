@@ -193,7 +193,12 @@ test('Google Docs advances the native tab export dialog only with verified scope
 test('Google Docs and Sheets select the archive menu item and require a ZIP receipt', async () => {
   const command = 'export-file';
   const mimeType = 'application/zip';
-  for (const [url, russian, delivered] of [[docUrl, true, mimeType], [sheetUrl, false, mimeType], [sheetUrl, false, 'text/html']]) {
+  for (const [url, russian, delivered, explicitArchive] of [
+    [docUrl, true, mimeType, true],
+    [sheetUrl, false, mimeType, true],
+    [sheetUrl, false, mimeType, false],
+    [sheetUrl, true, 'text/html', false],
+  ]) {
     const request = russian ? { url, format: 'zip' } : { url, mime_type: mimeType };
     const spec = parseWorkflow(command, JSON.stringify(request));
     assert.equal(spec.format, 'zip');
@@ -205,7 +210,7 @@ test('Google Docs and Sheets select the archive menu item and require a ZIP rece
       editor: [control(russian ? 'Файл' : 'File', 1)],
       file: [control(russian ? 'Скачать' : 'Download', 2)],
       formats: [control(russian ? 'Веб-страница (HTML)' : 'Web page (.html)', 3),
-        control(russian ? 'Веб-страница (H TML, ZIP-архив)' : 'Web page (.html, zipped)', 4)],
+        ...(explicitArchive ? [control(russian ? 'Веб-страница (H TML, ZIP-архив)' : 'Web page (.html, zipped)', 4)] : [])],
     };
     const output = executeWorkflow(command, spec, async (op, args) => {
       if (op === 'navigate') { assert.equal(args.url, url); return frame; }
@@ -216,10 +221,10 @@ test('Google Docs and Sheets select the archive menu item and require a ZIP rece
         view = view === 'editor' ? 'file' : 'formats';
         return frame;
       }
-      // The plain HTML item can coexist with the downloadable archive. Only
-      // the archive coordinates authorize a file without navigating away.
+      // Prefer the explicit archive when both items are visible. The Sheets
+      // HTML-labelled item is admissible only as a file download with ZIP MIME.
       assert.equal(op, 'download-attachment');
-      assert.equal(args.x, 4);
+      assert.equal(args.x, explicitArchive ? 4 : 3);
       downloads++;
       view = 'editor';
       return { ...frame, kind: 'trelio.browser-file/v1', mimeType: delivered };
@@ -255,7 +260,7 @@ test('EPUB opens the exact Google document and checks the publication receipt', 
       editor: [control(russian ? 'Файл' : 'File', 1)],
       file: [control(russian ? 'Скачать' : 'Download', 2)],
       formats: [control(russian ? 'Веб-страница (HTML, ZIP)' : 'Web page (.html, zipped)', 3),
-        control(russian ? 'Публикация в формате E PUB' : 'EPUB Publication (.epub)', 4)],
+        control(russian ? 'Электронная книга (E PUB)' : 'EPUB Publication (.epub)', 4)],
     };
     const output = executeWorkflow(command, spec, async (op, args) => {
       if (op === 'navigate') {

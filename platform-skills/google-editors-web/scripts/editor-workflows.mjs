@@ -98,8 +98,10 @@ const downloadFormats = {
   // The text style name groups TXT and RTF in Russian, where the shortcut
   // breaks the RTF token into separate rendered text fragments.
   rtf: { kind: 'document', mime: 'application/rtf', label: /RTF/iu, query: ['Rich', 'Текст в формате'] },
+  // Either fragment finds an EPUB token split by a marked shortcut letter.
+  // The format matcher still checks the entire token without whitespace.
   epub: { kind: 'document', mime: 'application/epub+zip', label: /EPUB/iu,
-    query: [['EPUB', 'Publication'], ['EPUB', 'Публикация', 'Формат']] },
+    query: [['EPUB', 'PUB', 'EPU', 'Publication'], ['EPUB', 'PUB', 'EPU', 'Публикация', 'Формат']] },
   pptx: { kind: 'presentation', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     label: /PPTX/iu, query: ['Microsoft', 'Microsoft'] },
   slide_png: { kind: 'presentation', mime: 'image/png', label: /PNG/iu, query: ['current slide', 'текущий слайд'] },
@@ -111,7 +113,7 @@ const downloadFormats = {
   // The download menu returns a ZIP with its HTML and assets. A link to an
   // ordinary HTML page cannot stand in for the archive's file receipt.
   zip: { kinds: ['document', 'spreadsheets'], mime: 'application/zip',
-    label: /HTML.*ZIP/iu, query: [['HTML', 'zipped'], ['HTML', 'ZIP']] },
+    label: /HTML.*ZIP/iu, query: [['HTML', 'ZIP'], ['HTML', 'ZIP']] },
   pdf: { kinds: ['document', 'presentation', 'spreadsheets'], mime: 'application/pdf', label: /PDF/iu, query: ['Document', 'Документ'] },
 };
 
@@ -3076,13 +3078,22 @@ async function openDownloadControl(editor, format) {
   // the format name across several rendered nodes.
   const token = { slide_png: 'PNG', zip: 'HTML' }[format] ?? format;
   const fragments = menu.marked ? [...new Set([token, ...queries, undefined])] : queries;
+  const sheetArchive = format === 'zip' && editor.spec.kind === 'spreadsheets';
   let choice;
   for (const fragment of fragments) {
+    // Sheets can call its only Web page download (.html) and still deliver
+    // a ZIP. Prefer an explicit archive item. If the menu has only the HTML
+    // label, the native download and ZIP receipt must still verify the bytes.
+    if (sheetArchive && fragment === undefined) break;
     // Some localized labels describe the current sheet without a common
     // format prefix. Check only the still-open menu and stop at its first
     // complete, unique observation of the requested format.
     choice = await editor.control(exactFormat, 'menuitem', fragment, undefined, true);
     if (choice.item) break;
+  }
+  if (sheetArchive && !choice.item) {
+    choice = await editor.control(label => /\(\.?html\)$/iu.test(label.replace(/\s+/gu, '')),
+      'menuitem', 'HTML', undefined, true);
   }
   const { frame, item } = choice;
   if (!item) {
