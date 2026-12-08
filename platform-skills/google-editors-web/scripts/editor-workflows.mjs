@@ -2087,11 +2087,16 @@ function rowInsertionSnapshot(archive, sheetName, insertion) {
 }
 
 function insertAboveLabels(count) {
-  if (count === 1) return ['Insert 1 row above', 'Insert one row above', 'Insert row above', 'Вставить 1 строку выше', 'Вставить строку выше'];
+  if (count === 1) return ['Insert 1 row above', 'Insert one row above', 'Insert row above',
+    'Вставить 1 строку выше', 'Вставить строку выше', 'Вставить строку выше: 1'];
   const rows = { one: 'строку', few: 'строки', many: 'строк' }[new Intl.PluralRules('ru').select(count)];
+  const russianCount = new Intl.NumberFormat('ru').format(count);
+  // The Russian Sheets submenu can put the count after the command.
+  // Still match the whole label so the neighbouring "ниже" never qualifies.
   return ['Insert ' + count + ' rows above', 'Вставить ' + count + ' ' + rows + ' выше',
     'Insert ' + new Intl.NumberFormat('en').format(count) + ' rows above',
-    'Вставить ' + new Intl.NumberFormat('ru').format(count) + ' ' + rows + ' выше'];
+    'Вставить ' + russianCount + ' ' + rows + ' выше',
+    'Вставить строки выше: ' + count, 'Вставить строки выше: ' + russianCount];
 }
 
 async function insertSheetRows(editor, spec) {

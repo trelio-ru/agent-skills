@@ -187,8 +187,9 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
         if (menu === 'download') control('Microsoft Excel (.xlsx)', 'menuitem', 5);
         if (menu === 'insert') control(russian ? 'Строки ►' : 'Rows ►', 'menuitem', 6);
         if (menu === 'rows') {
-          control(wrongControl ? 'Insert 1 row above' : russian ? 'Вставить 2 строки выше' : 'Insert 2 rows above', 'menuitem', 7);
-          control('Insert 2 rows below', 'menuitem', 8);
+          const count = wrongControl ? 12 : 2;
+          control(russian ? `Вставить строки выше: ${count}` : `Insert ${count} rows above`, 'menuitem', 7);
+          control(russian ? 'Вставить строки ниже: 2' : 'Insert 2 rows below', 'menuitem', 8);
         }
         return { ...identity, frameId, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
           documentReference: wrongSheet && menu === 'rows' ? url.replace('#gid=194', '#gid=195') : url,
@@ -274,6 +275,7 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
     [{ changeAddress: true }, 'EDITORS_TARGET_UNVERIFIED'],
     [{ wrongSheet: true }, 'EDITORS_TARGET_UNVERIFIED'],
     [{ wrongControl: true }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ wrongControl: true, russian: true }, 'EDITORS_UI_UNSUPPORTED'],
     [{ nothingMoves: true }, 'EDITORS_EXPORT_UNVERIFIED'],
   ]) {
     const browser = fixture(options);
