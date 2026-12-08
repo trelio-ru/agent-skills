@@ -29,6 +29,10 @@ test('editor exports resolve Drive IDs and MIME types without losing the source 
   for (const [mime, format] of [['text', 'odt'], ['spreadsheet', 'ods'], ['presentation', 'odp']]) {
     assert.equal(parseWorkflow(command, JSON.stringify({ id, mime_type: 'application/vnd.oasis.opendocument.' + mime })).format, format);
   }
+  for (const [mime_type, format] of [['text/markdown', 'md'], ['application/rtf', 'rtf']]) {
+    assert.equal(parseWorkflow(command, JSON.stringify({ url: docUrl, mime_type })).format, format);
+    assert.throws(() => parseWorkflow(command, JSON.stringify({ url: sheetUrl, mime_type })), /EDITORS_SPEC_INVALID/u);
+  }
   for (const input of [
     { id, url: sheetUrl, mime_type: 'text/csv' },
     { url: open + '&id=synthetic_sheet_1234', mime_type: 'text/plain' },

@@ -73,6 +73,10 @@ const downloadFormats = {
   csv: { kind: 'spreadsheets', mime: 'text/csv', label: /(?:CSV|запятыми)/iu, query: ['Comma', 'Формат'] },
   xlsx: { kind: 'spreadsheets', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', label: /XLSX/iu, query: ['Microsoft', 'Microsoft'] },
   txt: { kind: 'document', mime: 'text/plain', label: /(?:TXT|plaintext)/iu, query: ['Plain', 'Текст в формате'] },
+  md: { kind: 'document', mime: 'text/markdown', label: /(?:Markdown|\(\.?md\))/iu, query: ['.md', '.md'] },
+  // The text style name groups TXT and RTF in Russian, where the shortcut
+  // breaks the RTF token into separate rendered text fragments.
+  rtf: { kind: 'document', mime: 'application/rtf', label: /RTF/iu, query: ['Rich', 'Текст в формате'] },
   pptx: { kind: 'presentation', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     label: /PPTX/iu, query: ['Microsoft', 'Microsoft'] },
   slide_png: { kind: 'presentation', mime: 'image/png', label: /PNG/iu, query: ['current slide', 'текущий слайд'] },
@@ -2218,7 +2222,7 @@ async function download(editor, format, { inlineCsv = false, internalOfficeExpor
   const expectedKind = inlineCsv ? 'trelio.browser-inline-text/v1' : 'trelio.browser-file/v1';
   if (editor.url !== source || receipt.kind !== expectedKind || receipt.mimeType !== downloadFormats[format].mime
       || inlineCsv && (receipt.reason !== 'none' || typeof receipt.text !== 'string' || !receipt.text.isWellFormed())) {
-    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED');
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
   return receipt;
 }
