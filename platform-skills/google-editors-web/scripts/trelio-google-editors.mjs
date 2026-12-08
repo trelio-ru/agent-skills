@@ -306,6 +306,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const uploadsOriginal = ['upload-drive-file', 'upload-drive-file-version'].includes(operation);
     if ((uploadsOriginal || operation === 'import-office-file') && (!rowControls || !captureCopyLink
       || host.VISUAL_FILE_UPLOAD_RECEIPT_API !== 'trelio.visual-file-upload-receipt/v1'
+      || operation === 'upload-drive-file' && parsed.spec.collection && !driveCollectionControls
       || uploadsOriginal && !originalAttachment)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }

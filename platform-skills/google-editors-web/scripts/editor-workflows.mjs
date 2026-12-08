@@ -592,10 +592,14 @@ export function parseWorkflow(name, raw) {
     || Object.hasOwn(spec, 'includeDetails') && typeof spec.includeDetails !== 'boolean')) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
+  if (['upload-drive-file', 'upload-drive-file-version', 'import-office-file'].includes(name) && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
+    || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   const myDrive = DRIVE + '/drive/my-drive';
-  if (name === 'list-drive-folder-page' && [myDrive, 'root'].includes(spec.url)) {
-    // The alias is a page in the signed-in profile. Bind actions to its
-    // actual route using the same page witness as Search and Recent.
+  if (['list-drive-folder-page', 'upload-drive-file'].includes(name) && [myDrive, 'root'].includes(spec.url)) {
+    // My Drive has no folder ID in its URL. The host pins each observation
+    // and the chooser input to this exact page in the selected personal session.
     return { ...spec, kind: 'drive-folder', url: myDrive, collection: true };
   }
   if (name === 'list-drive-file-versions' && (Object.hasOwn(spec, 'limit')
@@ -677,10 +681,6 @@ export function parseWorkflow(name, raw) {
   }
   if (editorCopyCommands.includes(name) && !['document', 'spreadsheets', 'presentation'].includes(link.kind)) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
-  }
-  if (['upload-drive-file', 'upload-drive-file-version', 'import-office-file'].includes(name) && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
-    || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
-    throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (name === 'import-office-file') {
     const format = officeFormat(basename(spec.file));
@@ -3627,7 +3627,7 @@ async function uploadDriveFileVersion(editor, spec) {
 
 async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true) {
   editor.stage = 'drive_upload_prepare';
-  await openDriveList(editor, opened);
+  await openDriveList(editor, opened, spec.collection);
   const name = displayText(basename(spec.file));
   const base = name.replace(/\.[^.]+$/u, '') || name;
   const extension = name.slice(base.length);
@@ -3635,7 +3635,7 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
     && /^[1-9]\d*$/u.test(label.slice(base.length + 2, label.length - extension.length - 1));
   const visibleCandidates = async () => {
     const frame = await editor.observe({ controlView: 'rows', controlQuery: base.slice(0, 120) });
-    if (frame.nextControlsOffset !== null) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    if (frame.scanLimited || frame.nextControlsOffset !== null) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
     return frame.controls.filter(item => item.role === 'row' && item.rowIndex !== undefined && copiesOfName(item.label));
   };
   const before = new Set((await visibleCandidates()).map(item => item.label));
@@ -4124,10 +4124,10 @@ export async function executeWorkflow(name, spec, perform, {
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
+  if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
   if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
   if (name === 'read-file-comments') return readFileComments(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
-  if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
   if (name === 'import-office-file') return importOfficeFile(editor, opened, spec);
   if (name === 'convert-office-file') return convertOfficeFile(editor, spec);
   if (name === 'export-slide-thumbnail') {

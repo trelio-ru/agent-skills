@@ -2378,7 +2378,14 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
   await writeFile(filePath, contents);
   const copyUrl = 'https://drive.google.com/file/d/new_attachment_1234/view';
   const spec = parser('upload-drive-file', { url: folderUrl, file });
+  const myDrive = 'https://drive.google.com/drive/my-drive';
+  const rootSpec = parser('upload-drive-file', { url: 'root', file });
+  assert.deepEqual(rootSpec, { kind: 'drive-folder', url: myDrive, file, collection: true });
+  assert.deepEqual(parser('upload-drive-file', { url: myDrive, file }), rootSpec);
+  assert.throws(() => parser('upload-drive-file', { url: 'root', file: 'relative.bin' }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parser('upload-drive-file', { url: myDrive + '?other=page', file }), /EDITORS_TARGET_INVALID/u);
   let page = 'folder', dialog = false, chosen = false, selected = false, saved = false, menuOpen = false;
+  let destination = folderUrl, leavesRootAfterNew = false;
   let uploads = 0, keeps = 0, saves = 0, wrongBytes = false, discardKeep = false;
   let completing = 0;
   const reset = () => { page = 'folder'; dialog = chosen = selected = saved = menuOpen = false; uploads = keeps = saves = completing = 0; };
@@ -2393,17 +2400,23 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
       { label: 'source.bin', role: 'row', rowIndex: 1, selected: false, x: 8, y: 1 },
       ...(saved ? [{ label: 'source (1).bin', role: 'row', rowIndex: 2, selected, x: 6, y: 1 }] : []),
     ];
-    else controls = [{ label: 'List', role: 'radio', checked: true, x: 1, y: 1 },
+    else controls = [...(destination === folderUrl ? [{ label: 'List', role: 'radio', checked: true, x: 1, y: 1 }] : []),
       { label: 'New', role: 'button', x: 2, y: 1 }, { label: 'File upload', role: 'menuitem', x: 3, y: 1 },
       ...(selected ? [{ label: 'Copy link', role: 'button', x: 9, y: 1 }] : [])];
+    const identity = page === 'file' ? { documentReference: copyUrl }
+      : destination === myDrive ? { pageVerified: args.expectedPageUrl === myDrive && !(leavesRootAfterNew && menuOpen) }
+        : { documentReference: destination };
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'frame',
-      title: (page === 'file' ? 'source (1).bin' : 'Folder') + ' – Google Drive',
-      documentReference: page === 'file' ? copyUrl : folderUrl, nextControlsOffset: menuOpen && !args.controlQuery ? 40 : null, scanLimited: false,
+      title: (page === 'file' ? 'source (1).bin' : 'Folder') + ' – Google Drive', ...identity,
+      nextControlsOffset: menuOpen && !args.controlQuery ? 40 : null, scanLimited: false,
       text: dialog ? 'A file named "source.bin" already exists.' : '', controls };
   };
   let readBacks = 0;
   async function perform(op, args) {
-    if (op === 'navigate') page = args.url === copyUrl ? 'file' : 'folder';
+    if (op === 'navigate') {
+      assert.ok([copyUrl, destination].includes(args.url));
+      page = args.url === copyUrl ? 'file' : 'folder';
+    }
     if (op === 'upload-files-with-receipt') {
       uploads++;
       assert.deepEqual(args.files, [file]);
@@ -2428,7 +2441,7 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
     if (op === 'read-text' && completing && --completing === 0) { dialog = false; saved = true; }
     return frame(args);
   }
-  const run = () => executeWorkflow('upload-drive-file', spec, perform);
+  const run = (target = spec) => executeWorkflow('upload-drive-file', target, perform);
   assert.deepEqual(await run(), { kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2,
     name: 'source (1).bin', url: copyUrl, parentUrl: folderUrl, outcome: 'verified', ...source });
   assert.deepEqual([uploads, keeps, saves, readBacks], [1, 1, 1, 1]);
@@ -2441,6 +2454,16 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
   wrongBytes = true;
   await assert.rejects(run(), error => error.outcome === 'unknown' && error.reference?.url === copyUrl);
   assert.deepEqual([uploads, keeps, saves], [1, 1, 1], 'a failed hash check must not repeat upload');
+  reset();
+  wrongBytes = false;
+  destination = myDrive;
+  assert.deepEqual(await run(rootSpec), { kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2,
+    name: 'source (1).bin', url: copyUrl, parentUrl: myDrive, outcome: 'verified', ...source });
+  assert.deepEqual([uploads, keeps, saves, readBacks], [1, 1, 1, 3]);
+  reset();
+  leavesRootAfterNew = true;
+  await assert.rejects(run(rootSpec), { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
+  assert.equal(uploads, 0, 'leaving the attested root must stop before the file chooser');
 });
 
 test('Office imports accept a protected source path and an exact Drive folder', () => {
