@@ -134,6 +134,8 @@ metadata:
 - `delete-document-range` — `{url, tabId?, range:{startIndex,endIndex}, expectedText}`.
   Первый простой абзац, UTF-16 с 1.
   `tabId` или `?tab=` обязателен. При `unknown` перечитай вкладку.
+- `insert-document-text` — `{url, tabId?, index, anchor, text}`.
+  Точная вкладка и индекс UTF-16 с 1 сразу после уникального `anchor` одного стиля.
 - `write-sheet-range`: `{url, sheet, range, rows}`. Одна вставка строк, чисел
   и `true`/`false`. `""` очищает ячейку. Сверяются значения и типы.
 - `write-sheet-formula`: `{url, sheet, cell, formula}`. Сверка формулы по XLSX.

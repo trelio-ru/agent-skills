@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import { fixtureArchive } from './fixture-archive.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -762,14 +763,106 @@ test('a document batch rejects a bad plan before editing and never replays or co
   assert.deepEqual(concurrent.state(), { document: 'Beta | Delta | concurrent update', writes: 2, navigations: 0, exports: 3 });
 });
 
+function wordRunFixture(text, properties = '<w:rFonts w:ascii="Arial"/>') {
+  return '<w:r><w:rPr>' + properties + '</w:rPr><w:t xml:space="preserve">'
+    + text.replaceAll('&', '&amp;').replaceAll('<', '&lt;') + '</w:t></w:r>';
+}
+
 // Model a normal native Word export with run and paragraph layout properties.
-function plainWordFixture(text, prefix = '') {
-  const block = paragraph => '<w:p><w:pPr><w:spacing w:after="120"/></w:pPr>'
-    + '<w:r><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr><w:t xml:space="preserve">'
-    + paragraph.replaceAll('&', '&amp;').replaceAll('<', '&lt;') + '</w:t></w:r></w:p>';
+function plainWordFixture(text, prefix = '', renderRuns = paragraph => wordRunFixture(paragraph)) {
+  const block = (paragraph, index) => '<w:p><w:pPr><w:spacing w:after="120"/></w:pPr>'
+    + renderRuns(paragraph, index) + '</w:p>';
   return fixtureArchive({ 'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
     + '<w:body>' + prefix + text.split('\n').map(block).join('') + '<w:sectPr/></w:body></w:document>' });
 }
+
+// Exercise the real provider entry point with process-local synthetic IO.
+async function documentInputCli(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'editors-doc-stdin-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const modulePath = join(directory, 'protected-host.mjs');
+  const capabilities = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD']
+    .map(name => 'export const VISUAL_' + name + '_API = "trelio.visual-' + name.toLowerCase().replaceAll('_', '-') + '/v1";');
+  await writeFile(modulePath, [...capabilities, 'let driver;',
+    'export function bind(value) { driver = value; }',
+    'export const runVisualSession = ({ operation, args }) => driver(operation, args);',
+    'export async function readSkillInput(stream) { let text = ""; for await (const chunk of stream) text += chunk; return JSON.parse(text); }',
+  ].join('\n'));
+  const moduleUrl = pathToFileURL(modulePath).href;
+  const adapter = await import(moduleUrl);
+  return (fixture, spec) => {
+    adapter.bind(fixture.perform);
+    return runEditors(['insert-document-text', '--input-stdin'], {
+      TRELIO_SKILL_ID: 'google-editors-web',
+      TRELIO_VISUAL_SESSION_MODULE_URL: moduleUrl,
+      TRELIO_BROWSER_SESSION_MODULE_URL: moduleUrl,
+    }, Readable.from([JSON.stringify(spec)]));
+  };
+}
+
+test('insert-document-text locates an exact UTF-16 point and preserves the DOCX layout', async t => {
+  const command = 'insert-document-text', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const input = { url: docUrl, tabId, index: 18, anchor: 'ANCHOR', text: ' extra💡' };
+  const initial = '𝄞 intro\nA ANCHOR tail\nkeep after';
+  const after = '𝄞 intro\nA ANCHOR extra💡 tail\nkeep after';
+  const fake = await docsFixture(t, { initial, targetReference: url, openedReference: url, searchScope: 'All Tabs',
+    neighbor: 'ANCHOR in a different tab', internalText: true,
+    exportDocx: (text, writes) => plainWordFixture(text, '', (paragraph, index) => {
+      if (index !== 1) return wordRunFixture(paragraph, '<w:u w:val="single"/>');
+      const [lead, anchorRun, tail] = /^(A )(ANCHOR.*)( tail)$/u.exec(paragraph).slice(1);
+      const bold = '<w:b/>';
+      // Google may split a text run in a new export without changing its style.
+      return wordRunFixture(lead, '<w:i/>') + (writes
+        ? wordRunFixture(anchorRun.slice(0, 3), bold) + wordRunFixture(anchorRun.slice(3), bold)
+        : wordRunFixture(anchorRun, bold)) + wordRunFixture(tail);
+    }),
+  });
+  const result = await (await documentInputCli(t))(fake, input);
+  assert.deepEqual(result, { schemaVersion: 1, state: 'ready', outcome: 'verified', tabId, url,
+    index: 18, insertedCodeUnits: 8, verification: 'fresh_text_and_docx_layout' });
+  assert.deepEqual(fake.state(), { document: after, writes: 1, navigations: 0, exports: 4 });
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), /EDITORS_COMMAND_INVALID/u);
+  assert.equal((await runEditors([command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  for (const invalid of [
+    { ...input, tabId: undefined }, { ...input, url, tabId: 't.other' }, { ...input, index: 0 },
+    { ...input, text: '' }, { ...input, text: 'new\nparagraph' }, { ...input, text: '\ue000' },
+    { ...input, text: 'x'.repeat(507) }, { ...input, segmentId: 'header' },
+  ]) assert.throws(() => parseWorkflow(command, JSON.stringify(invalid)), /EDITORS_(?:SPEC|TARGET)_INVALID/u);
+});
+
+test('insert-document-text refuses a shifted, repeated or mixed-style anchor before writing', async t => {
+  const url = docUrl + '?tab=t.fixture';
+  const run = await documentInputCli(t);
+  for (const [options, index, anchor, code] of [
+    [{ initial: 'ANCHOR here' }, 2, 'ANCHOR', 'EDITORS_RANGE_INVALID'],
+    [{ initial: 'ANCHOR first\nANCHOR next' }, 20, 'ANCHOR', 'EDITORS_TARGET_AMBIGUOUS'],
+    [{ initial: 'head\na\u0301 tail' }, 7, 'a', 'EDITORS_RANGE_INVALID'],
+    [{ initial: 'ANCHOR tail', exportDocx: text => plainWordFixture(text, '', paragraph =>
+      wordRunFixture(paragraph.slice(0, 3), '<w:b/>') + wordRunFixture(paragraph.slice(3))) }, 7, 'ANCHOR', 'EDITORS_UI_UNSUPPORTED'],
+    [{ initial: 'ANCHOR tail', exportDocx: text => plainWordFixture(text, '<w:tbl/>') }, 7, 'ANCHOR', 'EDITORS_UI_UNSUPPORTED'],
+    [{ initial: 'ANCHOR tail', exportDocx: () => plainWordFixture('wrong tab') }, 7, 'ANCHOR', 'EDITORS_EXPORT_UNVERIFIED'],
+  ]) {
+    const fake = await docsFixture(t, { targetReference: url, openedReference: url, searchScope: 'Current Tab', internalText: true,
+      exportDocx: text => plainWordFixture(text), ...options });
+    const result = await run(fake, { url, index, anchor, text: ' inserted' });
+    assert.equal(result.outcome, 'not_dispatched');
+    assert.equal(result.code, code);
+    assert.equal(fake.state().document, options.initial);
+    assert.equal(fake.state().writes, 0);
+  }
+});
+
+test('insert-document-text leaves a changed DOCX layout unknown after exactly one click', async t => {
+  const url = docUrl + '?tab=t.fixture';
+  const initial = 'ANCHOR tail\nkeep neighboring paragraph';
+  const fake = await docsFixture(t, { initial, targetReference: url, openedReference: url, searchScope: 'Current Tab', internalText: true,
+    exportDocx: (text, writes) => plainWordFixture(text, '', (paragraph, index) =>
+      index === 1 && writes ? wordRunFixture(paragraph, '<w:i/>') : wordRunFixture(paragraph)) });
+  const result = await (await documentInputCli(t))(fake, { url, index: 7, anchor: 'ANCHOR', text: ' added' });
+  assert.deepEqual(result, { schemaVersion: 1, state: 'error', outcome: 'unknown', stage: 'readback', code: 'EDITORS_ACTION_UNKNOWN' });
+  assert.deepEqual(fake.state(), { document: 'ANCHOR added tail\nkeep neighboring paragraph', writes: 1, navigations: 0, exports: 4 });
+});
 
 test('delete-document-range uses UTF-16 in one exact tab and verifies both native exports', async t => {
   const command = 'delete-document-range', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
