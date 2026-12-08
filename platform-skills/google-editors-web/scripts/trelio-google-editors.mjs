@@ -55,7 +55,7 @@ const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'ready', 
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version',
-  'read-drive-profile',
+  'read-drive-profile', 'list-shared-drives',
   ...driveRowCommands, ...driveCollectionCommands]);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
@@ -257,6 +257,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     }
     if (operation === 'read-drive-profile'
       && host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'list-shared-drives' && (!rowControls
+      || host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1'
+      || host.VISUAL_DRIVE_SHARED_DRIVES_PAGE_API !== 'trelio.visual-drive-shared-drives-page/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (operation === 'move-drive-file' && (!driveMovePicker || !embeddedText || !driveCollectionControls
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if ((driveCollectionCommands.includes(operation) || driveFileVersionCommands.includes(operation) && !parsed.spec?.folder)

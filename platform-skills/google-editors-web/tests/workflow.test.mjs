@@ -175,6 +175,80 @@ test('EPUB opens the exact Google document and checks the publication receipt', 
     { code: 'EDITORS_SPEC_INVALID' });
 });
 
+test('shared drives come from one selected catalogue row and the resulting native folder ID', async () => {
+  const command = 'list-shared-drives';
+  const page = 'https://drive.google.com/drive/shared-drives';
+  const target = id => 'https://drive.google.com/drive/folders/' + id;
+  const drives = ['synthetic_shared_drive_1', 'synthetic_shared_drive_2'].map(id => ({
+    id, name: 'Same title', url: target(id),
+  }));
+  const input = extras => parseWorkflow(command, JSON.stringify(extras ?? {}));
+  assert.equal(input().url, page);
+  for (const extra of [{ url: page }, { includeDetails: true }, { limit: 0 }, { cursor: 'invalid' }]) {
+    assert.throws(() => input(extra), { code: 'EDITORS_SPEC_INVALID' });
+  }
+  function fixture({ available = drives, pageVerified = true, unrelated = false } = {}) {
+    let catalogue = false, selected, response, sequence = 0, selectionFrame;
+    const opened = [];
+    const perform = async (op, args) => {
+      const frame = { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private',
+        frameId: String(++sequence), scanLimited: false, nextControlsOffset: null, controls: [], text: '' };
+      if (op === 'navigate') {
+        assert.equal(args.url, page);
+        catalogue = true;
+        selected = undefined;
+        return frame;
+      }
+      if (op === 'click') {
+        assert.ok(catalogue);
+        selected = args.x;
+        return frame;
+      }
+      if (op === 'key') {
+        assert.ok(catalogue && selected !== undefined && args.frameId === selectionFrame);
+        assert.equal(args.key, 'Enter');
+        catalogue = false;
+        response = available[selected - 1];
+        opened.push(response.id);
+        // The native route may still be mounting when it acknowledges Enter.
+        return frame;
+      }
+      assert.equal(op, 'read-text');
+      if (!catalogue) {
+        assert.deepEqual(args, { includeControls: false });
+        return { ...frame, title: response.name + ' - Google Drive',
+          documentReference: unrelated ? docUrl : response.url };
+      }
+      assert.equal(args.expectedPageUrl, page);
+      if (selected !== undefined && args.controlView === 'rows') selectionFrame = frame.frameId;
+      return { ...frame, pageVerified, rowViewport: { rowCount: available.length, top: 0, remaining: 0, height: 300 },
+        controls: args.controlView === 'rows' ? available.map((item, index) => {
+          const rowIndex = index + 1;
+          return { role: 'row', label: item.name, rowIndex, selected: selected === rowIndex, x: rowIndex, y: 1 };
+        }).filter(item => !args.controlQuery || item.label.includes(args.controlQuery)) : [] };
+    };
+    return { opened, run: extras => executeWorkflow(command, input(extras), perform) };
+  }
+  const sameTitle = fixture();
+  const first = await sameTitle.run({ limit: 1 });
+  assert.deepEqual(first.drives, [drives[0]]);
+  assert.equal(first.rowCount, 2);
+  assert.equal(first.visibility, 'visible');
+  const second = await sameTitle.run({ cursor: first.nextCursor });
+  assert.deepEqual(second.drives, [drives[1]]);
+  assert.equal(second.nextCursor, null);
+  assert.deepEqual(sameTitle.opened, drives.map(drive => drive.id));
+  assert.deepEqual(await fixture({ available: [] }).run(), {
+    drives: [], rowCount: 0, nextCursor: null, visibility: 'visible',
+  });
+  const stale = fixture({ pageVerified: false });
+  await assert.rejects(stale.run(), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  assert.deepEqual(stale.opened, []);
+  await assert.rejects(fixture({ unrelated: true }).run({ limit: 1 }),
+    { code: 'EDITORS_TARGET_UNVERIFIED', stage: 'drive_shared_drive_open' });
+  await assert.rejects(fixture({ available: [drives[0], drives[0]] }).run(), { code: 'EDITORS_TARGET_AMBIGUOUS' });
+});
+
 test('Sheets PDF exports the workbook with its verified native paper and orientation', async () => {
   const command = 'export-file';
   const input = { url: sheetUrl, format: 'pdf', print_layout: { paper_size: 'A5', orientation: 'portrait' } };

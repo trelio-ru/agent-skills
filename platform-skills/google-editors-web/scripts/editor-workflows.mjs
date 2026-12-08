@@ -263,7 +263,7 @@ export const workflowCommands = Object.freeze([
   'trash-drive-file',
   'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
-  'search-drive', 'recent-drive-files', 'read-drive-profile',
+  'search-drive', 'recent-drive-files', 'read-drive-profile', 'list-shared-drives',
 ]);
 
 const fields = {
@@ -383,9 +383,11 @@ export function parseWorkflow(name, raw) {
     return { ...source, url: address.href, navigationUrl: navigation.href,
       destination, pickerUrl: destinationBook.href };
   }
-  if (driveCollectionCommands.includes(name)) {
+  const sharedDrives = name === 'list-shared-drives';
+  if (sharedDrives || driveCollectionCommands.includes(name)) {
     const search = name === 'search-drive';
-    const fields = search ? ['query', 'limit', 'cursor', 'includeDetails'] : ['limit', 'cursor', 'includeDetails'];
+    const fields = sharedDrives ? ['limit', 'cursor']
+      : search ? ['query', 'limit', 'cursor', 'includeDetails'] : ['limit', 'cursor', 'includeDetails'];
     if (Object.keys(spec).some(key => !fields.includes(key))
       || search && (!literalText(spec.query, 300) || !spec.query.trim())
       || Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
@@ -393,10 +395,11 @@ export function parseWorkflow(name, raw) {
       || Object.hasOwn(spec, 'includeDetails') && typeof spec.includeDetails !== 'boolean') {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
-    const page = new URL(search ? '/drive/search' : '/drive/recent', DRIVE);
+    const page = new URL(sharedDrives ? '/drive/shared-drives' : search ? '/drive/search' : '/drive/recent', DRIVE);
     if (search) page.searchParams.set('q', spec.query);
     if (page.href.length > 1536) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    return { ...spec, kind: search ? 'drive-search' : 'drive-recent', url: page.href, collection: true };
+    const kind = sharedDrives ? 'drive-shared-drives' : search ? 'drive-search' : 'drive-recent';
+    return { ...spec, kind, url: page.href, collection: true };
   }
   if (Object.hasOwn(createKind, name)) {
     const kind = createKind[name];
@@ -2785,7 +2788,8 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
     // empty folders. Wait for a row count or Google's visible empty state.
     // A prior cursor cannot be resumed against a now-empty folder.
     const emptyText = folder ? /^(?:Drop files here|Перетащите файлы сюда)[.!]?$/miu
-      : /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu;
+      : spec.kind === 'drive-shared-drives' ? /^(?:No shared drives|Нет общих дисков)[.!]?$/miu
+        : /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu;
     const until = performance.now() + 6_000;
     while (pendingRows(frame) && performance.now() < until) {
       const state = await editor.observe();
@@ -2951,13 +2955,13 @@ async function selectDriveRow(editor, name, rowIndex, expectedCount) {
       || frame.controls.filter(item => item.selected).length !== 1) {
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     }
+    return frame;
   };
-  await verifySelected();
-  return verifySelected;
+  return { selectedFrame: await verifySelected(), verifySelected };
 }
 
 async function driveRowReference(editor, name, rowIndex, expectedCount) {
-  const verifySelected = await selectDriveRow(editor, name, rowIndex, expectedCount);
+  const { verifySelected } = await selectDriveRow(editor, name, rowIndex, expectedCount);
   // The host binds the intercepted Copy Link result to the exact visible
   // list and fresh click. No new tabs, Drive mutations or clipboard read.
   editor.stage = 'drive_copy_link';
@@ -2967,6 +2971,50 @@ async function driveRowReference(editor, name, rowIndex, expectedCount) {
   const target = editorLink(receipt.url);
   await verifySelected();
   return { kind: target.kind, name, rowIndex, id: target.id, url: target.url };
+}
+
+async function openSharedDrive(editor, { name, rowIndex }, rowCount) {
+  editor.stage = 'drive_shared_drive_selection';
+  const { selectedFrame } = await selectDriveRow(editor, name, rowIndex, rowCount);
+  editor.stage = 'drive_shared_drive_open';
+  // Enter opens the one native selected row. Read the resulting folder
+  // reference from the same browser session and compare its rendered title
+  // before using the ID. A name on the listing does not identify a drive.
+  let frame = await editor.call('key', { frameId: selectedFrame.frameId, key: 'Enter' });
+  const until = performance.now() + 6_000;
+  for (;;) {
+    if (frame.documentReference) {
+      let folder;
+      try { folder = editorLink(frame.documentReference, 'drive-folder'); }
+      catch { throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage); }
+      if (displayText(visibleEditorTitle(frame.title, 'drive-folder')) === displayText(name)) {
+        return { id: folder.id, name, url: folder.url };
+      }
+    }
+    if (performance.now() >= until) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    // The list can outlive the input acknowledgement while Drive mounts the
+    // new title. Observe without the old list address or a second key press.
+    await delay(120);
+    frame = await editor.call('read-text', { includeControls: false });
+  }
+}
+
+async function listSharedDrives(editor) {
+  editor.stage = 'drive_shared_drives';
+  const opened = await editor.reopen();
+  const { items, rowCount, nextCursor } = await driveOrderedPage(editor, opened, editor.spec, { includeLinks: false });
+  const drives = [];
+  const ids = new Set();
+  for (const [index, item] of items.entries()) {
+    // Opening a drive leaves the listing. Return to the verified catalogue
+    // and reselect by position and name only when another row remains.
+    if (index > 0) await editor.reopen();
+    const drive = await openSharedDrive(editor, item, rowCount);
+    if (ids.has(drive.id)) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    ids.add(drive.id);
+    drives.push(drive);
+  }
+  return { drives, rowCount, nextCursor, visibility: 'visible' };
 }
 
 function driveViewerShowsTrash(frame, title) {
@@ -3683,6 +3731,7 @@ export async function executeWorkflow(name, spec, perform, {
   const editor = new Editor(perform, spec, platform, directRead);
   editor.internalOfficeExports = internalOfficeExports;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
+  if (name === 'list-shared-drives') return listSharedDrives(editor);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
   if (name === 'replace-document-text') {
     await editor.openExactEditor();

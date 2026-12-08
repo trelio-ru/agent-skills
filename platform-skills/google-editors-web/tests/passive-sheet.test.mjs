@@ -102,7 +102,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !['setup','show-login','disconnect'].includes(c)).sort());
   assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
     ['commands','guides','doctor','export-slide-thumbnail','inspect-file','select-sheet','read-sheet-range','find-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
-      'read-drive-profile',
+      'read-drive-profile','list-shared-drives',
       'read-presentation-structure','read-workbook-structure','read-sheet-cells','list-drive-folder-items','list-drive-folder-page','resolve-drive-folder-item','download-drive-original','read-file-comments','list-file-revisions','select-file-revision','read-drive-metadata','search-drive','recent-drive-files','list-drive-file-versions','fetch-drive-file-version'].sort());
 
   // Feed the same materialized entrypoint an old and a new host. The old
@@ -119,6 +119,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.equal((await runEditors(tsv, env(oldHost))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   const epub = ['export-file', '--spec', JSON.stringify({ id: 'synthetic_document_1234', format: 'epub' })];
   assert.equal((await runEditors(epub, env(oldHost))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.equal((await runEditors(['list-shared-drives', '--spec', '{}'], env(oldHost))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   for (const [name, input, key, expected] of [
     ['read-sheet-range', spec, 'values', [['001','12,4']]],
     ['find-sheet-rows', { ...spec, column: 1, value: '001' }, 'matches', [{ row: 2, values: ['001','12,4'] }]],

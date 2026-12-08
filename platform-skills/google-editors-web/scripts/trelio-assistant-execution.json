@@ -8,14 +8,14 @@
     ["create-spreadsheet"], ["rename-file"], ["add-sheet"], ["select-sheet"], ["read-document-outline"],
     ["read-document-section"], ["read-sheet-formulas"], ["append-sheet-rows"], ["write-sheet-range"], ["open-sheet-import"], ["show-document-tabs"], ["copy-document"],
     ["copy-file"], ["copy-file-revision"], ["create-presentation-from-template"], ["duplicate-sheet-in-new-spreadsheet"], ["copy-sheet-to-spreadsheet"],
-    ["search-drive"], ["recent-drive-files"], ["list-drive-file-versions"], ["fetch-drive-file-version"], ["upload-drive-file-version"], ["move-drive-file"], ["import-office-file"], ["convert-office-file"],
+    ["search-drive"], ["recent-drive-files"], ["list-shared-drives"], ["list-drive-file-versions"], ["fetch-drive-file-version"], ["upload-drive-file-version"], ["move-drive-file"], ["import-office-file"], ["convert-office-file"],
     ["read-drive-folder"], ["list-drive-folder-items"], ["list-drive-folder-page"], ["resolve-drive-folder-item"], ["download-drive-original"], ["read-file-comments"], ["list-file-revisions"], ["select-file-revision"], ["read-drive-metadata"], ["upload-drive-file"], ["read-document-structure"], ["find-exported-document-range"],
     ["trash-drive-file"],
     ["read-workbook-structure"], ["read-sheet-cells"], ["read-presentation-structure"], ["export-slide-thumbnail"], ["read-presentation"], ["create-presentation"], ["create-drive-folder"]
   ],
   "deniedOptions": [],
   "readOnlyCommands": [["commands"], ["guides"], ["doctor"], ["inspect-file"], ["select-sheet"], ["read-sheet-range"], ["find-sheet-rows"], ["read-drive-profile"],
-    ["search-drive"], ["recent-drive-files"], ["list-drive-file-versions"], ["fetch-drive-file-version"],
+    ["search-drive"], ["recent-drive-files"], ["list-shared-drives"], ["list-drive-file-versions"], ["fetch-drive-file-version"],
     ["read-drive-folder"], ["list-drive-folder-items"], ["list-drive-folder-page"], ["resolve-drive-folder-item"], ["download-drive-original"], ["read-file-comments"], ["list-file-revisions"], ["select-file-revision"], ["read-drive-metadata"], ["read-document-structure"], ["find-exported-document-range"],
     ["read-workbook-structure"], ["read-sheet-cells"], ["read-presentation-structure"], ["export-slide-thumbnail"], ["read-presentation"]]
 }
