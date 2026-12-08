@@ -281,7 +281,7 @@ const fields = {
   'read-drive-metadata': [],
   'trash-drive-file': ['folderUrl'],
   'move-drive-file': ['sourceFolderUrl', 'destinationFolderUrl'],
-  'upload-drive-file': ['file'],
+  'upload-drive-file': ['file', 'newTitle'],
   'import-office-file': ['file', 'newTitle'],
   'convert-office-file': ['originalUrl', 'originalName', 'newTitle'],
   'upload-drive-file-version': ['file', 'folderUrl'],
@@ -537,7 +537,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
   if (['list-drive-folder-page', 'read-file-comments', 'list-file-revisions'].includes(name)) optional.push('limit', 'cursor');
   if (name === 'list-drive-folder-page') optional.push('includeLinks', 'includeDetails');
-  if (['import-office-file', 'convert-office-file'].includes(name)) optional.push('newTitle');
+  if (['upload-drive-file', 'import-office-file', 'convert-office-file'].includes(name)) optional.push('newTitle');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -594,6 +594,11 @@ export function parseWorkflow(name, raw) {
   }
   if (['upload-drive-file', 'upload-drive-file-version', 'import-office-file'].includes(name) && (typeof spec.file !== 'string' || spec.file.length > 4096 || !isAbsolute(spec.file)
     || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  // The requested upload name belongs to the new binary, including when
+  // the destination is the ID-less My Drive root.
+  if (name === 'upload-drive-file' && Object.hasOwn(spec, 'newTitle') && !validNewTitle(spec.newTitle, 'drive-file')) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   const myDrive = DRIVE + '/drive/my-drive';
@@ -785,7 +790,7 @@ export function parseWorkflow(name, raw) {
     parseRange(lettersForColumn(startColumn + rows[0].length - 1) + '1');
     return { ...spec, ...link, column, startColumn };
   }
-  if (Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' && name === 'rename-file'
+  if (name !== 'upload-drive-file' && Object.hasOwn(spec, 'newTitle') && (link.kind === 'drive-folder' && name === 'rename-file'
       || !validNewTitle(spec.newTitle, link.kind))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
@@ -3712,8 +3717,18 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
           const saved = await downloadDriveOriginal(target, true);
           await readExportBytes(saved, saved.mimeType, target.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
           if (saved.sha256 !== expected.sha256 || saved.sizeBytes !== expected.sizeBytes) throw Error('outgoing bytes differ');
-          return { ...reference, kind: 'drive-file', url: viewer, parentUrl: editor.url,
-            sizeBytes: saved.sizeBytes, sha256: saved.sha256, outcome: 'verified' };
+          const identity = { kind: 'drive-file', id: reference.id, url: viewer, parentUrl: editor.url,
+            sizeBytes: saved.sizeBytes, sha256: saved.sha256 };
+          if (spec.newTitle === undefined || displayText(spec.newTitle) === reference.name) {
+            return { ...reference, ...identity, outcome: 'verified' };
+          }
+          // A rename can move the row and has its own uncertain outcome.
+          // Preserve the verified upload by ID so reconciliation never needs
+          // another upload or a search by the possibly duplicated new name.
+          reference = { ...identity, uploadedName: reference.name };
+          editor.stage = 'drive_upload_rename';
+          const renamed = await renameDriveOriginal(target, await target.observe(), spec.newTitle);
+          return { ...identity, name: renamed.title, outcome: 'verified' };
         }
       }
       await delay(350);
@@ -3723,7 +3738,8 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
     // fencing the possibly successful upload from another dispatch.
     browser = error?.browser;
   }
-  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_upload_readback', 'unknown', browser), { reference });
+  const stage = editor.stage === 'drive_upload_rename' ? editor.stage : 'drive_upload_readback';
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown', browser), { reference });
 }
 
 async function officeCopiesInFolder(folder, title, kind) {

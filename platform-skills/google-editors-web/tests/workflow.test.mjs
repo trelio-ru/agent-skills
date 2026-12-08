@@ -2384,32 +2384,45 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
   assert.deepEqual(parser('upload-drive-file', { url: myDrive, file }), rootSpec);
   assert.throws(() => parser('upload-drive-file', { url: 'root', file: 'relative.bin' }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parser('upload-drive-file', { url: myDrive + '?other=page', file }), /EDITORS_TARGET_INVALID/u);
+  for (const url of [folderUrl, 'root']) {
+    assert.throws(() => parser('upload-drive-file', { url, file, newTitle: '' }), /EDITORS_SPEC_INVALID/u);
+  }
   let page = 'folder', dialog = false, chosen = false, selected = false, saved = false, menuOpen = false;
   let destination = folderUrl, leavesRootAfterNew = false;
   let uploads = 0, keeps = 0, saves = 0, wrongBytes = false, discardKeep = false;
+  const uploadedName = 'source (1).bin', requestedName = 'verified name.bin';
+  let title = uploadedName, renameOpen = false, renameInput, renameSaves = 0, loseViewerAfterRename = false;
   let completing = 0;
-  const reset = () => { page = 'folder'; dialog = chosen = selected = saved = menuOpen = false; uploads = keeps = saves = completing = 0; };
+  const reset = () => {
+    page = 'folder';
+    dialog = chosen = selected = saved = menuOpen = renameOpen = false;
+    uploads = keeps = saves = completing = renameSaves = 0;
+    title = uploadedName;
+    renameInput = undefined;
+  };
   const frame = args => {
     let controls;
-    if (page === 'file') controls = [{ label: 'Download', role: 'button', x: 7, y: 1 }];
+    if (page === 'file') controls = renameOpen
+      ? [{ label: 'Cancel', role: 'button', x: 10, y: 1 }, { label: 'OK', role: 'button', x: 11, y: 1 }]
+      : [{ label: 'Download', role: 'button', x: 7, y: 1 }, { label: 'Rename file ' + title, role: 'button', x: 12, y: 1 }];
     else if (dialog) controls = [
       { label: 'Keep both files', role: 'radio', x: 4, y: 1, checked: chosen && !discardKeep },
       { label: 'Upload', role: 'button', x: 5, y: 1 },
     ];
     else if (args.controlView === 'rows') controls = [
       { label: 'source.bin', role: 'row', rowIndex: 1, selected: false, x: 8, y: 1 },
-      ...(saved ? [{ label: 'source (1).bin', role: 'row', rowIndex: 2, selected, x: 6, y: 1 }] : []),
+      ...(saved ? [{ label: uploadedName, role: 'row', rowIndex: 2, selected, x: 6, y: 1 }] : []),
     ];
     else controls = [...(destination === folderUrl ? [{ label: 'List', role: 'radio', checked: true, x: 1, y: 1 }] : []),
       { label: 'New', role: 'button', x: 2, y: 1 }, { label: 'File upload', role: 'menuitem', x: 3, y: 1 },
       ...(selected ? [{ label: 'Copy link', role: 'button', x: 9, y: 1 }] : [])];
-    const identity = page === 'file' ? { documentReference: copyUrl }
+    const identity = page === 'file' ? { documentReference: loseViewerAfterRename && renameSaves ? copyUrl.replace('1234', '9999') : copyUrl }
       : destination === myDrive ? { pageVerified: args.expectedPageUrl === myDrive && !(leavesRootAfterNew && menuOpen) }
         : { documentReference: destination };
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'frame',
-      title: (page === 'file' ? 'source (1).bin' : 'Folder') + ' – Google Drive', ...identity,
+      title: (page === 'file' ? title : 'Folder') + ' – Google Drive', ...identity,
       nextControlsOffset: menuOpen && !args.controlQuery ? 40 : null, scanLimited: false,
-      text: dialog ? 'A file named "source.bin" already exists.' : '', controls };
+      text: renameOpen ? 'Rename\nCancel\nOK' : dialog ? 'A file named "source.bin" already exists.' : '', controls };
   };
   let readBacks = 0;
   async function perform(op, args) {
@@ -2430,6 +2443,25 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
       if (args.x === 4) { chosen = true; keeps++; }
       if (args.x === 5) { assert.ok(chosen); completing = 2; saves++; }
       if (args.x === 6) selected = true;
+      if (args.x === 12) {
+        assert.equal(page, 'file');
+        assert.equal(args.expectedButtonLabel, 'Rename file ' + uploadedName);
+        assert.equal(wrongBytes, false, 'a mismatched upload must remain untouched');
+        renameOpen = true;
+      }
+      if (args.x === 11) {
+        assert.equal(args.expectedButtonLabel, 'OK');
+        assert.equal(renameOpen, true);
+        renameSaves++;
+        title = renameInput;
+        renameOpen = false;
+        return { state: 'error', reason: 'operation_failed' };
+      }
+    }
+    if (op === 'key' || op === 'type-text') {
+      assert.equal(renameOpen, true);
+      if (op === 'type-text') renameInput = args.text;
+      else assert.ok(['Control+A', 'Meta+A'].includes(args.key));
     }
     if (op === 'capture-copy-link') return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: copyUrl };
     if (op === 'download-attachment') {
@@ -2464,6 +2496,26 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
   leavesRootAfterNew = true;
   await assert.rejects(run(rootSpec), { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
   assert.equal(uploads, 0, 'leaving the attested root must stop before the file chooser');
+  reset();
+  leavesRootAfterNew = false;
+  const named = parser('upload-drive-file', { url: 'root', file, newTitle: requestedName });
+  const identity = { kind: 'drive-file', id: 'new_attachment_1234', url: copyUrl, parentUrl: myDrive, ...source };
+  assert.deepEqual(await run(named), { ...identity, name: requestedName, outcome: 'verified' });
+  assert.deepEqual([uploads, keeps, saves, renameSaves], [1, 1, 1, 1]);
+  reset();
+  wrongBytes = true;
+  await assert.rejects(run(named), { stage: 'drive_upload_readback', outcome: 'unknown' });
+  assert.deepEqual([uploads, renameSaves], [1, 0]);
+  reset();
+  wrongBytes = false;
+  loseViewerAfterRename = true;
+  await assert.rejects(run(named), error => {
+    assert.equal(error.stage, 'drive_upload_rename');
+    assert.equal(error.outcome, 'unknown');
+    assert.deepEqual(error.reference, { ...identity, uploadedName });
+    return true;
+  });
+  assert.deepEqual([uploads, keeps, saves, renameSaves], [1, 1, 1, 1]);
 });
 
 test('Office imports accept a protected source path and an exact Drive folder', () => {
