@@ -379,6 +379,71 @@ test('structured XLSX reads preserve physical positions, merged cells and native
   ]);
 });
 
+test('XLSX annotation reads bind relationships to the selected sheet and include empty cells', async t => {
+  const files = {
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Other" r:id="other"/><sheet name="Notes" r:id="notes"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="notes" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/>'
+      + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData/></worksheet>',
+    'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="A2" t="inlineStr"><is><t>001</t></is></c></row></sheetData>'
+      + '<hyperlinks><hyperlink ref="A1:A3" r:id="web" tooltip="Ссылка"/>'
+      + '<hyperlink ref="B2" display="Лист" location="Other!B6"/><hyperlink ref="Z5" r:id="outside"/></hyperlinks></worksheet>',
+    'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships><Relationship Id="legacy" Type="ooxml/comments" Target="/xl/comments/comment1.xml"/></Relationships>',
+    'xl/worksheets/_rels/sheet2.xml.rels': '<Relationships><Relationship Id="legacy" Type="ooxml/comments" Target="../comments2.xml"/>'
+      + '<Relationship Id="web" Type="ooxml/hyperlink" Target="https://example.test/guide?a=1&amp;b=2" TargetMode="External"/></Relationships>',
+    'xl/comments/comment1.xml': '<comments><commentList><comment ref="A2"><text><t>Другая вкладка</t></text></comment></commentList></comments>',
+    'xl/comments2.xml': '<comments><commentList><comment ref="A2"><text><r><t>Первый &amp;</t></r><r><t> второй</t></r><rPh><t>Служебное чтение</t></rPh></text></comment>'
+      + '<comment ref="C2"><text><t>Только заметка&#10;на пустой ячейке</t></text></comment>'
+      + '<comment ref="A1"><text><t>За пределами диапазона</t></text></comment></commentList></comments>',
+  };
+  const archive = fixtureArchive(files);
+  const options = { includeAnnotations: true };
+  const expected = [
+    { cell: 'A2', value: '001', note: 'Первый & второй', hyperlink: { target: 'https://example.test/guide?a=1&b=2', tooltip: 'Ссылка' } },
+    { cell: 'B2', hyperlink: { location: 'Other!B6', display: 'Лист' } },
+    { cell: 'C2', note: 'Только заметка\nна пустой ячейке' },
+    { cell: 'A3', hyperlink: { target: 'https://example.test/guide?a=1&b=2', tooltip: 'Ссылка' } },
+  ];
+  assert.deepEqual([...exportedSheetCells(archive, 'Notes', 'A2:C3', options)], expected);
+  assert.deepEqual([...exportedSheetCells(archive, 'Notes', 'A2:C3')], [{ cell: 'A2', value: '001' }]);
+  assert.deepEqual([...exportedSheetCells(archive, 'Other', 'A2:C3', options)], [{ cell: 'A2', note: 'Другая вкладка' }]);
+
+  const command = 'read-sheet-cells';
+  const input = { url: 'synthetic_annotations_book', sheet: 'Notes', range: 'A2:C3', ...options };
+  const spec = parseWorkflow(command, JSON.stringify(input));
+  assert.throws(() => parseWorkflow(command, JSON.stringify({ ...input, includeAnnotations: 'true' })), /EDITORS_SPEC_INVALID/u);
+  const directory = await mkdtemp(join(tmpdir(), 'editor-sheet-annotations-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'fixture.xlsx');
+  await writeFile(filePath, archive);
+  const url = 'https://docs.google.com/spreadsheets/d/synthetic_annotations_book/edit';
+  const ready = { state: 'ready', reason: 'none', sessionId: 'fixture', documentReference: url + '#gid=8',
+    title: 'Fixture - Google Sheets', kind: 'trelio.browser-text/v1', scanLimited: false, nextControlsOffset: null };
+  let menu = 0;
+  const item = index => ({ label: ['File', 'Download', 'Microsoft Excel (.xlsx)'][index], role: 'menuitem', x: index + 10, y: 1 });
+  const result = await executeWorkflow(command, spec, async (op, args) => {
+    if (op === 'navigate') {
+      assert.equal(args.url, url);
+      return ready;
+    }
+    if (op === 'read-text') return { ...ready, frameId: String(menu), controls: [item(menu)] };
+    assert.equal(args.frameId, String(menu));
+    assert.equal(args.x, item(menu).x);
+    if (op === 'click') { menu++; return ready; }
+    assert.equal(op, 'download-attachment');
+    assert.equal(menu, 2);
+    menu = 0;
+    return { ...ready, kind: 'trelio.browser-file/v1', expiresAt: Date.now() + 10_000, filePath, sizeBytes: archive.length,
+      sha256: createHash('sha256').update(archive).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+  });
+  assert.deepEqual(result, { representation: 'xlsx_export', sheet: 'Notes', range: 'A2:C3', items: expected, nextOffset: null });
+
+  const broken = fixtureArchive({ ...files, 'xl/worksheets/_rels/sheet2.xml.rels': files['xl/worksheets/_rels/sheet2.xml.rels']
+    .replace('../comments2.xml', '../../../source.xml') });
+  assert.deepEqual([...exportedSheetCells(broken, 'Notes', 'A2:C3')], [{ cell: 'A2', value: '001' }]);
+  assert.throws(() => [...exportedSheetCells(broken, 'Notes', 'A2:C3', options)], /EDITORS_OFFICE_EXPORT_INVALID/u);
+});
+
 test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editor-delimited-first-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

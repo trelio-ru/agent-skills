@@ -140,13 +140,82 @@ export function* exportedWorkbookMetadata(archive, { deriveUsedRange = true } = 
   }
 }
 
-export function* exportedSheetCells(archive, sheetName, range, rangeOptions) {
+function worksheetCellAnnotations(read, part, worksheet, bounds) {
+  const annotations = new Map();
+  const links = nodes(first(worksheet.inner, 'hyperlinks')?.inner ?? '', 'hyperlink');
+  const relationshipPart = posix.join(posix.dirname(part), '_rels', posix.basename(part) + '.rels');
+  const relationships = new Map();
+  let commentsPart;
+  if (read.has(relationshipPart)) {
+    const root = first(read(relationshipPart), 'Relationships');
+    if (!root) invalid();
+    for (const { attributes: relation } of nodes(root.inner, 'Relationship')) {
+      if (relation.Type?.endsWith('/comments')) {
+        // A worksheet's legacy cell notes live in one related XML part.
+        // Resolve its package path; never resolve a URL or a host file.
+        if (commentsPart || !relation.Target || (relation.TargetMode && relation.TargetMode !== 'Internal')) invalid();
+        const target = relation.Target.startsWith('/') ? relation.Target.slice(1) : posix.join(posix.dirname(part), relation.Target);
+        if (!/^xl\/(?:[A-Za-z0-9_][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.xml$/u.test(target)) invalid();
+        commentsPart = target;
+      } else if (relation.Type?.endsWith('/hyperlink')) {
+        if (!relation.Id || relationships.has(relation.Id)) invalid();
+        relationships.set(relation.Id, relation);
+      }
+    }
+  }
+  const add = (row, column, key, value) => {
+    const address = lettersForColumn(column) + row;
+    const entry = annotations.get(address) ?? {};
+    if (Object.hasOwn(entry, key)) invalid();
+    entry[key] = value;
+    annotations.set(address, entry);
+  };
+  if (commentsPart) {
+    const comments = first(read(commentsPart), 'comments');
+    const list = comments && first(comments.inner, 'commentList');
+    if (!list) invalid();
+    for (const { attributes, inner } of nodes(list.inner, 'comment')) {
+      const { startRow: row, startColumn: column, endRow, endColumn } = parseRange(attributes.ref);
+      if (row !== endRow || column !== endColumn) invalid();
+      if (row < bounds.startRow || row > bounds.endRow || column < bounds.startColumn || column > bounds.endColumn) continue;
+      const text = first(inner, 'text');
+      if (!text) invalid();
+      // A rich note has text runs. Phonetic readings and their properties
+      // are separate children and aren't part of the text displayed as a note.
+      const note = children(text.inner).map(run => textOf(run.name === 'r' ? first(run.inner, 't')
+        : run.name === 't' ? run : undefined)).join('');
+      add(row, column, 'note', note);
+    }
+  }
+  for (const { attributes } of links) {
+    const { startRow, startColumn, endRow, endColumn } = parseRange(attributes.ref, { maximumCells: Infinity });
+    const top = Math.max(startRow, bounds.startRow), bottom = Math.min(endRow, bounds.endRow);
+    const left = Math.max(startColumn, bounds.startColumn), right = Math.min(endColumn, bounds.endColumn);
+    if (top > bottom || left > right) continue;
+    const { 'r:id': id, location, display, tooltip } = attributes;
+    const relation = relationships.get(id);
+    if (id !== undefined && (!relation?.Target || relation.TargetMode !== 'External') || id === undefined && !location) invalid();
+    // An external relationship is data here, even when it points at a file
+    // or contains unusual URI syntax. Keep its target and internal location
+    // separate and never open or resolve either in the browser.
+    const hyperlink = { ...(relation && { target: relation.Target }), ...(location !== undefined && { location }),
+      ...(display !== undefined && { display }), ...(tooltip !== undefined && { tooltip }) };
+    for (let row = top; row <= bottom; row++) {
+      for (let column = left; column <= right; column++) add(row, column, 'hyperlink', hyperlink);
+    }
+  }
+  return annotations;
+}
+
+export function* exportedSheetCells(archive, sheetName, range, { includeAnnotations = false, ...rangeOptions } = {}) {
   const read = openOfficeParts(archive);
   const sheet = workbookSheets(read).find(candidate => candidate.name === sheetName);
   if (!sheet) invalid();
   const worksheet = first(read(sheet.part), 'worksheet');
   if (!worksheet) invalid();
   const bounds = parseRange(range, rangeOptions);
+  const annotations = includeAnnotations ? worksheetCellAnnotations(read, sheet.part, worksheet, bounds) : undefined;
+  const annotatedEntries = includeAnnotations ? [] : undefined;
   const strings = new Map();
   let stringTable;
   let styles;
@@ -181,7 +250,8 @@ export function* exportedSheetCells(archive, sheetName, range, rangeOptions) {
         || startColumn < bounds.startColumn || startColumn > bounds.endColumn) continue;
       if (seen.has(address)) invalid();
       seen.add(address);
-      const entry = { cell: address };
+      const entry = { cell: address, ...annotations?.get(address) };
+      annotations?.delete(address);
       const formula = first(cell.inner, 'f');
       if (formula) entry.formula = formula.inner ? '=' + textOf(formula) : null;
       const raw = first(cell.inner, 'v');
@@ -206,9 +276,20 @@ export function* exportedSheetCells(archive, sheetName, range, rangeOptions) {
         const format = styleAt(integer(cell.attributes.s));
         if (format) Object.assign(entry, format);
       }
-      if (Object.keys(entry).length > 1) yield entry;
+      if (Object.keys(entry).length === 1) continue;
+      if (annotatedEntries) annotatedEntries.push({ row: startRow, column: startColumn, entry });
+      else yield entry;
     }
   }
+  if (!annotatedEntries) return;
+  // Notes and hyperlink ranges may cover cells with no <c> entry at all.
+  // Merge those cells in physical order before the caller applies its offset.
+  for (const [cell, fields] of annotations) {
+    const { startRow: row, startColumn: column } = parseRange(cell);
+    annotatedEntries.push({ row, column, entry: { cell, ...fields } });
+  }
+  annotatedEntries.sort((left, right) => left.row - right.row || left.column - right.column);
+  for (const { entry } of annotatedEntries) yield entry;
 }
 
 const wordText = xml => flatText(xml, 'w:t', { 'w:tab': '\t', 'w:br': '\n', 'w:cr': '\n' });

@@ -291,7 +291,7 @@ const fields = {
   'find-exported-document-range': ['search', 'offset'],
   'read-presentation-structure': ['view', 'offset', 'slide', 'slideId', 'includeSlideIds'],
   'read-workbook-structure': ['offset'],
-  'read-sheet-cells': ['sheet', 'range', 'offset'],
+  'read-sheet-cells': ['sheet', 'range', 'offset', 'includeAnnotations'],
   'create-drive-folder': ['newTitle'],
   'find-document-text': ['search'],
   'replace-document-text': ['search', 'replacement'],
@@ -488,6 +488,7 @@ export function parseWorkflow(name, raw) {
   const structural = officeStructuralReads.includes(name);
   if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
   if (name === 'read-presentation-structure') optional.push('slideId', 'includeSlideIds');
+  if (name === 'read-sheet-cells') optional.push('includeAnnotations');
   if (editorCopyCommands.includes(name)) {
     optional.push('destination');
     if (name !== 'copy-document') optional.push('newTitle');
@@ -511,6 +512,9 @@ export function parseWorkflow(name, raw) {
   if (required.includes('search') && !literalText(spec.search, 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'read-sheet-cells' && Object.hasOwn(spec, 'includeAnnotations') && typeof spec.includeAnnotations !== 'boolean') {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
   if (name === 'duplicate-sheet-in-new-spreadsheet' && spec.newSheetName != null
       && (!literalText(spec.newSheetName, 100) || !spec.newSheetName.trim())) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (editorCopyCommands.includes(name) && Object.hasOwn(spec, 'destination') && spec.destination !== 'my_drive') {
@@ -573,7 +577,7 @@ export function parseWorkflow(name, raw) {
   // These typed source IDs already identify an editor kind. Convert them to
   // native editor links and let the host verify the opened document as usual.
   const sourceKind = { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
-    'duplicate-sheet-in-new-spreadsheet': 'spreadsheets' }[name];
+    'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
   if (name === 'read-drive-metadata' && rawId) {
     // Let the user's Drive UI choose the resource type. The requested ID
@@ -3764,7 +3768,7 @@ async function readOfficeStructure(name, editor, spec) {
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
     const archive = await officeExport(editor, 'xlsx');
     const items = name === 'read-workbook-structure' ? exportedWorkbookMetadata(archive)
-      : exportedSheetCells(archive, spec.sheet, spec.range);
+      : exportedSheetCells(archive, spec.sheet, spec.range, { includeAnnotations: spec.includeAnnotations });
     return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),
       ...pageExport(items, spec.offset) };
   }
