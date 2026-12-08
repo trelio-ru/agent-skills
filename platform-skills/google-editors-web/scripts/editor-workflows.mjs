@@ -530,6 +530,7 @@ export function parseWorkflow(name, raw) {
   const documentTabScoped = documentTabCommands.includes(name);
   const optional = ['title'];
   if (documentTabScoped) optional.push('tabId');
+  if (name === 'read-document' || name === 'read-document-section' && !visiblePage) optional.push('documentTabScope');
   if (name === 'read-document-structure') optional.push('exportedIndexWithin');
   if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
@@ -578,6 +579,10 @@ export function parseWorkflow(name, raw) {
   if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(spec, 'tabId') && (typeof spec.tabId !== 'string' || !nativeDocumentTabId.test(spec.tabId))) {
     throw new EditorFailure('EDITORS_TARGET_INVALID');
+  }
+  if (Object.hasOwn(spec, 'documentTabScope') && (!['current', 'all'].includes(spec.documentTabScope)
+      || spec.documentTabScope === 'all' && spec.tabId !== undefined)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (Object.hasOwn(spec, 'exportedIndexWithin') && (!Number.isSafeInteger(spec.exportedIndexWithin) || spec.exportedIndexWithin < 0
       || Object.hasOwn(spec, 'paragraph') || spec.view === 'tables')) {
@@ -2880,10 +2885,10 @@ async function exportFile(editor, sheetPdfExport) {
   return download(editor, format, { documentTabScope });
 }
 
-async function exportDocumentText(editor) {
+async function exportDocumentText(editor, documentTabScope = 'current') {
   // Internal verification consumes the TXT immediately. On hosts that
   // support launch-local receipts it can proceed with the ordinary cache full.
-  const receipt = await download(editor, 'txt', { consumeInternally: true });
+  const receipt = await download(editor, 'txt', { consumeInternally: true, documentTabScope });
   return readTextExport(receipt, 'text/plain', editor.sessionId);
 }
 
@@ -4408,11 +4413,17 @@ async function readOfficeStructure(name, editor, spec) {
 async function readDirectDocument(name, editor, spec) {
   if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
+  const allTabs = spec.documentTabScope === 'all';
   try {
     const presentation = name === 'read-presentation';
-    const document = presentation ? selectExportedSlideText(await officeExport(editor, 'pptx')) : await exportDocumentText(editor);
+    const document = presentation ? selectExportedSlideText(await officeExport(editor, 'pptx'))
+      : await exportDocumentText(editor, spec.documentTabScope);
     const representation = presentation ? 'pptx_slide_text' : 'plain_text_export';
-    const target = presentation ? {} : documentTabEvidence(editor);
+    // The active tab anchors the download, but its ID would mislabel the
+    // complete export. Return the canonical link for the whole document.
+    const visibleAddress = new URL(editor.url);
+    const target = allTabs ? { documentTabScope: 'all', url: visibleAddress.origin + visibleAddress.pathname }
+      : presentation ? {} : documentTabEvidence(editor);
     if ((name === 'read-document' || presentation && spec.offset === undefined && spec.limit === undefined)
         && Buffer.byteLength(JSON.stringify(document)) <= 14_000) {
       return { text: document, representation, ...target };
@@ -4421,7 +4432,7 @@ async function readDirectDocument(name, editor, spec) {
   } catch (error) {
     // This is a viewport, never a substitute for an arbitrary character
     // offset, an original file, or an explicit access/browser refusal.
-    if (error.code !== 'EDITORS_EXPORT_UNAVAILABLE' || spec.offset > 0) throw error;
+    if (error.code !== 'EDITORS_EXPORT_UNAVAILABLE' || spec.offset > 0 || allTabs) throw error;
     if (name === 'read-presentation') {
       const frame = await editor.observe();
       // Visible text may include thumbnails and interface labels. It is
