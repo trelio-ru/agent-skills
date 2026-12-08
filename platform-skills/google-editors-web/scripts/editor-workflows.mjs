@@ -668,6 +668,17 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'find-exported-document-range' && Object.hasOwn(spec, 'text_to_find')) {
+    const { document_id: id, document_url: url, tab_id: tabId, text_to_find: search, instance, ...extra } = spec;
+    if (Object.keys(extra).length || id != null && (typeof id !== 'string' || !nativeFileId.test(id))
+      || url != null && typeof url !== 'string' || id == null && url == null) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const source = url ?? id;
+    if (id != null && (nativeFileId.test(source) ? source : editorLink(source, 'document').id) !== id) {
+      throw new EditorFailure('EDITORS_TARGET_INVALID');
+    }
+    spec = { url: source, search, nativeIndices: true, ...(tabId == null ? {} : { tabId }),
+      ...(instance === undefined ? {} : { instance }) };
+  }
   if (name === 'list-file-revisions' && ['fileId', 'pageSize', 'pageToken'].some(key => Object.hasOwn(spec, key))) {
     const { fileId: url, pageSize: limit, pageToken: cursor, ...extra } = spec;
     if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -774,7 +785,7 @@ export function parseWorkflow(name, raw) {
   if (documentTabScoped) optional.push('tabId');
   if (name === 'read-document' || name === 'read-document-section' && !visiblePage) optional.push('documentTabScope');
   if (name === 'read-document-structure') optional.push('exportedIndexWithin', 'index_within');
-  if (name === 'find-exported-document-range') optional.push('instance');
+  if (name === 'find-exported-document-range') optional.push('instance', 'nativeIndices');
   if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
@@ -807,7 +818,10 @@ export function parseWorkflow(name, raw) {
   if (required.includes('value') && typeof spec.value !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
   // Signed host field checks support single-line values up to 512 code
   // units. Preserve literal spaces and let a blank replacement delete text.
-  if (required.includes('search') && !literalText(spec.search, 512)
+  // Native Docs search reads exports and may match real paragraph separators.
+  // Editor Find and all legacy inputs still use the single-line contract.
+  const search = spec.nativeIndices === true && typeof spec.search === 'string' ? spec.search.replaceAll('\n', ' ') : spec.search;
+  if (required.includes('search') && !literalText(search, 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'replace-document-text-batch' && (!Array.isArray(spec.replacements) || !spec.replacements.length
       || spec.replacements.some(step => !step || Object.keys(step).length !== 2
@@ -857,6 +871,9 @@ export function parseWorkflow(name, raw) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (Object.hasOwn(spec, 'instance') && !positiveInteger(spec.instance)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (Object.hasOwn(spec, 'nativeIndices') && typeof spec.nativeIndices !== 'boolean') {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (name === 'read-sheet-cells' && invalidSheetCellOptions(spec)) {
@@ -976,7 +993,7 @@ export function parseWorkflow(name, raw) {
     if (!new URL(link.url).searchParams.has('tab')) throw new EditorFailure('EDITORS_TARGET_INVALID');
     return { ...spec, ...link };
   }
-  if (spec.index_within !== undefined && !new URL(link.url).searchParams.has('tab')) {
+  if ((spec.index_within !== undefined || spec.nativeIndices) && !new URL(link.url).searchParams.has('tab')) {
     // Each tab has its own body coordinates. The native index cannot select
     // a paragraph in an unspecified tab of a multi-tab document.
     throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -5779,7 +5796,7 @@ function documentTabEvidence(editor) {
   return tabId === null ? {} : { tabId, url: editor.url };
 }
 
-async function nativeDocumentParagraph(editor, archive, indexWithin) {
+async function verifiedPlainDocument(editor, archive) {
   const paragraphs = exportedPlainDocumentParagraphs(archive);
   if (!paragraphs) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   // DOCX flattens several native structures. Use body indices only for
@@ -5787,7 +5804,12 @@ async function nativeDocumentParagraph(editor, archive, indexWithin) {
   const text = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
   const docxText = paragraphs.join('\n');
   if (text !== docxText && text !== docxText + '\n') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  // Docs has a final paragraph terminator even when TXT omits it.
+  return { paragraphs, body: docxText + '\n' };
+}
 
+async function nativeDocumentParagraph(editor, archive, indexWithin) {
+  const { paragraphs } = await verifiedPlainDocument(editor, archive);
   // The initial section occupies index 0. A paragraph's newline belongs
   // to that paragraph, even when it contains no characters before it.
   let startIndex = 1;
@@ -5799,6 +5821,20 @@ async function nativeDocumentParagraph(editor, archive, indexWithin) {
     startIndex = endIndex;
   }
   throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+}
+
+function* nativeDocumentMatches(body, search, instance) {
+  let remaining = instance;
+  let index = body.indexOf(search);
+  while (index >= 0) {
+    if (remaining === undefined || --remaining === 0) {
+      // The leading section occupies index 0. JS offsets and lengths already
+      // count UTF-16 code units, including both halves of a supplementary glyph.
+      yield { startIndex: index + 1, endIndex: index + 1 + search.length };
+      if (remaining === 0) return;
+    }
+    index = body.indexOf(search, index + search.length);
+  }
 }
 
 async function readOfficeStructure(name, editor, spec) {
@@ -5827,6 +5863,11 @@ async function readOfficeStructure(name, editor, spec) {
       ...pageExport(items, spec.offset) };
   }
   const archive = await officeExport(editor, 'docx');
+  if (spec.nativeIndices) {
+    const { body } = await verifiedPlainDocument(editor, archive);
+    return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor),
+      ...pageExport(nativeDocumentMatches(body, spec.search, spec.instance), spec.offset) };
+  }
   if (spec.index_within !== undefined) {
     const item = await nativeDocumentParagraph(editor, archive, spec.index_within);
     return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor),

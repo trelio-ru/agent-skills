@@ -64,7 +64,7 @@ metadata:
   Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
   Абзац задаёт `paragraph` либо `exportedIndexWithin`. Для точной вкладки
   простого документа `index_within` использует индексы Google Docs.
-  `find-exported-document-range` ищет `search`, номер задаёт `instance` от 1.
+  `find-exported-document-range` — `search`, `instance`, `nativeIndices`.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,

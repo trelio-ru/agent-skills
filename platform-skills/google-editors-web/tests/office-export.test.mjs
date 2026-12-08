@@ -2680,6 +2680,33 @@ test('an exact document tab supplies export ranges and verified native paragraph
     { kind: 'paragraph', paragraph: 3, text: 'last', startIndex: 6, endIndex: 11 },
   ];
   const plain = { plainText: 'l😀\r\n\r\nlast\r\n' };
+  const nativeSearch = (search, options = {}) => parse({ search, nativeIndices: true, ...options }, find);
+  const nativeMatches = [{ startIndex: 1, endIndex: 2 }, { startIndex: 6, endIndex: 7 }];
+  assert.deepEqual(await run(nativeSearch('l'), find, plain), { ...nativeEnvelope, items: nativeMatches });
+  assert.deepEqual(await run(nativeSearch('l', { instance: 2 }), find, plain), {
+    ...nativeEnvelope, items: nativeMatches.slice(1),
+  });
+  assert.deepEqual(await run(nativeSearch('l', { instance: 3 }), find, plain), { ...nativeEnvelope, items: [] });
+  assert.deepEqual(await run(nativeSearch('😀\n\nl'), find, plain), {
+    ...nativeEnvelope, items: [{ startIndex: 2, endIndex: 7 }],
+  });
+  assert.deepEqual(await run(nativeSearch('last\n'), find, { plainText: 'l😀\n\nlast' }), {
+    ...nativeEnvelope, items: [{ startIndex: 6, endIndex: 11 }],
+  });
+  const aliased = { document_id: id, document_url: url, tab_id: tabId, text_to_find: '😀' };
+  const parseAlias = values => parseWorkflow(find, JSON.stringify(values));
+  assert.deepEqual(await run(parseAlias(aliased), find, plain), {
+    ...nativeEnvelope, items: [{ startIndex: 2, endIndex: 4 }],
+  });
+  assert.throws(() => parseAlias({ ...aliased, document_id: 'different_doc_id' }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => parseAlias({ ...aliased, document_url: base, tab_id: null }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => parseAlias({ ...aliased, tab_id: 't.other' }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => parseAlias({ ...aliased, search: 'other' }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => nativeSearch(''), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ search: 'l', nativeIndices: 'true' }, find), { code: 'EDITORS_SPEC_INVALID' });
+  await assert.rejects(run(nativeSearch('last'), find), { code: 'EDITORS_UI_UNSUPPORTED' });
+  await assert.rejects(run(nativeSearch('last'), find, { plainText: 'l😀\nlast' }), { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run(nativeSearch('last'), find, { ...plain, changeAfter: 2 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   for (const [index_within, paragraph] of [[3, 0], [4, 0], [5, 1], [6, 2], [10, 2]]) {
     assert.deepEqual(await run(parse({ index_within }), command, plain), {
       ...nativeEnvelope, items: [nativeParagraphs[paragraph]],
