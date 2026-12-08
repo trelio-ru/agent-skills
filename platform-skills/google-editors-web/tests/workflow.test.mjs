@@ -1617,6 +1617,9 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
   const command = 'list-drive-folder-page';
   let position = 0, selected = 0, sessionId = 'private', prefixName = 'Duplicate', omit = false;
   const names = ['Duplicate', prefixName, 'Third', 'Fourth', 'Fifth', 'Sixth'];
+  const refs = names.map((_, index) => index === 5 ? docUrl : `https://drive.google.com/file/d/synthetic_drive_row_${index}/view`);
+  const captures = [];
+  let document = 0, preparedCopy = false;
   const nextFrame = args => ({
     state: 'ready', kind: 'trelio.browser-text/v1', title: 'Folder – Google Drive', sessionId,
     frameId: 'viewport-' + position, documentReference: folderUrl, text: '', scanLimited: false, nextControlsOffset: null,
@@ -1629,6 +1632,10 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
         { role: 'button', label: 'Copy link', x: 3, y: 89 }] }),
   });
   async function perform(op, args) {
+    if (op === 'navigate') {
+      document++;
+      preparedCopy = false;
+    }
     if (op === 'scroll') {
       assert.equal(args.frameId, 'viewport-' + position);
       assert.equal(args.x, 10);
@@ -1636,8 +1643,10 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
     }
     if (op === 'click') selected = args.y / 10;
     if (op === 'capture-copy-link') {
-      assert.equal(selected, 6);
-      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: docUrl };
+      captures.push({ row: selected, document });
+      if (preparedCopy) return { state: 'error', sessionId, reason: 'clipboard_empty' };
+      preparedCopy = true;
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: refs[selected - 1] };
     }
     return nextFrame(args);
   }
@@ -1649,6 +1658,17 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
   const last = await run({ cursor: first.nextCursor });
   assert.deepEqual(last.items, [{ name: 'Fifth', rowIndex: 5 }, { name: 'Sixth', rowIndex: 6 }]);
   assert.equal(last.nextCursor, null);
+  assert.deepEqual(captures, [], 'the original names-only page never selects files');
+  const linked = await run({ includeLinks: true });
+  assert.equal(linked.nextCursor, first.nextCursor);
+  assert.deepEqual(linked.items.map(item => item.url), refs.slice(0, 4));
+  assert.equal(new Set(linked.items.map(item => item.id)).size, 4, 'equal names are separate native links');
+  const linkedLast = await run({ cursor: linked.nextCursor, includeLinks: true });
+  assert.deepEqual(linkedLast.items.map(item => item.url), refs.slice(4));
+  assert.equal(linkedLast.nextCursor, null);
+  assert.deepEqual(captures.map(copy => copy.row), [1, 2, 2, 3, 4, 5, 6, 6]);
+  assert.equal(captures[1].document, captures[0].document);
+  assert.notEqual(captures[2].document, captures[1].document, 'retry observes a newly opened, verified list');
   prefixName = 'Moved';
   await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
   prefixName = 'Duplicate';
@@ -1665,6 +1685,33 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
   await assert.rejects(executeWorkflow('resolve-drive-folder-item', { ...spec, name: 'Fifth' }, perform),
     /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(selected, 0);
+});
+
+test('a Drive empty state needs the exact folder page and expires an old cursor', async () => {
+  const command = 'list-drive-folder-page';
+  const root = 'https://drive.google.com/drive/my-drive';
+  const parse = config => parser(command, { url: 'root', includeLinks: true, ...config });
+  let pageVerified = true;
+  const calls = [];
+  async function perform(operation, args) {
+    calls.push(operation);
+    if (operation === 'navigate') assert.equal(args.url, root);
+    else assert.equal(args.expectedPageUrl, root);
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', pageVerified,
+      title: 'My Drive – Google Drive', text: 'Перетащите файлы сюда', frameId: 'root-frame',
+      scanLimited: false, nextControlsOffset: null, controls: args.controlView === 'rows'
+        ? [] : [{ role: 'radio', label: 'List', checked: true, x: 2, y: 1 }] };
+  }
+  assert.equal(parse({ url: root }).url, root);
+  assert.throws(() => parse({ includeLinks: 'true' }), /EDITORS_SPEC_INVALID/u);
+  assert.deepEqual(await executeWorkflow(command, parse(), perform), {
+    kind: 'drive-folder', url: root, representation: 'drive_folder_page', items: [], rowCount: 0, nextCursor: null,
+  });
+  await assert.rejects(executeWorkflow(command, parse({ cursor: `1.${'a'.repeat(43)}` }), perform),
+    /EDITORS_TARGET_UNVERIFIED/u);
+  pageVerified = false;
+  await assert.rejects(executeWorkflow(command, parse(), perform), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.ok(calls.every(operation => ['navigate', 'read-text'].includes(operation)));
 });
 
 test('renaming an original Drive file pins its viewer and saves its own native dialog once', async () => {

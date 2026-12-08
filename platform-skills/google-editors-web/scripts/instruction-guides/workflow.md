@@ -28,14 +28,14 @@
 приветственный баннер Диска в этой папке. `nextOffset` продолжает текущий
 видимый список через `read-text --offset` в той же сессии. Прокрутка может открыть новые строки.
 
-В личной сессии `list-drive-folder-page` принимает `{url, limit?, cursor?}`.
-Ответ содержит имена, позиции, `rowCount` и `nextCursor`. Размер страницы
-20, максимум 100. Передавай `nextCursor` как `cursor` для той же папки и
-сессии до `null`. `list-drive-folder-items` с `{url, offset?}` читает только
-видимые строки через `nextViewportOffset`. Для ссылки и ID выбранной строки
-используй `resolve-drive-folder-item` с `{url, name, rowIndex}`. Навык
-прокручивает список до строки и копирует её ссылку. Перед изменениями
-используй полученный ID и URL файла.
+В личной сессии `list-drive-folder-page` принимает
+`{url, limit?, cursor?, includeLinks?}`. Для «Мой диск» передай `url: "root"`.
+`includeLinks: true` добавляет тип, ID и ссылку к имени и позиции каждой
+строки. Размер страницы 20, максимум 100. Передавай `nextCursor` как `cursor`
+в той же папке и сессии до `null`. Пустая папка возвращает `rowCount: 0`.
+`list-drive-folder-items` с `{url, offset?}` читает видимые строки.
+`resolve-drive-folder-item` с `{url, name, rowIndex}` копирует ссылку одной
+строки. Перед изменениями используй полученный ID и URL файла.
 
 `download-drive-original` принимает `{url, title?}` для обычного файла
 Диска. Используй ссылку файла из `resolve-drive-folder-item` или исходную

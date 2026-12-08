@@ -314,6 +314,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-presentation') optional.push('offset', 'limit', 'view');
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
   if (['list-drive-folder-page', 'read-file-comments', 'list-file-revisions'].includes(name)) optional.push('limit', 'cursor');
+  if (name === 'list-drive-folder-page') optional.push('includeLinks');
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
   if (Object.keys(spec).some(key => !required.includes(key) && !optional.includes(key))
@@ -349,8 +350,15 @@ export function parseWorkflow(name, raw) {
   }
   if (name === 'list-drive-folder-page' && (Object.hasOwn(spec, 'limit')
     && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 100)
-    || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor)))) {
+    || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))
+    || Object.hasOwn(spec, 'includeLinks') && typeof spec.includeLinks !== 'boolean')) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const myDrive = DRIVE + '/drive/my-drive';
+  if (name === 'list-drive-folder-page' && [myDrive, 'root'].includes(spec.url)) {
+    // The alias is a page in the signed-in profile. Bind actions to its
+    // actual route using the same page witness as Search and Recent.
+    return { ...spec, kind: 'drive-folder', url: myDrive, collection: true };
   }
   if (name === 'list-drive-file-versions' && (Object.hasOwn(spec, 'limit')
     && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
@@ -2201,10 +2209,10 @@ async function selectFileRevision(editor, spec) {
   return { kind: spec.kind, url: spec.url, ...describeFileRevision(live.item, spec.revisionRef) };
 }
 
-async function openDriveList(editor, opened) {
+async function openDriveList(editor, opened, allowMissing = false) {
   await dismissDriveWelcome(editor, opened);
-  const list = await editor.localized(UI.driveList, 'radio');
-  if (list.item.checked !== true) await editor.click(list);
+  const list = await editor.localized(UI.driveList, 'radio', allowMissing);
+  if (list.item && list.item.checked !== true) await editor.click(list);
 }
 
 async function scrollDriveRows(editor, frame, deltaY) {
@@ -2226,19 +2234,27 @@ async function scrollDriveRows(editor, frame, deltaY) {
 
 async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = {}) {
   editor.stage = 'drive_rows';
-  if (!spec.collection) await openDriveList(editor, opened);
+  const folder = spec.kind === 'drive-folder';
+  const page = (items, rowCount, nextCursor) => ({ kind: spec.kind, items, rowCount, nextCursor,
+    ...(folder ? { url: editor.url, representation: 'drive_folder_page' } : {}) });
+  if (folder) await openDriveList(editor, opened, true);
   const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
   const after = cursor ? Number(cursor[1]) : 0;
   let frame = await editor.observe({ controlView: 'rows' });
   const pendingRows = value => value.rowViewport?.rowCount === undefined || value.rowViewport.busy;
-  if (spec.collection && pendingRows(frame)) {
-    // Search results mount after the URL changes. A page witness alone
-    // identifies the query, not readiness or an empty result.
+  if (pendingRows(frame)) {
+    // Drive mounts lists after navigation and omits the row viewport for
+    // empty folders. Wait for a row count or Google's visible empty state.
+    // A prior cursor cannot be resumed against a now-empty folder.
+    const emptyText = folder ? /^(?:Drop files here|Перетащите файлы сюда)[.!]?$/miu
+      : /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu;
     const until = performance.now() + 6_000;
     while (pendingRows(frame) && performance.now() < until) {
       const state = await editor.observe();
-      if (!cursor && !state.scanLimited && /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu.test(state.text)) {
-        return { kind: spec.kind, items: [], rowCount: 0, nextCursor: null };
+      if (!frame.rowViewport?.busy && !frame.controls.some(row => row.rowIndex !== undefined)
+        && !state.scanLimited && emptyText.test(state.text)) {
+        if (cursor) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+        return page([], 0, null);
       }
       const list = state.controls.filter(item => item.role === 'radio' && UI.driveList.includes(item.label));
       if (list.length === 1 && list[0].checked === false) await editor.click({ frame: state, item: list[0] });
@@ -2305,17 +2321,29 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
     }
   }
   const nextCursor = target < count ? `${target}.${prefix.digest('base64url')}` : null;
-  if (spec.collection) {
-    if (!includeLinks) return { kind: spec.kind, items, rowCount: count, nextCursor };
-    const linked = [];
-    for (const { name, rowIndex } of items) {
-      linked.push(await driveRowReference(editor, name, rowIndex, count));
+  // Keep the original cheap page for callers who only need names. On a
+  // linked page, every URL comes from the same native single-row selection
+  // used by Search and Recent. A failed selection cannot yield a partial page.
+  if (includeLinks && (!folder || spec.includeLinks === true)) {
+    let reopenEachRow = false;
+    const reopenList = async () => openDriveList(editor, await editor.reopen(), true);
+    for (const [index, { name, rowIndex }] of items.entries()) {
+      if (reopenEachRow) await reopenList();
+      try {
+        items[index] = await driveRowReference(editor, name, rowIndex, count);
+      } catch (error) {
+        if (reopenEachRow || error.browser?.reason !== 'clipboard_empty') throw error;
+        // Drive can report a copied link without sending another clipboard
+        // receipt in the same page. Reopen the exact list, then reselect and
+        // verify the same name, index and count before copying once.
+        // The rest of this page request uses one fresh list per row.
+        reopenEachRow = true;
+        await reopenList();
+        items[index] = await driveRowReference(editor, name, rowIndex, count);
+      }
     }
-    return { kind: spec.kind, items: linked, rowCount: count, nextCursor };
   }
-  return { kind: 'drive-folder', url: editor.url, items, rowCount: count,
-    representation: 'drive_folder_page',
-    nextCursor };
+  return page(items, count, nextCursor);
 }
 
 async function driveFolderRows(editor, opened, spec, resolveLink) {
@@ -2374,10 +2402,10 @@ async function driveRowReference(editor, name, rowIndex, expectedCount) {
     }
   };
   await verifySelected();
-  const { frame, item } = await editor.localized(UI.driveCopyLink, 'button');
   // The host binds the intercepted Copy Link result to the exact visible
   // list and fresh click. No new tabs, Drive mutations or clipboard read.
   editor.stage = 'drive_copy_link';
+  const { frame, item } = await editor.localized(UI.driveCopyLink, 'button');
   const receipt = await editor.call('capture-copy-link', { frameId: frame.frameId, x: item.x, y: item.y });
   if (receipt.kind !== 'trelio.browser-copied-reference/v1') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const target = editorLink(receipt.url);

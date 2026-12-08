@@ -249,7 +249,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (driveRowCommands.includes(operation) && (!rowControls || operation === 'resolve-drive-folder-item' && !captureCopyLink)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'list-drive-folder-page' && host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1') {
+    if (operation === 'list-drive-folder-page' && (host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1'
+      || parsed.spec.collection && host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1'
+      || parsed.spec.includeLinks && !captureCopyLink)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (parsed.spec?.folder && (!rowControls || !captureCopyLink
