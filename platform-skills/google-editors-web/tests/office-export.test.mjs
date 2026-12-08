@@ -2122,11 +2122,13 @@ test('PPTX slide elements preserve shape order, group coordinates and export-sco
   const chart = `<p:graphicFrame>${owned('nvGraphicFramePr', '6')}<a:graphic><a:graphicData uri="drawing/chart">`
     + '<c:chart r:id="external-chart"/></a:graphicData></a:graphic></p:graphicFrame>';
   const connector = `<p:cxnSp>${owned('nvCxnSpPr', '7', 'name="Connection"')}</p:cxnSp>`;
+  const textBox = '<p:sp><p:nvSpPr><p:cNvPr id="8" name="Объект"/><p:cNvSpPr txBox="1"/></p:nvSpPr>'
+    + '<p:txBody><a:p><a:r><a:t>Текст &amp; данные</a:t></a:r></a:p></p:txBody></p:sp>';
   const archive = fixtureArchive({
     'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="second"/><p:sldId r:id="first"/></p:sldIdLst></p:presentation>',
     'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="second" Type="ooxml/slide" Target="slides/slide2.xml"/>'
       + '<Relationship Id="first" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
-    'ppt/slides/slide2.xml': tree(box + group + table + chart + connector),
+    'ppt/slides/slide2.xml': tree(box + group + table + chart + connector + textBox),
     'ppt/slides/slide1.xml': tree(`<p:sp>${owned('nvSpPr', '2')}</p:sp>`),
   });
   assert.deepEqual([...exportedPresentationStructure(archive, undefined, 'elements')], [
@@ -2138,6 +2140,7 @@ test('PPTX slide elements preserve shape order, group coordinates and export-sco
       transform: { offset: { x: 18, y: 30 }, size: { width: 40, height: 60 } } },
     { slide: 1, kind: 'table', exportId: '5', transform: { offset: { x: 53, y: 54 }, size: { width: 55, height: 56 } } },
     { slide: 1, kind: 'chart', exportId: '6' }, { slide: 1, kind: 'connector', exportId: '7', name: 'Connection' },
+    { slide: 1, kind: 'shape', exportId: '8', name: 'Объект', textBox: true, text: 'Текст & данные' },
     { slide: 2, kind: 'shape', exportId: '2' },
   ]);
   assert.deepEqual([...exportedPresentationStructure(archive, 2, 'elements')], [{ slide: 2, kind: 'shape', exportId: '2' }]);

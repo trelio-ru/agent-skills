@@ -1234,11 +1234,14 @@ function* exportedSlideElements(tree, slide, seen = new Set(), parentExportId) {
     const transform = slideTransform(properties ? first(style?.inner ?? '', 'a:xfrm') : first(shape.inner, 'p:xfrm'));
     const text = kind === 'shape' && first(shape.inner, 'p:txBody');
     const preset = style && first(style.inner, 'a:prstGeom')?.attributes.prst;
+    // Shapes can carry text without being text boxes. Only the explicit
+    // PresentationML flag identifies a text box without a localized name.
+    const textBox = kind === 'shape' ? drawingBoolean(first(nonVisual.inner, 'p:cNvSpPr')?.attributes.txBox) : undefined;
     // Object IDs are scoped to this exported slide. For grouped children the
     // raw offset and size belong to the parent group's coordinate space.
     yield { slide, kind: kind === 'graphic' ? slideGraphicKind(shape) : kind, exportId,
       ...definedProperties([['parentExportId', parentExportId], ['name', identity.name], ['title', identity.title],
-        ['description', identity.descr], ['hidden', drawingBoolean(identity.hidden)], ['preset', preset || undefined],
+        ['description', identity.descr], ['hidden', drawingBoolean(identity.hidden)], ['preset', preset || undefined], ['textBox', textBox],
         ['transform', transform], ['text', text ? paragraphRuns(text.inner, 'a:p', slideText) : undefined]]) };
     if (kind === 'group') yield* exportedSlideElements(shape, slide, seen, exportId);
   }
