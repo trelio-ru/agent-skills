@@ -685,6 +685,14 @@ function footnoteId(attributes) {
   return id;
 }
 
+function wordLinkedPart(read, { Target, TargetMode }, fileName, rootName) {
+  const file = fileName.exec(Target ?? '')?.[1];
+  if (!file || TargetMode && TargetMode !== 'Internal') invalid();
+  const root = first(read('word/' + file), rootName);
+  if (!root) invalid();
+  return root.inner;
+}
+
 export function* exportedDocumentFootnotes(archive) {
   const read = openOfficeParts(archive);
   const order = new Set();
@@ -702,13 +710,9 @@ export function* exportedDocumentFootnotes(archive) {
   const parts = relationshipRecords(read, 'word/_rels/document.xml.rels')
     .filter(({ attributes }) => attributes.Type?.endsWith('/footnotes'));
   if (parts.length !== 1) invalid();
-  const { Target, TargetMode } = parts[0].attributes;
-  const part = /^\/?(?:word\/)?(footnotes\d*\.xml)$/u.exec(Target ?? '')?.[1];
-  if (!part || TargetMode && TargetMode !== 'Internal') invalid();
-  const root = first(read('word/' + part), 'w:footnotes');
-  if (!root) invalid();
+  const contents = wordLinkedPart(read, parts[0].attributes, /^\/?(?:word\/)?(footnotes\d*\.xml)$/u, 'w:footnotes');
   const notes = new Map();
-  for (const note of nodes(root.inner, 'w:footnote')) {
+  for (const note of nodes(contents, 'w:footnote')) {
     const type = note.attributes['w:type'] ?? 'normal';
     const id = footnoteId(note.attributes);
     if (!order.has(id)) continue;
@@ -719,6 +723,43 @@ export function* exportedDocumentFootnotes(archive) {
   // Only definitions linked from this body are content. Separator entries,
   // orphan definitions and other archive parts never become footnotes.
   for (const id of order) yield { exportId: String(id), blocks: wordBlocks(notes.get(id).inner) };
+}
+
+const headerFooterParts = {
+  'w:headerReference': { kind: 'header', fileName: /^\/?(?:word\/)?(header\d*\.xml)$/u, root: 'w:hdr' },
+  'w:footerReference': { kind: 'footer', fileName: /^\/?(?:word\/)?(footer\d*\.xml)$/u, root: 'w:ftr' },
+};
+
+export function* exportedDocumentHeadersFooters(archive) {
+  const read = openOfficeParts(archive);
+  const blocksById = new Map();
+  let relationships, section = 0;
+  for (const block of children(documentBody(read))) {
+    // Break properties are stored on the closing paragraph of each section.
+    // The properties for the last section are a direct child of the body.
+    const paragraph = block.name === 'w:p' ? first(block.inner, 'w:pPr') : undefined;
+    const properties = paragraph ? first(paragraph.inner, 'w:sectPr') : block.name === 'w:sectPr' ? block : undefined;
+    if (!properties) continue;
+    section++;
+    const declared = new Set();
+    for (const { name, attributes } of children(properties.inner)) {
+      if (!Object.hasOwn(headerFooterParts, name)) continue;
+      const { kind, fileName, root } = headerFooterParts[name];
+      const exportId = attributes['r:id'], variant = attributes['w:type'];
+      const slot = kind + ':' + variant;
+      if (!exportId || !['default', 'first', 'even'].includes(variant) || declared.has(slot)) invalid();
+      declared.add(slot);
+      relationships ??= relationshipRecords(read, 'word/_rels/document.xml.rels');
+      const links = relationships.filter(({ attributes }) => attributes.Id === exportId);
+      if (links.length !== 1 || !links[0].attributes.Type?.endsWith('/' + kind)) invalid();
+      if (!blocksById.has(exportId)) {
+        blocksById.set(exportId, wordBlocks(wordLinkedPart(read, links[0].attributes, fileName, root)));
+      }
+      // Report declarations. Whether a variant is rendered also depends on
+      // first-page and odd/even settings, inheritance and pagination.
+      yield { section, kind, variant, exportId, blocks: blocksById.get(exportId) };
+    }
+  }
 }
 
 function drawingTables(xml) {

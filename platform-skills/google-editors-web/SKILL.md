@@ -61,8 +61,8 @@ metadata:
 - `read-sheet-cells` принимает `sheet` и `range` или `ranges` с именами листов.
   `includeAnnotations` — заметки и ссылки, `includeValidation` — правила, `includeFormatting` — оформление.
 - `read-document-structure` читает DOCX по ссылке или ID и `tabId`.
-  Виды `blocks`, `text`, `tables`, `footnotes`. Абзац задают `paragraph`
-  от 1 или `exportedIndexWithin` в UTF-16 выгрузки.
+  Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`.
+  Абзац задают `paragraph` от 1 или `exportedIndexWithin` в UTF-16 выгрузки.
   `find-exported-document-range` ищет `search` по тем же смещениям.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает `slides`,
   `outline`, `tables`, `elements`, `notes`, `properties` (фон и пропуск).

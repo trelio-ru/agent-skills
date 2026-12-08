@@ -7,7 +7,7 @@ import { deflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { exportedDocumentFootnotes, exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure,
+import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentStructure, exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
 
@@ -1039,9 +1039,12 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
     'word/document.xml': '<w:document><w:body>'
       + '<w:p><w:r><w:t>A😀</w:t></w:r></w:p>'
       + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table text does not shift the paragraph sequence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
-      + '<w:p/><w:p><w:r><w:t>last</w:t><w:footnoteReference w:id="4"/></w:r></w:p></w:body></w:document>',
-    'word/_rels/document.xml.rels': '<Relationships><Relationship Id="linked" Type="ooxml/footnotes" Target="footnotes.xml"/></Relationships>',
+      + '<w:p/><w:p><w:r><w:t>last</w:t><w:footnoteReference w:id="4"/></w:r></w:p>'
+      + '<w:sectPr><w:headerReference w:type="default" r:id="header"/></w:sectPr></w:body></w:document>',
+    'word/_rels/document.xml.rels': '<Relationships><Relationship Id="linked" Type="ooxml/footnotes" Target="footnotes.xml"/>'
+      + '<Relationship Id="header" Type="ooxml/header" Target="header1.xml"/></Relationships>',
     'word/footnotes.xml': '<w:footnotes><w:footnote w:id="4"><w:p><w:r><w:t>Source 📄</w:t></w:r></w:p></w:footnote></w:footnotes>',
+    'word/header1.xml': '<w:hdr><w:p><w:r><w:t>Tab header</w:t></w:r></w:p></w:hdr>',
   });
   await writeFile(filePath, archive);
   const id = 'synthetic_doc_tab_book', tabId = 't.check', command = 'read-document-structure';
@@ -1057,6 +1060,7 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   assert.throws(() => parse({ exportedIndexWithin: 0, paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ exportedIndexWithin: -1 }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ view: 'footnotes', paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ view: 'headers-footers', exportedIndexWithin: 0 }), { code: 'EDITORS_SPEC_INVALID' });
 
   function run(spec, tool = command, { wrongTab = false, changeAfter = false } = {}) {
     let menu = 0, frameId = 0, downloaded = false;
@@ -1097,6 +1101,12 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
     { kind: 'paragraph', text: 'Source 📄', offset: 0, endOffset: 9 },
   ] }] });
   assert.deepEqual(await run({ ...footnotes, offset: 1 }), { ...footnoteEnvelope, items: [] });
+  const headers = parse({ view: 'headers-footers' });
+  assert.deepEqual(await run(headers), { ...envelope, offsetUnit: 'utf16_header_footer_paragraph_text', items: [
+    { section: 1, kind: 'header', variant: 'default', exportId: 'header', blocks: [
+      { kind: 'paragraph', text: 'Tab header', offset: 0, endOffset: 10 },
+    ] },
+  ] });
   for (const [exportedIndexWithin, paragraph] of [[2, 0], [3, 0], [4, 1], [5, 2], [9, 2]]) {
     assert.deepEqual(await run(parse({ exportedIndexWithin })), { ...envelope, items: [paragraphs[paragraph]] });
   }
@@ -1107,6 +1117,44 @@ test('an exact document tab provides the paragraph containing a UTF-16 export in
   });
   await assert.rejects(run(spec, command, { wrongTab: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   await assert.rejects(run(footnotes, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(run(headers, command, { changeAfter: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+});
+
+test('DOCX headers and footers resolve only declared references in section order', () => {
+  const paragraph = text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const reference = (kind, variant, id) => `<w:${kind}Reference w:type="${variant}" r:id="${id}"/>`;
+  const relationship = (kind, part, id, mode = 'Internal') =>
+    `<Relationship Id="${id}" Type="ooxml/${kind}" Target="${part}" TargetMode="${mode}"/>`;
+  const section = (...references) => '<w:sectPr>' + references.join('') + '</w:sectPr>';
+  const wrap = body => '<w:document><w:body>' + body + '</w:body></w:document>';
+  const rels = (...parts) => '<Relationships>' + parts.join('') + '</Relationships>';
+  const firstSection = section(reference('header', 'first', 'h1'), reference('footer', 'even', 'f4'));
+  const lastSection = section(reference('header', 'default', 'h1'));
+  const header = relationship('header', '/word/header5.xml', 'h1');
+  const footer = relationship('footer', 'footer4.xml', 'f4');
+  const files = {
+    'word/document.xml': wrap('<w:p><w:pPr>' + firstSection + '</w:pPr><w:r><w:t>Body</w:t></w:r></w:p>'
+      + '<w:p><w:pPr>' + section() + '</w:pPr></w:p>' + lastSection),
+    'word/_rels/document.xml.rels': rels(footer, header, relationship('header', 'header6.xml', 'orphan')),
+    'word/header5.xml': '<w:hdr>' + paragraph('First') + '</w:hdr>',
+    'word/header6.xml': '<w:hdr>' + paragraph('Unlinked') + '</w:hdr>',
+    'word/footer4.xml': '<w:ftr><w:tbl><w:tr><w:tc>' + paragraph('Even footer') + '</w:tc></w:tr></w:tbl></w:ftr>',
+  };
+  const read = () => [...exportedDocumentHeadersFooters(fixtureArchive(files))];
+  const headerBlocks = [{ kind: 'paragraph', text: 'First', offset: 0, endOffset: 5 }];
+  assert.deepEqual(read(), [
+    { section: 1, kind: 'header', variant: 'first', exportId: 'h1', blocks: headerBlocks },
+    { section: 1, kind: 'footer', variant: 'even', exportId: 'f4',
+      blocks: [{ kind: 'table', rows: [[{ column: 1, columnSpan: 1, text: 'Even footer' }]] }] },
+    { section: 3, kind: 'header', variant: 'default', exportId: 'h1', blocks: headerBlocks },
+  ]);
+  files['word/_rels/document.xml.rels'] = rels(header, relationship('footer', 'https://example.invalid/footer.xml', 'f4', 'External'));
+  assert.throws(read, /EDITORS_OFFICE_EXPORT_INVALID/u);
+  files['word/_rels/document.xml.rels'] = rels(header, relationship('header', 'footer4.xml', 'f4'));
+  assert.throws(read, /EDITORS_OFFICE_EXPORT_INVALID/u);
+  files['word/document.xml'] = wrap(paragraph('Body only'));
+  delete files['word/_rels/document.xml.rels'];
+  assert.deepEqual(read(), []);
 });
 
 test('DOCX footnotes follow body reference order and only expand the related internal part', () => {
