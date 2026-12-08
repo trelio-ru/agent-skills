@@ -46,6 +46,65 @@ function fixtureArchive(files) {
   return Buffer.concat([...originals, directory, end]);
 }
 
+test('Sheets comment target uses one verified export when the only visible sheet has no menu', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-comment-tab-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const url = 'https://docs.google.com/spreadsheets/d/synthetic_comments_1234/edit#gid=99';
+  const command = 'bulk-update-file-comments';
+  const comment = { content: 'Private fixture', sheet_cell_range: 'Current!A1' };
+  const spec = parseWorkflow(command, JSON.stringify({ url, comments: [comment, comment] }));
+  for (const [mode, code, stage] of [
+    ['only_visible', 'EDITORS_UI_UNSUPPORTED', 'sheet_comment_selection'],
+    ['different_name', 'EDITORS_TARGET_UNVERIFIED', 'sheet_comment_target'],
+    ['second_visible', 'EDITORS_TARGET_UNVERIFIED', 'sheet_comment_target'],
+    ['changed_gid', 'EDITORS_TARGET_UNVERIFIED', 'sheet_comment_target'],
+  ]) {
+    const bytes = fixtureArchive({
+      'xl/workbook.xml': `<workbook><sheets><sheet name="${mode === 'different_name' ? 'Other' : 'Current'}" sheetId="5" r:id="main"/>`
+        + `<sheet name="Neighbor" state="${mode === 'second_visible' ? 'visible' : 'hidden'}" sheetId="9" r:id="other"/></sheets></workbook>`,
+      'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
+        + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+      'xl/worksheets/sheet1.xml': '<worksheet><sheetData/></worksheet>',
+      'xl/worksheets/sheet2.xml': '<worksheet><sheetData/></worksheet>',
+    });
+    const filePath = join(directory, `${mode}.xlsx`);
+    await writeFile(filePath, bytes);
+    let view = 'editor', panel = false, downloaded = 0, address = url;
+    const clicks = [];
+    const identity = () => ({ state: 'ready', reason: 'none', sessionId: 'native-test', documentReference: address });
+    const controls = {
+      editor: [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'Show all comments', role: 'button', x: 4 }],
+      file: [{ label: 'Download ►', role: 'menuitem', x: 2 }],
+      download: [{ label: 'Microsoft Excel (.xlsx)', role: 'menuitem', x: 3 }],
+    };
+    const perform = async (op, params) => {
+      if (op === 'read-text') return { ...identity(), frameId: 'frame', kind: 'trelio.browser-text/v1',
+        title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null,
+        text: panel ? 'All comments\nFor you\nAll types\nAll sheets\nStart a discussion' : '',
+        controls: params.controlView === 'list-items' ? [] : controls[view]
+          .filter(item => !params.controlQuery || item.label.includes(params.controlQuery)).map(item => ({ ...item, y: 1 })) };
+      if (op === 'click') {
+        clicks.push(params.x);
+        if (params.x === 4) panel = !panel;
+        else view = { 1: 'file', 2: 'download' }[params.x];
+        return identity();
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(params.x, 3);
+      downloaded++;
+      view = 'editor';
+      if (mode === 'changed_gid') address = url.replace('#gid=99', '#gid=5');
+      return { ...identity(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        expiresAt: Date.now() + 60_000, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    };
+    await assert.rejects(executeWorkflow(command, spec, perform), error => error.code === code
+      && error.stage === stage && error.outcome === 'not_dispatched');
+    assert.equal(downloaded, 1, mode);
+    assert.deepEqual(clicks, mode === 'only_visible' ? [1, 2, 4, 4] : [1, 2], mode);
+  }
+});
+
 test('typed range reads select an exact XLSX tab and preserve formula text, scalar types and blanks', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-range-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
