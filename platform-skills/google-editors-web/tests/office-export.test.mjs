@@ -441,7 +441,7 @@ test('a Sheets column insertion binds direction and width to the same selection 
   assert.equal((await runEditors([operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
     'EDITORS_GUEST_READ_ONLY');
 
-  function fixture({ lostReply, wrongDirection, wrongCount, wrongAddress, wrongGid, changedNeighbor, unchanged, russian } = {}) {
+  function fixture({ lostReply, wrongDirection, wrongCount, wrongAddress, wrongGid, changedNeighbor, unchanged, russian, exportRefusals = 0 } = {}) {
     const state = { writes: 0, downloads: 0 };
     const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
     let menu = 'editor', address = 'A1', selectedAddress, serial = 0, lastFrame;
@@ -501,6 +501,9 @@ test('a Sheets column insertion binds direction and width to the same selection 
       assert.equal(menu, 'download');
       menu = 'editor';
       state.downloads++;
+      if (state.writes && state.downloads - 1 <= exportRefusals) {
+        return { ...identity, state: 'error', reason: 'attachment_unsupported' };
+      }
       const applied = state.writes && !unchanged;
       const [first, second, formula] = applied ? ['D', 'E', 'F'] : ['B', 'C', 'D'];
       const bytes = fixtureArchive({
@@ -527,6 +530,12 @@ test('a Sheets column insertion binds direction and width to the same selection 
       columnsInserted: 2, verification: 'xlsx_workbook_cells' });
     assert.deepEqual(browser.state, { writes: 1, downloads: 2 });
   }
+  const oneRefusal = fixture({ exportRefusals: 1 });
+  assert.equal((await oneRefusal.run()).outcome, 'verified');
+  assert.deepEqual(oneRefusal.state, { writes: 1, downloads: 3 });
+  const twoRefusals = fixture({ exportRefusals: 2 });
+  await assert.rejects(twoRefusals.run(), { code: 'EDITORS_ACTION_UNKNOWN', range: 'B:C', stage: 'insert_columns_readback' });
+  assert.deepEqual(twoRefusals.state, { writes: 1, downloads: 3 });
   for (const options of [{ changedNeighbor: true }, { unchanged: true }]) {
     const browser = fixture(options);
     await assert.rejects(browser.run(), { code: 'EDITORS_ACTION_UNKNOWN', range: 'B:C', stage: 'insert_columns_readback' });

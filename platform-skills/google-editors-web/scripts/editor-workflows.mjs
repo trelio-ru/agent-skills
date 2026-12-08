@@ -2301,7 +2301,16 @@ async function insertSheetGrid(editor, spec, axis) {
   try {
     // Even when Chromium loses the click response, only inspect the export.
     try { await editor.click({ frame, item: actions[0] }); } catch (error) { dispatchFailure = error; }
-    const after = sheetInsertionSnapshot(await officeExport(editor, 'xlsx'), spec.sheet, editor.stage);
+    let archive;
+    try { archive = await officeExport(editor, 'xlsx'); }
+    catch (error) {
+      if (error.browser?.operation !== 'download-attachment' || error.browser.reason !== 'attachment_unsupported') throw error;
+      // A live insertion reached a rejected XLSX response. The native export
+      // rechecks the same gid and pinned session and validates the file again.
+      // Only repeat this read, never the insertion.
+      archive = await officeExport(editor, 'xlsx');
+    }
+    const after = sheetInsertionSnapshot(archive, spec.sheet, editor.stage);
     if (after.current !== baseline.expected) throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
     return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range,
       ...(rows ? { rowsInserted: count } : { columnsInserted: count }), verification: 'xlsx_workbook_cells' };
