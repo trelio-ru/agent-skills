@@ -81,10 +81,37 @@ historical or future edition, effective date/not-yet-effective notice, and exact
 article/part/clause/chapter/form/commentary section. “Now” means the edition
 effective on the relevant date, not simply the newest displayed. State any
 controlling past/future date; compare editions only as needed.
-Use contents/in-document search and enough neighboring text for conditions,
-exceptions, cross-references and notes, avoiding unrelated chapters. Quote narrowly.
+Read enough neighboring text for conditions, exceptions, cross-references and
+notes, avoiding unrelated chapters. Quote narrowly.
 Distinguish statutes, court holdings and proprietary commentary; never call
 commentary the legal act.
+
+### Open a provision inside a document
+
+`read-text --query` filters lines in the current rendered snapshot.
+`read-text --controlQuery` filters visible control labels. Neither searches
+ConsultantPlus or opens an article. If the filtered text is empty and
+`nextOffset` is null, switch to an unfiltered `read-text` in the same tab.
+Do not repeat the empty filter while the page is unchanged. A new `frameId`
+alone does not mean the page changed.
+
+1. If the snapshot shows `Оглавление`, click it yourself through the skill with
+   its coordinates and `frameId`. Read the updated contents, expand the relevant
+   section if needed, and click the entry for the requested article. Use a fresh
+   screenshot when the snapshot does not locate the relevant control or entry.
+   Read the article after navigation. Verify its number, the requested clauses
+   and the applicable edition from the document itself.
+2. If the contents do not lead to the provision, click the document toolbar's
+   `Найти`. Verify that the in-document search field opened before focusing it
+   and entering the number through `type-text` with `parameters.browserText`.
+   Submit once on a fresh frame, inspect the match, and verify the article text.
+   If the document has no usable search, use the skill's verified search page
+   with the exact act and provision and inspect the resulting document.
+
+Use the same signed browser and account throughout. Perform these ordinary
+navigation and reading steps yourself. If the page stays unchanged after an
+action, inspect it without filters or take a fresh screenshot before choosing
+another route. Report the observed blocker if the available routes fail.
 
 ## Download and preserve exact evidence
 

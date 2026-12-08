@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'consultant-plus';
-const RUNTIME_VERSION = '1.2.0';
+const RUNTIME_VERSION = '1.2.1';
 const MINIMUM_HOST_VERSION = '3.38.16';
 const HOME = 'https://cloud.consultant.ru/';
 const cloudOrigin = new URL(HOME).origin;

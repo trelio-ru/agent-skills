@@ -95,6 +95,16 @@ test('signed provider preserves shared headless, paced search, manual handoff an
   assert.deepEqual((await run(['submit','--frameId','fresh','--x','74','--y','45'],env)).args,
     {action:'click',frameId:'fresh',x:74,y:45});
   assert.equal((await run(['answer-ready','--frameId','fresh'],env)).operation,'request-ready');
+
+  // An empty filtered observation leaves both commands for document navigation
+  // available on the same host. The unfiltered read supplies the next click frame.
+  const document = await run(['read-text'], env);
+  assert.equal(document.operation, 'read-text');
+  assert.deepEqual(document.args, {});
+  const contents = await run(['click', '--frameId', 'document', '--x', '64', '--y', '80'], env);
+  assert.equal(contents.operation, 'click');
+  assert.deepEqual(contents.args, { frameId: 'document', x: 64, y: 80 });
+
   const download = await run(['download-original','--frameId','fresh','--x','74','--y','45'],env);
   assert.deepEqual(download.args, {frameId:'fresh',x:74,y:45});
   assert.equal(download.operation, 'download-attachment');
@@ -179,6 +189,12 @@ test("skill keeps onboarding, browser handoff, workspace evidence, export and fa
     /handoff without a second password submission/u,
     /The user completes protected input/u,
     /Keep routine work headless/u,
+    /`read-text --query` filters lines in the current rendered snapshot/u,
+    /`read-text --controlQuery` filters visible control labels/u,
+    /`nextOffset` is null, switch to an unfiltered `read-text` in the same tab/u,
+    /`Оглавление`, click it yourself through the skill/u,
+    /`Найти`\. Verify that the in-document search field opened/u,
+    /Verify its number, the requested clauses\s+and the applicable edition from the document itself/u,
     /will\*\*[\s\S]*Продолжить работу[\s\S]*not logout/u,
     /`download-original --frameId --x --y`/u,
     /Download\s+autonomously/u,

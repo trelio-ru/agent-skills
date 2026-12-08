@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "consultant-plus",
-    "version": "1.2.0",
-    "summary": "После истечения сессии можно войти вручную или сохранить логин и пароль на этом устройстве для автоматического повторного входа.",
+    "version": "1.2.1",
+    "summary": "Если в видимом фрагменте документа нет нужной статьи, агент сам открывает её через оглавление или поиск внутри документа и сверяет текст и редакцию.",
     "routingSummary": "Research Russian law in the user's ConsultantPlus account, verify editions and preserve originals."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.2.0",
+    "version": "1.2.1",
     "minimumHostVersion": "3.38.16",
     "entrypoint": {
       "path": "trelio-consultant-plus.mjs",

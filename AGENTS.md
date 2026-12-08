@@ -895,6 +895,9 @@ GigaChat, Perplexity, DeepSeek и Яндекс используют общий c
 направляет к `commands` в том же signed runtime с прежним кодом отказа.
 Проверяй редакцию, состав оригинальной выгрузки и повторное открытие
 выдачи по [правилам навыка](platform-skills/consultant-plus/SKILL.md).
+Пустой фильтр снимка проверяй через [сценарий открытия статьи](platform-skills/consultant-plus/SKILL.md#open-a-provision-inside-a-document)
+в том же браузере. В live smoke подтверждай чтение статьи после перехода,
+а не наличие открытой карточки кодекса.
 Для iPhone Mirroring читай [контракт](docs/iphone-mirroring-agent-skill.md):
 `long-press` проходит тот же guardian, удерживает 500–1000 мс и не увеличивает
 двухсекундный handoff. Отмена всегда отпускает собственную кнопку; ошибка или
