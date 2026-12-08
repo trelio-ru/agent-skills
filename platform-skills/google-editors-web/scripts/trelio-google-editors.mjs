@@ -330,8 +330,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (parsed.spec) {
       const driveFolderDetails = rowControls && host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';
       const internalOfficeExports = host.VISUAL_INTERNAL_OFFICE_EXPORT_API === 'trelio.visual-internal-office-export/v1';
+      const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       const result = await executeWorkflow(operation, parsed.spec, perform, {
-        driveCollectionControls, driveFolderDetails, internalOfficeExports, sheetPdfExport,
+        driveCollectionControls, driveFolderDetails, internalOfficeExports, sheetPdfExport, controlMatchEnabled,
       });
       if (result.kind === 'trelio.browser-file/v1' || result.kind === 'trelio.visual-browser/v1') return result;
       return { schemaVersion: 1, state: 'ready', ...result };

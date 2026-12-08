@@ -440,6 +440,8 @@ test('read Slides through the localized browser export with the deck pinned thro
   let exportRefusal;
   let serial = 0;
   let lastFrame;
+  let differentLocale = false;
+  const markerReads = [];
   const calls = [];
   const identity = { state: 'ready', sessionId: 'slides', documentReference: presentationUrl };
   const perform = async (operation, args) => {
@@ -449,7 +451,15 @@ test('read Slides through the localized browser export with the deck pinned thro
       return identity;
     }
     if (operation === 'read-text') {
-      const label = { editor: 'Файл', file: 'Скачать ►', download: 'Microsoft PowerPoint (.ppt x )' }[page];
+      const label = (differentLocale
+        ? { editor: 'Archivo', file: 'Descargar', download: 'Präsentation (.pptx)' }
+        : { editor: 'Файл', file: 'Скачать ►', download: 'Microsoft PowerPoint (.ppt x )' })[page];
+      if (args.controlMatch) {
+        assert.deepEqual(args.controlMatch, page === 'editor'
+          ? { role: 'menuitem', id: 'docs-file-menu' }
+          : { role: 'menuitem', descendantClass: 'docs-icon-editors-ia-download' });
+        markerReads.push(page);
+      }
       lastFrame = 'slides-' + ++serial;
       return { ...identity, kind: 'trelio.browser-text/v1', title: 'Материалы - Google Презентации', frameId: lastFrame,
         controls: [{ role: 'menuitem', label, x: 1, y: 1 }], text: 'Текст видимой презентации',
@@ -479,6 +489,17 @@ test('read Slides through the localized browser export with the deck pinned thro
     });
   }
   assert.equal(calls.filter(operation => operation === 'download-attachment').length, 3);
+
+  await writeFile(filePath, bytes);
+  exportRefusal = undefined;
+  differentLocale = true;
+  const before = calls.length;
+  const marked = await executeWorkflow('read-presentation', parsePresentation({ url: presentationUrl }), perform,
+    { controlMatchEnabled: true });
+  assert.equal(marked.text, 'Первый слайд');
+  assert.equal(marked.representation, 'pptx_slide_text');
+  assert.deepEqual(markerReads, ['editor', 'file']);
+  assert.equal(calls.slice(before).filter(operation => operation === 'download-attachment').length, 1);
 });
 
 test('ordered Slides insertions use one button click per verified anchor and return native slide references', async () => {

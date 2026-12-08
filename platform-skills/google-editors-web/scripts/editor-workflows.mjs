@@ -63,6 +63,14 @@ const UI = Object.freeze({
   copyComments: ['Copy comments and suggestions', 'Copy comments', 'Скопировать комментарии и предложенные исправления', 'Скопировать комментарии'],
 });
 
+// Runtime only understands exact markers on visible controls. The menu
+// meanings and their identifiers belong to the Google Editors skill.
+const editorMenuMarkers = Object.freeze({
+  file: { role: 'menuitem', id: 'docs-file-menu' },
+  edit: { role: 'menuitem', id: 'docs-edit-menu' },
+  download: { role: 'menuitem', descendantClass: 'docs-icon-editors-ia-download' },
+});
+
 export const fieldCheckPolicy = {
   origins: [EDITORS, DRIVE],
   labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox, ...UI.driveFolderName],
@@ -1054,6 +1062,18 @@ class Editor {
     return this.call('click', { frameId: frame.frameId, x: item.x, y: item.y });
   }
 
+  async menuControl(name, legacy) {
+    if (this.controlMatchEnabled) {
+      const controlMatch = editorMenuMarkers[name];
+      const frame = this.verifyTarget(this.acceptReady('read-text', await this.perform('read-text', { controlMatch })));
+      if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length > 1) {
+        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
+      }
+      if (frame.controls.length === 1) return { frame, item: frame.controls[0], marked: true };
+    }
+    return legacy();
+  }
+
   async setField(labels, value, id) {
     const control = await this.localized(labels, 'textbox');
     await this.click(control);
@@ -1066,7 +1086,7 @@ class Editor {
   }
 
   async openFindDialog() {
-    const edit = await this.localized(UI.edit, 'menuitem');
+    const edit = await this.menuControl('edit', () => this.localized(UI.edit, 'menuitem'));
     await this.click(edit);
     const primary = UI.findReplace[Number(edit.item.label === UI.edit[1])];
     await this.click(await this.control(findMenu, 'menuitem', primary));
@@ -2470,12 +2490,13 @@ async function replaceDocumentBatch(editor, spec) {
 }
 
 async function openDownloadControl(editor, format) {
-  const file = await editor.localized(UI.file, 'menuitem', true);
+  const file = await editor.menuControl('file', () => editor.localized(UI.file, 'menuitem', true));
   if (!file.item) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   await editor.click(file);
   const russian = file.item.label === UI.file[1];
   const downloadLabel = UI.download[Number(russian)];
-  const menu = await editor.control(downloadMenu, 'menuitem', downloadLabel, undefined, true);
+  const legacyDownload = () => editor.control(downloadMenu, 'menuitem', downloadLabel, undefined, true);
+  const menu = await editor.menuControl('download', legacyDownload);
   if (!menu.item) {
     // Viewer policies can hide Download completely. Dismiss File before the
     // caller falls back to the real, still-visible page. Never invent a URL
@@ -2490,8 +2511,14 @@ async function openDownloadControl(editor, format) {
   const rule = downloadFormats[format];
   const query = format === 'pdf' && editor.spec.kind === 'spreadsheets' ? '.pdf' : rule.query[Number(russian)];
   const exactFormat = label => rule.label.test(label.replace(/\s+/gu, ''));
+  const queries = Array.isArray(query) ? query : [query];
+  // When the two menus were found by their markers, look for the stable
+  // format token first. Keep the known label fragments for menus that split
+  // the format name across several rendered nodes.
+  const token = { slide_png: 'PNG', zip: 'HTML' }[format] ?? format;
+  const fragments = menu.marked ? [...new Set([token, ...queries, undefined])] : queries;
   let choice;
-  for (const fragment of Array.isArray(query) ? query : [query]) {
+  for (const fragment of fragments) {
     // Some localized labels describe the current sheet without a common
     // format prefix. Check only the still-open menu and stop at its first
     // complete, unique observation of the requested format.
@@ -2503,8 +2530,11 @@ async function openDownloadControl(editor, format) {
     // Escape closes the submenu first and then its parent File menu. The
     // reader can still show the document when only this format is missing.
     await editor.call('key', { frameId: frame.frameId, key: 'Escape' });
-    const parent = await editor.control(downloadMenu, 'menuitem', downloadLabel, undefined, true);
-    if (parent.item) await editor.call('key', { frameId: parent.frame.frameId, key: 'Escape' });
+    const parent = await editor.menuControl('download', legacyDownload);
+    if (parent.item) {
+      const parentFrame = parent.marked ? await editor.observe() : parent.frame;
+      await editor.call('key', { frameId: parentFrame.frameId, key: 'Escape' });
+    }
     throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   }
   return { frame, item };
@@ -2768,6 +2798,7 @@ async function exportFile(editor, sheetPdfExport) {
     assertExportKind(link.kind, format, layout, documentTabScope);
     const resolved = new Editor(editor.perform, { ...editor.spec, ...link, openByDriveId: false }, editor.platform);
     resolved.internalOfficeExports = editor.internalOfficeExports;
+    resolved.controlMatchEnabled = editor.controlMatchEnabled;
     editor = resolved;
     editor.stage = 'export_target';
     editor.pinSession(opened);
@@ -4359,11 +4390,13 @@ async function readDriveProfile(editor) {
 
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, internalOfficeExports = false, sheetPdfExport = true,
+  controlMatchEnabled = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
   const editor = new Editor(perform, spec, platform, directRead);
   editor.internalOfficeExports = internalOfficeExports;
+  editor.controlMatchEnabled = controlMatchEnabled;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (name === 'list-shared-drives') return listSharedDrives(editor);
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
