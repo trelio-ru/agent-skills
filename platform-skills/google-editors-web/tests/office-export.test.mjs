@@ -99,7 +99,10 @@ test('typed range reads select an exact XLSX tab and preserve formula text, scal
     'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A2"><v>99</v></c></row></sheetData></worksheet>',
     'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row><c r="A2"><v>7</v></c><c r="B2"><f>A2+3</f><v>10</v></c>'
       + '<c r="C2" t="inlineStr"><is><t>001</t></is></c><c r="E2" t="b"><v>0</v></c>'
-      + '<c r="F2"><f>A2+4</f></c><c r="G2"><f t="shared" si="9"/><v>11</v></c></row></sheetData></worksheet>',
+      + '<c r="F2"><f>A2+4</f></c><c r="G2"><f t="shared" si="9"/><v>11</v></c></row>'
+      + '<row r="4"><c r="C4" t="inlineStr"><is><t>tail</t></is></c></row><row r="6"><c r="E6" s="1"/></row>'
+      + '<row r="9000"><c r="Z9000"><v>77</v></c></row></sheetData></worksheet>',
+    'xl/styles.xml': '<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="0"/></cellXfs></styleSheet>',
   });
   const filePath = join(directory, 'example.xlsx');
   await writeFile(filePath, bytes);
@@ -111,7 +114,8 @@ test('typed range reads select an exact XLSX tab and preserve formula text, scal
       editor: [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'All sheets', role: 'button', x: 4 },
         ...(showSelected ? [{ label: 'Current', role: 'option', selected: true }] : [])],
       file: [{ label: 'Download ►', role: 'menuitem', x: 2 }],
-      download: [{ label: 'Microsoft Excel (.xlsx)', role: 'menuitem', x: 3 }],
+      download: [{ label: 'Microsoft Excel (.xlsx)', role: 'menuitem', x: 3 },
+        { label: 'Comma-separated values (.csv)', role: 'menuitem', x: 6 }],
       tabs: [{ label: 'First', role: 'menuitem', x: 5 }],
     };
     const perform = async (op, params) => {
@@ -133,6 +137,12 @@ test('typed range reads select an exact XLSX tab and preserve formula text, scal
       }
       assert.equal(op, 'download-attachment');
       assert.equal(view, 'download');
+      if (params.x === 6) {
+        assert.equal(params.inlineMimeType, 'text/csv');
+        view = 'editor';
+        return { ...identity(), kind: 'trelio.browser-inline-text/v1', mimeType: 'text/csv',
+          text: 'header,ignore,extra\n"007","a\nb",,far-right\n\n0\n,,\n' };
+      }
       assert.equal(params.x, 3);
       assert.equal(params.inlineMimeType, undefined);
       view = 'editor';
@@ -159,6 +169,17 @@ test('typed range reads select an exact XLSX tab and preserve formula text, scal
   await assert.rejects(execute({ ...named, range: 'G2', value_render_option: 'FORMULA' }), /EDITORS_EXPORT_UNVERIFIED/u);
   await assert.rejects(execute({ ...active, sheet_name: 'Unknown' }), /EDITORS_TARGET_UNVERIFIED/u);
   await assert.rejects(execute(active, { changeAfter: true }), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.deepEqual(await execute({ ...named, range: 'A2:E', value_render_option: 'UNFORMATTED_VALUE' }), {
+    sheet: 'Current', range: 'A2:E', representation: 'xlsx_values',
+    values: [[7, 10, '001', '', false], ['', '', '', '', ''], ['', '', 'tail', '', '']],
+  });
+  assert.deepEqual((await execute({ ...active, range: 'B:B' })).values, [[''], ['=A2+3']]);
+  assert.deepEqual((await execute({ ...active, range: '4:4' })).values, [['', '', 'tail']]);
+  assert.deepEqual((await execute({ ...active, range: 'E5:E' })).values, []);
+  assert.deepEqual((await execute({ url, range: 'A2:C', value_render_option: 'FORMATTED_VALUE' })).values,
+    [['007', 'a\nb'], ['', ''], ['0', '']]);
+  await assert.rejects(execute({ ...active, range: 'Z:Z' }), /EDITORS_RESULT_TOO_LARGE/u);
+  await assert.rejects(execute({ ...active, range: 'A:E' }, { changeAfter: true }), /EDITORS_TARGET_UNVERIFIED/u);
 });
 
 test('a Sheets formula is pasted once at the verified cell and checked as a formula in XLSX', async t => {

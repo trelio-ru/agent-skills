@@ -51,6 +51,7 @@ metadata:
 
 Передавай точный URL в JSON. Выгружай в той же сессии.
 
+- `read-sheet-range` — `A:C`, `2:7`, `A5:B`.
 - `read-workbook-structure` читает области, закрепления и объединения.
   `includeSheetIds` даёт ссылки видимых листов, `limit` — размер страницы.
   Вид `named-ranges` читает именованные диапазоны XLSX.

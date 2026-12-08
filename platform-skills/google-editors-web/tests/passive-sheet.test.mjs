@@ -106,14 +106,15 @@ test('range read routes quoted sheet names, A1 and absolute R1C1 through one exa
   const targetAddress = url.replace('gid=12', 'gid=13');
   const targetSheet = "Test! O'Reilly";
   const spec = { spreadsheet_url: url, spreadsheet_id: 'synthetic_spreadsheet', sheet_name: "'Test! O''Reilly'" };
-  for (const [range, normalized] of [
-    ["'Test! O''Reilly'!r2c1:R2C2", 'A2:B2'],
-    ['A$2:$B2', 'A$2:$B2'],
+  for (const [range, normalized, values] of [
+    ["'Test! O''Reilly'!r2c1:R2C2", 'A2:B2', [['001', '12,4']]],
+    ['A$2:$B2', 'A$2:$B2', [['001', '12,4']]],
+    ["'Test! O''Reilly'!B2:B", 'B2:B', [['12,4'], ['x']]],
   ]) {
     const browser = sheetBrowser({ ...normal, targetAddress, targetSheet });
     const input = parseWorkflow(command, JSON.stringify({ ...spec, range, value_render_option: 'FORMATTED_VALUE' }));
     assert.deepEqual(await executeWorkflow(command, input, browser.perform), {
-      sheet: targetSheet, range: normalized, representation: 'displayed_values', values: [['001', '12,4']],
+      sheet: targetSheet, range: normalized, representation: 'displayed_values', values,
     });
     assert.equal(browser.received(), 1);
   }
@@ -130,7 +131,7 @@ test('range read routes quoted sheet names, A1 and absolute R1C1 through one exa
     [{ spreadsheet_id: 'different_spreadsheet', range: 'A2' }, /EDITORS_TARGET_INVALID/u],
     [{ range: 'A2', value_render_option: 'RAW' }, /EDITORS_SPEC_INVALID/u],
     ...['', 'R[1]C2', 'R0C1', 'R2C18279', 'R10000001C1', 'R3C1:R2C2',
-      'R2C2:A3', 'R1C1:R51C50', 'A:A'].map(range => [{ range }, /EDITORS_RANGE_INVALID/u]),
+      'R2C2:A3', 'R1C1:R51C50', 'A0:A'].map(range => [{ range }, /EDITORS_RANGE_INVALID/u]),
   ]) assert.throws(() => parseWorkflow(command, JSON.stringify({ ...spec, ...changes })), code);
 });
 

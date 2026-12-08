@@ -37,6 +37,48 @@ export function parseRange(value, { maximumCells = MAX_RETURNED_CELLS } = {}) {
   return { startColumn, startRow, endColumn, endRow };
 }
 
+/** Open intervals are used only for value reads from a verified worksheet.
+ * Their upper bounds limit the scan. Empty exported rows never set the size
+ * of the resulting matrix. The shared write parser still requires a rectangle. */
+export function parseValueRange(value) {
+  if (typeof value !== 'string') return parseRange(value);
+  const columns = /^\$?([A-Za-z]{1,3})(?:\$?([1-9]\d{0,7}))?:\$?([A-Za-z]{1,3})$/u.exec(value);
+  if (columns?.[0] === value) {
+    const [, first, row, last] = columns;
+    const bounds = parseRange(`${first}${row ?? 1}:${last}${MAX_WORKSHEET_ROWS}`, { maximumCells: Infinity });
+    return { ...bounds, open: true };
+  }
+  const rows = /^\$?([1-9]\d{0,7}):\$?([1-9]\d{0,7})$/u.exec(value);
+  if (rows?.[0] === value) {
+    const last = lettersForColumn(MAX_WORKSHEET_COLUMNS);
+    const bounds = parseRange(`A${rows[1]}:${last}${rows[2]}`, { maximumCells: Infinity });
+    return { ...bounds, open: true };
+  }
+  return parseRange(value);
+}
+
+export function projectOpenRange({ startRow, startColumn, endRow, endColumn }) {
+  const occupied = [];
+  let height = 0, width = 0;
+  return {
+    add(row, column, value) {
+      if (value === '' || value == null || row < startRow || row > endRow || column < startColumn || column > endColumn) return;
+      const y = row - startRow, x = column - startColumn;
+      height = Math.max(height, y + 1);
+      width = Math.max(width, x + 1);
+      // Bound the rectangular result before storing more cells or allocating
+      // blank gaps. Do not silently crop a sparse value beyond the limit.
+      if (height * width > MAX_RETURNED_CELLS) throw Error('EDITORS_RESULT_TOO_LARGE');
+      occupied.push([y, x, value]);
+    },
+    finish() {
+      const values = Array.from({ length: height }, () => Array(width).fill(''));
+      for (const [row, column, value] of occupied) values[row][column] = value;
+      return values;
+    },
+  };
+}
+
 async function releaseInternalExport(path, opened) {
   // The host gives every download its own UUID in a private attachment
   // directory. Discard only that generated receipt after reading it. A
@@ -94,11 +136,14 @@ export async function readTextExport(receipt, mimeType, sessionId) {
 /** Keep physical positions and cell text. In particular, embedded CR/LF,
  * quoted commas and leading zeroes must never move a subsequent cell. */
 export function sliceCsv(text, range, options) {
-  const { startColumn, startRow, endColumn, endRow } = parseRange(range, options);
+  const bounds = options?.openRange ?? parseRange(range, options);
+  const { startColumn, startRow, endColumn, endRow } = bounds;
+  const openRange = bounds.open ? projectOpenRange(bounds) : undefined;
   if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_TEXT_EXPORT_BYTES || text.includes('\0')) {
     throw new Error('EDITORS_CSV_INVALID');
   }
-  const values = Array.from({ length: endRow - startRow + 1 }, () => Array(endColumn - startColumn + 1).fill(''));
+  const values = openRange ? undefined
+    : Array.from({ length: endRow - startRow + 1 }, () => Array(endColumn - startColumn + 1).fill(''));
   let row = 1;
   let column = 1;
   let cell = '';
@@ -106,7 +151,8 @@ export function sliceCsv(text, range, options) {
 
   function finishCell() {
     if (column > MAX_WORKSHEET_COLUMNS || row > MAX_WORKSHEET_ROWS) throw new Error('EDITORS_CSV_INVALID');
-    if (row >= startRow && row <= endRow && column >= startColumn && column <= endColumn) {
+    if (openRange) openRange.add(row, column, cell);
+    else if (row >= startRow && row <= endRow && column >= startColumn && column <= endColumn) {
       values[row - startRow][column - startColumn] = cell;
     }
     column += 1;
@@ -139,5 +185,5 @@ export function sliceCsv(text, range, options) {
   }
   if (mode === 'quoted') throw new Error('EDITORS_CSV_INVALID');
   if (mode !== 'initial' || column > 1) finishCell();
-  return values;
+  return openRange ? openRange.finish() : values;
 }

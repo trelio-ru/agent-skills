@@ -1,4 +1,4 @@
-import { lettersForColumn, parseRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
+import { lettersForColumn, parseRange, parseValueRange, projectOpenRange, readExportBytes, readTextExport, sliceCsv } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
@@ -460,8 +460,9 @@ function parseSheetRangeRead(spec) {
     ? lettersForColumn(Number(r1c1[2])) + r1c1[1]
       + (r1c1[3] ? ':' + lettersForColumn(Number(r1c1[4])) + r1c1[3] : '')
     : target.range;
-  parseRange(a1);
+  const bounds = parseValueRange(a1);
   return { ...link, title, sheet, sheetName: target.sheet, range: a1,
+    ...(bounds.open && { openRange: bounds }),
     renderOption: renderOption === 'FORMATTED_VALUE' ? undefined : renderOption ?? undefined,
     firstSheet: url === undefined && !new URL(link.url).hash };
 }
@@ -3405,10 +3406,16 @@ async function readXlsxRange(editor, spec) {
   if (!tab || tab.state !== 'visible' || tab.chartSheet) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
-  const { startRow, endRow, startColumn, endColumn } = parseRange(spec.range);
-  const values = Array.from({ length: endRow - startRow + 1 }, () => Array(endColumn - startColumn + 1).fill(''));
+  const { startRow, endRow, startColumn, endColumn } = spec.openRange ?? parseRange(spec.range);
+  const openRange = spec.openRange && projectOpenRange(spec.openRange);
+  const values = openRange ? undefined
+    : Array.from({ length: endRow - startRow + 1 }, () => Array(endColumn - startColumn + 1).fill(''));
+  const range = openRange
+    ? `${lettersForColumn(startColumn)}${startRow}:${lettersForColumn(endColumn)}${endRow}` : spec.range;
   const formulas = spec.renderOption === 'FORMULA';
-  for (const cell of exportedSheetCells(archive, tab.name, spec.range)) {
+  // With an open interval the upper bound filters existing XLSX entries,
+  // while the projector bounds the result as its occupied extent grows.
+  for (const cell of exportedSheetCells(archive, tab.name, range, openRange ? { maximumCells: Infinity } : undefined)) {
     const { startRow: row, startColumn: column } = parseRange(cell.cell);
     // Missing formula text or cached result is unknown. A stored empty
     // string and an unused cell keep their place as ordinary blank values.
@@ -3416,9 +3423,11 @@ async function readXlsxRange(editor, spec) {
     if (Object.hasOwn(cell, 'formula') && value == null) {
       throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
     }
-    values[row - startRow][column - startColumn] = value ?? '';
+    if (openRange) openRange.add(row, column, value);
+    else values[row - startRow][column - startColumn] = value ?? '';
   }
-  return { sheet: spec.sheet ?? tab.name, values, representation: formulas ? 'xlsx_formulas' : 'xlsx_values' };
+  return { sheet: spec.sheet ?? tab.name, values: openRange ? openRange.finish() : values,
+    representation: formulas ? 'xlsx_formulas' : 'xlsx_values' };
 }
 
 async function readSheetRange(editor, spec, findRows) {
@@ -3436,7 +3445,7 @@ async function readSheetRange(editor, spec, findRows) {
     ({ sheet, values, representation } = await readXlsxRange(editor, spec));
   } else {
     const csv = await download(editor, 'csv', { inlineCsv: true });
-    values = sliceCsv(csv.text, spec.range);
+    values = sliceCsv(csv.text, spec.range, { openRange: spec.openRange });
   }
   let result = values;
   if (findRows) {
