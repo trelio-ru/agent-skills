@@ -514,6 +514,7 @@ export function parseWorkflow(name, raw) {
   if (structural) optional.push(...fields[name].filter(key => ['offset', 'view', 'paragraph', 'slide'].includes(key)));
   if (name === 'read-presentation-structure') optional.push('slideId', 'includeSlideIds');
   if (name === 'read-sheet-cells') optional.push(...sheetCellReadOptions);
+  if (name === 'read-workbook-structure') optional.push('includeSheetIds', 'limit');
   if (editorCopyCommands.includes(name)) {
     optional.push('destination');
     if (name !== 'copy-document') optional.push('newTitle');
@@ -538,6 +539,10 @@ export function parseWorkflow(name, raw) {
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (Object.hasOwn(spec, 'sheet') && !literalText(spec.sheet, 100)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'read-sheet-cells' && invalidSheetCellOptions(spec)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (name === 'read-workbook-structure' && (Object.hasOwn(spec, 'includeSheetIds') && typeof spec.includeSheetIds !== 'boolean'
+      || Object.hasOwn(spec, 'limit') && (spec.includeSheetIds !== true || !positiveInteger(spec.limit)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (name === 'duplicate-sheet-in-new-spreadsheet' && spec.newSheetName != null
@@ -602,7 +607,8 @@ export function parseWorkflow(name, raw) {
   // These typed source IDs already identify an editor kind. Convert them to
   // native editor links and let the host verify the opened document as usual.
   const sourceKind = { 'create-presentation-from-template': 'presentation', 'read-presentation-structure': 'presentation',
-    'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets' }[name];
+    'duplicate-sheet-in-new-spreadsheet': 'spreadsheets', 'read-sheet-cells': 'spreadsheets',
+    'read-workbook-structure': 'spreadsheets' }[name];
   const rawId = nativeFileId.test(spec.url);
   if (name === 'read-drive-metadata' && rawId) {
     // Let the user's Drive UI choose the resource type. The requested ID
@@ -2429,11 +2435,11 @@ async function exportSheetPdf(editor, layout) {
   return receipt;
 }
 
-async function selectSheetForRead(editor, sheet) {
+async function selectSheetForRead(editor, sheet, knownTabs) {
   editor.requireActiveSheet();
   let selected = sheet === null ? null : await selectSheet(editor, sheet, { allowMissingMenuItem: true });
   if (!selected) {
-    const tabs = exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
+    const tabs = knownTabs ?? exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
     const target = sheet === null ? tabs[0] : tabs.find(tab => displayText(tab.name) === sheet);
     if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     // All sheets exposes visible tabs only. Unhiding a physical first tab
@@ -3789,9 +3795,66 @@ async function readPresentationStructure(editor, spec) {
   return { ...representation, ...pageExport(withGoogleIds(), spec.offset) };
 }
 
+async function readWorkbookSheetReferences(editor, spec, archive) {
+  const sheets = [...exportedWorkbookMetadata(archive)];
+  const offset = spec.offset ?? 0;
+  // Selecting each tab uses several browser observations. Keep the default
+  // page short while preserving the structural reader's existing offset.
+  const targets = sheets.slice(offset, offset + (spec.limit ?? 8));
+  const visible = sheets.filter(sheet => sheet.state === 'visible');
+  const labels = visible.map(sheet => displayText(sheet.name));
+  if (targets.some(sheet => sheet.state === 'visible') && new Set(labels).size !== labels.length) {
+    throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+  }
+  const originalUrl = editor.url;
+  const originalNavigation = editor.navigationUrl;
+  const gids = new Set();
+  const items = [];
+  let changedTab = false;
+  editor.stage = 'workbook_sheet_references';
+  for (const sheet of targets) {
+    // Hidden sheets still appear in the export. Unhiding to discover a gid
+    // changes the workbook, so keep their metadata without a native link.
+    if (sheet.state !== 'visible') { items.push(sheet); continue; }
+    editor.requireActiveSheet();
+    const before = editor.url;
+    if (visible.length > 1) await selectSheetForRead(editor, displayText(sheet.name), sheets);
+    changedTab ||= editor.url !== before;
+    const url = editorLink(editor.url, 'spreadsheets').url;
+    const gid = new URLSearchParams(new URL(url).hash.slice(1)).get('gid');
+    if (gid === null) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    if (gids.has(gid)) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    gids.add(gid);
+    items.push({ ...sheet, gid, url });
+  }
+  if (changedTab) {
+    // Renames, reorder or visibility changes during navigation can otherwise
+    // mix different workbook snapshots in one page of sheet references.
+    const after = exportedWorkbookTabOrder(await officeExport(editor, 'xlsx'));
+    if (after.length !== sheets.length || after.some((tab, index) => tab.name !== sheets[index].name || tab.state !== sheets[index].state)) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
+  }
+  if (editor.url !== originalUrl) {
+    // Reopen the original gid and retain any resource key in the navigation
+    // route. For a bare link the first observation established its active gid.
+    const original = new URL(originalNavigation ?? originalUrl);
+    const selector = new URLSearchParams(original.hash.slice(1));
+    selector.set('gid', new URLSearchParams(new URL(originalUrl).hash.slice(1)).get('gid'));
+    original.hash = selector.toString();
+    editor.url = originalUrl;
+    editor.navigationUrl = original.href;
+    await editor.reopen();
+  }
+  const page = pageExport(items);
+  const next = offset + (page.nextOffset ?? items.length);
+  return { representation: 'xlsx_export', items: page.items, nextOffset: next < sheets.length ? next : null };
+}
+
 async function readOfficeStructure(name, editor, spec) {
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
     const archive = await officeExport(editor, 'xlsx');
+    if (name === 'read-workbook-structure' && spec.includeSheetIds) return readWorkbookSheetReferences(editor, spec, archive);
     const { includeAnnotations, includeValidation, includeFormatting } = spec;
     const options = { includeAnnotations, includeValidation, includeFormatting };
     if (spec.ranges) {

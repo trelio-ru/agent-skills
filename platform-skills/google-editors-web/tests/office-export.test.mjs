@@ -590,6 +590,109 @@ test('batch cell reads page ordered ranges from one exact workbook download at a
   assert.equal(downloads, 6);
 });
 
+test('workbook structure verifies native gids for visible tabs and restores the original address', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-sheet-native-gid-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const order = ['Morning', 'Archive', 'Budget', 'Summary'];
+  const gids = { Morning: '77', Budget: '31', Summary: '0' };
+  const book = 'https://docs.google.com/spreadsheets/d/synthetic_gid_book/edit';
+  const tabUrl = name => `${book}#gid=${gids[name]}`;
+  const exported = tabOrder => fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets>' + tabOrder.map((name, index) => `<sheet name="${name}" r:id="tab${index}" sheetId="${41 + index}"`
+      + `${name === 'Archive' ? ' state="hidden"' : ''}/>`).join('') + '</sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships>' + tabOrder.map((_, index) =>
+      `<Relationship Id="tab${index}" Type="ooxml/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('') + '</Relationships>',
+    ...Object.fromEntries(tabOrder.map((_, index) => [`xl/worksheets/sheet${index + 1}.xml`, '<worksheet><sheetData/></worksheet>'])),
+  });
+  const normal = exported(order), changed = exported(['Morning', 'Archive', 'Summary', 'Budget']);
+  const filePath = join(directory, 'fixture.xlsx');
+  const command = 'read-workbook-structure';
+  const start = `${book}?resourcekey=fixture-link`;
+  const parse = (input = {}) => parseWorkflow(command, JSON.stringify({ url: start, ...input }));
+  assert.equal(parse({ url: 'synthetic_gid_book' }).url, book);
+  assert.throws(() => parse({ includeSheetIds: 'true' }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse({ limit: 3 }), /EDITORS_SPEC_INVALID/u);
+
+  function browser({ reorder = false, wrongTarget = false } = {}) {
+    let active = 'Morning', mode = 'editor', frame = 0, downloads = 0;
+    const navigations = [], selections = [];
+    const state = () => ({ state: 'ready', reason: 'none', sessionId: 'gid-fixture', documentReference: tabUrl(active),
+      title: 'Book - Google Sheets', kind: 'trelio.browser-text/v1', scanLimited: false, nextControlsOffset: null });
+    const perform = async (op, args) => {
+      if (op === 'navigate') {
+        navigations.push(args.url);
+        assert.equal(args.url, navigations.length === 1 ? start : start + '#gid=77');
+        active = 'Morning';
+        return state();
+      }
+      if (op === 'read-text') {
+        const controls = [];
+        if (mode === 'file') controls.push({ role: 'menuitem', label: 'Download', x: 2, y: 1 });
+        else if (mode === 'export') controls.push({ role: 'menuitem', label: 'Microsoft Excel (.xlsx)', x: 3, y: 1 });
+        else {
+          controls.push({ role: 'menuitem', label: 'File', x: 1, y: 1 }, { role: 'button', label: 'All sheets', x: 4, y: 2 },
+            // Some layouts omit the actual active sheet from the All sheets
+            // menu and report its visible tab without a selected flag.
+            { role: 'button', label: active, x: 9, y: 2 });
+          if (mode === 'sheets') controls.push(...Object.keys(gids).flatMap((name, index) => name === active ? []
+            : [{ role: 'menuitem', label: name, x: index + 10, y: 2 }]));
+        }
+        return { ...state(), frameId: String(++frame), controls };
+      }
+      assert.equal(args.frameId, String(frame));
+      if (op === 'key') {
+        assert.equal(args.key, 'Escape');
+        assert.equal(mode, 'sheets');
+        mode = 'editor';
+        return state();
+      }
+      if (op === 'click') {
+        if (args.x === 1 && mode === 'editor') mode = 'file';
+        else if (args.x === 2 && mode === 'file') mode = 'export';
+        else if (args.x === 4 && mode === 'editor') mode = 'sheets';
+        else {
+          assert.equal(mode, 'sheets');
+          const name = Object.keys(gids)[args.x - 10];
+          assert.ok(name && name !== active);
+          selections.push(name);
+          if (!wrongTarget) active = name;
+          mode = 'editor';
+        }
+        return state();
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(mode, 'export');
+      mode = 'editor';
+      const bytes = ++downloads === 2 && reorder ? changed : normal;
+      await writeFile(filePath, bytes);
+      return { ...state(), kind: 'trelio.browser-file/v1', expiresAt: Date.now() + 10_000, filePath, sizeBytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+    };
+    return { perform, navigations, selections, active: () => active, downloads: () => downloads };
+  }
+  const known = browser();
+  const run = (fixture, input) => executeWorkflow(command, parse(input), fixture.perform);
+  const page = await run(known, { includeSheetIds: true, limit: 3 });
+  assert.equal(page.nextOffset, 3);
+  assert.deepEqual(page.items.map(({ name, index, state, gid, url }) => ({ name, index, state, gid, url })), [
+    { name: 'Morning', index: 0, state: 'visible', gid: '77', url: tabUrl('Morning') },
+    { name: 'Archive', index: 1, state: 'hidden', gid: undefined, url: undefined },
+    { name: 'Budget', index: 2, state: 'visible', gid: '31', url: tabUrl('Budget') },
+  ]);
+  assert.deepEqual(known.selections, ['Budget']);
+  assert.equal(known.active(), 'Morning');
+  assert.equal(known.downloads(), 2);
+  const next = await run(browser(), { includeSheetIds: true, limit: 3, offset: page.nextOffset });
+  assert.equal(next.nextOffset, null);
+  assert.deepEqual(next.items.map(({ name, gid }) => [name, gid]), [['Summary','0']]);
+  await assert.rejects(run(browser({ reorder: true }), { includeSheetIds: true, limit: 3 }), /EDITORS_EXPORT_UNVERIFIED/u);
+  await assert.rejects(run(browser({ wrongTarget: true }), { includeSheetIds: true, limit: 3 }), /EDITORS_TARGET_UNVERIFIED/u);
+  const basic = browser();
+  assert.equal((await run(basic)).items.some(item => Object.hasOwn(item, 'gid')), false);
+  assert.equal(basic.downloads(), 1);
+  assert.deepEqual(basic.selections, []);
+});
+
 test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editor-delimited-first-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

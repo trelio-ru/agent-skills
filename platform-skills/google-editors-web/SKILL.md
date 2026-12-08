@@ -54,8 +54,8 @@ metadata:
 Передавай точные ссылки в JSON.
 Чтение использует штатные выгрузки той же браузерной сессии.
 
-- `read-workbook-structure` читает порядок, состояния, области, закрепления
-  и объединения листов. Индекс XLSX и Google gid различаются.
+- `read-workbook-structure` читает области, закрепления и объединения.
+  `includeSheetIds` добавляет ссылки видимых листов, `limit` задаёт размер страницы.
 - `read-sheet-cells` принимает `sheet` и `range` или `ranges` с именами листов.
   `includeAnnotations` — заметки и ссылки, `includeValidation` — правила, `includeFormatting` — оформление.
 - `read-document-structure` возвращает блоки текста и вложенные таблицы
