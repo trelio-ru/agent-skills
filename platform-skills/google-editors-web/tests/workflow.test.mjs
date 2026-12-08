@@ -82,6 +82,89 @@ test('editor exports resolve Drive IDs and MIME types without losing the source 
   }
 });
 
+test('Google Docs advances the native tab export dialog only with verified scope', async () => {
+  const command = 'export-file';
+  const url = docUrl + '?tab=t.selected';
+  const mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const run = async ({ all = false, russian = false, scopeVisible = true, conflictingScope = false,
+    changeWorks = true, switchesTab = false, direct = false } = {}) => {
+    const labels = russian
+      ? { file: 'Файл', download: 'Скачать', format: 'Microsoft Word (.docx)', tab: 'Вкладка',
+        current: 'Текущая вкладка', all: 'Все вкладки', export: 'Экспорт' }
+      : { file: 'File', download: 'Download', format: 'Microsoft Word (.docx)', tab: 'Tab',
+        current: 'Current Tab', all: 'All Tabs', export: 'Export' };
+    let view = 'editor', scope = 'current', serial = 0, reference = url;
+    const actions = [];
+    const control = (label, x, role = 'menuitem') => ({ label, x, y: 1, role });
+    const read = () => ({ state: 'ready', sessionId: 'private', title: 'Fixture', documentReference: reference,
+      text: ['dialog', 'dropdown'].includes(view) ? [
+        labels.tab, scopeVisible ? labels[scope] : 'unverified',
+        ...(conflictingScope ? [labels.tab, labels.all] : []), 'Cancel',
+      ].join('\n') : '',
+      nextControlsOffset: null, scanLimited: false, frameId: String(++serial) });
+    const receipt = () => ({ ...read(), kind: 'trelio.browser-file/v1', mimeType });
+    const spec = parseWorkflow(command, JSON.stringify({ url, mime_type: mimeType, ...(all && { documentTabScope: 'all' }) }));
+    const result = executeWorkflow(command, spec, async (op, args) => {
+      if (op === 'navigate') { assert.equal(args.url, url); return read(); }
+      if (op === 'read-text') {
+        const controls = {
+          editor: [control(labels.file, 1)],
+          file: [control(labels.download, 2)],
+          formats: [control(labels.format, 3)],
+          dialog: [control(labels[scope], 4, 'combobox'), control(labels.export, 6, 'button')],
+          dropdown: [control(labels.all, 5, 'option'), control(labels.current, 7, 'option')],
+        }[view];
+        return { ...read(), controls: controls.filter(item => !args.controlQuery
+          || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (op === 'click') {
+        actions.push(args.x);
+        switch (args.x) {
+          case 1: assert.equal(view, 'editor'); view = 'file'; break;
+          case 2: assert.equal(view, 'file'); view = 'formats'; break;
+          case 4: assert.equal(view, 'dialog'); view = 'dropdown'; break;
+          case 5: assert.equal(view, 'dropdown'); view = 'dialog'; if (changeWorks) scope = 'all'; break;
+          default: assert.fail('Unexpected click');
+        }
+        return read();
+      }
+      assert.equal(op, 'download-attachment');
+      actions.push(args.x);
+      if (args.x === 3) {
+        assert.equal(view, 'formats');
+        if (direct) { view = 'editor'; return receipt(); }
+        view = 'dialog';
+        if (switchesTab) reference = docUrl + '?tab=t.another';
+        return { state: 'error', sessionId: 'private', reason: 'attachment_link_required' };
+      }
+      assert.equal(args.x, 6);
+      assert.equal(view, 'dialog');
+      assert.equal(scope, all ? 'all' : 'current');
+      view = 'editor';
+      return receipt();
+    });
+    return { result, actions };
+  };
+
+  for (const [options, expected, code] of [
+    [{}, [1, 2, 3, 6]],
+    [{ all: true, russian: true }, [1, 2, 3, 4, 5, 6]],
+    [{ scopeVisible: false }, [1, 2, 3], 'EDITORS_UI_UNSUPPORTED'],
+    [{ conflictingScope: true }, [1, 2, 3], 'EDITORS_UI_UNSUPPORTED'],
+    [{ all: true, changeWorks: false }, [1, 2, 3, 4, 5], 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ switchesTab: true }, [1, 2, 3], 'EDITORS_TARGET_UNVERIFIED'],
+    [{ all: true, direct: true }, [1, 2, 3], 'EDITORS_EXPORT_UNVERIFIED'],
+  ]) {
+    const { result, actions } = await run(options);
+    if (code) await assert.rejects(result, { code });
+    else assert.equal((await result).mimeType, mimeType);
+    assert.deepEqual(actions, expected);
+  }
+  assert.throws(() => parseWorkflow(command, JSON.stringify({ url: sheetUrl, format: 'xlsx', documentTabScope: 'all' })),
+    { code: 'EDITORS_SPEC_INVALID' });
+});
+
 test('Google Docs and Sheets select the archive menu item and require a ZIP receipt', async () => {
   const command = 'export-file';
   const mimeType = 'application/zip';

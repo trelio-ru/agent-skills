@@ -78,9 +78,9 @@ metadata:
   `cursor` в той же сессии с неизменными папкой или запросом.
 - `download-drive-original` скачивает оригинал обычного файла Диска по
   точной ссылке `/file/d/…/view` и возвращает файловую квитанцию браузера.
-- `read-drive-metadata` принимает ID или ссылку папки, файла Диска, Docs,
-  Sheets или Slides. Тип, размер, папка, владелец и даты — из панели
-  Google. `sizeBytes` возвращается, если Google показывает точное число байтов.
+- `read-drive-metadata` принимает ID или ссылку файла, редактора или папки.
+  Тип, размер, папка, владелец и даты — из панели Google. Для `sizeBytes`
+  нужно точное число байтов в панели.
 - `read-drive-profile` без параметров читает имя и адрес текущего аккаунта.
 - `rename-file` принимает `{url, newTitle, title?}`. Для обычного файла
   Диска команда проверяет сохранённое имя по прежнему ID.
@@ -111,6 +111,7 @@ metadata:
   сохраняется. При неизвестном результате перечитай папку.
   `convert-office-file {url, originalUrl, originalName, newTitle?}`
   преобразует уже загруженный оригинал без новой загрузки.
+- `export-file` для всех вкладок Документа принимает `documentTabScope: "all"`.
 - Версии файла Диска — `list-drive-file-versions`, `fetch-drive-file-version`,
   `upload-drive-file-version`.
 - `read-file-comments` читает карточки обсуждений Документов, Таблиц и

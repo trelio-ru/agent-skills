@@ -194,9 +194,10 @@ function driveMetadataSpec(link, title) {
   return { ...editorLink(viewer.href, 'drive-file'), ...options, metadataTarget: { kind: link.kind, url: original.href } };
 }
 
-function assertExportKind(kind, format, layout) {
+function assertExportKind(kind, format, layout, documentTabScope) {
   const rule = downloadFormats[format];
-  if (!(rule.kinds ?? [rule.kind]).includes(kind) || layout != null && kind !== 'spreadsheets') {
+  if (!(rule.kinds ?? [rule.kind]).includes(kind) || layout != null && kind !== 'spreadsheets'
+      || documentTabScope !== undefined && kind !== 'document') {
     throw new EditorFailure('EDITORS_SPEC_INVALID', 'export_target');
   }
 }
@@ -212,11 +213,12 @@ function exportLink(value) {
   return editorLink(url.href);
 }
 
-function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_layout: layout, ...extra }) {
+function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_layout: layout, documentTabScope, ...extra }) {
   if (Object.keys(extra).length || url == null && id == null
     || url != null && typeof url !== 'string'
     || id != null && (typeof id !== 'string' || !nativeFileId.test(id))
-    || title !== undefined && typeof title !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    || title !== undefined && typeof title !== 'string'
+    || documentTabScope !== undefined && !['current', 'all'].includes(documentTabScope)) throw new EditorFailure('EDITORS_SPEC_INVALID');
 
   const requestedMime = typeof mimeType === 'string' ? mimeType.toLowerCase() : undefined;
   const mimeFormat = Object.keys(downloadFormats).find(candidate => candidate !== 'slide_png'
@@ -230,13 +232,14 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
 
   const options = { format: selectedFormat, ...(title !== undefined ? { title } : {}),
     ...(layout !== undefined ? { print_layout: layout } : {}),
+    ...(documentTabScope !== undefined ? { documentTabScope } : {}),
     // File-level delimited export picks the first tab. The pre-existing
     // short CSV command still serves callers targeting the active tab.
     ...(requestedMime === 'text/csv' || selectedFormat === 'tsv' ? { firstSheet: true } : {}) };
   const link = url == null ? null : exportLink(url);
   if (link?.kind === 'drive-folder' || link && id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
   if (link && link.kind !== 'drive-file') {
-    assertExportKind(link.kind, selectedFormat, layout);
+    assertExportKind(link.kind, selectedFormat, layout, documentTabScope);
     return { ...link, ...options };
   }
 
@@ -2339,13 +2342,91 @@ async function openDownloadControl(editor, format) {
   return { frame, item };
 }
 
-async function download(editor, format, { inlineCsv = false, internalOfficeExport = false } = {}) {
-  const { frame, item } = await openDownloadControl(editor, format);
+const docsExportUi = [
+  { selector: 'Tab', current: 'Current Tab', all: 'All Tabs', confirm: 'Export' },
+  { selector: 'Вкладка', current: 'Текущая вкладка', all: 'Все вкладки', confirm: 'Экспорт' },
+];
+
+const docsExportLabel = text => displayText(text).toLowerCase();
+
+function docsExportScope(frame, ui) {
+  const lines = (frame.text?.split('\n') ?? []).map(docsExportLabel);
+  const label = docsExportLabel(ui.selector);
+  const scopes = ['current', 'all'].filter(scope => {
+    const value = docsExportLabel(ui[scope]);
+    return lines.some((line, index) => (line === label && lines[index + 1] === value) || line === label + ': ' + value);
+  });
+  return scopes.length === 1 ? scopes[0] : undefined;
+}
+
+function docsExportControl(frame, label, roles) {
+  if (frame.scanLimited || frame.nextControlsOffset !== null) return undefined;
+  const expected = docsExportLabel(label);
+  const items = frame.controls.filter(item => roles.includes(item.role) && docsExportLabel(item.label) === expected
+    && item.disabled !== true);
+  return items.length === 1 ? items[0] : undefined;
+}
+
+async function docsExportConfirmation(editor, requested) {
+  for (const ui of docsExportUi) {
+    let frame = await editor.observe({ controlQuery: ui.confirm });
+    const scope = docsExportScope(frame, ui);
+    const button = () => docsExportControl(frame, ui.confirm, ['button']);
+    if (!scope || !button()) continue;
+    if (scope !== requested) {
+      // The dialog belongs to the format already chosen. Change only its
+      // scope, then verify the visible selection again before exporting.
+      const selectorRoles = ['button', 'combobox', 'option'];
+      let selector;
+      for (const label of [ui[scope], ui.selector]) {
+        const observed = await editor.observe({ controlQuery: label });
+        const item = docsExportControl(observed, label, selectorRoles);
+        if (item && docsExportScope(observed, ui) === scope) {
+          selector = { frame: observed, item };
+          break;
+        }
+      }
+      if (!selector) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+      await editor.click(selector);
+      const menu = await editor.observe({ controlQuery: ui[requested] });
+      const choice = docsExportControl(menu, ui[requested], ['menuitem', 'option']);
+      if (!choice) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+      await editor.click({ frame: menu, item: choice });
+      frame = await editor.observe({ controlQuery: ui.confirm });
+      if (docsExportScope(frame, ui) !== requested || !button()) {
+        throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+      }
+    }
+    return { frame, item: button() };
+  }
+  return undefined;
+}
+
+async function download(editor, format, { inlineCsv = false, internalOfficeExport = false, documentTabScope = 'current' } = {}) {
+  const control = await openDownloadControl(editor, format);
   const source = editor.url;
-  const result = await editor.perform('download-attachment', {
+  const request = ({ frame, item }) => editor.perform('download-attachment', {
     frameId: frame.frameId, x: item.x, y: item.y, ...(inlineCsv ? { inlineMimeType: 'text/csv' } : {}),
     ...(internalOfficeExport ? { internalOfficeExport: format } : {}),
   });
+  let result = await request(control);
+  if (editor.spec.kind === 'document') {
+    // Older layouts download from the format menu immediately. In the
+    // tabbed layout the same click opens a native dialog and no file link
+    // is emitted. Continue only from the verified dialog's distinct button.
+    let confirmedScope = false;
+    if (result?.state === 'error' && result.reason === 'attachment_link_required') {
+      if (result.sessionId !== undefined) editor.pinSession(result);
+      const confirmation = await docsExportConfirmation(editor, documentTabScope);
+      if (confirmation) {
+        result = await request(confirmation);
+        confirmedScope = true;
+      }
+    }
+    if (documentTabScope === 'all' && result?.state === 'ready' && !confirmedScope) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
+  }
   // A viewer may offer PPTX yet fail to deliver a native file. This refusal
   // allows visible reading. A receipt with a mismatched session, media type
   // or target is still an error and never substitutes another file.
@@ -2508,12 +2589,12 @@ async function searchSheetRows(editor, spec) {
 async function exportFile(editor, sheetPdfExport) {
   editor.stage = 'export_target';
   const opened = await editor.reopen();
-  const { format, print_layout: layout } = editor.spec;
+  const { format, print_layout: layout, documentTabScope } = editor.spec;
   if (editor.spec.openByDriveId) {
     // The verified Drive redirect already opened this editor. Rebind the
     // same browser session and active tab without a second navigation.
     const link = editorLink(opened.documentReference);
-    assertExportKind(link.kind, format, layout);
+    assertExportKind(link.kind, format, layout, documentTabScope);
     const resolved = new Editor(editor.perform, { ...editor.spec, ...link, openByDriveId: false }, editor.platform);
     resolved.internalOfficeExports = editor.internalOfficeExports;
     editor = resolved;
@@ -2531,7 +2612,7 @@ async function exportFile(editor, sheetPdfExport) {
     await selectSheetForRead(editor, null);
   }
   editor.stage = 'export_menu';
-  return download(editor, format);
+  return download(editor, format, { documentTabScope });
 }
 
 async function exportDocumentText(editor) {
