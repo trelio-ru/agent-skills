@@ -2870,9 +2870,15 @@ test('an exact document tab supplies export ranges and verified native paragraph
   assert.throws(() => parse({ view: 'text-runs', paragraph: 1 }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ view: 'sections', exportedIndexWithin: 0 }), { code: 'EDITORS_SPEC_INVALID' });
 
-  function run(spec, tool = command, { wrongTab = false, changeAfter = 0, plainText } = {}) {
+  function run(spec, tool = command, { wrongTab = false, changeAfter = 0, plainText, textArchive } = {}) {
     let menu = 0, frameId = 0, downloaded = 0;
     const nativeText = plainText === undefined ? undefined : Buffer.from(plainText);
+    const textFirst = spec.connectorDocumentText === true;
+    const sources = [
+      { label: 'Microsoft Word (.docx)', mime: mimeType, bytes: textArchive ?? (nativeText ? plainArchive : archive) },
+      ...(nativeText ? [{ label: 'Plain text (.txt)', mime: 'text/plain', bytes: nativeText }] : []),
+    ];
+    if (textFirst) sources.reverse();
     const perform = async (op, args) => {
       const current = { state: 'ready', sessionId: 'doc-tab', title: 'Fixture',
         documentReference: wrongTab || changeAfter && downloaded >= changeAfter ? base + '?tab=t.other' : url,
@@ -2882,7 +2888,7 @@ test('an exact document tab supplies export ranges and verified native paragraph
         return current;
       }
       if (op === 'read-text') {
-        const labels = ['File', 'Download', downloaded ? 'Plain text (.txt)' : 'Microsoft Word (.docx)'];
+        const labels = ['File', 'Download', sources[downloaded]?.label];
         return { ...current, frameId: String(++frameId),
           controls: [{ role: 'menuitem', label: labels[menu], x: menu + 1, y: 1 }] };
       }
@@ -2891,9 +2897,8 @@ test('an exact document tab supplies export ranges and verified native paragraph
       if (op === 'click') { menu++; return current; }
       assert.equal(op, 'download-attachment');
       assert.equal(menu, 2);
-      assert.ok(downloaded === 0 || downloaded === 1 && nativeText);
-      const exported = downloaded === 0 ? nativeText ? plainArchive : archive : nativeText;
-      const mime = downloaded === 0 ? mimeType : 'text/plain';
+      assert.ok(downloaded < sources.length);
+      const { mime, bytes: exported } = sources[downloaded];
       if (nativeText) assert.equal(args.temporaryMimeType, mime);
       else assert.equal(args.internalOfficeExport, 'docx');
       await writeFile(filePath, exported);
@@ -3016,6 +3021,29 @@ test('an exact document tab supplies export ranges and verified native paragraph
     { code: 'EDITORS_EXPORT_UNVERIFIED' });
   await assert.rejects(run(parse({ index_within: 5 }), command, { ...plain, changeAfter: 2 }),
     { code: 'EDITORS_TARGET_UNVERIFIED' });
+  const parseText = (tool, options) => parseWorkflow(tool, JSON.stringify({ document_id: id, tab_id: tabId, ...options }));
+  const read = 'read-document', section = 'read-document-section';
+  const textEnvelope = { representation: 'docx_txt_export', offsetUnit: 'unicode_code_point',
+    indexUnit: 'utf16_google_docs_body', tabId, url };
+  assert.deepEqual(await run(parseText(read), read, plain), { ...textEnvelope, text: 'l😀\n\nlast\n',
+    startIndex: 1, endIndex: 11, offset: 0, nextOffset: null });
+  assert.deepEqual(await run(parseText(section, { offset: 1, limit: 1 }), section, plain), { ...textEnvelope,
+    text: '😀', startIndex: 2, endIndex: 4, offset: 1, nextOffset: 2 });
+  assert.deepEqual(await run(parseText(section, { offset: 2, limit: 3 }), section, plain), { ...textEnvelope,
+    text: '\n\nl', startIndex: 4, endIndex: 7, offset: 2, nextOffset: 5 });
+  const blank = fixtureArchive({ 'word/document.xml': '<w:document><w:body><w:p/></w:body></w:document>' });
+  assert.deepEqual(await run(parseText(read), read, { plainText: '', textArchive: blank }), { ...textEnvelope,
+    text: '\n', startIndex: 1, endIndex: 2, offset: 0, nextOffset: null });
+  assert.deepEqual(await run(parseText(read), read, { ...plain, textArchive: archive }), {
+    representation: 'plain_text_export', offsetUnit: 'unicode_code_point', tabId, url,
+    text: plain.plainText, offset: 0, nextOffset: null,
+  });
+  await assert.rejects(run(parseText(read), read, { plainText: 'wrong TXT' }), { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run(parseText(read), read, { ...plain, changeAfter: 1 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  assert.throws(() => parseText(read, { document_url: base + '?tab=t.other' }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => parseText(read, { document_url: base.replace(id, 'synthetic_other_doc') }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => parseText(read, { url: base }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseText(read, { index_within: 1 }), { code: 'EDITORS_SPEC_INVALID' });
   await assert.rejects(run(spec, command, { wrongTab: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   await assert.rejects(run(footnotes, command, { changeAfter: 1 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   await assert.rejects(run(headers, command, { changeAfter: 1 }), { code: 'EDITORS_TARGET_UNVERIFIED' });

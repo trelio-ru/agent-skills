@@ -135,7 +135,8 @@ export async function readExportBytes(receipt, mimeType, sessionId, maximumBytes
 }
 
 export async function readTextExport(receipt, mimeType, sessionId) {
-  return utf8.decode(await readExportBytes(receipt, mimeType, sessionId));
+  // A verified zero-byte text export can represent an empty document.
+  return utf8.decode(await readExportBytes(receipt, mimeType, sessionId, MAX_TEXT_EXPORT_BYTES, { allowEmpty: true }));
 }
 
 /** Keep physical positions and cell text. In particular, embedded CR/LF,

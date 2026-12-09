@@ -800,22 +800,31 @@ function parseConnectorDocumentRead(name, { document_id: id, document_url: url, 
     return { ...target, search, nativeIndices: true, ...(instance === undefined ? {} : { instance }) };
   }
   if (Object.hasOwn(options, 'index_within')) {
-    if (Object.keys(options).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    if (name !== 'read-document-structure' || Object.keys(options).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { ...target, index_within: options.index_within };
+  }
+  // The URL and the separate tab selector are validated together below.
+  // Without either selector the connector asks for the whole document.
+  const scoped = tabId != null || link && new URL(link.url).searchParams.has('tab');
+  const scope = { documentTabScope: scoped ? 'current' : 'all' };
+  if (name === 'read-document' || name === 'read-document-section') {
+    const pagination = name === 'read-document-section' ? ['offset', 'limit'] : [];
+    if (Object.keys(options).some(key => !pagination.includes(key))) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return { ...target, ...scope, ...options };
   }
   const { view = 'tables', offset, ...extra } = options;
   if (view !== 'tables' || Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  // With no explicit tab, ask Google to export the whole document.
-  const scoped = tabId != null || link && new URL(link.url).searchParams.has('tab');
-  return { ...target, view, documentTabScope: scoped ? 'current' : 'all', ...(offset === undefined ? {} : { offset }) };
+  return { ...target, ...scope, view, ...(offset === undefined ? {} : { offset }) };
 }
 
 export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const connectorDocument = ['document_url', 'document_id', 'tab_id'].some(key => Object.hasOwn(spec, key));
+  const connectorDocumentText = connectorDocument && (name === 'read-document' || name === 'read-document-section');
   if (name === 'find-exported-document-range' && Object.hasOwn(spec, 'text_to_find')
-    || name === 'read-document-structure' && ['document_url', 'document_id', 'tab_id'].some(key => Object.hasOwn(spec, key))) {
+    || connectorDocument && name === 'read-document-structure' || connectorDocumentText) {
     spec = parseConnectorDocumentRead(name, spec);
   }
   if (name === 'list-file-revisions' && ['fileId', 'pageSize', 'pageToken'].some(key => Object.hasOwn(spec, key))) {
@@ -1411,7 +1420,8 @@ export function parseWorkflow(name, raw) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
   }
-  return { ...spec, ...link, ...(destinationFolder ? { destinationFolder } : {}) };
+  return { ...spec, ...link, ...(destinationFolder ? { destinationFolder } : {}),
+    ...(connectorDocumentText ? { connectorDocumentText: true } : {}) };
 }
 
 // Chromium collapses spaces and caps the displayed title at 240 characters.
@@ -4215,7 +4225,7 @@ async function officeExport(editor, format, documentTabScope) {
   return readExportBytes(receipt, downloadFormats[format].mime, editor.sessionId, 20 * 1024 * 1024);
 }
 
-function documentSection(text, offset, limit, representation = 'plain_text_export') {
+function documentSection(text, offset, limit, representation = 'plain_text_export', nativeIndices = false) {
   const document = Array.from(text);
   const end = Math.min(offset + limit, document.length);
   let next = offset, bytes = 2;
@@ -4225,8 +4235,13 @@ function documentSection(text, offset, limit, representation = 'plain_text_expor
     bytes += Buffer.byteLength(JSON.stringify(document[next])) - 2;
     if (bytes > 14_000) break;
   }
-  return { text: document.slice(offset, next).join(''), offset, nextOffset: next < document.length ? next : null,
+  const section = { text: document.slice(offset, next).join(''), offset, nextOffset: next < document.length ? next : null,
     representation };
+  if (!nativeIndices) return section;
+  // Pagination counts whole Unicode characters. Google Docs starts its
+  // text at index 1 and counts UTF-16, so one emoji advances two units.
+  const startIndex = document.slice(0, offset).reduce((index, char) => index + char.length, 1);
+  return { ...section, indexUnit: 'utf16_google_docs_body', startIndex, endIndex: startIndex + section.text.length };
 }
 
 async function visibleDocumentPage(editor, view) {
@@ -6154,16 +6169,20 @@ function documentTabEvidence(editor, scope) {
   return tabId === null ? {} : { tabId, url: editor.url };
 }
 
-async function verifiedPlainDocument(editor, archive) {
-  const paragraphs = exportedPlainDocumentParagraphs(archive);
-  if (!paragraphs) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-  // DOCX flattens several native structures. Use body indices only for
-  // verified plain paragraphs, corroborated by the same tab's TXT export.
-  const text = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+function plainDocumentBody(editor, paragraphs, exportedText) {
+  const text = exportedText.replaceAll('\r\n', '\n');
   const docxText = paragraphs.join('\n');
   if (text !== docxText && text !== docxText + '\n') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   // Docs has a final paragraph terminator even when TXT omits it.
-  return { paragraphs, body: docxText + '\n' };
+  return docxText + '\n';
+}
+
+async function verifiedPlainDocument(editor, archive) {
+  // DOCX flattens several native structures. Use body indices only for
+  // verified plain paragraphs, corroborated by the same tab's TXT export.
+  const paragraphs = exportedPlainDocumentParagraphs(archive);
+  if (!paragraphs) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  return { paragraphs, body: plainDocumentBody(editor, paragraphs, await exportDocumentText(editor)) };
 }
 
 async function nativeDocumentParagraph(editor, archive, indexWithin) {
@@ -6276,12 +6295,37 @@ async function readOfficeStructure(name, editor, spec) {
     ...pageExport(result, spec.offset) };
 }
 
+async function readConnectorDocumentText(editor, spec) {
+  const { documentTabScope, offset = 0, limit = Infinity } = spec;
+  const text = await exportDocumentText(editor, documentTabScope);
+  const evidence = documentTabEvidence(editor, documentTabScope);
+  const page = { ...evidence, offsetUnit: 'unicode_code_point' };
+  if (documentTabScope === 'current') {
+    let archive;
+    try { archive = await officeExport(editor, 'docx'); }
+    catch (error) {
+      // The confirmed TXT is useful when this viewer offers no Word
+      // export. A bad receipt or changed document invalidates this read.
+      if (error.code !== 'EDITORS_EXPORT_UNAVAILABLE') throw error;
+    }
+    const paragraphs = archive && exportedPlainDocumentParagraphs(archive);
+    if (paragraphs) {
+      const body = plainDocumentBody(editor, paragraphs, text);
+      return { ...page, ...documentSection(body, offset, limit, 'docx_txt_export', true) };
+    }
+  }
+  // The combined TXT doesn't carry per-tab boundaries. Likewise, a Word
+  // export with richer blocks can't attest a contiguous native body range.
+  return { ...page, ...documentSection(text, offset, limit) };
+}
+
 async function readDirectDocument(name, editor, spec, orderedItemsEnabled) {
   if (name === 'read-presentation-structure') return readPresentationStructure(editor, spec, orderedItemsEnabled);
   if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   const allTabs = spec.documentTabScope === 'all';
   try {
+    if (spec.connectorDocumentText) return await readConnectorDocumentText(editor, spec);
     const presentation = name === 'read-presentation';
     const document = presentation ? selectExportedSlideText(await officeExport(editor, 'pptx'))
       : await exportDocumentText(editor, spec.documentTabScope);

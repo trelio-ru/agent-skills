@@ -105,7 +105,8 @@ test('Google Docs advances the native tab export dialog only with verified scope
   const bytes = Buffer.from('📄 First tab\n📑 Second tab');
   const table = value => '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>' + value + '</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
   const run = async ({ all = false, russian = false, mixedLanguage = false, scopeVisible = true, conflictingScope = false,
-    changeWorks = true, switchesTab = false, direct = false, readText = false, readTables = false, offset } = {}) => {
+    changeWorks = true, switchesTab = false, direct = false, readText = false, readTables = false, connectorText = false,
+    offset } = {}) => {
     const mimeType = readText ? 'text/plain' : officeMimeType;
     const labels = russian
       ? { file: 'Файл', download: 'Скачать', format: 'Microsoft Word (.docx)', tab: 'Вкладка',
@@ -135,11 +136,12 @@ test('Google Docs advances the native tab export dialog only with verified scope
         sha256: createHash('sha256').update(content).digest('hex') };
     };
     const operation = readTables ? 'read-document-structure' : readText ? 'read-document-section' : command;
-    const spec = parseWorkflow(operation, JSON.stringify(readTables
+    const spec = parseWorkflow(operation, JSON.stringify(connectorText
+      ? { document_url: docUrl, tab_id: null, offset: 1, limit: 8 } : readTables
       ? { document_url: all ? docUrl : url, offset }
       : { url, ...(readText ? { offset: 1, limit: 8 } : { mime_type: mimeType }), ...(all && { documentTabScope: 'all' }) }));
     const result = executeWorkflow(operation, spec, async (op, args) => {
-      if (op === 'navigate') { assert.equal(args.url, readTables && all ? docUrl : url); return read(); }
+      if (op === 'navigate') { assert.equal(args.url, connectorText || readTables && all ? docUrl : url); return read(); }
       if (op === 'read-text') {
         const controls = {
           editor: [control(labels.file, 1)],
@@ -201,6 +203,10 @@ test('Google Docs advances the native tab export dialog only with verified scope
   assert.deepEqual(await wholeDocument.result, { text: ' First t', offset: 1, nextOffset: 9,
     representation: 'plain_text_export', documentTabScope: 'all', url: docUrl });
   assert.deepEqual(wholeDocument.actions, [1, 2, 3, 4, 5, 6]);
+  const connectorWholeDocument = await run({ all: true, readText: true, connectorText: true });
+  assert.deepEqual(await connectorWholeDocument.result, { text: ' First t', offset: 1, nextOffset: 9,
+    representation: 'plain_text_export', documentTabScope: 'all', offsetUnit: 'unicode_code_point', url: docUrl });
+  assert.deepEqual(connectorWholeDocument.actions, [1, 2, 3, 4, 5, 6]);
   const unverifiedText = await run({ all: true, readText: true, direct: true });
   await assert.rejects(unverifiedText.result, { code: 'EDITORS_EXPORT_UNVERIFIED' });
   assert.deepEqual(unverifiedText.actions, [1, 2, 3]);
@@ -1083,6 +1089,13 @@ test('a document that lacks TXT still opens visually and a long TXT returns a co
   assert.equal((await read('read-document', {}, viewer)).kind, 'trelio.visual-browser/v1');
   assert.equal(viewer.state().exports, 0);
   await assert.rejects(read('read-document', { documentTabScope: 'all' }, viewer), { code: 'EDITORS_EXPORT_UNAVAILABLE' });
+  const tabUrl = docUrl + '?tab=t.preview';
+  const tabViewer = await docsFixture(t, { withoutTextFormat: true, targetReference: tabUrl, openedReference: tabUrl });
+  const connector = (command, input, fake) => executeWorkflow(command, parseWorkflow(command, JSON.stringify(input)), fake.perform);
+  assert.equal((await connector('read-document', { document_url: tabUrl }, tabViewer)).kind, 'trelio.visual-browser/v1');
+  await assert.rejects(connector('read-document-section', { document_url: tabUrl, offset: 1, limit: 1 }, tabViewer),
+    { code: 'EDITORS_EXPORT_UNAVAILABLE' });
+  await assert.rejects(connector('read-document', { document_url: docUrl }, viewer), { code: 'EDITORS_EXPORT_UNAVAILABLE' });
   for (const input of [{ documentTabScope: 'whole' }, { documentTabScope: 'all', tabId: 't.first' }]) {
     assert.throws(() => parseWorkflow('read-document', JSON.stringify({ url: docUrl, ...input })),
       { code: 'EDITORS_SPEC_INVALID' });
