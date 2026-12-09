@@ -2612,7 +2612,7 @@ test('protected connector createSlide verifies blank layout and native identity 
   assert.equal(parse({ ...input, presentation_url: sharedLink }).navigationUrl, sharedLink);
   assert.deepEqual(parse({ presentation_url: id, requests: input.requests }), parse(input));
   assert.equal((await run({ ...input, presentation_url: deck.replace(id, 'synthetic_other_deck_1') })).code, 'EDITORS_TARGET_INVALID');
-  for (const spec of [makeSlide({ insertionIndex: 0 }), makeSlide({ objectId: 'provided_id' }),
+  for (const spec of [makeSlide({ objectId: 'provided_id' }),
     makeSlide({ slideLayoutReference: { predefinedLayout: 'TITLE' } }),
     makeSlide({ slideLayoutReference: { layoutId: 'native_layout' } }),
     makeSlide({ placeholderIdMappings: [{ objectId: 'provided_placeholder' }] })]) {
@@ -2768,7 +2768,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   const { runEditors: runSigned } = await import(pathToFileURL(join(signedRoot, 'trelio-google-editors.mjs')).href);
   const inputPolicy = JSON.parse(await readFile(join(signedRoot, 'trelio-skill-input.json'), 'utf8'));
   assert.ok(inputPolicy.commands.some(entry => entry.prefix[0] === command && entry.kind === 'json'));
-  const run = (spec = input, env = environment) => runSigned([command, '--input-stdin'], env, Readable.from([JSON.stringify(spec)]));
+  const run = (spec = input, env = environment, operation = command) =>
+    runSigned([operation, '--input-stdin'], env, Readable.from([JSON.stringify(spec)]));
   host.useBrowser(() => assert.fail('invalid private input must fail before Chromium'));
   assert.equal((await run(input, { ...environment, TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
   assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
@@ -2779,14 +2780,18 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     'EDITORS_UI_UNSUPPORTED');
 
   function fixture({ locale = 'ru', lostReply = false, delayedPublication = false, neighborAt, badOrder = false,
-    ambiguousItem = false, wrongMenuTarget = false, invalidExport = false, nonblankFirst = false, wrongNewLayout = false } = {}) {
-    const stack = ['first', 'second'], states = new Map([['first', true], ['second', false]]);
+    ambiguousItem = false, wrongMenuTarget = false, invalidExport = false, nonblankFirst = false, wrongNewLayout = false,
+    singleSlide = false, unavailableMove = false, unavailableAfterCreate = false, changedPreviousOrder = false } = {}) {
+    const stack = singleSlide ? ['first'] : ['first', 'second'];
+    const states = new Map([['first', true], ['second', false]]);
     const layouts = new Map([['first', nonblankFirst ? 2 : 1], ['second', 1]]);
-    const toggles = [], insertions = [], counts = { downloads: 0, menus: 0 };
+    const toggles = [], insertions = [], moves = [], dismissed = [], counts = { downloads: 0, menus: 0 };
     let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, oldStates;
     const english = locale === 'en';
     const slideMenu = english ? 'Slide' : 'Слайд';
     const newSlide = english ? 'New slide (Ctrl+M)' : 'Новый слайд (Ctrl+M)';
+    const moveCaption = english ? 'Move slide to beginning' : 'Переместить слайд в начало';
+    const moveLabel = `${moveCaption} ${english ? '⇧⌘↑' : 'Ctrl+Shift+↑'}`;
     const identity = () => ({ state: 'ready', sessionId: 'slide-visibility-session', documentReference: link(selected) });
     async function perform({ operation, args, referenceRoutes }) {
       if (operation === 'navigate') {
@@ -2805,13 +2810,16 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
             orderedItems: { ids: [stack[offset]], offset, total: stack.length, selectedId: selected,
               orderSha256: createHash('sha256').update(JSON.stringify(stack)).digest('hex') } };
         }
+        const lookingForMove = args.controlQuery === moveCaption || args.controlMatch?.labels?.includes(moveLabel);
         seenLabel = {
           editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : args.controlQuery === 'Ctrl+M' ? newSlide : slideMenu,
-          slide: states.get(selected) ? english ? 'Unskip slide' : 'Отменить пропуск слайда' : english ? 'Skip slide' : 'Пропускать слайд',
+          slide: lookingForMove ? moveLabel : states.get(selected) ? english ? 'Unskip slide' : 'Отменить пропуск слайда'
+            : english ? 'Skip slide' : 'Пропускать слайд',
           file: english ? 'Download ►' : 'Скачать ►',
           download: 'Microsoft PowerPoint (.ppt x )',
         }[page];
-        const found = !args.controlMatch?.labels || args.controlMatch.labels.includes(seenLabel);
+        const available = !lookingForMove || !unavailableMove && !(unavailableAfterCreate && insertions.length);
+        const found = available && (!args.controlMatch?.labels || args.controlMatch.labels.includes(seenLabel));
         const hit = { role: seenLabel === newSlide ? 'button' : 'menuitem', label: seenLabel, x: 10, y: 20 };
         const controls = !found ? [] : page === 'slide' && ambiguousItem ? [hit, { ...hit, y: 30 }] : [hit];
         return { ...identity(), kind: 'trelio.browser-text/v1', title: 'Deck - Google Slides', frameId, controls,
@@ -2819,6 +2827,13 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           scanLimited: false, nextControlsOffset: null };
       }
       assert.equal(args.frameId, frameId);
+      if (operation === 'key') {
+        assert.equal(args.key, 'Escape');
+        assert.equal(page, 'slide');
+        dismissed.push(selected);
+        page = 'editor';
+        return identity();
+      }
       if (operation === 'click') {
         if (args.expectedButtonLabel) {
           assert.equal(seenLabel, newSlide);
@@ -2832,7 +2847,14 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           return lostReply ? { ...identity(), state: 'error', reason: 'response_lost' } : identity();
         }
         assert.deepEqual(Object.keys(args).sort(), ['frameId', 'x', 'y']);
-        if (page === 'slide') {
+        if (page === 'slide' && seenLabel === moveLabel) {
+          moves.push(selected);
+          stack.splice(stack.indexOf(selected), 1);
+          if (changedPreviousOrder) stack.reverse();
+          stack.unshift(selected);
+          page = 'editor';
+          if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
+        } else if (page === 'slide') {
           toggles.push(selected);
           if (delayedPublication && toggles.length === 1) oldStates = new Map(states);
           states.set(selected, !states.get(selected));
@@ -2880,7 +2902,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
     }
     host.useBrowser(perform);
-    return { stack, toggles, insertions, counts, states };
+    return { stack, toggles, insertions, moves, dismissed, counts, states };
   }
   for (const locale of ['ru', 'en']) {
     const browser = fixture({ locale, lostReply: true, delayedPublication: locale === 'ru' });
@@ -2967,6 +2989,58 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   assert.deepEqual(failedChange.batch.steps, [firstCreated]);
   assert.deepEqual(conflictAfterInsert.insertions, [{ anchor: 'first', id: 'new-1' }]);
   assert.deepEqual(conflictAfterInsert.toggles, ['second']);
+
+  const front = { ...input, requests: [create({ insertionIndex: 0 }), step('first', false)] };
+  const firstPosition = { kind: 'createSlide', objectId: 'new-1', insertionIndex: 0, changed: true, url: link('new-1') };
+  for (const locale of ['ru', 'en']) {
+    const reordered = fixture({ locale, lostReply: true });
+    const receipt = await run(front);
+    assert.deepEqual(receipt.batch, { requested: 2, verified: 2, steps: [firstPosition,
+      { kind: 'updateSlideProperties', objectId: 'first', isSkipped: false, changed: true, url: link('first') },
+    ] });
+    assert.deepEqual(reordered.dismissed, ['second']);
+    assert.deepEqual(reordered.insertions, [{ anchor: 'first', id: 'new-1' }]);
+    assert.deepEqual(reordered.moves, ['new-1']);
+    assert.deepEqual(reordered.toggles, ['first']);
+    assert.deepEqual(reordered.stack, ['new-1', 'first', 'second']);
+    assert.equal(reordered.counts.downloads, 4);
+  }
+  const legacyConnector = fixture();
+  const oldReceipt = await run({ ...input, requests: [create({ insertionIndex: 0 })] }, environment, 'insert-presentation-slides');
+  assert.deepEqual(oldReceipt.batch, { requested: 1, verified: 1,
+    inserted: [{ slideId: 'new-1', insertionIndex: 0, url: link('new-1') }] });
+  assert.deepEqual(legacyConnector.moves, ['new-1']);
+  const missingMove = fixture({ unavailableMove: true });
+  const noFront = await run({ ...input, requests: [step('first', false), create({ insertionIndex: 0 })] });
+  assert.equal(noFront.stage, 'slide_reorder_preflight');
+  assert.equal(noFront.code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal(noFront.batch.stoppedAt, 2);
+  assert.deepEqual(missingMove.insertions, []);
+  assert.deepEqual(missingMove.toggles, []);
+  const noSecond = fixture({ singleSlide: true });
+  assert.equal((await run({ presentation_url: link('first'), requests: [create({ insertionIndex: 0 })] })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.deepEqual(noSecond.insertions, []);
+  const preservedPrefix = fixture({ unavailableAfterCreate: true });
+  const partialFront = await run({ ...input, requests: [step('second', true), create({ insertionIndex: 0 }), step('first', false)] });
+  assert.equal(partialFront.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(partialFront.stage, 'slide_reorder_menu');
+  assert.equal(partialFront.reference, link('new-1'));
+  assert.deepEqual(partialFront.batch.steps,
+    [{ kind: 'updateSlideProperties', objectId: 'second', isSkipped: true, changed: true, url: link('second') }]);
+  assert.deepEqual(preservedPrefix.insertions, [{ anchor: 'first', id: 'new-1' }]);
+  assert.deepEqual(preservedPrefix.moves, []);
+  assert.deepEqual(preservedPrefix.toggles, ['second']);
+  const wrongBlankBeforeMove = fixture({ wrongNewLayout: true });
+  const wrongBlank = await run(front);
+  assert.equal(wrongBlank.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(wrongBlank.reference, link('new-1'));
+  assert.deepEqual(wrongBlankBeforeMove.moves, []);
+  const wrongMove = fixture({ changedPreviousOrder: true });
+  const displaced = await run(front);
+  assert.equal(displaced.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(displaced.reference, link('new-1'));
+  assert.deepEqual(wrongMove.moves, ['new-1']);
+  assert.deepEqual(wrongMove.toggles, []);
 
 });
 

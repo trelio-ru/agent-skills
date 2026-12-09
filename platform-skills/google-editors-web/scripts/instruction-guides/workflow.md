@@ -74,9 +74,8 @@ PNG. Продолжение по `offset`. Слайд сверяй визуал�
 
 `insert-presentation-slides --input-stdin` принимает `{url,insertions}` либо
 `{presentation_id|presentation_url,requests:[{createSlide:{insertionIndex?}}]}`.
-До 20. Без индекса — в конец, индекс с 1 — позиция после слайда. `createSlide`
-поддерживает `BLANK` при совпадении макета по PPTX. Сверяй новые ID из `batch`.
-После `unknown` перечитай файл.
+До 20. Без индекса — в конец. `createSlide` принимает 0 при проверенном меню
+переноса, `BLANK` сверяется по PPTX. После `unknown` перечитай файл по ID из `batch`.
 
 ## Готовые команды
 

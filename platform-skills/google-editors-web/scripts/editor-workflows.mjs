@@ -1338,7 +1338,7 @@ function parseBlankSlideInsert(request) {
   }
   // Google assigns IDs in the toolbar flow. Only the API's default
   // BLANK, or explicit BLANK, can be proven using the preceding layout.
-  if (insertionIndex === 0 || objectId || placeholders?.length || layout != null && layout.predefinedLayout !== 'BLANK') {
+  if (objectId || placeholders?.length || layout != null && layout.predefinedLayout !== 'BLANK') {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_plan');
   }
   return { insertionIndex: insertionIndex ?? undefined };
@@ -7799,14 +7799,28 @@ async function observeBlankSlideLayouts(editor, order, orderedItems) {
   }
 }
 
-function requireVerifiedBlankSlide(editor, layouts, position) {
+function requireVerifiedBlankSlide(editor, layouts, position, anchorPosition = position - 1) {
   const inserted = layouts[position];
-  if (!inserted?.empty || inserted.layout !== layouts[position - 1]?.layout) {
+  if (!inserted?.empty || inserted.layout !== layouts[anchorPosition]?.layout) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
 }
 
-async function insertPresentationSlides(editor, spec, orderedItemsEnabled) {
+async function insertPresentationSlides(editor, spec, orderedItemsEnabled, labelledButton) {
+  if (spec.requireBlankLayout && spec.insertions.some(step => step.insertionIndex === 0)) {
+    // The connector shape can request a BLANK at index zero. Share the
+    // exact two-effect workflow while keeping this entry point's receipt.
+    const slideOperations = spec.insertions.map(step => ({ kind: 'createSlide', ...step }));
+    const asInsertionBatch = ({ steps, ...summary }) => ({ ...summary,
+      inserted: steps.map(({ objectId: slideId, insertionIndex, url }) => ({ slideId, insertionIndex, url })) });
+    try {
+      const result = await updatePresentationBatch(editor, { ...spec, slideOperations }, orderedItemsEnabled, labelledButton);
+      return { ...result, verification: 'native_slide_order_and_pptx_blank_layout', batch: asInsertionBatch(result.batch) };
+    } catch (error) {
+      if (error?.batch?.steps) error.batch = asInsertionBatch(error.batch);
+      throw error;
+    }
+  }
   editor.stage = 'slide_order';
   const orderedItems = spec.requireBlankLayout && orderedItemsEnabled;
   let order = await readSlideOrder(editor, undefined, { orderedItems });
@@ -7904,10 +7918,8 @@ async function readSlideBatchSnapshot(editor, order, orderedItems, includeLayout
   }
 }
 
-async function changeSlideVisibility(editor, { order, states: previous, layouts }, position, isSkipped, orderedItems) {
-  const id = order.slideIds[position];
+async function selectSlideForMenu(editor, order, id, orderedItems) {
   const reference = `${editor.url}#slide=id.${id}`;
-  editor.stage = 'slide_skip_selection';
   if (order.selectedId !== id) {
     const navigation = new URL(editor.navigationUrl ?? editor.url);
     navigation.hash = `slide=id.${id}`;
@@ -7917,6 +7929,64 @@ async function changeSlideVisibility(editor, { order, states: previous, layouts 
   if (!sameSlideStack(before.googleSlideMap, order) || before.googleSlideMap.selectedId !== id || before.documentReference !== reference) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
+  return reference;
+}
+
+const slideMoveFirstLabels = ['Move slide to beginning', 'Переместить слайд в начало'];
+const slideMoveFirstShortcut = /^(?:(?:ctrl|control|⌘)\+?(?:shift|⇧)\+?|⇧⌘)(?:↑|up(?:arrow)?|arrowup|стрелкавверх)$/iu;
+
+async function openMoveSlideFirst(editor, reference) {
+  await editor.click(await markedSlideMenuItem(editor, slideVisibilityMenu.menu, reference));
+  for (const caption of slideMoveFirstLabels) {
+    // The same native menu label can include the documented shortcut.
+    // Use the entire observed label for the protected click and re-hit-test.
+    const matches = label => label === caption || label.startsWith(caption + ' ')
+      && slideMoveFirstShortcut.test(label.slice(caption.length).replace(/[\s()]/gu, ''));
+    const { frame, item } = await editor.control(matches, 'menuitem', caption, undefined, true);
+    if (frame.documentReference !== reference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    if (item) return markedSlideMenuItem(editor, [item.label], reference);
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function preflightSlideMoveFirst(editor, order, orderedItems) {
+  editor.stage = 'slide_reorder_preflight';
+  if (!editor.controlMatchEnabled) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
+  // Google disables the move on the first slide. Observe the actual menu
+  // on a non-first slide before creating anything that might be stranded.
+  const id = order.slideIds[1];
+  if (!id) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  const reference = await selectSlideForMenu(editor, order, id, orderedItems);
+  await openMoveSlideFirst(editor, reference);
+  const frame = await editor.observe({ includeControls: false });
+  if (frame.documentReference !== reference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  await editor.call('key', { frameId: frame.frameId, key: 'Escape' });
+  return { ...order, selectedId: id };
+}
+
+async function moveCreatedSlideFirst(editor, order, slideId, orderedItems) {
+  editor.stage = 'slide_reorder_selection';
+  const reference = await selectSlideForMenu(editor, order, slideId, orderedItems);
+  editor.stage = 'slide_reorder_menu';
+  const action = await openMoveSlideFirst(editor, reference);
+  editor.stage = 'slide_reorder_readback';
+  let browser;
+  try { await editor.click(action); } catch (error) { browser = error?.browser; }
+  const expected = [slideId, ...order.slideIds.filter(id => id !== slideId)];
+  try {
+    for (const wait of [0, 250, 750]) {
+      if (wait) await delay(wait);
+      const observed = await readVerifiedSlideOrder(editor, orderedItems);
+      if (observed.total === expected.length && observed.slideIds.every((id, index) => id === expected[index])) return observed;
+      if (!sameSlideStack(observed, order)) break;
+    }
+  } catch (error) { browser ??= error?.browser; }
+  throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_reorder_readback', 'unknown', browser);
+}
+
+async function changeSlideVisibility(editor, { order, states: previous, layouts }, position, isSkipped, orderedItems) {
+  editor.stage = 'slide_skip_selection';
+  const reference = await selectSlideForMenu(editor, order, order.slideIds[position], orderedItems);
   editor.stage = 'slide_skip_menu';
   await editor.click(await markedSlideMenuItem(editor, slideVisibilityMenu.menu, reference));
   const action = await markedSlideMenuItem(editor, isSkipped ? slideVisibilityMenu.skip : slideVisibilityMenu.unskip, reference);
@@ -7943,23 +8013,37 @@ async function changeSlideVisibility(editor, { order, states: previous, layouts 
 }
 
 async function createBatchSlide(editor, { order, states, layouts }, position, orderedItems) {
-  if (!layouts[position - 1]) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_layout');
-  const { order: current, slideId } = await insertOneSlide(editor, order, position, orderedItems);
+  // At index zero the API uses the first slide's master. Create directly
+  // after that anchor first, so the native toolbar uses the same BLANK.
+  const creationPosition = position === 0 ? 1 : position;
+  if (!layouts[creationPosition - 1]) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_layout');
+  const { order: current, slideId } = await insertOneSlide(editor, order, creationPosition, orderedItems);
   const url = `${editor.url}#slide=id.${slideId}`;
   editor.stage = 'slide_insert_layout';
   try {
-    const snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, true);
-    requireVerifiedBlankSlide(editor, snapshot.layouts, position);
-    // New slides default to visible. Compare every existing slide's prior
-    // visibility using the already verified insertion position.
+    let snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, true);
+    requireVerifiedBlankSlide(editor, snapshot.layouts, creationPosition);
+    // Never move an unverified creation. Check all previous visibility
+    // states and require the new slide's default visible state first.
     const expected = [...states];
-    expected.splice(position, 0, false);
+    expected.splice(creationPosition, 0, false);
     if (snapshot.states.some((flag, index) => flag !== expected[index])) {
       throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
     }
+    if (position === 0) {
+      const moved = await moveCreatedSlideFirst(editor, current, slideId, orderedItems);
+      editor.stage = 'slide_reorder_readback';
+      snapshot = await readSlideBatchSnapshot(editor, moved, orderedItems, true);
+      requireVerifiedBlankSlide(editor, snapshot.layouts, 0, 1);
+      if (snapshot.states[0] !== false || states.some((flag, index) => flag !== snapshot.states[index + 1])) {
+        throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+      }
+    }
     return { snapshot, result: { objectId: slideId, insertionIndex: position, url, changed: true } };
   } catch (error) {
-    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), { reference: url });
+    // The verified creation may already exist even if no move was sent.
+    // Keep its native address and stop the compound step without replay.
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', error?.stage ?? editor.stage, 'unknown', error?.browser), { reference: url });
   }
 }
 
@@ -7976,8 +8060,7 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
   const positions = slideOperations.map((step, index) => {
     if (step.kind === 'createSlide') {
       const position = step.insertionIndex ?? ids.length;
-      if (position === 0 || !labelledButton) throw failure(new EditorFailure(position === 0
-        ? 'EDITORS_UI_UNSUPPORTED' : 'EDITORS_HOST_UPGRADE_REQUIRED', 'slide_insert_plan'), index);
+      if (!labelledButton) throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'slide_insert_plan'), index);
       if (position > ids.length) throw failure(new EditorFailure('EDITORS_RANGE_INVALID', 'slide_insert_plan'), index);
       // A caller cannot address the new slide before Google returns its ID.
       // Its position still shifts later operations in the working order.
@@ -7997,7 +8080,7 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
   for (const [index, step] of slideOperations.entries()) {
     const position = positions[index];
     if (step.kind === 'createSlide') {
-      const predecessor = planLayouts[position - 1];
+      const predecessor = planLayouts[Math.max(0, position - 1)];
       if (!predecessor) throw failure(new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_layout'), index);
       planLayouts.splice(position, 0, predecessor);
       planStates.splice(position, 0, false);
@@ -8007,6 +8090,11 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       }
       planStates[position] = step.isSkipped;
     }
+  }
+  const firstMove = slideOperations.findIndex((step, index) => step.kind === 'createSlide' && positions[index] === 0);
+  if (firstMove !== -1) {
+    try { snapshot.order = await preflightSlideMoveFirst(editor, order, orderedItems); }
+    catch (error) { throw failure(error, firstMove); }
   }
   for (const [index, step] of slideOperations.entries()) {
     const position = positions[index];
@@ -8513,7 +8601,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'insert-presentation-slides') {
     await editor.openExactEditor(true);
-    return insertPresentationSlides(editor, spec, orderedItemsEnabled);
+    return insertPresentationSlides(editor, spec, orderedItemsEnabled, labelledButton);
   }
   if (name === 'bulk-update-file-comments') {
     await editor.openExactEditor();
