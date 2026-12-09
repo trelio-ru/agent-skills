@@ -5776,13 +5776,16 @@ function verifySheetAdditionPlan(tabs, spec, stage) {
 function verifySheetDuplicationPlan(tabs, name, spec, stage) {
   const index = tabs.findIndex(tab => tab.name === name && !tab.chartSheet && tab.state === 'visible');
   if (index < 0) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
-  // The native Duplicate command always inserts beside its source. Check
-  // the planned slot before any batch input, including preceding tab moves.
-  if (spec.insertSheetIndex !== index + 1) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  const initialIndex = index + 1;
+  const destinationIndex = spec.insertSheetIndex;
+  if (destinationIndex > tabs.length) throw new EditorFailure('EDITORS_SPEC_INVALID', stage);
+  // Duplicate creates the copy beside its source. These are the existing
+  // tabs it must cross to reach the final index after insertion.
+  verifySheetMovePath(tabs.slice(Math.min(initialIndex, destinationIndex), Math.max(initialIndex, destinationIndex)), stage);
   if (spec.newSheetName && tabs.some(tab => displayText(tab.name).toLowerCase() === spec.newSheetName.toLowerCase())) {
     throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', stage);
   }
-  return spec.insertSheetIndex;
+  return { initialIndex, destinationIndex };
 }
 
 async function confirmAddedSheet(editor, archive, fingerprint) {
@@ -5856,7 +5859,7 @@ async function duplicateSheetInWorkbook(editor, spec) {
   const before = await officeExport(editor, 'xlsx');
   checkSheetBatchState(before, spec, editor.stage);
   const tabs = exportedWorkbookTabOrder(before);
-  const index = verifySheetDuplicationPlan(tabs, spec.sheet, spec, editor.stage);
+  const { initialIndex, destinationIndex } = verifySheetDuplicationPlan(tabs, spec.sheet, spec, editor.stage);
   const sourceUrl = editor.url;
   const contents = { compareContentAfterMove: true };
   let original, source;
@@ -5889,8 +5892,8 @@ async function duplicateSheetInWorkbook(editor, spec) {
 
   editor.stage = 'sheet_duplicate_readback';
   let dispatchFailure;
-  let reference = { kind: 'spreadsheets', url: sourceUrl, sourceSheetId: spec.sheetId, insertSheetIndex: index };
-  let copy;
+  let reference = { kind: 'spreadsheets', url: sourceUrl, sourceSheetId: spec.sheetId, insertSheetIndex: destinationIndex };
+  let copy, verifiedArchive;
   try {
     try { await editor.click(action); } catch (error) { dispatchFailure = error; }
     // The edit can select the copy or leave the original active. Export the
@@ -5901,8 +5904,8 @@ async function duplicateSheetInWorkbook(editor, spec) {
     editor.requireActiveSheet();
     const after = await sheetReadbackAfterWrite(editor);
     const currentTabs = exportedWorkbookTabOrder(after);
-    const added = currentTabs[index];
-    const remaining = currentTabs.filter((_, position) => position !== index);
+    const added = currentTabs[initialIndex];
+    const remaining = currentTabs.filter((_, position) => position !== initialIndex);
     if (!added || added.chartSheet || added.state !== 'visible' || remaining.some(tab => tab.name === added.name)
       || JSON.stringify(remaining) !== JSON.stringify(tabs)
       || sheetPropertySnapshot(after, editor.stage, { ...contents, scope: { except: added.name } }) !== original
@@ -5927,27 +5930,35 @@ async function duplicateSheetInWorkbook(editor, spec) {
       editor.navigationUrl = navigation.href;
     }
     copy = { sheet: name, sheetId: newSheetId, url: editor.url };
-    reference = { ...reference, ...copy };
+    reference = { ...reference, ...copy, index: initialIndex };
+    verifiedArchive = after;
     rememberSheetBatchState(after, spec, editor.stage);
   } catch (error) {
     throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser ?? dispatchFailure?.browser),
       { reference });
   }
 
-  if (spec.newSheetName && copy.sheet !== spec.newSheetName) {
-    try {
+  try {
+    if (initialIndex !== destinationIndex) {
+      // SheetProperties.index is measured before removing the copy from
+      // its current slot, while insertSheetIndex names its final slot.
+      const index = destinationIndex > initialIndex ? destinationIndex + 1 : destinationIndex;
+      const moved = await moveSheetInWorkbook(editor, { ...copy, index, batch: spec.batch }, verifiedArchive);
+      reference = { ...reference, index: moved.index };
+    }
+    if (spec.newSheetName && copy.sheet !== spec.newSheetName) {
       // The copy is already verified. Changing its title is a separate
       // state transition and only ever runs on the newly resolved gid.
       const renamed = await renameSheetInBatch(editor, { ...copy, newSheetName: spec.newSheetName, batch: spec.batch });
       copy = { ...copy, ...renamed };
-    } catch (error) {
-      if (!(error instanceof EditorFailure)) throw error;
-      if (error.outcome === 'not_dispatched') error.outcome = 'partial';
-      error.reference = { ...reference, requestedSheet: spec.newSheetName };
-      throw error;
     }
+  } catch (error) {
+    const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, 'unknown');
+    if (cause.outcome === 'not_dispatched') cause.outcome = 'partial';
+    cause.reference = { ...reference, ...cause.reference, ...(spec.newSheetName && { requestedSheet: spec.newSheetName }) };
+    throw cause;
   }
-  return { ...copy, sourceSheetId: spec.sheetId, index, outcome: 'verified' };
+  return { ...copy, sourceSheetId: spec.sheetId, index: destinationIndex, outcome: 'verified' };
 }
 
 function verifySheetRenamePlan(tabs, from, to, stage) {
@@ -6091,6 +6102,12 @@ function sheetPropertySnapshot(archive, stage, {
   return hash.digest('hex');
 }
 
+function verifySheetMovePath(tabs, stage) {
+  if (tabs.some(tab => tab.chartSheet || tab.state !== 'visible')) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  }
+}
+
 function sheetMovePlan(tabs, name, index, stage) {
   const from = tabs.findIndex(tab => tab.name === name && !tab.chartSheet && tab.state === 'visible');
   if (from < 0) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
@@ -6098,17 +6115,16 @@ function sheetMovePlan(tabs, name, index, stage) {
   // Connector indices refer to the order before removing the source.
   // Moving to either side of the source's own slot leaves it in place.
   const to = index > from ? index - 1 : index;
-  const crossed = tabs.slice(Math.min(from, to), Math.max(from, to) + 1);
-  if (crossed.some(tab => tab.chartSheet || tab.state !== 'visible')) {
-    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
-  }
+  verifySheetMovePath(tabs.slice(Math.min(from, to), Math.max(from, to) + 1), stage);
   return { from, to };
 }
 
-async function moveSheetInWorkbook(editor, spec) {
+async function moveSheetInWorkbook(editor, spec, verifiedArchive) {
   editor.stage = 'sheet_move_baseline';
-  const before = await officeExport(editor, 'xlsx');
-  checkSheetBatchState(before, spec, editor.stage);
+  // Duplication can supply the verified export of the new copy. No input
+  // intervenes before the first move and this still checks the active gid.
+  const before = verifiedArchive ?? await officeExport(editor, 'xlsx');
+  if (!verifiedArchive) checkSheetBatchState(before, spec, editor.stage);
   const tabs = exportedWorkbookTabOrder(before);
   const { from, to } = sheetMovePlan(tabs, spec.sheet, spec.index, editor.stage);
   if ((await activeExportedSheet(editor, tabs)).name !== spec.sheet) {
@@ -6614,8 +6630,8 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
       if (step.action === 'duplicateSheet') {
         const stage = 'sheet_batch_preflight';
         if (!nativeSheetMenu) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage);
-        const position = verifySheetDuplicationPlan(plannedTabs, plannedName, step.spec, stage);
-        plannedTabs.splice(position, 0, { name: step.spec.newSheetName ?? '', state: 'visible' });
+        const { destinationIndex } = verifySheetDuplicationPlan(plannedTabs, plannedName, step.spec, stage);
+        plannedTabs.splice(destinationIndex, 0, { name: step.spec.newSheetName ?? '', state: 'visible' });
         continue;
       }
       if (deleting) {

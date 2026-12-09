@@ -2633,7 +2633,7 @@ test('Sheets batch adds blank tabs and renames exact gids while preserving depen
   }
 });
 
-test('packaged Sheets duplicate inserts one exact tab and verifies the copy and every prior tab', async t => {
+test('packaged Sheets duplicate verifies the copy and each move to its final index', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-duplicate-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const output = join(directory, 'package');
@@ -2675,10 +2675,11 @@ test('packaged Sheets duplicate inserts one exact tab and verifies the copy and 
   }
 
   function fixture({ lost, stayOnSource, wrongPosition, badCopy, badNeighbor, badRule, selectedMultiple, wrongGid,
-    hideSource, unsupportedMenu, changeRename, useRussian, nativeMenu = true } = {}) {
+    hideSource, hideOther, unsupportedMenu, changeRename, useRussian, nativeMenu = true,
+    unavailableMoveAt, noMoveAt, changedOnMoveAt } = {}) {
     const tabs = [{ gid: 99, part: 1, name: 'Source', value: 7 }, { gid: 25, part: 2, name: 'Other', value: 42 }];
     const writes = [], actions = new Map();
-    let active = tabs[0], panel = 'editor', serial = 0, duplicates = 0, entered = '', narrowed = false;
+    let active = tabs[0], panel = 'editor', serial = 0, duplicates = 0, moves = 0, entered = '', narrowed = false;
     const copyLabel = useRussian ? 'Создать копию' : 'Duplicate';
     const state = () => ({ state: 'ready', sessionId: 'native-duplicate-fixture',
       documentReference: `${book}#gid=${wrongGid && narrowed ? 87 : active.gid}`,
@@ -2705,6 +2706,20 @@ test('packaged Sheets duplicate inserts one exact tab and verifies the copy and 
         else if (panel === 'download') item('menuitem', 'Microsoft Excel (.xlsx)');
         else if (panel === 'menu') {
           item('menuitem', 'Rename', () => { panel = 'rename'; });
+          if (active.copy && unavailableMoveAt !== moves + 1) {
+            for (const [direction, offset] of [['left', -1], ['right', 1]]) {
+              const from = tabs.indexOf(active), to = from + offset;
+              if (!tabs[to]) continue;
+              const label = useRussian ? (offset < 0 ? 'Сдвинуть влево' : 'Сдвинуть вправо') : `Move ${direction}`;
+              item('menuitem', label, () => {
+                moves++;
+                writes.push([direction, active.gid]);
+                if (noMoveAt !== moves) [tabs[from], tabs[to]] = [tabs[to], tabs[from]];
+                panel = 'editor';
+                return lost ? lostReply() : undefined;
+              });
+            }
+          }
           if (!unsupportedMenu) item('menuitem', copyLabel, () => {
             assert.equal(panel, 'menu');
             writes.push(['duplicate', active.gid]);
@@ -2750,13 +2765,13 @@ test('packaged Sheets duplicate inserts one exact tab and verifies the copy and 
       panel = 'editor';
       const archive = fixtureArchive({
         'xl/workbook.xml': '<workbook><sheets>' + tabs.map(({ name, part }) =>
-          `<sheet name="${name}" sheetId="${part}" r:id="tab${part}"${part === 1 && hideSource ? ' state="hidden"' : ''}/>`).join('')
+          `<sheet name="${name}" sheetId="${part}" r:id="tab${part}"${part === 1 && hideSource || part === 2 && hideOther ? ' state="hidden"' : ''}/>`).join('')
           + '</sheets><definedNames><definedName name="Input">Source!$A$1</definedName></definedNames></workbook>',
         'xl/_rels/workbook.xml.rels': '<Relationships>' + tabs.map(({ part }) =>
           `<Relationship Id="tab${part}" Type="ooxml/worksheet" Target="worksheets/sheet${part}.xml"/>`).join('') + '</Relationships>',
         ...Object.fromEntries(tabs.map(({ part, value, copy }) => [`xl/worksheets/sheet${part}.xml`,
           '<worksheet><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" state="frozen"/></sheetView></sheetViews>'
-          + `<sheetData><row r="1"><c r="A1"><v>${part === 2 && badNeighbor && duplicates ? 11 : value}</v></c>`
+          + `<sheetData><row r="1"><c r="A1"><v>${part === 2 && (badNeighbor && duplicates || changedOnMoveAt === moves) ? 11 : value}</v></c>`
           + `<c r="B1"><f>A1+${copy && badCopy ? '2' : '1'}</f><v>${value + 1}</v></c></row></sheetData>`
           + '<mergeCells><mergeCell ref="A4:A5"/></mergeCells><dataValidations><dataValidation type="whole" operator="greaterThan" sqref="B2">'
           + `<formula1>${copy && badRule ? '1' : '0'}</formula1></dataValidation></dataValidations></worksheet>`])),
@@ -2779,11 +2794,20 @@ test('packaged Sheets duplicate inserts one exact tab and verifies the copy and 
   ]);
   assert.deepEqual(writes, [['duplicate', 99], ['rename', 700, 'Result'], ['duplicate', 25]]);
 
+  const repositioned = fixture({ lost: true, useRussian: true });
+  const positions = await run(req(0, { sourceSheetId: 25, newSheetName: 'Front' }), req(3, { newSheetName: 'Tail' }));
+  assert.equal(positions.state, 'ready', JSON.stringify(positions));
+  assert.deepEqual(positions.batch.steps.map(({ index, sheet, sheetId }) => [index, sheet, sheetId]),
+    [[0, 'Front', 700], [3, 'Tail', 701]]);
+  assert.deepEqual(repositioned, [['duplicate', 25], ['left', 700], ['left', 700], ['rename', 700, 'Front'],
+    ['duplicate', 99], ['right', 701], ['rename', 701, 'Tail']]);
+
   const stays = fixture({ stayOnSource: true });
   assert.equal((await run(req())).batch?.steps[0].sheetId, 700);
   assert.deepEqual(stays, [['duplicate', 99]]);
-  for (const [options, requests] of [[{}, [req(1), req(0)]], [{}, [req(1, { newSheetName: 'oTheR' })]],
+  for (const [options, requests] of [[{}, [req(1), req(4)]], [{}, [req(1, { newSheetName: 'oTheR' })]],
     [{ selectedMultiple: true }, [req()]], [{ wrongGid: true }, [req()]], [{ hideSource: true }, [req()]],
+    [{ hideOther: true }, [req(2)]],
     [{ unsupportedMenu: true }, [req()]], [{ nativeMenu: false }, [req()]]]) {
     const refused = fixture(options);
     assert.equal((await run(...requests)).outcome, 'not_dispatched');
@@ -2797,11 +2821,24 @@ test('packaged Sheets duplicate inserts one exact tab and verifies the copy and 
     assert.equal(uncertain.batch.stoppedAt, 1);
     assert.deepEqual(dispatched, [['duplicate', 99]], 'do not repeat or rename an unverified copy');
   }
+  for (const options of [{ noMoveAt: 2 }, { changedOnMoveAt: 2 }, { unavailableMoveAt: 2 }]) {
+    const interrupted = fixture({ lost: true, ...options });
+    const result = await run(req(0, { sourceSheetId: 25, newSheetName: 'Front' }), req());
+    assert.equal(result.outcome, options.unavailableMoveAt ? 'partial' : 'unknown', JSON.stringify(result));
+    assert.equal(result.batch.stoppedAt, 1);
+    assert.equal(result.reference.url, book + '#gid=700');
+    assert.equal(result.reference.index, 1, 'return the last verified index of the exact copy');
+    assert.equal(result.reference.destinationIndex, 0);
+    assert.equal(result.reference.pendingIndex, options.unavailableMoveAt ? undefined : 0);
+    assert.deepEqual(interrupted, [['duplicate', 25], ['left', 700], ...(options.unavailableMoveAt ? [] : [['left', 700]])],
+      'the failed move is never repeated and no rename or later request is dispatched');
+  }
   const renamed = fixture({ lost: true, changeRename: true });
-  const stopped = await run(req(1, { newSheetName: 'Result' }));
+  const stopped = await run(req(0, { newSheetName: 'Result' }));
   assert.equal(stopped.outcome, 'unknown');
   assert.equal(stopped.reference?.url, book + '#gid=700');
-  assert.deepEqual(renamed, [['duplicate', 99], ['rename', 700, 'Result']]);
+  assert.equal(stopped.reference.index, 0);
+  assert.deepEqual(renamed, [['duplicate', 99], ['left', 700], ['rename', 700, 'Result']]);
 });
 
 test('row insertion follows relative, absolute and qualified references without rewriting quoted text', () => {
