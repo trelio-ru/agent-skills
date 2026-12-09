@@ -89,6 +89,7 @@ const fixedErrors = new Set([
   'EDITORS_HOST_REQUIRED', 'EDITORS_HOST_UPGRADE_REQUIRED', 'EDITORS_RUNTIME_FAILED', 'EDITORS_DOCUMENT_BLOCKED',
   'EDITORS_BROWSER_UNAVAILABLE', 'EDITORS_SESSION_CHANGED', 'EDITORS_UI_UNSUPPORTED', 'EDITORS_FIND_UNVERIFIED',
   'EDITORS_FIND_MODE_UNVERIFIED', 'EDITORS_ACTION_UNKNOWN', 'EDITORS_RESULT_TOO_LARGE', 'EDITORS_EXPORT_UNAVAILABLE',
+  'EDITORS_MOVE_BUDGET_EXHAUSTED',
   'EDITORS_FIRST_SHEET_HIDDEN',
   'EDITORS_OFFICE_EXPORT_INVALID', 'EDITORS_RANGE_MERGED',
   'EDITORS_MANUAL_INPUT_REQUIRED',
@@ -436,11 +437,18 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const driveFolderDetails = rowControls && labelledButton;
       const internalOfficeExports = host.VISUAL_INTERNAL_OFFICE_EXPORT_API === 'trelio.visual-internal-office-export/v1';
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
+      // Stop starting compound effects while the signed browser lease still
+      // leaves time to verify the last click and return its progress receipt.
+      const browserDeadline = Number(env.TRELIO_BROWSER_SESSION_DEADLINE_AT);
+      const readbackReserve = 60_000;
+      const moveDispatchDeadline = Number.isSafeInteger(browserDeadline) && browserDeadline > 0
+        ? performance.now() + (browserDeadline - Date.now()) - readbackReserve : Infinity;
       const result = await executeWorkflow(operation, parsed.spec, perform, {
         driveCollectionControls, driveFolderDetails, labelledButton, internalOfficeExports, temporaryDownloads, sheetPdfExport,
         internalDriveText: autoDriveRead && originalAttachment,
         controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, embeddedItemActions,
         nativeSheetMenu: host.VISUAL_ALT_SHIFT_S_API === 'trelio.visual-alt-shift-s/v1',
+        moveDispatchDeadline,
       });
       if (['trelio.browser-file/v1', 'trelio.browser-png-file/v1', 'trelio.visual-browser/v1'].includes(result.kind)) return result;
       return { schemaVersion: 1, state: 'ready', ...result };

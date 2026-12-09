@@ -9279,10 +9279,14 @@ function moveSlideItem(items, from, to) {
   items.splice(to, 0, item);
 }
 
-async function moveBatchSlide(editor, before, { from, to, command }, id, orderedItems) {
+function requireSlideMoveBudget(editor) {
+  if (performance.now() >= editor.moveDispatchDeadline) {
+    throw new EditorFailure('EDITORS_MOVE_BUDGET_EXHAUSTED', 'slide_move_budget');
+  }
+}
+
+async function moveOneSlide(editor, before, { from, to, command }, id, orderedItems, compound) {
   const { order, copies } = before;
-  const result = { objectId: id, url: `${editor.url}#slide=id.${id}`, position: to, changed: command !== null };
-  if (command === null) return { snapshot: before, result };
   editor.stage = 'slide_move_selection';
   if (order.slideIds[from] !== id) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const reference = await selectSlideForMenu(editor, order, id, orderedItems);
@@ -9295,6 +9299,7 @@ async function moveBatchSlide(editor, before, { from, to, command }, id, ordered
   const expectedOrder = [...order.slideIds], expectedCopies = [...copies];
   moveSlideItem(expectedOrder, from, to);
   moveSlideItem(expectedCopies, from, to);
+  if (compound) requireSlideMoveBudget(editor);
   editor.stage = 'slide_move_readback';
   let browser;
   try { await editor.click(action); } catch (error) { browser = error?.browser; }
@@ -9306,12 +9311,35 @@ async function moveBatchSlide(editor, before, { from, to, command }, id, ordered
       if (!isDeepStrictEqual(observed.slideIds, expectedOrder)) break;
       editor.stage = 'slide_move_readback';
       const snapshot = await readSlideBatchSnapshot(editor, observed, orderedItems, before);
-      if (isDeepStrictEqual(snapshot.copies, expectedCopies)) return { snapshot, result };
+      if (isDeepStrictEqual(snapshot.copies, expectedCopies)) return snapshot;
       break;
     }
   } catch (error) { browser ??= error?.browser; }
   // Once the button may have moved the slide, resolve only by read-back.
   throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_move_readback', 'unknown', browser), { reference });
+}
+
+async function moveBatchSlide(editor, before, { from, to, command, compound }, id, orderedItems) {
+  const url = `${editor.url}#slide=id.${id}`;
+  const result = { objectId: id, url, position: to, changed: command !== null };
+  let position = from, snapshot = before;
+  try {
+    while (position !== to) {
+      if (compound) requireSlideMoveBudget(editor);
+      const next = compound ? position + Math.sign(to - position) : to;
+      // A verified adjacent move hands its own full observed order and PPTX
+      // to the next click. Never continue from a predicted or unknown state.
+      snapshot = await moveOneSlide(editor, snapshot, { from: position, to: next, command }, id, orderedItems, compound);
+      position = next;
+    }
+  } catch (error) {
+    if (position === from) throw error;
+    const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
+    throw Object.assign(new EditorFailure(cause.code, cause.stage, cause.outcome === 'unknown' ? 'unknown' : 'partial', cause.browser), {
+      reference: cause.reference ?? url, moveProgress: { objectId: id, lastVerifiedPosition: position, targetPosition: to },
+    });
+  }
+  return { snapshot, result };
 }
 
 async function createBatchSlide(editor, before, position, orderedItems) {
@@ -9362,7 +9390,8 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
   const batch = { requested: slideOperations.length, verified: 0, [typedSteps ? 'steps' : 'updated']: verified };
   const failure = (cause, index) => Object.assign(new EditorFailure(cause.code, cause.stage,
     verified.some(step => step.changed) && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome, cause.browser),
-  { batch: { ...batch, stoppedAt: index + 1, stepOutcome: cause.outcome }, reference: cause.reference });
+  { batch: { ...batch, stoppedAt: index + 1, stepOutcome: cause.outcome,
+    ...(cause.moveProgress && { moveProgress: cause.moveProgress }) }, reference: cause.reference });
   const ids = [...order.slideIds];
   const movePlans = new Map();
   const positions = slideOperations.map((step, index) => {
@@ -9394,14 +9423,15 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       // removal. The editor's command uses the resulting index instead.
       const to = step.insertionIndex - Number(position < step.insertionIndex);
       const command = position === to ? null : to === 0 ? 'first' : to === ids.length - 1 ? 'last'
-        : to === position - 1 ? 'up' : to === position + 1 ? 'down' : undefined;
-      if (command === undefined) throw failure(new EditorFailure('EDITORS_UI_UNSUPPORTED', stage), index);
+        : to < position ? 'up' : 'down';
       if (command && !editor.controlMatchEnabled) throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage), index);
-      movePlans.set(index, { from: position, to, command });
+      const compound = (command === 'up' || command === 'down') && Math.abs(position - to) > 1;
+      movePlans.set(index, { from: position, to, command, compound });
       moveSlideItem(ids, position, to);
     }
     return position;
   });
+  const hasCompoundMoves = [...movePlans.values()].some(move => move.compound);
   editor.stage = hasInsertions ? 'slide_insert_layout' : hasMoves ? 'slide_move_plan'
     : hasCopies ? 'slide_duplicate_plan' : hasDeletions ? 'slide_delete_plan' : 'slide_skip_plan';
   let snapshot;
@@ -9442,6 +9472,11 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
   for (const [index, step] of slideOperations.entries()) {
     const position = positions[index];
     try {
+      const movePlan = movePlans.get(index);
+      // Compound movements guard each click. Keep the same remaining
+      // budget before starting a sibling operation that would change data.
+      if (hasCompoundMoves && (movePlan ? movePlan.command && !movePlan.compound
+        : step.kind !== 'updateSlideProperties' || snapshot.states[position] !== step.isSkipped)) requireSlideMoveBudget(editor);
       let result;
       if (step.kind === 'createSlide') {
         ({ snapshot, result } = await createBatchSlide(editor, snapshot, position, orderedItems));
@@ -9451,7 +9486,7 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       } else if (step.kind === 'duplicateObject') {
         ({ snapshot, result } = await duplicateBatchSlide(editor, snapshot, step.objectId, orderedItems));
       } else if (step.kind === 'updateSlidesPosition') {
-        ({ snapshot, result } = await moveBatchSlide(editor, snapshot, movePlans.get(index), step.objectId, orderedItems));
+        ({ snapshot, result } = await moveBatchSlide(editor, snapshot, movePlan, step.objectId, orderedItems));
       } else {
         const { objectId, isSkipped } = step;
         const changed = snapshot.states[position] !== isSkipped;
@@ -10097,7 +10132,7 @@ export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
   internalOfficeExports = false, temporaryDownloads = false, internalDriveText = false, sheetPdfExport = true, controlMatchEnabled = false,
   selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
-  embeddedItemActions = false, nativeSheetMenu = true,
+  embeddedItemActions = false, nativeSheetMenu = true, moveDispatchDeadline = Infinity,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -10105,6 +10140,7 @@ export async function executeWorkflow(name, spec, perform, {
   editor.internalOfficeExports = internalOfficeExports;
   editor.temporaryDownloads = temporaryDownloads;
   editor.controlMatchEnabled = controlMatchEnabled;
+  editor.moveDispatchDeadline = moveDispatchDeadline;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (name === 'share-drive-file' || name === 'verify-drive-share') {
     return shareDriveFile(editor, spec, labelledButton, name === 'verify-drive-share');

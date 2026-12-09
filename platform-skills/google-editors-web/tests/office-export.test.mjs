@@ -3679,7 +3679,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     ambiguousItem = false, wrongMenuTarget = false, invalidExport = false, nonblankFirst = false, wrongNewLayout = false,
     singleSlide = false, unavailableMove = false, unavailableAfterCreate = false, changedPreviousOrder = false,
     thirdSlide = false, deleteConflict, copyConflict, changedSelectionAfterOpening = false,
-    fiveSlides = false, nestedMoveMenu = false, moveConflict, wrongMoveShortcut = false } = {}) {
+    fiveSlides = false, nestedMoveMenu = false, moveConflict, moveConflictAt = 1, unavailableAfterMoves,
+    wrongMoveShortcut = false } = {}) {
     const stack = ['first', 'second', 'third', 'fourth', 'fifth'].slice(0, singleSlide ? 1 : fiveSlides ? 5 : thirdSlide ? 3 : 2);
     const states = new Map([['first', true], ['second', false], ['third', true]]);
     const backgrounds = new Map([['first', '102030'], ['second', '405060'], ['third', '708090']]);
@@ -3687,7 +3688,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     const texts = new Map([['first', 'First'], ['second', 'Second 📊'], ['third', 'Third']]);
     const notes = new Map([['second', 'Speaker notes']]);
     const tableTexts = new Map([['second', 'Table cell']]);
-    const toggles = [], insertions = [], moves = [], moveCommands = [], submenus = [];
+    const toggles = [], insertions = [], moves = [], moveCommands = [], submenus = [], exportedOrders = [];
     const deletions = [], copies = [], dismissed = [], counts = { downloads: 0, menus: 0 };
     let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, oldStates;
     const english = locale === 'en';
@@ -3737,6 +3738,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           'move-submenu': move?.label,
         }[page];
         const available = seenLabel && (!move || !unavailableMove && !(unavailableAfterCreate && insertions.length)
+          && (unavailableAfterMoves === undefined || moves.length < unavailableAfterMoves)
           && (!nestedMoveMenu || page === 'move-submenu'));
         const found = available && (!args.controlMatch?.labels || args.controlMatch.labels.includes(seenLabel));
         const hit = { role: seenLabel === newSlide ? 'button' : 'menuitem', label: seenLabel, x: 10, y: 20 };
@@ -3770,13 +3772,14 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         if ((page === 'slide' || page === 'move-submenu') && movement) {
           moves.push(selected);
           moveCommands.push(movement.kind);
-          if (moveConflict !== 'unchanged') {
+          const conflict = moves.length === moveConflictAt ? moveConflict : undefined;
+          if (conflict !== 'unchanged') {
             const from = stack.indexOf(selected);
             const to = { first: 0, last: stack.length - 1, up: from - 1, down: from + 1 }[movement.kind];
             stack.splice(from, 1);
             if (changedPreviousOrder) stack.reverse();
             stack.splice(to, 0, selected);
-            if (moveConflict === 'text') texts.set(stack.find(id => id !== selected), 'Different');
+            if (conflict === 'text') texts.set(stack.find(id => id !== selected), 'Different');
           }
           page = 'editor';
           if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
@@ -3827,6 +3830,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
       }
       assert.equal(operation, 'download-attachment');
       assert.equal(page, 'download');
+      exportedOrders.push([...stack]);
       page = 'editor';
       const pptxStates = oldStates ?? states;
       oldStates = undefined;
@@ -3879,7 +3883,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
     }
     host.useBrowser(perform);
-    return { stack, toggles, insertions, moves, moveCommands, submenus, deletions, copies, dismissed, counts, states };
+    return { stack, toggles, insertions, moves, moveCommands, submenus, exportedOrders, deletions, copies, dismissed, counts, states };
   }
   for (const locale of ['ru', 'en']) {
     const browser = fixture({ locale, lostReply: true, delayedPublication: locale === 'ru' });
@@ -4121,8 +4125,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     assert.deepEqual(browser.stack, ['fifth', 'first', 'fourth', 'second', 'new-1', 'third']);
     assert.deepEqual(browser.insertions, [{ anchor: 'second', id: 'new-1' }]);
   }
-  for (const [invalid, code] of [[reposition('first', 3), 'EDITORS_UI_UNSUPPORTED'],
-    [reposition('first', 6), 'EDITORS_RANGE_INVALID'], [reposition('some-object', 0), 'EDITORS_TARGET_UNVERIFIED']]) {
+  for (const [invalid, code] of [[reposition('first', 6), 'EDITORS_RANGE_INVALID'],
+    [reposition('some-object', 0), 'EDITORS_TARGET_UNVERIFIED']]) {
     const browser = fixture({ fiveSlides: true });
     const result = await run({ ...input, requests: [step('first', false), invalid] });
     assert.equal(result.code, code);
@@ -4147,6 +4151,44 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     assert.deepEqual(browser.moves, ['second']);
     assert.deepEqual(browser.deletions, []);
   }
+  const compound = fixture({ fiveSlides: true, nestedMoveMenu: true, lostReply: true });
+  const middle = await run({ ...input, requests: [reposition('first', 4), reposition('fifth', 1)] });
+  assert.deepEqual(middle.batch, { requested: 2, verified: 2, steps: [
+    { kind: 'updateSlidesPosition', objectId: 'first', position: 3, url: link('first'), changed: true },
+    { kind: 'updateSlidesPosition', objectId: 'fifth', position: 1, url: link('fifth'), changed: true },
+  ] });
+  assert.deepEqual(compound.moveCommands, ['down', 'down', 'down', 'up', 'up', 'up']);
+  assert.deepEqual(compound.exportedOrders, [
+    ['first', 'second', 'third', 'fourth', 'fifth'],
+    ['second', 'first', 'third', 'fourth', 'fifth'],
+    ['second', 'third', 'first', 'fourth', 'fifth'],
+    ['second', 'third', 'fourth', 'first', 'fifth'],
+    ['second', 'third', 'fourth', 'fifth', 'first'],
+    ['second', 'third', 'fifth', 'fourth', 'first'],
+    ['second', 'fifth', 'third', 'fourth', 'first'],
+  ]);
+  for (const options of [{ moveConflict: 'text', moveConflictAt: 2 }, { moveConflict: 'unchanged', moveConflictAt: 2 },
+    { unavailableAfterMoves: 1 }]) {
+    const browser = fixture({ ...options, fiveSlides: true, lostReply: true });
+    const result = await run({ ...input, requests: [step('second', true), reposition('first', 4), remove('third')] });
+    const partial = options.unavailableAfterMoves !== undefined;
+    assert.equal(result.code, partial ? 'EDITORS_UI_UNSUPPORTED' : 'EDITORS_ACTION_UNKNOWN');
+    assert.equal(result.outcome, partial ? 'partial' : 'unknown');
+    assert.equal(result.reference, link('first'));
+    assert.deepEqual(result.batch, { requested: 3, verified: 1, stoppedAt: 2, stepOutcome: result.outcome, steps: [
+      { kind: 'updateSlideProperties', objectId: 'second', isSkipped: true, changed: true, url: link('second') },
+    ], moveProgress: { objectId: 'first', lastVerifiedPosition: 1, targetPosition: 3 } });
+    assert.deepEqual(browser.moves, partial ? ['first'] : ['first', 'first']);
+    assert.deepEqual(browser.deletions, []);
+  }
+  const expiring = fixture({ fiveSlides: true });
+  const shortLease = { ...environment, TRELIO_BROWSER_SESSION_DEADLINE_AT: String(Date.now() + 59_000) };
+  const budgetStop = await run({ ...input, requests: [reposition('first', 4)] }, shortLease);
+  assert.equal(budgetStop.code, 'EDITORS_MOVE_BUDGET_EXHAUSTED');
+  assert.equal(budgetStop.stage, 'slide_move_budget');
+  assert.equal(budgetStop.outcome, 'not_dispatched');
+  assert.deepEqual(expiring.moves, []);
+  assert.equal(expiring.counts.menus, 0);
 });
 
 test('native slide links map to PPTX positions only while the browser order is unchanged', async t => {
