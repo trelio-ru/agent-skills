@@ -1104,7 +1104,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
   blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false,
   copyFolder = 'My Drive', searchScope, neighbor, resetScopeBeforeStep, unrelatedEditAt = 1, internalText = false,
   namedSearchScope = false, exportDocx, nativeReplaceAll = false, tabbedTextExport = false, nativeCaseVariants,
-  resetCaseBeforeStep } = {}) {
+  resetCaseBeforeStep, nativeRegexPieces, initialRegex = true, resetRegexBeforeStep } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   let document = initial;
@@ -1113,7 +1113,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
   let field;
   let selectAll = false;
   let fields = {};
-  let toggles = { 'Match using regular expressions': true, 'Ignore diacritics (ä = a)': true, 'Match case': false };
+  let toggles = { 'Match using regular expressions': initialRegex, 'Ignore diacritics (ä = a)': true, 'Match case': false };
   let clickHandlers = [];
   let writes = 0;
   let navigations = 0;
@@ -1173,6 +1173,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
     }
     if (page === 'dialog') {
       if (args.checks && writes + 1 === resetCaseBeforeStep) toggles['Match case'] = true;
+      if (args.checks && writes + 1 === resetRegexBeforeStep) toggles['Match using regular expressions'] = false;
       for (const label of ['Find', 'Replace with']) control('textbox', label, () => { field = label; });
       for (const label of Object.keys(toggles)) control('checkbox', label, () => { toggles[label] = !toggles[label]; }, toggles[label]);
       if (searchScope) {
@@ -1181,7 +1182,9 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       }
       if (fields.Find) {
         const terms = !toggles['Match case'] && nativeCaseVariants?.get(fields.Find) || [fields.Find];
+        const nativePattern = toggles['Match using regular expressions'] && nativeRegexPieces?.get(fields.Find);
         const pieces = value => {
+          if (nativePattern) return nativePattern(value);
           // Use fixture-provided native spellings independently of the
           // implementation's Unicode regex and preserve source offsets.
           const output = [];
@@ -1237,7 +1240,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       if (createPage && navigations === 0) title = 'Untitled document';
       page = 'editor';
       fields = {};
-      toggles = { 'Match using regular expressions': true, 'Ignore diacritics (ä = a)': true, 'Match case': false };
+      toggles = { 'Match using regular expressions': initialRegex, 'Ignore diacritics (ä = a)': true, 'Match case': false };
       result.documentReference = targetReference;
       navigations += 1;
       return result;
@@ -1518,7 +1521,7 @@ function plainWordFixture(text, prefix = '', renderRuns = paragraph => wordRunFi
 }
 
 // Exercise the real provider entry point with process-local synthetic IO.
-async function documentInputCli(t, command = 'insert-document-text') {
+async function documentInputCli(t, command = 'insert-document-text', { packaged = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-stdin-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const modulePath = join(directory, 'protected-host.mjs');
@@ -1532,15 +1535,71 @@ async function documentInputCli(t, command = 'insert-document-text') {
   ].join('\n'));
   const moduleUrl = pathToFileURL(modulePath).href;
   const adapter = await import(moduleUrl);
+  const commandRunner = packaged ? (await materializeEditors(join(directory, 'package'))).runEditors : runEditors;
   return (fixture, spec) => {
     adapter.bind(fixture.perform);
-    return runEditors([command, '--input-stdin'], {
+    return commandRunner([command, '--input-stdin'], {
       TRELIO_SKILL_ID: 'google-editors-web',
       TRELIO_VISUAL_SESSION_MODULE_URL: moduleUrl,
       TRELIO_BROWSER_SESSION_MODULE_URL: moduleUrl,
     }, Readable.from([JSON.stringify(spec)]));
   };
 }
+
+test('materialized connector regex replaces a verified current-tab match set exactly once per changed step', async t => {
+  const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const initial = 'CASE-12 CASE-99 Case-33 | R004!';
+  const variants = new Map([
+    ['CASE-[0-9]{2}', value => value.split(/CASE-[0-9]{2}/gu)],
+    ['R[0-9]+', value => value.split(/R[0-9]+/gu)],
+    ['MISS-[0-9]', value => value.split(/MISS-[0-9]/gu)],
+  ]);
+  const make = options => docsFixture(t, {
+    initial, neighbor: 'CASE-12', searchScope: 'All Tabs', targetReference: url, openedReference: url,
+    nativeReplaceAll: true, namedSearchScope: true, tabbedTextExport: true, internalText: true,
+    nativeRegexPieces: variants, initialRegex: false, ...options,
+  });
+  const step = (text, replaceText, searchByRegex = true, matchCase = true) => ({
+    replaceAllText: { containsText: { text, matchCase, searchByRegex }, replaceText, tabsCriteria: { tabIds: [tabId] } },
+  });
+  const commands = [step('CASE-[0-9]{2}', 'DONE'), step('DONE', 'DONE2', false),
+    step('R[0-9]+', 'R###'), step('MISS-[0-9]', 'X')];
+  const cli = await documentInputCli(t, command, { packaged: true });
+  const run = (fixture, requests) => cli(fixture, { document_url: url, requests });
+
+  const correct = await make({ errorAfterClick: 1 });
+  assert.deepEqual(await run(correct, commands), {
+    schemaVersion: 1, state: 'ready', outcome: 'verified', tabId, url, verification: 'fresh_text_export',
+    batch: { requested: 4, verified: 4, replacementsApplied: 3, occurrencesChanged: 5 },
+  });
+  assert.equal(correct.state().document, 'DONE2 DONE2 Case-33 | R###!');
+  assert.equal(correct.state().writes, 3);
+  assert.equal(correct.neighbor(), 'CASE-12');
+
+  const recollected = await make({ resetRegexBeforeStep: 1 });
+  assert.equal((await run(recollected, commands)).code, 'EDITORS_FIND_MODE_UNVERIFIED');
+  assert.equal(recollected.state().writes, 0);
+  const wrongCount = await make({ nativeRegexPieces: new Map([['CASE-[0-9]{2}', value => value.split('CASE-12')]]) });
+  assert.equal((await run(wrongCount, commands)).code, 'EDITORS_TARGET_AMBIGUOUS');
+  assert.equal(wrongCount.state().writes, 0);
+  const changedText = await make({ unexpectedEdit: ' concurrent edit' });
+  const unknown = await run(changedText, commands);
+  assert.equal(unknown.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(unknown.outcome, 'unknown');
+  assert.equal(unknown.batch.verified, 0);
+  assert.equal(changedText.state().writes, 1);
+
+  const neverCalled = { perform: () => assert.fail('an unsupported regex reached Chromium') };
+  for (const invalid of [
+    step('([0-9])+', 'X'), step('[0-9]+suffix', 'X'), step('[0-9]{0,2}', 'X'), step('[0-9]{65}', 'X'),
+    step('[0-9]{8,4}', 'X'), step('[0-9]{2}[0-9]{2}', 'X'), step('[0-9]{2}', '$1'),
+    step('[a-z]{2}', 'X', true, false), { replaceAllText: { ...commands[0].replaceAllText, tabsCriteria: null } },
+  ]) {
+    const refused = await run(neverCalled, [commands[0], invalid]);
+    assert.equal(refused.code, 'EDITORS_UI_UNSUPPORTED');
+    assert.equal(refused.outcome, 'not_dispatched');
+  }
+});
 
 test('insert-document-text locates an exact UTF-16 point and preserves the DOCX layout', async t => {
   const command = 'insert-document-text', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
