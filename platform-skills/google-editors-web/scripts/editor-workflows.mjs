@@ -87,6 +87,7 @@ const editorMenuMarkers = Object.freeze({
   file: { role: 'menuitem', id: 'docs-file-menu' },
   edit: { role: 'menuitem', id: 'docs-edit-menu' },
   insert: { role: 'menuitem', id: 'docs-insert-menu' },
+  insertColumns: { role: 'menuitem', descendantClass: 'docs-icon-editors-ia-vertical-columns' },
   download: { role: 'menuitem', descendantClass: 'docs-icon-editors-ia-download' },
 });
 
@@ -907,18 +908,23 @@ function verifyAppendSheetRowCount(rowCount, stage) {
   catch { throw new EditorFailure('EDITORS_RANGE_INVALID', stage); }
 }
 
+function verifyAppendSheetColumnCount(columnCount, stage) {
+  try { parseRange(lettersForColumn(columnCount) + '1'); }
+  catch { throw new EditorFailure('EDITORS_RANGE_INVALID', stage); }
+}
+
 function parseSheetBatchAppendDimension(link, params) {
   if (!batchRecord(params, ['sheetId', 'dimension', 'length'])
     || !batchIndex(params.sheetId) || !positiveInteger(params.length)
     || !['ROWS', 'COLUMNS'].includes(params.dimension)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  // The numeric footer appends rows at the native bottom. The column menu
-  // can offer a single insert even for a two-column Name Box selection.
-  if (params.dimension === 'COLUMNS') throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
-  verifyAppendSheetRowCount(params.length);
-  return { action: 'appendDimension', sheetId: params.sheetId, command: 'append-sheet-dimension',
-    spec: { ...editorLink(sheetBatchTabUrl(link, params.sheetId), 'spreadsheets'), rowCount: params.length } };
+  const rows = params.dimension === 'ROWS';
+  (rows ? verifyAppendSheetRowCount : verifyAppendSheetColumnCount)(params.length);
+  return { action: 'appendDimension', sheetId: params.sheetId,
+    command: rows ? 'append-sheet-dimension' : 'append-sheet-columns',
+    spec: { ...editorLink(sheetBatchTabUrl(link, params.sheetId), 'spreadsheets'),
+      [rows ? 'rowCount' : 'columnCount']: params.length } };
 }
 
 function parseSheetBatchDeletion(link, params) {
@@ -4055,22 +4061,96 @@ async function appendSheetDimension(editor, spec) {
   }
   const button = await sheetAppendButton(editor);
   const range = `${grid.rowCount + 1}:${rowCount}`;
+  const confirmed = await applySheetDimensionAppend(editor, spec, button, range, { ...grid, rowCount });
+  return { outcome: 'verified', range, rowsAdded: spec.rowCount, gridProperties: confirmed };
+}
+
+async function applySheetDimensionAppend(editor, spec, button, range, expected, layout) {
   editor.stage = 'append_dimension_readback';
   let dispatchFailure;
   try {
     try { await editor.click(button); } catch (error) { dispatchFailure = error; }
     // The receipt can be lost after the click. Only reread the workbook and
-    // the same native grid. Never issue a second Add to resolve uncertainty.
+    // the same native grid. Reconciliation never repeats the write.
     const after = await sheetReadbackAfterWrite(editor);
     checkSheetBatchState(after, spec, editor.stage);
+    if (layout && JSON.stringify(layout) !== JSON.stringify(sheetInsertionLayout(after, spec.sheet, editor.stage))) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
     const confirmed = await sheetAppendGrid(editor, after, spec.sheet);
-    if (confirmed.rowCount !== rowCount || confirmed.columnCount !== grid.columnCount) {
+    if (confirmed.rowCount !== expected.rowCount || confirmed.columnCount !== expected.columnCount) {
       throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
     }
-    return { outcome: 'verified', range, rowsAdded: spec.rowCount, gridProperties: confirmed };
+    return confirmed;
   } catch (error) {
     throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser ?? dispatchFailure?.browser), { range });
   }
+}
+
+function insertRightLabels(count) {
+  // The wording and number formatting are shared with the left action.
+  // Match every token after swapping the direction, never a partial label.
+  return insertLeftLabels(count).map(label => label.replace(/\bleft\b/u, 'right').replace('слева', 'справа'));
+}
+
+function verifySheetAppendColumnPlan(width, count, stage) {
+  if (count > width) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  const columnCount = width + count;
+  verifyAppendSheetColumnCount(columnCount, stage);
+  return columnCount;
+}
+
+async function closeSheetColumnMenu(editor) {
+  for (let level = 0; level < 2; level++) {
+    await editor.call('key', { frameId: (await editor.observe()).frameId, key: 'Escape' });
+  }
+}
+
+async function prepareSheetAppendColumns(editor, archive, spec) {
+  // Appending is equivalent to native insert-to-the-right on a default
+  // layout. Reject exported hidden columns and custom inherited formats
+  // before making any selection whose apparent edge could be misleading.
+  const layout = sheetInsertionLayout(archive, spec.sheet, editor.stage);
+  const grid = await sheetAppendGrid(editor, archive, spec.sheet);
+  const columnCount = verifySheetAppendColumnPlan(grid.columnCount, spec.columnCount, editor.stage);
+  const start = lettersForColumn(grid.columnCount - spec.columnCount + 1) + grid.rowCount;
+  const end = lettersForColumn(grid.columnCount) + grid.rowCount;
+  const { check } = await selectSheetWriteAddress(editor, start === end ? end : `${start}:${end}`, 'append_dimension');
+  editor.stage = 'append_dimension_menu';
+  const insert = await editor.menuControl('insert', () => editor.localized(UI.insert, 'menuitem'));
+  await editor.click(insert);
+  const russian = insert.item.label.startsWith(UI.insert[1]);
+  const columns = UI.insertColumns[Number(russian)];
+  const submenu = await editor.menuControl('insertColumns', async () => {
+    const observed = await waitForGridFrame(editor, { controlQuery: russian ? 'Столб' : 'C' }, frame => {
+      const items = frame.controls.filter(item => item.role === 'menuitem' && gridMenuLabel(item.label) === columns);
+      return items.length === 1 ? items[0] : null;
+    });
+    if (!observed) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    return { frame: observed.frame, item: observed.value };
+  });
+  await editor.click(submenu);
+  const expected = new Set(insertRightLabels(spec.columnCount).map(gridMenuLabel));
+  const action = await waitForGridFrame(editor, { controlQuery: russian ? 'справа' : 'right', checks: [check] }, frame => {
+    if (!matchedField(frame, check)) return null;
+    const items = frame.controls.filter(item => item.role === 'menuitem' && expected.has(gridMenuLabel(item.label)));
+    return items.length === 1 ? items[0] : null;
+  });
+  if (!action) {
+    await closeSheetColumnMenu(editor);
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  return { grid, columnCount, layout, button: { frame: action.frame, item: action.value } };
+}
+
+async function appendSheetColumns(editor, spec) {
+  editor.stage = 'append_dimension_baseline';
+  const archive = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(archive, spec, editor.stage);
+  const { grid, columnCount, layout, button } = await prepareSheetAppendColumns(editor, archive, spec);
+  const range = lettersForColumn(grid.columnCount + 1) + ':' + lettersForColumn(columnCount);
+  const confirmed = await applySheetDimensionAppend(editor, spec, button, range, { ...grid, columnCount }, layout);
+  return { outcome: 'verified', range, columnsAdded: spec.columnCount, gridProperties: confirmed };
 }
 
 function sheetInsertionLayout(archive, sheetName, stage) {
@@ -6657,10 +6737,11 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
   const trackTitle = plan.steps.some(step => step.command === 'rename-spreadsheet');
   const batch = { trackMerges: trackTitle || plan.steps.some(step =>
-    ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet', 'delete-sheet-dimension', 'append-sheet-dimension', 'move-sheet-in-workbook',
+    ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet', 'delete-sheet-dimension', 'append-sheet-dimension', 'append-sheet-columns', 'move-sheet-in-workbook',
       'align-sheet-range', 'duplicate-sheet-in-workbook'].includes(step.command)) };
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
     'append-sheet-dimension': appendSheetDimension,
+    'append-sheet-columns': appendSheetColumns,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'align-sheet-range': alignSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
@@ -6697,6 +6778,7 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
   const deletionPlans = [];
   const deletionSteps = new Map();
   const appendRowPlans = new Map();
+  const appendColumnPlans = new Map();
   let baseline, tabs, plannedTabs, plannedMerges, deletionFingerprint;
   let canProjectDeletion = true;
   for (const [index, step] of plan.steps.entries()) {
@@ -6737,7 +6819,7 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
       }
       const sheet = names.get(step.sheetId);
       const plannedName = plannedNames.get(step.sheetId) ?? sheet;
-      if (step.action === 'appendDimension') {
+      if (step.command === 'append-sheet-dimension') {
         let rowCount = appendRowPlans.get(step.sheetId);
         if (rowCount === undefined) {
           if (editor.url !== step.spec.url) await select(step);
@@ -6748,6 +6830,18 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
           verifyAppendSheetRowCount(rowCount, editor.stage);
         }
         appendRowPlans.set(step.sheetId, rowCount);
+      }
+      if (step.command === 'append-sheet-columns') {
+        let columnCount = appendColumnPlans.get(step.sheetId);
+        if (columnCount === undefined) {
+          if (editor.url !== step.spec.url) await select(step);
+          const prepared = await prepareSheetAppendColumns(editor, baseline, { ...step.spec, sheet });
+          columnCount = prepared.columnCount;
+          await closeSheetColumnMenu(editor);
+        } else {
+          columnCount = verifySheetAppendColumnPlan(columnCount, step.spec.columnCount, editor.stage);
+        }
+        appendColumnPlans.set(step.sheetId, columnCount);
       }
       if (step.action === 'duplicateSheet') {
         const stage = 'sheet_batch_preflight';
@@ -6830,7 +6924,8 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
       } else {
         report.steps.push(['addSheet', 'duplicateSheet'].includes(step.action) ? { request: step.action, ...result }
           : { request: step.action, sheetId: step.sheetId, range, outcome,
-            ...(step.action === 'appendDimension' && { rowsAdded: result.rowsAdded, gridProperties: result.gridProperties }) });
+            ...(step.action === 'appendDimension' && { gridProperties: result.gridProperties,
+              ...(result.rowsAdded !== undefined ? { rowsAdded: result.rowsAdded } : { columnsAdded: result.columnsAdded }) }) });
       }
       report.verified++;
       if (outcome === 'verified') report.applied++;

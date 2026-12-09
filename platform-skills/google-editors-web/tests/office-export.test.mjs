@@ -5941,41 +5941,53 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   assert.deepEqual(mismatched.navigations, [start, start + '#gid=77']);
 });
 
-test('Sheets appendDimension adds rows once through the exact numeric footer and proves the new physical grid', async t => {
+test('Sheets appendDimension verifies the native row footer or right-hand column action before one write', async t => {
   const command = 'batch-update-spreadsheet';
   const book = 'https://docs.google.com/spreadsheets/d/synthetic_append_dimensions/edit';
   const url = book + '#gid=8';
   const request = (length = 3, dimension = 'ROWS') => ({ appendDimension: { sheetId: 8, dimension, length } });
   const parse = (...requests) => parseWorkflow(command, JSON.stringify({ spreadsheet_url: book, requests }));
   assert.throws(() => parse(request(0)), { code: 'EDITORS_SPEC_INVALID' });
-  assert.throws(() => parse(request(3, 'COLUMNS')), { code: 'EDITORS_UI_UNSUPPORTED' });
+  assert.throws(() => parse(request(18_279, 'COLUMNS')), { code: 'EDITORS_RANGE_INVALID' });
   const directory = await mkdtemp(join(tmpdir(), 'sheet-append-dimensions-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const workbook = value => fixtureArchive({
+  const workbook = (value, hiddenTail = false) => fixtureArchive({
     'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" sheetId="1" r:id="main"/><sheet name="Other" sheetId="2" r:id="other"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
-    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1"><v>41</v></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet>' + (hiddenTail ? '<cols><col min="26" max="26" hidden="1"/></cols>' : '')
+      + '<sheetData><row r="1"><c r="A1"><v>41</v></c></row></sheetData></worksheet>',
     'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1"><v>${value}</v></c></row></sheetData></worksheet>`,
   });
-  const before = workbook(7), changed = workbook(8);
-  for (const mode of ['ok', 'lost_reply', 'wrong_count', 'wrong_size', 'neighbor_changed']) await t.test(mode, async () => {
+  const before = workbook(7), changed = workbook(8), hidden = workbook(7, true);
+  for (const mode of ['ok', 'lost_reply', 'wrong_count', 'wrong_size', 'neighbor_changed',
+    'columns_ok', 'columns_ru', 'columns_lost_reply', 'columns_wrong_count', 'columns_wrong_size',
+    'columns_hidden_tail', 'columns_oversize']) await t.test(mode, async () => {
+    const appendsColumns = mode.startsWith('columns_');
+    const russian = mode === 'columns_ru';
+    const wrongCount = mode === 'columns_wrong_count';
+    const newColumns = mode === 'columns_oversize' ? 27 : 3;
     let rows = 100, selection = 'A1', fieldValue = '1000', focus, allCount = 0, atBottom = false, menu = 'editor';
+    let columns = 26;
     let frameNumber = 0, clicks = 0;
     const identity = { state: 'ready', sessionId: 'grid-append-fixture', documentReference: url };
     const control = (label, role, x) => ({ label, role, x, y: 1 });
     const addressField = 'Sheet address', rowField = 'Number of rows to add';
     const file = control('File', 'menuitem', 1), add = control('Add', 'button', 9);
+    const insert = control(russian ? 'Вставка' : 'Insert', 'menuitem', 12);
     const perform = async (op, args) => {
       if (op === 'navigate') { assert.equal(args.url, url); return identity; }
       if (op === 'read-text') {
         const views = {
-          editor: [file, { ...control('Rows', 'option', 13), selected: true },
-            control(addressField, 'textbox', 4), control('Data', 'menuitem', 5),
+          editor: [file, { ...control('Rows', 'option', 13), selected: true }, insert,
+            control(addressField, 'textbox', 4), control(russian ? 'Данные' : 'Data', 'menuitem', 5),
             ...(atBottom ? [control(rowField, 'textbox', 8), add] : [])],
           file: [control('Download', 'menuitem', 2)], export: [control('Microsoft Excel (.xlsx)', 'menuitem', 3)],
-          data: [control('So r t range ►', 'menuitem', 6)],
-          sort: [control('Advanced range s orting options', 'menuitem', 7)],
-          dialog: [control('Cancel', 'button', 10), control('Sort', 'button', 11)],
+          data: [control(russian ? 'Сортировать диапазон ►' : 'So r t range ►', 'menuitem', 6)],
+          sort: [control(russian ? 'Расширенные настройки сортировки диапазонов' : 'Advanced range s orting options', 'menuitem', 7)],
+          dialog: [control(russian ? 'Отмена' : 'Cancel', 'button', 10), control(russian ? 'Сортировать' : 'Sort', 'button', 11)],
+          insert: [control(russian ? 'Столбцы ►' : 'C o lumns ►', 'menuitem', 14)],
+          columns: [control('Insert 3 columns left', 'menuitem', 15), control(wrongCount ? 'Insert 1 column right'
+            : russian ? 'Вставить столбцы справа: 3' : 'Insert 3 c olumns right', 'menuitem', 16)],
         };
         let controls = views[menu];
         if (args.controlMatch) {
@@ -5984,14 +5996,17 @@ test('Sheets appendDimension adds rows once through the exact numeric footer and
             assert.deepEqual(marker.labels, ['Add', 'Добавьте']);
             controls = controls.filter(item => item === add);
           } else if (marker.id === 'docs-file-menu') controls = controls.filter(item => item === file);
+          else if (marker.id === 'docs-insert-menu') controls = controls.filter(item => item === insert);
           else if (marker.descendantClass === 'docs-icon-editors-ia-download') controls = controls.filter(item => item.x === 2);
+          else if (marker.descendantClass === 'docs-icon-editors-ia-vertical-columns') controls = controls.filter(item => item.x === 14);
           else assert.fail(JSON.stringify(marker));
         }
         if (args.controlQuery) controls = controls.filter(item =>
           item.label.toLowerCase().includes(args.controlQuery.toLowerCase()));
         return { ...identity, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets', frameId: String(++frameNumber),
           width: 1400, height: 980, scanLimited: false, nextControlsOffset: null, nextOffset: null, controls,
-          text: menu === 'dialog' ? `Sort range from A1 to Z${rows}` : '',
+          text: menu === 'dialog' ? (russian ? 'Сортировка диапазона A1 – ' : 'Sort range from A1 to ')
+            + (columns === 26 ? 'Z' : 'AC') + rows : '',
           fieldChecks: args.checks?.map(check => ({ id: check.id,
             state: check.values.includes(check.label === addressField ? selection
               : mode === 'wrong_count' && fieldValue === '3' ? '4' : fieldValue) ? 'matches' : 'different' })) };
@@ -6015,10 +6030,24 @@ test('Sheets appendDimension adds rows once through the exact numeric footer and
             if (mode === 'lost_reply') return { ...identity, state: 'error', reason: 'stale_frame' };
             break;
           case 10: menu = 'editor'; break;
+          case 12: menu = 'insert'; break;
+          case 14: menu = 'columns'; break;
+          case 16:
+            assert.equal(selection, 'X100:Z100');
+            clicks++;
+            assert.equal(clicks, 1);
+            menu = 'editor';
+            if (mode !== 'columns_wrong_size') columns += newColumns;
+            if (mode === 'columns_lost_reply') return { ...identity, state: 'error', reason: 'stale_frame' };
+            break;
           default: assert.fail('Unexpected click ' + args.x);
         }
       } else if (op === 'key') {
-        if (args.key === 'Escape') focus = undefined;
+        if (args.key === 'Escape') {
+          focus = undefined;
+          if (menu === 'columns') menu = 'insert';
+          else if (menu === 'insert') menu = 'editor';
+        }
         else if (args.key === 'Enter') { assert.equal(focus, 'address'); focus = undefined; }
         else {
           assert.ok(['Control+A', 'Meta+A'].includes(args.key));
@@ -6034,7 +6063,7 @@ test('Sheets appendDimension adds rows once through the exact numeric footer and
         assert.equal(op, 'download-attachment');
         assert.equal(menu, 'export');
         menu = 'editor';
-        const bytes = mode === 'neighbor_changed' && clicks ? changed : before;
+        const bytes = mode === 'columns_hidden_tail' ? hidden : mode === 'neighbor_changed' && clicks ? changed : before;
         const filePath = join(directory, mode + '.xlsx');
         await writeFile(filePath, bytes);
         return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
@@ -6043,19 +6072,25 @@ test('Sheets appendDimension adds rows once through the exact numeric footer and
       }
       return identity;
     };
-    const run = () => executeWorkflow(command, parse(request()), perform, { controlMatchEnabled: true });
-    if (mode === 'ok' || mode === 'lost_reply') {
+    const run = () => executeWorkflow(command, parse(appendsColumns ? request(newColumns, 'COLUMNS') : request()),
+      perform, { controlMatchEnabled: true });
+    const notDispatched = ['wrong_count', 'columns_wrong_count', 'columns_hidden_tail', 'columns_oversize'].includes(mode);
+    if (['columns_ok', 'columns_ru', 'columns_lost_reply'].includes(mode)) {
+      const result = await run();
+      assert.deepEqual(result.batch.steps, [{ request: 'appendDimension', sheetId: 8, range: 'AA:AC',
+        outcome: 'verified', columnsAdded: 3, gridProperties: { rowCount: 100, columnCount: 29 } }]);
+    } else if (mode === 'ok' || mode === 'lost_reply') {
       const result = await run();
       assert.deepEqual(result.batch.steps, [{ request: 'appendDimension', sheetId: 8, range: '101:103',
         outcome: 'verified', rowsAdded: 3, gridProperties: { rowCount: 103, columnCount: 26 } }]);
     } else {
       await assert.rejects(run, error => {
-        assert.equal(error.outcome, mode === 'wrong_count' ? 'not_dispatched' : 'unknown');
+        assert.equal(error.outcome, notDispatched ? 'not_dispatched' : 'unknown');
         assert.equal(error.batch.stoppedAt, 1);
         return true;
       });
     }
-    assert.equal(clicks, mode === 'wrong_count' ? 0 : 1);
+    assert.equal(clicks, notDispatched ? 0 : 1);
   });
 });
 
