@@ -608,6 +608,11 @@ function repeatSheetTextFormat({ cell, fields }) {
 }
 // The signed paste-table v1 host accepts up to 1 MiB of serialized arguments.
 const tablePasteMaxBytes = 1024 * 1024;
+const verifySheetClipboardSize = html => {
+  if (Buffer.byteLength(JSON.stringify({ frameId: '00000000-0000-0000-0000-000000000000', html })) > tablePasteMaxBytes) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+};
 
 function batchRows(input, rectangle) {
   const source = rectangle && input === undefined ? [] : input;
@@ -617,13 +622,14 @@ function batchRows(input, rectangle) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   let formulas = 0;
-  const rows = source.map(row => {
+  const formulaColumns = [];
+  const rows = source.map((row, rowIndex) => {
     if (!batchRecord(row, ['values'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const values = rectangle && row.values === undefined ? [] : row.values;
     if (!Array.isArray(values) || values.length > width || !rectangle && values.length !== width) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
-    return values.map(cell => {
+    return values.map((cell, columnIndex) => {
       if (!batchRecord(cell, ['userEnteredValue'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
       const value = cell.userEnteredValue;
       if (value === undefined) return '';
@@ -635,13 +641,11 @@ function batchRows(input, rectangle) {
         || kind === 'boolValue' && typeof text === 'boolean') return text;
       if (kind !== 'formulaValue' || !validSheetFormula(text)) throw new EditorFailure('EDITORS_SPEC_INVALID');
       formulas++;
+      (formulaColumns[rowIndex] ??= []).push(columnIndex);
       return text;
     });
   });
   const clearMissing = rows.length < height || rows.some(row => row.length < width);
-  // The protected browser has distinct paste paths for literal and formula
-  // grids. Refuse mixed input before either path can change the sheet.
-  if (formulas && (clearMissing || formulas !== height * width)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (clearMissing) {
     // Outside the XLSX grid an absent record cannot prove a cleared cell.
     if (rectangle.bottom > MAX_XLSX_ROW || rectangle.right > MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
@@ -655,7 +659,52 @@ function batchRows(input, rectangle) {
       while (values.length < width) values.push('');
     }
   }
-  return { rows, width, formulas: Boolean(formulas), clearMissing };
+  return { rows, width, formulas, formulaColumns, clearMissing };
+}
+
+function sheetBatchRange({ startRow, endRow, startColumn, endColumn }) {
+  const start = lettersForColumn(startColumn) + startRow;
+  const end = lettersForColumn(endColumn) + endRow;
+  return start === end ? start : `${start}:${end}`;
+}
+
+function compileSheetBatchBlocks(url, target, rows, formulaColumns) {
+  const rectangles = [];
+  let previous = new Map();
+  for (const [rowIndex, row] of rows.entries()) {
+    const formulas = new Set(formulaColumns[rowIndex]);
+    const current = new Map();
+    for (let first = 0; first < row.length;) {
+      const formula = formulas.has(first);
+      let end = first + 1;
+      while (end < row.length && formulas.has(end) === formula) end++;
+      // Merge equal runs on adjacent rows. Every native paste is a closed
+      // homogeneous rectangle and these rectangles never overlap.
+      const key = `${Number(formula)}:${first}:${end}`;
+      const block = previous.get(key) ?? { formula, rowIndex, first, end, rows: [] };
+      if (!previous.has(key)) rectangles.push(block);
+      block.rows.push(row.slice(first, end));
+      current.set(key, block);
+      first = end;
+    }
+    previous = current;
+  }
+  return rectangles.map(block => {
+    const startRow = target.row + block.rowIndex + 1;
+    const range = sheetBatchRange({ startRow, endRow: startRow + block.rows.length - 1,
+      startColumn: target.column + block.first + 1, endColumn: target.column + block.end });
+    const command = block.formula ? 'write-sheet-formulas' : 'write-sheet-range';
+    const spec = parseWorkflow(command, JSON.stringify({
+      url, sheet: 'Sheet', range, ...(block.formula ? { formulas: block.rows } : { rows: block.rows }),
+    }));
+    const html = block.formula ? sheetFormulaTable(spec.formulas) : sheetClipboardTable(spec.rows);
+    verifySheetClipboardSize(html);
+    // Both clipboard types should change entered values only. Reuse the
+    // literal path that also reconciles annotations and data validation.
+    if (block.formula) spec.preserveAnnotations = true;
+    else spec.clearMissingClipboard = html;
+    return { command, spec };
+  });
 }
 
 function batchGridRange(range) {
@@ -738,10 +787,10 @@ function parseSheetBatch(spec) {
       if (!batchRecord(params, appending ? ['sheetId', 'rows', 'fields'] : ['start', 'range', 'rows', 'fields'])
         || params.fields !== 'userEnteredValue') throw new EditorFailure('EDITORS_SPEC_INVALID');
       if (!appending && params.range !== undefined && params.start === undefined) target = batchGridRange(params.range);
-      const { rows, width, formulas, clearMissing: padded } = batchRows(params.rows, target);
+      const { rows, width, formulas, formulaColumns, clearMissing: padded } = batchRows(params.rows, target);
       clearMissing = padded;
       if (appending) {
-        if (!batchIndex(params.sheetId) || formulas || rows.at(-1).every(value => value === '')) {
+        if (!batchIndex(params.sheetId) || rows.at(-1).every(value => value === '')) {
           throw new EditorFailure('EDITORS_SPEC_INVALID');
         }
         target = { sheetId: params.sheetId, row: 0, column: 0, bottom: rows.length, right: width };
@@ -752,6 +801,15 @@ function parseSheetBatch(spec) {
         const { sheetId, rowIndex: row = 0, columnIndex: column = 0 } = params.start;
         if (![sheetId, row, column].every(batchIndex)) throw new EditorFailure('EDITORS_SPEC_INVALID');
         target = { sheetId, row, column, bottom: row + rows.length, right: column + width };
+      }
+      if (formulas && (appending || formulas !== rows.length * width)) {
+        if (target.bottom > MAX_XLSX_ROW || target.right > MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
+        const address = sheetBatchTabUrl(link, target.sheetId);
+        const bounds = { startRow: target.row + 1, endRow: target.bottom, startColumn: target.column + 1, endColumn: target.right };
+        const blocks = compileSheetBatchBlocks(address, target, rows, formulaColumns);
+        return { action, sheetId: target.sheetId, command: 'write-sheet-batch-blocks', spec: {
+          ...editorLink(address, 'spreadsheets'), blocks, ...(appending ? { appendBounds: bounds } : { bounds }),
+        } };
       }
       command = formulas ? 'write-sheet-formulas' : 'write-sheet-range';
       input = formulas ? { formulas: rows } : { rows };
@@ -765,9 +823,7 @@ function parseSheetBatch(spec) {
       // Retain the checked in-memory HTML so dispatch uses the same bounded
       // payload, including escaping, row delimiters and the host frame token.
       const html = sheetClipboardTable(step.rows);
-      if (Buffer.byteLength(JSON.stringify({ frameId: '00000000-0000-0000-0000-000000000000', html })) > tablePasteMaxBytes) {
-        throw new EditorFailure('EDITORS_SPEC_INVALID');
-      }
+      verifySheetClipboardSize(html);
       step.clearMissingClipboard = html;
     }
     if (action === 'appendCells') {
@@ -3365,6 +3421,11 @@ async function writeSheetFormulas(editor, spec) {
     rememberSheetBatchState(before, spec, editor.stage);
     return { ...result, outcome: 'unchanged', cellsWritten: 0 };
   }
+  let annotations;
+  if (spec.preserveAnnotations) {
+    try { annotations = batchRangeNotesAndValidation(before, spec.sheet, spec.address); }
+    catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage); }
+  }
   const html = sheetFormulaTable(spec.formulas);
   const { frame: destination } = await selectSheetWriteAddress(editor, spec.address, 'formulas');
   editor.stage = 'formulas_readback';
@@ -3374,7 +3435,8 @@ async function writeSheetFormulas(editor, spec) {
     const archive = await sheetReadbackAfterWrite(editor);
     const after = sheetGridSnapshot(archive, spec, editor.stage);
     if (after.matches !== cellsWritten || after.outside !== baseline.outside
-      || spec.batch && batchRangeFormat(archive, spec) !== batchRangeFormat(before, spec)) {
+      || spec.batch && batchRangeFormat(archive, spec) !== batchRangeFormat(before, spec)
+      || annotations !== undefined && batchRangeNotesAndValidation(archive, spec.sheet, spec.address) !== annotations) {
       throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
     }
     rememberSheetBatchState(archive, spec, editor.stage);
@@ -3382,6 +3444,52 @@ async function writeSheetFormulas(editor, spec) {
   } catch (error) {
     throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), { range: spec.address });
   }
+}
+
+async function writeSheetBatchBlocks(editor, spec) {
+  let blocks = spec.blocks;
+  let bounds = spec.bounds;
+  if (spec.appendBounds) {
+    editor.stage = 'append_blocks_target';
+    await selectExactSheet(editor, spec);
+    editor.stage = 'append_blocks_baseline';
+    const archive = await officeExport(editor, 'xlsx');
+    checkSheetBatchState(archive, spec, editor.stage);
+    // Resolve the append area once. Calculated empty strings still
+    // belong to the already-used grid, and later block writes cannot move
+    // the anchor for the remainder of this request.
+    const last = lastExportedSheetRow(archive, spec.sheet);
+    const shift = rectangle => ({ ...rectangle, startRow: rectangle.startRow + last, endRow: rectangle.endRow + last });
+    bounds = shift(spec.appendBounds);
+    if (bounds.endRow > MAX_XLSX_ROW) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+    checkUnmergedSheetRange(archive, { ...spec, bounds }, editor.stage);
+    blocks = blocks.map(block => {
+      const bounds = shift(block.spec.bounds);
+      const address = sheetBatchRange(bounds);
+      return { ...block, spec: { ...block.spec, bounds, range: address, address } };
+    });
+  }
+
+  const range = sheetBatchRange(bounds);
+  let verifiedBlocks = 0, appliedBlocks = 0, lastVerifiedRange;
+  for (const { command, spec: block } of blocks) {
+    const write = command === 'write-sheet-formulas' ? writeSheetFormulas : writeSheetRange;
+    try {
+      const result = await write(editor, { ...block, sheet: spec.sheet, batch: spec.batch });
+      verifiedBlocks++;
+      if (result.outcome === 'verified') appliedBlocks++;
+      lastVerifiedRange = result.range;
+    } catch (error) {
+      if (!(error instanceof EditorFailure)) throw error;
+      if (appliedBlocks && error.outcome === 'not_dispatched') error.outcome = 'partial';
+      if (verifiedBlocks || error.outcome === 'unknown') {
+        error.reference = { kind: 'spreadsheets', url: editor.url, sheet: spec.sheet, range, verifiedBlocks, appliedBlocks,
+          ...(lastVerifiedRange && { lastVerifiedRange }) };
+      }
+      throw error;
+    }
+  }
+  return { outcome: appliedBlocks ? 'verified' : 'unchanged', range };
 }
 
 function sheetFontSnapshot(archive, spec, stage, field) {
@@ -4738,7 +4846,7 @@ async function updateSheetBatch(editor, plan) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
   const batch = {};
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
-    'write-sheet-formulas': writeSheetFormulas, 'format-sheet-range': formatSheetRange,
+    'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
     'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column') };
   const stopped = (error, index, preflight) => {

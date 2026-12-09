@@ -523,10 +523,10 @@ test('Sheets connector batches bind the native gid and stop after verified write
     { ...input, include_spreadsheet_in_response: true },
     { ...input, requests: [requests[0], { appendCells: { ...requests[0].appendCells, tableId: 'native-table' } }] },
     { ...input, requests: [requests[0], { updateCells: { ...requests[1].updateCells,
-      rows: [{ values: [value({ formulaValue: '=A2+1' }), value({ stringValue: 'literal' })] }] } }] },
+      rows: [{ values: [value({ formulaValue: 'not a formula' }), value({ stringValue: 'literal' })] }] } }] },
     { ...input, requests: [requests[0], { repeatCell: { ...requests[2].repeatCell, fields: 'userEnteredFormat' } }] },
     { ...input, requests: [requests[0], { updateCells: { fields,
-      range: { sheetId: 0, endRowIndex: 2, endColumnIndex: 2 }, rows: [{ values: [value({ formulaValue: '=A1+1' })] }] } }] },
+      range: { sheetId: 0, endRowIndex: 2, endColumnIndex: 1 }, rows: [{ values: [value({ formulaValue: '=A1+1' }), {}] }] } }] },
   ]) assert.throws(() => parse(invalid), { code: 'EDITORS_SPEC_INVALID' });
 
   const legacyRows = Array.from({ length: 680 }, (_, row) => ({ values: Array.from({ length: 11 }, (_, column) =>
@@ -635,6 +635,135 @@ test('Sheets connector batches bind the native gid and stop after verified write
   });
 });
 
+test('Sheets assigns mixed values, formulas and clears with ordered nonoverlapping native pastes', async t => {
+  const command = 'batch-update-spreadsheet';
+  const spreadsheet_id = 'synthetic_mixed_batch_123';
+  const url = `https://docs.google.com/spreadsheets/d/${spreadsheet_id}/edit#gid=0`;
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-mixed-batch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const field = (kind, value) => ({ userEnteredValue: { [kind + 'Value']: value } });
+  const rows = [
+    { values: [field('formula', '=A1+1'), field('number', 7), field('string', '=literal')] },
+    { values: [field('formula', '=C3+1'), field('string', '001')] },
+  ];
+  const update = { updateCells: { fields: 'userEnteredValue', rows, range: {
+    sheetId: 0, startRowIndex: 2, endRowIndex: 5, startColumnIndex: 1, endColumnIndex: 4,
+  } } };
+  const append = { appendCells: { sheetId: 0, fields: 'userEnteredValue', rows: [
+    { values: [field('number', 2), field('formula', '=A3+10'), field('string', '=literal')] },
+    { values: [field('number', 3), field('formula', '=A4+10'), field('bool', true)] },
+  ] } };
+  const updateBlocks = [
+    ['B3:B4', { B3: ['formula', '=A1+1'], B4: ['formula', '=C3+1'] }],
+    ['C3:D4', { C3: ['number', 7], D3: ['string', '=literal'], C4: ['string', '001'], D4: ['blank', ''] }],
+    ['B5:D5', { B5: ['blank', ''], C5: ['blank', ''], D5: ['blank', ''] }],
+  ];
+  const appendBlocks = [
+    ['A3:A4', { A3: ['number', 2], A4: ['number', 3] }],
+    ['B3:B4', { B3: ['formula', '=A3+10'], B4: ['formula', '=A4+10'] }],
+    ['C3:C4', { C3: ['string', '=literal'], C4: ['bool', true] }],
+  ];
+  const plan = request => parseWorkflow(command, JSON.stringify({ spreadsheet_id, requests: [request] }));
+  const archiveRows = cells => {
+    const data = Object.entries(cells).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)) || a.localeCompare(b));
+    const cell = ([address, [kind, value]]) => {
+      if (kind === 'formula' && value === '=""') return `<c r="${address}" t="str"><f>""</f><v></v></c>`;
+      if (kind === 'formula') return `<c r="${address}"><f>${value.slice(1)}</f><v>9</v></c>`;
+      if (kind === 'string') return `<c r="${address}" t="inlineStr"><is><t>${value}</t></is></c>`;
+      if (kind === 'bool') return `<c r="${address}" t="b"><v>${Number(value)}</v></c>`;
+      return `<c r="${address}"><v>${value}</v></c>`;
+    };
+    return '<worksheet><sheetData>' + data.map(entry => '<row>' + cell(entry) + '</row>').join('') + '</sheetData></worksheet>';
+  };
+  for (const mode of ['update', 'append', 'formula_as_text', 'formula_validation_lost', 'concurrent', 'merged']) await t.test(mode, async () => {
+    const appending = mode === 'append';
+    const expected = appending ? appendBlocks : updateBlocks;
+    const request = appending ? append : update;
+    const book = { A1: ['number', 3], B2: ['formula', '=""'],
+      ...(!appending && { D4: ['formula', '=A1'], B5: ['number', 9], C5: ['string', 'old'], D5: ['formula', '=A1+3'] }) };
+    const identity = { state: 'ready', sessionId: 'mixed-workbook-fixture', documentReference: url };
+    const calls = [];
+    let neighbor = 900, serial = 0, modeView = 'editor', address = 'A1', selected = 'A1', downloads = 0;
+    const path = join(directory, mode + '.xlsx');
+    const control = (label, role, x, selected = false) => ({ label, role, x, y: 1, selected });
+    const menus = { editor: [control('File', 'menuitem', 0), control('Rows', 'option', 1, true), control('Sheet address', 'textbox', 2)],
+      file: [control('Download ►', 'menuitem', 3)], download: [control('Microsoft Excel (.xlsx)', 'menuitem', 4)] };
+    const fake = async (op, args) => {
+      if (op === 'navigate') return identity;
+      if (op === 'read-text') return { ...identity, frameId: String(++serial), kind: 'trelio.browser-text/v1',
+        title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null,
+        controls: menus[modeView].filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+        fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+          state: check.label === 'Sheet address' && check.values.includes(address) ? 'matches' : 'different' })) };
+      assert.equal(args.frameId, String(serial));
+      if (op === 'click') { modeView = { 0: 'file', 2: 'editor', 3: 'download' }[args.x]; return identity; }
+      if (op === 'key') {
+        if (args.key === 'Enter') selected = address;
+        else assert.equal(args.key, 'Control+A');
+        return identity;
+      }
+      if (op === 'type-text') { address = args.text; return identity; }
+      if (op === 'paste-table') {
+        const [range, values] = expected[calls.length];
+        assert.equal(selected, range);
+        const htmlCells = [...args.html.matchAll(/<td(?: data-sheets-value='([^']+)')?>(.*?)<\/td>/gu)];
+        assert.equal(htmlCells.length, Object.keys(values).length);
+        for (const [[cell, [kind, value]], [, typed, label]] of Object.entries(values).map((cell, index) => [cell, htmlCells[index]])) {
+          if (kind === 'formula') {
+            assert.equal(typed, undefined);
+            assert.equal(label, value);
+          } else {
+            const type = { blank: 2, string: 2, number: 3, bool: 4 }[kind];
+            assert.deepEqual(JSON.parse(typed), { 1: type, [type]: kind === 'bool' ? Number(value) : value });
+          }
+          if (kind === 'blank') delete book[cell];
+          else book[cell] = [mode === 'formula_as_text' && calls.length === 0 ? 'string' : kind, value];
+        }
+        calls.push(range);
+        return calls.length === 2 ? { ...identity, state: 'error', reason: 'response_lost' } : identity;
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(modeView, 'download');
+      modeView = 'editor';
+      if (++downloads === 4 && mode === 'concurrent') neighbor++;
+      const current = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Other" r:id="other"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/worksheets/sheet1.xml': archiveRows(book).replace('</worksheet>',
+          (mode === 'merged' ? '<mergeCells><mergeCell ref="D4:D5"/></mergeCells>' : '')
+          + (mode === 'formula_validation_lost' && calls.length === 0
+            ? '<dataValidations><dataValidation type="whole" sqref="B3"><formula1>7</formula1></dataValidation></dataValidations>' : '')
+          + '</worksheet>'),
+        'xl/worksheets/sheet2.xml': archiveRows({ A1: ['number', neighbor] }),
+      });
+      await writeFile(path, current);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath: path, sizeBytes: current.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(current).digest('hex') };
+    };
+    const result = executeWorkflow(command, plan(request), fake, { platform: 'linux' });
+    if (['update', 'append'].includes(mode)) {
+      const range = appending ? 'A3:C4' : 'B3:D5';
+      assert.deepEqual((await result).batch.steps, [{ request: appending ? 'appendCells' : 'updateCells', sheetId: 0, range, outcome: 'verified' }]);
+      assert.deepEqual(calls, expected.map(([range]) => range));
+      assert.deepEqual([book.B2, neighbor], [['formula', '=""'], 900]);
+      if (appending) assert.deepEqual(book.C4, ['bool', true]);
+      else assert.ok(!book.D4 && !book.B5 && !book.C5 && !book.D5);
+    } else if (mode === 'merged') {
+      await assert.rejects(result, { code: 'EDITORS_RANGE_MERGED', outcome: 'not_dispatched' });
+      assert.deepEqual(calls, []);
+    } else {
+      const concurrent = mode === 'concurrent';
+      await assert.rejects(result, {
+        code: concurrent ? 'EDITORS_EXPORT_UNVERIFIED' : 'EDITORS_ACTION_UNKNOWN', outcome: concurrent ? 'partial' : 'unknown',
+        reference: { kind: 'spreadsheets', url, sheet: 'Rows', range: 'B3:D5', verifiedBlocks: Number(concurrent),
+          appliedBlocks: Number(concurrent), ...(concurrent && { lastVerifiedRange: 'B3:B4' }) },
+      });
+      assert.deepEqual(calls, ['B3:B4']);
+    }
+  });
+});
+
 test('Sheets updateCells clears uncovered literal positions with one bounded native paste', async t => {
   const command = 'batch-update-spreadsheet';
   const id = 'synthetic_ordered_clear_02';
@@ -669,7 +798,7 @@ test('Sheets updateCells clears uncovered literal positions with one bounded nat
     { ...update, range: { ...range, endColumnIndex: 2 } },
     { ...update, range: { ...range, endRowIndex: 100_000 }, rows: [] },
     { ...update, rows: [{ values: [write({ stringValue: '&'.repeat(120_000) })] }] },
-    { ...update, rows: [{ values: [write({ formulaValue: '=A1+1' })] }] },
+    { ...update, rows: [{ values: [write({ formulaValue: 'not a formula' })] }] },
     { ...update, rows: [{ values: [write({ stringValue: '' })] }] },
   ]) assert.equal((await run(update, invalid)).code, 'EDITORS_SPEC_INVALID');
   for (const tooFar of [{ startRowIndex: 1_048_576, endRowIndex: 1_048_577 }, { startColumnIndex: 16_384, endColumnIndex: 16_385 }]) {

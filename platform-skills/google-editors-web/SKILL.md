@@ -127,7 +127,7 @@ metadata:
 `parameters.skillInput`
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
   `appendCells`, `updateCells`, `repeatCell` (`bold/italic/underline/strikethrough`), `insertDimension`, `addSheet`.
-  Литеральный `updateCells.range` очищает непокрытые ячейки.
+  Формулы и литералы допустимы вместе. `updateCells.range` очищает пропуски.
 - `search-sheet-rows` — поля коннектора.
 - `replace-document-text-batch` — `replacements` или `requests` с
   `replaceAllText` либо позиционными `insertText`/`deleteContentRange` одной вкладки.
