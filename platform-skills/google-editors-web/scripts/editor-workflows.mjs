@@ -55,6 +55,7 @@ const UI = Object.freeze({
   driveCreateFolder: ['Create', 'Создать'],
   driveFolderName: ['New folder', 'Новая папка'],
   driveList: ['List', 'Список'],
+  hiddenSharedDrives: ['Hidden shared drives', 'Скрытые общие диски'],
   driveCopyLink: ['Copy link', 'Копировать ссылку'],
   driveProperties: ['File details', 'Details', 'Свойства'],
   driveUploadFile: ['File upload', 'Загрузить файл'],
@@ -1763,10 +1764,11 @@ export function parseWorkflow(name, raw) {
   const sharedDrives = name === 'list-shared-drives';
   if (sharedDrives || driveCollectionCommands.includes(name)) {
     const search = name === 'search-drive';
-    const fields = sharedDrives ? ['limit', 'cursor']
+    const fields = sharedDrives ? ['limit', 'cursor', 'visibility']
       : search ? ['query', 'limit', 'cursor', 'includeDetails'] : ['limit', 'cursor', 'includeDetails'];
     if (Object.keys(spec).some(key => !fields.includes(key))
       || search && (!literalText(spec.query, 300) || !spec.query.trim())
+      || sharedDrives && Object.hasOwn(spec, 'visibility') && !['visible', 'hidden'].includes(spec.visibility)
       || Object.hasOwn(spec, 'limit') && (!positiveInteger(spec.limit) || spec.limit > driveCollectionPageMaximum)
       || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))
       || Object.hasOwn(spec, 'includeDetails') && typeof spec.includeDetails !== 'boolean') {
@@ -6979,14 +6981,15 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
     // empty folders. Wait for a row count or Google's visible empty state.
     // A prior cursor cannot be resumed against a now-empty folder.
     const emptyText = folder ? /^(?:Drop files here|Перетащите файлы сюда)[.!]?$/miu
-      : spec.kind === 'drive-shared-drives' ? /^(?:No shared drives|Нет общих дисков)[.!]?$/miu
+      : spec.kind === 'drive-hidden-shared-drives' ? null
+        : spec.kind === 'drive-shared-drives' ? /^(?:No shared drives|Нет общих дисков)[.!]?$/miu
         : spec.kind === 'drive-trash' ? /^(?:Trash is empty|Your trash is empty|Bin is empty|Your bin is empty|Корзина пуста)[.!]?$/miu
         : /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu;
     const until = performance.now() + 6_000;
     while (pendingRows(frame) && performance.now() < until) {
       const state = await editor.observe();
       if (!frame.rowViewport?.busy && !frame.controls.some(row => row.rowIndex !== undefined)
-        && !state.scanLimited && emptyText.test(state.text)) {
+        && !state.scanLimited && emptyText?.test(state.text)) {
         if (cursor) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
         return page([], 0, null);
       }
@@ -7223,22 +7226,58 @@ async function openSharedDrive(editor, { name, rowIndex }, rowCount) {
   }
 }
 
+async function openHiddenSharedDrives(editor) {
+  editor.stage = 'drive_hidden_shared_drives';
+  const { frame, item } = await editor.localized(UI.hiddenSharedDrives, 'link');
+  // Follow the visible anchor in the verified catalogue. The browser
+  // resolves its same-origin destination without dispatching a click.
+  let observed = await editor.call('follow-link', { frameId: frame.frameId, x: item.x, y: item.y });
+  const until = performance.now() + 6_000;
+  for (;;) {
+    if (observed.pageUrl) {
+      const { origin, pathname, search, hash } = new URL(observed.pageUrl);
+      // The hidden catalogue has its own public Drive route. A different
+      // account slot, a file route or a filtered page is not that catalogue.
+      if (origin !== DRIVE || !/^\/drive(?:\/u\/0)?\/[a-z][a-z-]+\/?$/u.test(pathname) || search || hash) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      }
+      if (!/\/shared-drives\/?$/u.test(pathname)
+        && observed.text?.split('\n').some(line => UI.hiddenSharedDrives.includes(displayText(line)))) {
+        const hidden = new Editor(editor.perform, {
+          ...editor.spec, kind: 'drive-hidden-shared-drives', url: observed.pageUrl,
+        }, editor.platform);
+        hidden.sessionId = editor.sessionId;
+        return { catalogue: hidden, opened: observed };
+      }
+    }
+    // A cold transition can return the original catalogue or an incomplete
+    // destination. Wait for address and title together without following again.
+    if (performance.now() >= until) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    await delay(120);
+    observed = await editor.call('read-text', { includeControls: false });
+  }
+}
+
 async function listSharedDrives(editor) {
   editor.stage = 'drive_shared_drives';
-  const opened = await editor.reopen();
-  const { items, rowCount, nextCursor } = await driveOrderedPage(editor, opened, editor.spec, { includeLinks: false });
+  let catalogue = editor, opened = await editor.reopen();
+  const visibility = editor.spec.visibility ?? 'visible';
+  if (visibility === 'hidden') ({ catalogue, opened } = await openHiddenSharedDrives(editor));
+  // Cursor identity includes the resolved catalogue URL. A visible cursor
+  // cannot continue a hidden list, even when both pages use the same names.
+  const { items, rowCount, nextCursor } = await driveOrderedPage(catalogue, opened, catalogue.spec, { includeLinks: false });
   const drives = [];
   const ids = new Set();
   for (const [index, item] of items.entries()) {
     // Opening a drive leaves the listing. Return to the verified catalogue
     // and reselect by position and name only when another row remains.
-    if (index > 0) await editor.reopen();
-    const drive = await openSharedDrive(editor, item, rowCount);
-    if (ids.has(drive.id)) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    if (index > 0) await catalogue.reopen();
+    const drive = await openSharedDrive(catalogue, item, rowCount);
+    if (ids.has(drive.id)) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', catalogue.stage);
     ids.add(drive.id);
     drives.push(drive);
   }
-  return { drives, rowCount, nextCursor, visibility: 'visible' };
+  return { drives, rowCount, nextCursor, visibility };
 }
 
 function driveViewerShowsTrash(frame, title) {

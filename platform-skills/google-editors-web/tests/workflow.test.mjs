@@ -487,6 +487,148 @@ test('shared drives come from one selected catalogue row and the resulting nativ
   await assert.rejects(fixture({ available: [drives[0], drives[0]] }).run(), { code: 'EDITORS_TARGET_AMBIGUOUS' });
 });
 
+test('the packaged shared drive list reads the independently verified hidden catalogue', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-hidden-drives-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const command = 'list-shared-drives';
+  const visible = 'https://drive.google.com/drive/shared-drives';
+  // This is a fixture route rather than a canonical path the provider knows.
+  const hidden = 'https://drive.google.com/drive/u/0/fixture-hidden-drives';
+  const target = id => 'https://drive.google.com/drive/folders/' + id;
+  const name = 'Same title';
+  const ids = ['synthetic_hidden_drive_1', 'synthetic_hidden_drive_2'];
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl };
+  const run = (spec, environment = env) => packaged.runEditors([command, '--spec', JSON.stringify(spec)], environment);
+
+  function fixture({ title = 'Скрытые общие диски', destination = hidden, available = ids,
+    cold = false, missing = false, pageVerified = true } = {}) {
+    let active, pending, selected, focusedFrame, latestFrame, sequence = 0;
+    const followed = [], reads = [], opened = [], navigated = [];
+    host.useFixture(async ({ operation, args, semanticControls, presentation }) => {
+      assert.equal(semanticControls, true);
+      assert.equal(presentation, 'hidden');
+      const frame = {
+        kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: String(++sequence),
+        scanLimited: false, nextControlsOffset: null, controls: [], text: '',
+      };
+      if (operation === 'navigate') {
+        assert.ok([visible, hidden].includes(args.url));
+        navigated.push(args.url);
+        active = args.url;
+        selected = undefined;
+        return { ...frame, pageUrl: active };
+      }
+      if (operation === 'follow-link') {
+        assert.equal(active, visible);
+        assert.deepEqual(args, { frameId: latestFrame, x: 90, y: 1 });
+        followed.push(destination);
+        if (cold) {
+          pending = destination;
+          return { ...frame, text: title, pageUrl: visible };
+        }
+        active = destination;
+        return { ...frame, text: title, pageUrl: active };
+      }
+      if (operation === 'click') {
+        // The only clicks are row selections. Unhide remains visible next
+        // to the row in the fixture and is never actuated.
+        assert.ok(active === visible || active === hidden);
+        assert.equal(args.frameId, latestFrame);
+        assert.ok(args.x >= 1 && args.x <= 2 && args.y === 1);
+        selected = args.x;
+        return frame;
+      }
+      if (operation === 'key') {
+        assert.equal(args.key, 'Enter');
+        assert.equal(args.frameId, focusedFrame);
+        const id = (active === hidden ? available : ids.map(value => value + '_visible'))[selected - 1];
+        opened.push(id);
+        active = target(id);
+        return { ...frame, title: name + ' - Google Drive', documentReference: active };
+      }
+      assert.equal(operation, 'read-text');
+      if (pending) {
+        assert.deepEqual(args, { includeControls: false });
+        active = pending;
+        pending = undefined;
+        return { ...frame, text: title, pageUrl: active };
+      }
+      assert.equal(args.expectedPageUrl, active);
+      reads.push(active);
+      latestFrame = frame.frameId;
+      if (args.controlView !== 'rows') return { ...frame,
+        pageVerified: active === visible || pageVerified, text: active === hidden ? title : '',
+        controls: active === hidden ? [{ role: 'button', label: 'Восстановить', x: 95, y: 1 }]
+          : missing ? [] : [{ role: 'link', label: title, x: 90, y: 1 }] };
+      if (selected !== undefined) focusedFrame = frame.frameId;
+      const rows = active === hidden ? available : ids;
+      return { ...frame, pageVerified: active === visible || pageVerified,
+        rowViewport: { rowCount: rows.length, top: 0, remaining: 0, height: 300 },
+        controls: rows.map((_, index) => {
+          const row = index + 1;
+          return { role: 'row', label: name, rowIndex: row, selected: row === selected, x: row, y: 1 };
+        }) };
+    });
+    return { followed, reads, opened, navigated };
+  }
+  const recognized = fixture();
+  const page = await run({ visibility: 'hidden' });
+  assert.deepEqual(page, { schemaVersion: 1, state: 'ready',
+    drives: ids.map(id => ({ id, name, url: target(id) })), rowCount: 2, nextCursor: null, visibility: 'hidden' });
+  assert.deepEqual(recognized.followed, [hidden]);
+  assert.deepEqual(recognized.navigated, [visible, hidden]);
+  assert.deepEqual(recognized.opened, ids);
+  assert.ok(recognized.reads.includes(hidden));
+
+  const delayed = fixture({ title: 'Hidden shared drives', cold: true });
+  const first = await run({ visibility: 'hidden', limit: 1 });
+  assert.deepEqual(first.drives.map(drive => drive.id), [ids[0]]);
+  const second = await run({ visibility: 'hidden', cursor: first.nextCursor });
+  assert.deepEqual(second.drives.map(drive => drive.id), [ids[1]]);
+  assert.equal(second.nextCursor, null);
+  assert.deepEqual(delayed.followed, [hidden, hidden]);
+  const ordinary = await run({ limit: 1 });
+  assert.deepEqual(ordinary.drives.map(drive => drive.id), [ids[0] + '_visible']);
+  const previous = delayed.opened.slice();
+  assert.equal((await run({ visibility: 'hidden', cursor: ordinary.nextCursor })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal((await run({ visibility: 'visible', cursor: first.nextCursor })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.deepEqual(delayed.opened, previous);
+
+  fixture({ available: [] });
+  assert.deepEqual(await run({ visibility: 'hidden' }), { schemaVersion: 1, state: 'ready',
+    drives: [], rowCount: 0, nextCursor: null, visibility: 'hidden' });
+  for (const [failure, expectedStage] of [
+    [{ destination: hidden.replace('/0/', '/1/') }, 'drive_hidden_shared_drives'],
+    [{ destination: hidden + '?q=other' }, 'drive_hidden_shared_drives'],
+    [{ destination: target(ids[0]) }, 'drive_hidden_shared_drives'],
+    [{ pageVerified: false }, 'drive_rows'],
+  ]) {
+    const blocked = fixture(failure);
+    const result = await run({ visibility: 'hidden' });
+    assert.equal(result.code, 'EDITORS_TARGET_UNVERIFIED');
+    assert.equal(result.stage, expectedStage);
+    assert.deepEqual(blocked.opened, []);
+  }
+  const unavailable = fixture({ missing: true });
+  assert.equal((await run({ visibility: 'hidden' })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.deepEqual(unavailable.followed, []);
+  const invalid = fixture();
+  assert.equal((await run({ visibility: 'all' })).code, 'EDITORS_SPEC_INVALID');
+  assert.equal((await run({ visibility: 'hidden' }, { ...env, TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.deepEqual(invalid.navigated, []);
+});
+
 test('Sheets PDF exports the workbook with its verified native paper and orientation', async () => {
   const command = 'export-file';
   const input = { url: sheetUrl, format: 'pdf', print_layout: { paper_size: 'A5', orientation: 'portrait' } };
