@@ -493,6 +493,7 @@ export const workflowCommands = Object.freeze([
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'import-office-file', 'convert-office-file', 'move-drive-file',
   'trash-drive-file',
+  'share-drive-file', 'verify-drive-share',
   'read-file-comments', 'bulk-update-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
   'search-drive', 'recent-drive-files', 'read-drive-profile', 'list-shared-drives',
@@ -1454,6 +1455,7 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'share-drive-file' || name === 'verify-drive-share') return parseDriveShare(spec, name === 'verify-drive-share');
   if (name === 'get-document') return parseConnectorDocumentMetadata(spec);
   if (name === 'read-workbook-structure' && ['spreadsheet_id', 'spreadsheet_url', 'charts_only',
     'include_conditional_format_rules'].some(key => Object.hasOwn(spec, key))) {
@@ -2845,6 +2847,39 @@ async function readVisibleDriveAccess(editor) {
     visibleAccess: { audience: 'only_current_account', source: 'editor_share_button' } };
 }
 
+const driveShareRoles = {
+  reader: ['Viewer', 'Читатель'],
+  commenter: ['Commenter', 'Комментатор'],
+  writer: ['Editor', 'Редактор'],
+  owner: ['Owner', 'Владелец'],
+};
+const driveShareEmail = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/u;
+
+function parseDriveShare(spec, verifyOnly) {
+  const keys = verifyOnly ? ['url', 'user_email']
+    : ['url', 'user_email', 'permission', 'send_notification_email', 'anyone_at_company', 'show_in_search'];
+  const { url, user_email: email, permission, send_notification_email: notifyPeople = false,
+    anyone_at_company: company = false, show_in_search: discoverable } = spec;
+  if (!batchRecord(spec, keys) || typeof url !== 'string'
+    || email != null && (typeof email !== 'string' || email.length > 254 || !driveShareEmail.test(email))
+    || !verifyOnly && (typeof permission !== 'string' || !Object.hasOwn(driveShareRoles, permission))
+    || typeof notifyPeople !== 'boolean' || typeof company !== 'boolean'
+    || discoverable !== undefined && typeof discoverable !== 'boolean') {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (company && (email != null || notifyPeople) || !company && (email == null || discoverable !== undefined)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (company || permission === 'owner') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_share_target');
+  const target = editorLink(url);
+  if (target.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+  if (target.kind === 'drive-file') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_share_target');
+  // The suggestions can show an address without proving whether it is a
+  // Workspace group. A Gmail address selects a personal Google account.
+  if (!verifyOnly && !/@gmail\.com$/iu.test(email)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_share_target');
+  return { ...target, email, permission, notifyPeople };
+}
+
 const nativeShareOpeners = Object.freeze({ role: 'button', labels: [
   'Share', 'Поделиться', 'Настройки доступа', ...privateEditorShareControl.labels,
 ] });
@@ -2856,18 +2891,12 @@ const displayShareAudiences = new Map([
 function visibleGeneralAccessDialog(frame, title) {
   if (frame.scanLimited || frame.nextControlsOffset !== null || frame.nextOffset !== null) return null;
   const lines = frame.text.split('\n').map(displayText);
-  const titleLines = [];
-  for (const [index, line] of lines.entries()) {
-    if ([`Share "${title}"`, `Share “${title}”`, `Поделиться файлом «${title}»`,
-      `Настройки доступа к файлу «${title}»`].includes(line)) titleLines.push(index);
-    if (['Share', 'Поделиться', 'Настройки доступа'].includes(line)
-      && [`"${title}"`, `“${title}”`, `«${title}»`].includes(lines[index + 1])) titleLines.push(index);
-  }
-  const members = lines.flatMap((line, index) => ['People with access', 'Пользователи с доступом'].includes(line) ? [index] : []);
-  const general = lines.flatMap((line, index) => ['General access', 'Общий доступ'].includes(line) ? [index] : []);
+  const titleAt = driveShareTitleIndex(lines, title);
+  const members = lines.flatMap((line, index) => shareMembersLabels.includes(line) ? [index] : []);
+  const general = lines.flatMap((line, index) => shareGeneralLabels.includes(line) ? [index] : []);
   const done = frame.controls.filter(item => item.role === 'button' && ['Done', 'Готово'].includes(item.label));
-  if (titleLines.length !== 1 || members.length !== 1 || general.length !== 1 || done.length !== 1
-    || titleLines[0] >= members[0] || members[0] >= general[0]) return null;
+  if (titleAt === -1 || members.length !== 1 || general.length !== 1 || done.length !== 1
+    || titleAt >= members[0] || members[0] >= general[0]) return null;
   const mode = lines[general[0] + 1];
   const matchingModes = frame.controls.filter(item => ['button', 'combobox'].includes(item.role) && displayShareAudiences.has(item.label));
   // The mode must agree with the rendered heading and one live control.
@@ -2875,7 +2904,7 @@ function visibleGeneralAccessDialog(frame, title) {
   return matchingModes.length === 1 && matchingModes[0].label === mode ? displayShareAudiences.get(mode) : null;
 }
 
-async function readDriveGeneralAccess(editor, labelledButton) {
+async function readDriveGeneralAccess(editor, labelledButton, { requireEditorToolbar = false } = {}) {
   if (!editor.controlMatchEnabled || !labelledButton) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
   const opened = await editor.openExactEditor();
   editor.stage = 'drive_general_access';
@@ -2883,12 +2912,17 @@ async function readDriveGeneralAccess(editor, labelledButton) {
   if (!title) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   let audience = visibleGeneralAccessDialog(opened, title);
   if (!audience) {
-    const frame = await editor.observe({ controlMatch: nativeShareOpeners });
-    const [button] = frame.controls;
-    if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length !== 1
-      || button.role !== 'button' || !nativeShareOpeners.labels.includes(button.label)) {
+    const frame = requireEditorToolbar ? opened : await editor.observe({ controlMatch: nativeShareOpeners });
+    const opening = frame.controls.filter(item => item.role === 'button' && nativeShareOpeners.labels.includes(item.label));
+    const lines = driveShareLines(frame);
+    // The pending form can have a submit button labelled Share too. The
+    // verified reader must never press it when opening or reconciling access.
+    if (!lines || opening.length !== 1 || driveShareTitleIndex(lines, title) !== -1
+      || frame.controls.some(item => item.role === 'checkbox' && shareNotifyLabels.includes(item.label))
+      || requireEditorToolbar && !oneShareControl(frame.controls, ['menuitem'], UI.file)) {
       throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
     }
+    const [button] = opening;
     const { label, x, y } = button;
     try { await editor.call('click', { frameId: frame.frameId, x, y, expectedButtonLabel: label }); }
     catch { /* The same read-only dialog can have opened despite a lost reply. */ }
@@ -2899,6 +2933,173 @@ async function readDriveGeneralAccess(editor, labelledButton) {
   }
   return { kind: editor.spec.kind, id: editor.spec.id, url: editor.url,
     visibleAccess: { audience, source: 'editor_share_dialog' } };
+}
+
+const addDrivePeople = ['Add people and groups', 'Add people, groups, and calendar events',
+  'Добавьте пользователей и группы', 'Добавьте пользователей, группы и мероприятия'];
+const shareNotifyLabels = ['Notify people', 'Уведомить пользователей'];
+const shareMembersLabels = ['People with access', 'Пользователи с доступом'];
+const shareGeneralLabels = ['General access', 'Общий доступ'];
+
+function driveShareLines(frame) {
+  if (frame.scanLimited || frame.nextControlsOffset !== null || frame.nextOffset !== null) return null;
+  return frame.text.split('\n').map(displayText).filter(Boolean);
+}
+
+function driveShareTitleIndex(lines, title) {
+  const titles = lines.flatMap((line, index) => {
+    if ([`Share "${title}"`, `Share “${title}”`, `Поделиться файлом «${title}»`,
+      `Настройки доступа к файлу «${title}»`].includes(line)) return [index];
+    return ['Share', 'Поделиться', 'Настройки доступа'].includes(line)
+      && [`"${title}"`, `“${title}”`, `«${title}»`].includes(lines[index + 1]) ? [index + 1] : [];
+  });
+  return titles.length === 1 ? titles[0] : -1;
+}
+
+function readDriveShareRoster(frame, title) {
+  const lines = driveShareLines(frame);
+  if (!lines || !visibleGeneralAccessDialog(frame, title)) return null;
+  const start = lines.findIndex(line => shareMembersLabels.includes(line));
+  const end = lines.findIndex(line => shareGeneralLabels.includes(line));
+  const controls = frame.controls.filter(item => item.role === 'button' && ['Done', 'Готово'].includes(item.label));
+  const done = controls.length === 1 ? lines.indexOf(controls[0].label, end + 1) : -1;
+  if (end <= start || done === -1) return null;
+  // Google renders these member cards as three lines. A clipped, grouped,
+  // inherited or differently structured card cannot prove an exact roster.
+  const cards = lines.slice(start + 1, end);
+  if (!cards.length || cards.length % 3) return null;
+  const members = new Map();
+  for (let index = 0; index < cards.length; index += 3) {
+    const [name, email, label] = cards.slice(index, index + 3);
+    const permission = Object.keys(driveShareRoles).find(role => driveShareRoles[role].includes(label));
+    if (!driveShareEmail.test(email) || !permission || members.has(email.toLowerCase())) return null;
+    members.set(email.toLowerCase(), { name, permission });
+  }
+  return { members, general: lines.slice(end + 1, done).join('\n') };
+}
+
+function oneShareControl(controls, roles, labels) {
+  const matching = controls.filter(item => roles.includes(item.role) && labels.includes(item.label));
+  return matching.length === 1 ? matching[0] : null;
+}
+
+function exactRecipientOption(frame, email) {
+  const matches = [];
+  for (const item of frame.controls) {
+    if (item.role !== 'option') continue;
+    const label = displayText(item.label);
+    const folded = label.toLowerCase();
+    const named = folded.endsWith(' ' + email);
+    if (folded === email || named) {
+      matches.push({ item, recipientName: named ? label.slice(0, -email.length - 1) : label });
+    }
+  }
+  if (matches.length > 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', 'drive_share_recipient');
+  return matches[0];
+}
+
+function shareRecipientDraft(frame, title, recipientName, email) {
+  const lines = driveShareLines(frame);
+  const titleAt = lines ? driveShareTitleIndex(lines, title) : -1;
+  if (titleAt === -1 || lines.some(line => shareMembersLabels.includes(line))) return null;
+  const labelledAddress = [`Remove ${email}`, `Удалить ${email}`,
+    `Remove ${recipientName} (${email})`, `Удалить ${recipientName} (${email})`].map(label => label.toLowerCase());
+  const recipientArea = lines.slice(titleAt + 1);
+  const remove = frame.controls.filter(item => item.role === 'button' && /^(?:Remove|Удалить)(?:\s|$)/u.test(item.label));
+  const notify = oneShareControl(frame.controls, ['checkbox'], shareNotifyLabels);
+  const role = oneShareControl(frame.controls, ['button', 'combobox'], Object.values(driveShareRoles).flat());
+  const firstOption = lines.findIndex((line, index) => index > titleAt
+    && (shareNotifyLabels.includes(line) || line === role?.label));
+  // A display name alone cannot identify a chip with the same name.
+  // Read the exact address again from the visible draft or its control.
+  if (remove.length !== 1 || firstOption === -1 || !role || typeof notify?.checked !== 'boolean') return null;
+  const labels = recipientArea.slice(0, firstOption - titleAt - 1).map(label => label.toLowerCase());
+  const namedAddress = labelledAddress.includes(remove[0].label.toLowerCase());
+  if (!namedAddress && !labels.includes(email)) return null;
+  return { notify, role };
+}
+
+async function shareDriveFile(editor, spec, labelledButton, verifyOnly) {
+  const email = spec.email.toLowerCase();
+  const openRoster = async () => {
+    await readDriveGeneralAccess(editor, labelledButton, { requireEditorToolbar: true });
+    const frame = await editor.observe();
+    const title = visibleEditorTitle(frame.title, spec.kind);
+    const roster = readDriveShareRoster(frame, title);
+    if (!roster) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    return { frame, title, roster };
+  };
+  const { frame, title, roster: before } = await openRoster();
+  const current = before.members.get(email)?.permission ?? null;
+  const target = { kind: spec.kind, id: spec.id, url: editor.url };
+  if (verifyOnly) return { ...target, visiblePermission: current, verification: 'drive_share_roster' };
+  const result = { ...target, permission: spec.permission, verification: 'drive_share_roster' };
+  if (current !== null) {
+    // An existing role can be inherited. A different role needs its own
+    // scoped edit flow, and a repeated request must not resend an invitation.
+    if (current === spec.permission && !spec.notifyPeople) return { ...result, outcome: 'unchanged' };
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_share_existing_member');
+  }
+
+  editor.stage = 'drive_share_recipient';
+  const address = oneShareControl(frame.controls, ['textbox', 'combobox'], addDrivePeople);
+  if (!address) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  await editor.setField(addDrivePeople, spec.email, 'drive_share_recipient', { frame, item: address });
+  let suggestion;
+  const optionFrame = await waitForDriveObservation(editor, await editor.observe({ controlQuery: spec.email }), observed => {
+    if (observed.scanLimited || observed.nextControlsOffset !== null) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    suggestion = exactRecipientOption(observed, email);
+    return Boolean(suggestion);
+  });
+  await editor.click({ frame: optionFrame, item: suggestion.item });
+
+  editor.stage = 'drive_share_draft';
+  let draft;
+  const observeDraft = async () => {
+    const frame = await editor.observe();
+    draft = shareRecipientDraft(frame, title, suggestion.recipientName, email);
+    if (!draft) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    return frame;
+  };
+  let currentFrame = await observeDraft();
+  const desiredRole = driveShareRoles[spec.permission];
+  if (!desiredRole.includes(draft.role.label)) {
+    await editor.click({ frame: currentFrame, item: draft.role });
+    const menu = await editor.observe();
+    const item = !menu.scanLimited && menu.nextControlsOffset === null
+      && oneShareControl(menu.controls, ['menuitem', 'option'], desiredRole);
+    if (!item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    await editor.click({ frame: menu, item });
+    currentFrame = await observeDraft();
+  }
+  if (draft.notify.checked !== spec.notifyPeople) {
+    await editor.click({ frame: currentFrame, item: draft.notify });
+    currentFrame = await observeDraft();
+  }
+  const actionLabels = spec.notifyPeople ? ['Send', 'Отправить'] : ['Share', 'Поделиться'];
+  const submit = oneShareControl(currentFrame.controls, ['button'], actionLabels);
+  if (!submit || !desiredRole.includes(draft.role.label) || draft.notify.checked !== spec.notifyPeople) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+
+  editor.stage = 'drive_share_readback';
+  try {
+    try {
+      await editor.call('click', { frameId: currentFrame.frameId, x: submit.x, y: submit.y, expectedButtonLabel: submit.label });
+    } catch { /* The same read-back also resolves a lost submit response. */ }
+    // Reopen the exact file to read the saved roster. The toolbar check
+    // keeps the next open separate from the draft's identically named button.
+    await editor.reopen();
+    const { roster: after } = await openRoster();
+    if (after.general !== before.general || after.members.size !== before.members.size + 1
+      || after.members.get(email)?.permission !== spec.permission
+      || [...before.members].some(([address, value]) => JSON.stringify(after.members.get(address)) !== JSON.stringify(value))) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    return { ...result, outcome: 'verified', notificationRequested: spec.notifyPeople };
+  } catch {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_share_readback', 'unknown'), { reference: target.url });
+  }
 }
 
 async function movePickerFrame(editor, args = {}) {
@@ -8706,6 +8907,9 @@ export async function executeWorkflow(name, spec, perform, {
   editor.temporaryDownloads = temporaryDownloads;
   editor.controlMatchEnabled = controlMatchEnabled;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
+  if (name === 'share-drive-file' || name === 'verify-drive-share') {
+    return shareDriveFile(editor, spec, labelledButton, name === 'verify-drive-share');
+  }
   if (name === 'list-shared-drives') return listSharedDrives(editor);
   if (name === 'batch-update-spreadsheet') return updateSheetBatch(editor, spec);
   if (name === 'create-file') {

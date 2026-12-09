@@ -88,6 +88,7 @@ metadata:
   `raw_export_mime_type`: явный формат редактора.
 - `read-drive-metadata` — `{url}` или `{fileId,fields?}` для ID/ссылки.
   `view: "access"` сверяет «Доступно только вам». `general_access` читает режим диалога.
+  `share-drive-file` и `verify-drive-share` используют приватный stdin с точным адресом.
   `view: "trash"` сверяет ID в личной Корзине. `sizeBytes` — точный размер в байтах.
 - `read-drive-profile`: имя и адрес текущего аккаунта.
 - `rename-file` принимает `{url, newTitle, title?}` или `{fileId, name}`.

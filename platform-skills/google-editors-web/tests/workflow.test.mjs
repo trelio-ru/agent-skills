@@ -4671,6 +4671,163 @@ test('Drive general access reads the exact native dialog without changing its au
   assert.throws(() => parser(command, { url: folderUrl, view: 'general_access' }), /EDITORS_TARGET_INVALID/u);
 });
 
+test('materialized sharing selects one exact recipient and verifies the unchanged remainder of the saved roster', async t => {
+  const title = 'Review', email = 'trelio.qa.synthetic.recipient@gmail.com';
+  const base = { url: sheetUrl, user_email: email };
+  const command = 'share-drive-file', verify = 'verify-drive-share';
+  const input = { ...base, permission: 'commenter' };
+  const directory = await mkdtemp(join(tmpdir(), 'editor-share-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'CONTROL_MATCH', 'LABELLED_BUTTON'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession({ operation, args }) { return perform(operation, args); }
+      export async function readSkillInput(stream) {
+        let text = '';
+        for await (const chunk of stream) text += chunk;
+        return JSON.parse(text);
+      }
+    `);
+  const host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web',
+    TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  const labels = {
+    heading: `Share "${title}"`, file: 'File', share: 'Share', send: 'Send', done: 'Done',
+    add: 'Add people, groups, and calendar events', people: 'People with access', general: 'General access',
+    restricted: 'Restricted', notify: 'Notify people', owner: 'Owner', member: 'Viewer', editor: 'Editor',
+    commenter: 'Commenter', remove: 'Remove ',
+  };
+  const ruLabels = {
+    heading: `Настройки доступа к файлу «${title}»`, file: 'Файл', share: 'Поделиться',
+    send: 'Отправить', done: 'Готово', add: 'Добавьте пользователей и группы', people: 'Пользователи с доступом',
+    general: 'Общий доступ', restricted: 'Доступ ограничен', notify: 'Уведомить пользователей',
+    owner: 'Владелец', member: 'Читатель', editor: 'Редактор', commenter: 'Комментатор', remove: 'Удалить ',
+  };
+  function fixture({ locale = labels, lost = false, foreign = false, swap = false, duplicate = false, pending = false,
+    wrongAfter = false, wrongAudience = false, unknownRole = false, refusal = false, existing = false } = {}) {
+    let pane = pending ? 'draft' : 'editor', typed = '', checked = true, role = locale.editor;
+    let granted = existing ? locale.commenter : undefined;
+    const submits = [], clicks = [];
+    const el = (label, x, role = 'button', state) => ({ label, x, y: 30, role, ...state });
+    const perform = async (op, args) => {
+      if (op === 'navigate') {
+        assert.equal(args.url, sheetUrl);
+        pane = refusal && submits.length ? 'warning' : 'editor';
+      } else if (op === 'click') {
+        clicks.push({ phase: pane, x: args.x });
+        if (pane === 'editor' && args.x === 1) {
+          assert.equal(args.expectedButtonLabel, locale.share);
+          pane = 'roster';
+        } else if (pane === 'roster' && args.x === 2) {
+          pane = 'suggest';
+        } else if (pane === 'suggest' && args.x === 3) {
+          assert.equal(typed, email);
+          pane = 'draft';
+        } else if (pane === 'draft' && args.x === 6) {
+          pane = 'roles';
+        } else if (pane === 'roles' && args.x === 7) {
+          pane = 'draft';
+          role = locale.commenter;
+        } else if (pane === 'draft' && args.x === 8) {
+          checked = !checked;
+        } else if (pane === 'draft' && args.x === 9) {
+          assert.equal(args.expectedButtonLabel, checked ? locale.send : locale.share);
+          submits.push({ email, role, checked });
+          if (!refusal) granted = role;
+          pane = refusal ? 'warning' : 'editor';
+          if (lost) return { state: 'error', sessionId: 'private-test', reason: 'response_lost' };
+        } else throw Error('unexpected synthetic click: ' + pane + ' ' + args.x);
+      } else if (op === 'type-text') {
+        assert.equal(pane, 'suggest');
+        typed = args.text;
+      } else if (op === 'key') {
+        assert.equal(pane, 'suggest');
+        assert.ok(['Meta+A', 'Control+A'].includes(args.key));
+      } else assert.equal(op, 'read-text');
+
+      let controls, text;
+      if (pane === 'editor') {
+        controls = [el(locale.share, 1), el(locale.file, 10, 'menuitem')];
+        text = 'Editor toolbar';
+      } else if (pane === 'warning') {
+        controls = [el(locale.share, 9), el('Cancel', 11)];
+        text = 'Share with people outside your organization?';
+      } else if (['roster', 'suggest'].includes(pane)) {
+        const mode = wrongAudience && submits.length ? 'Anyone with the link' : locale.restricted;
+        controls = [el(locale.add, 2, 'combobox'), el(mode, 4, 'combobox'), el(locale.done, 5)];
+        if (pane === 'suggest' && typed) controls.push(el('Different person ' + email + '.test', 12, 'option'),
+          el('Exact synthetic recipient ' + email, 3, 'option'), ...(duplicate ? [el('Another person ' + email, 13, 'option')] : []));
+        text = [locale.heading, locale.add, locale.people, 'Synthetic Owner (you)', 'owner@example.test', locale.owner,
+          'Existing Person', 'existing@example.test', wrongAfter && submits.length ? locale.editor
+            : unknownRole ? 'A role we cannot establish' : locale.member,
+          ...(granted ? ['Exact synthetic recipient', email, granted] : []),
+          locale.general, mode, 'Copy link', locale.done].join('\n');
+      } else {
+        const shown = swap ? 'different.recipient@gmail.com' : email;
+        controls = [el(locale.remove + shown, 14), el(role, 6, 'combobox'), el(locale.notify, 8, 'checkbox', { checked }),
+          el(checked ? locale.send : locale.share, 9), ...(pane === 'roles' ? [el(locale.commenter, 7, 'menuitem')] : [])];
+        text = [locale.heading, 'Exact synthetic recipient', shown, role, locale.notify, checked ? locale.send : locale.share].join('\n');
+      }
+      if (args.controlQuery) controls = controls.filter(item => item.label.includes(args.controlQuery));
+      if (args.controlMatch) controls = controls.filter(item => item.role === args.controlMatch.role
+        && args.controlMatch.labels.includes(item.label));
+      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-test', frameId: 'native',
+        documentReference: foreign && pane === 'draft' ? sheetUrl.replace('#gid=0', '#gid=8') : sheetUrl,
+        title: title + ' - Google Sheets', controls, nextOffset: null, nextControlsOffset: null, scanLimited: false, text };
+    };
+    return { perform, submits, clicks };
+  }
+  const run = (fake, request = input, name = command) => {
+    host.useFixture(fake.perform);
+    return packaged.runEditors([name, '--input-stdin'], env, Readable.from([JSON.stringify(request)]));
+  };
+  const ok = fixture({ lost: true });
+  const result = await run(ok);
+  assert.deepEqual(result, { schemaVersion: 1, state: 'ready', kind: 'spreadsheets', id: 'synthetic_sheet_1234', url: sheetUrl,
+    permission: 'commenter', verification: 'drive_share_roster', outcome: 'verified', notificationRequested: false });
+  assert.deepEqual(ok.submits, [{ email, role: labels.commenter, checked: false }]);
+  assert.equal((await run(ok, base, verify)).visiblePermission, 'commenter');
+  assert.equal((await run(ok)).outcome, 'unchanged');
+  assert.equal(ok.submits.length, 1);
+
+  const local = fixture({ locale: ruLabels });
+  assert.equal((await run(local, { ...input, send_notification_email: true })).outcome, 'verified');
+  assert.deepEqual(local.submits, [{ email, role: ruLabels.commenter, checked: true }]);
+
+  for (const [options, code] of [
+    [{ duplicate: true }, 'EDITORS_TARGET_AMBIGUOUS'], [{ swap: true }, 'EDITORS_TARGET_UNVERIFIED'],
+    [{ foreign: true }, 'EDITORS_TARGET_UNVERIFIED'], [{ pending: true }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ unknownRole: true }, 'EDITORS_UI_UNSUPPORTED'],
+  ]) {
+    const stopped = fixture(options);
+    const failure = await run(stopped);
+    assert.deepEqual([failure.code, failure.outcome], [code, 'not_dispatched']);
+    assert.equal(stopped.submits.length, 0);
+  }
+  const pending = fixture({ pending: true });
+  assert.equal((await run(pending, base, verify)).outcome, 'not_dispatched');
+  assert.equal(pending.clicks.length, 0, 'verify cannot click a draft Share button');
+  for (const options of [{ wrongAfter: true }, { wrongAudience: true }, { refusal: true }]) {
+    const uncertain = fixture(options);
+    const failure = await run(uncertain);
+    assert.deepEqual([failure.code, failure.outcome, failure.reference], ['EDITORS_ACTION_UNKNOWN', 'unknown', sheetUrl]);
+    assert.equal(uncertain.submits.length, 1);
+    assert.ok(uncertain.clicks.every(click => click.phase !== 'warning'), 'a confirmation screen never gets another click');
+  }
+  for (const bad of [{ url: folderUrl }, { permission: 'owner' }, { user_email: 'group@example.test' },
+    { user_email: null, anyone_at_company: true }, { show_in_search: false }, { user_email: email + ' ' + email }]) {
+    const stopped = fixture();
+    assert.equal((await run(stopped, { ...input, ...bad })).outcome, 'not_dispatched');
+    assert.equal(stopped.clicks.length, 0);
+  }
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), /EDITORS_COMMAND_INVALID/u);
+});
+
 test('editor metadata uses the exact Drive viewer and returns the original whole-file link', async () => {
   const command = 'read-drive-metadata';
   const spec = parser(command, { url: sheetUrl.replace('#gid=0', '?resourcekey=synthetic_key#gid=17'), title: 'Book' });
