@@ -4605,11 +4605,12 @@ test('Drive general access reads the exact native dialog without changing its au
   const input = parser(command, { url: sheetUrl, view: 'general_access' });
   const title = 'Review';
   function fixture({ russian = false, preopened = false, duplicate = false, lost = false, foreign = false,
-    wrongMode = false, clipped = false } = {}) {
+    wrongMode = false, clipped = false, privateOpener = false, audience, navigate, wrongFile = false } = {}) {
     let panel = preopened;
     const calls = [];
-    const opener = russian ? 'Поделиться' : 'Share';
-    const mode = russian ? 'Все, у кого есть ссылка' : 'Restricted';
+    const opener = privateOpener ? russian ? 'Опубликовать. Доступно только вам.' : 'Share. Private to only you.'
+      : russian ? 'Поделиться' : 'Share';
+    const mode = audience ?? (russian ? 'Все, у кого есть ссылка' : 'Restricted');
     const button = (label, x = 30) => ({ role: 'button', label, x, y: 30 });
     const controls = panel => panel
       ? [{ ...button(wrongMode ? 'Anyone with the link' : mode), role: 'combobox' }, button(russian ? 'Готово' : 'Done', 45)]
@@ -4621,9 +4622,11 @@ test('Drive general access reads the exact native dialog without changing its au
         assert.equal(panel, false, 'opening is the only permitted click');
         panel = true;
         if (lost) return { state: 'error', sessionId: 'private-test', reason: 'response_lost' };
-      } else assert.equal(op, 'read-text');
+      } else if (op === 'navigate') assert.equal(args.url, navigate);
+      else assert.equal(op, 'read-text');
       return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-test', frameId: 'native',
-        documentReference: foreign && panel ? sheetUrl.replace('#gid=0', '#gid=8') : sheetUrl, title: title + ' - Google Sheets',
+        documentReference: wrongFile ? sheetUrl.replace('1234', '9999')
+          : foreign && panel ? sheetUrl.replace('#gid=0', '#gid=8') : sheetUrl, title: title + ' - Google Sheets',
         controls: controls(panel), scanLimited: false, nextControlsOffset: null, nextOffset: clipped && panel ? 6000 : null,
         text: !panel ? 'Toolbar' : (russian ? ['Поделиться', `«${title}»`, 'Пользователи с доступом'] :
           [`Share "${title}"`, 'People with access']).concat(['Synthetic Person', 'person@example.test',
@@ -4657,6 +4660,45 @@ test('Drive general access reads the exact native dialog without changing its au
     { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl }),
     { schemaVersion: 1, state: 'ready', ...result('restricted') });
   assert.equal(packed.calls.filter(op => op === 'click').length, 1);
+  const remove = 'remove-public-link-access';
+  const executeRemove = async (browser, url = sheetUrl, guest = false) => {
+    (await import(hostUrl)).useFixture(browser.perform);
+    return packaged.runEditors([remove, '--spec', JSON.stringify({ url })], {
+      TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+      ...(guest ? { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' } : {}),
+    });
+  };
+  const expectedNoop = { schemaVersion: 1, state: 'ready', ...result('restricted'), changed: false, outcome: 'verified' };
+  const privateFile = fixture({ privateOpener: true, russian: true, audience: 'Ограниченный доступ' });
+  assert.deepEqual(await executeRemove(privateFile), expectedNoop);
+  assert.equal(privateFile.calls.filter(op => op === 'click').length, 1, 'only the exact Share opener is used');
+  const driveViewer = 'https://drive.google.com/file/d/synthetic_sheet_1234/view?resourcekey=0-test';
+  const driveOpen = 'https://drive.google.com/open?id=synthetic_sheet_1234&resourcekey=0-test';
+  assert.deepEqual(await executeRemove(fixture({ privateOpener: true, navigate: driveOpen }), driveViewer), expectedNoop);
+  for (const [options, code, expectedClicks] of [
+    [{ audience: 'Anyone with the link' }, 'UI_UNSUPPORTED', 0],
+    [{ audience: 'Example Workspace' }, 'UI_UNSUPPORTED', 0],
+    [{ privateOpener: true, preopened: true }, 'UI_UNSUPPORTED', 0],
+    [{ privateOpener: true, audience: 'Anyone with the link' }, 'TARGET_UNVERIFIED', 1],
+    [{ privateOpener: true, foreign: true }, 'TARGET_UNVERIFIED', 1],
+  ]) {
+    const browser = fixture(options);
+    const refused = await executeRemove(browser);
+    assert.equal(refused.code, 'EDITORS_' + code);
+    assert.equal(refused.outcome, 'not_dispatched');
+    assert.equal(browser.calls.filter(op => op === 'click').length, expectedClicks);
+    assert.ok(!JSON.stringify(refused).includes('person@example.test'));
+  }
+  const wrong = fixture({ privateOpener: true, navigate: driveOpen, wrongFile: true });
+  assert.equal((await executeRemove(wrong, driveViewer)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.ok(wrong.calls.every(op => ['navigate', 'read-text'].includes(op)));
+  const guest = fixture({ privateOpener: true });
+  assert.equal((await executeRemove(guest, sheetUrl, true)).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.deepEqual(guest.calls, []);
+  for (const invalid of [folderUrl, 'gdrive://synthetic_sheet_1234', 'synthetic_sheet_1234', '/tmp/report.xlsx']) {
+    assert.equal((await executeRemove(guest, invalid)).code, 'EDITORS_TARGET_INVALID');
+  }
+  assert.throws(() => parser(remove, { url: sheetUrl, confirm: true }), /EDITORS_SPEC_INVALID/u);
   const ambiguous = fixture({ duplicate: true });
   await assert.rejects(ambiguous.run(), { code: 'EDITORS_UI_UNSUPPORTED', stage: 'drive_general_access' });
   assert.ok(ambiguous.calls.every(op => op === 'read-text'));

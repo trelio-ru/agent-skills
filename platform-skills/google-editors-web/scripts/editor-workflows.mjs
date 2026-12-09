@@ -389,6 +389,14 @@ function driveOrEditorLink(value) {
   return editorLink(url.href);
 }
 
+function driveOpenTarget(id, link) {
+  const open = new URL('/open', DRIVE);
+  open.searchParams.set('id', id);
+  const resourceKey = link && new URL(link.navigationUrl ?? link.url).searchParams.get('resourcekey');
+  if (resourceKey) open.searchParams.set('resourcekey', resourceKey);
+  return { id, url: open.href, openByDriveId: true };
+}
+
 function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_layout: layout, documentTabScope, ...extra }) {
   if (Object.keys(extra).length || url == null && id == null
     || url != null && typeof url !== 'string'
@@ -422,11 +430,7 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
   // The format describes the output, not the type or identity of the source.
   // Let the selected account's Drive open the native editor for this ID.
   // A shortcut to any other ID still fails the normal browser identity check.
-  const open = new URL('/open', DRIVE);
-  open.searchParams.set('id', link?.id ?? id);
-  const resourceKey = link && new URL(link.navigationUrl ?? link.url).searchParams.get('resourcekey');
-  if (resourceKey) open.searchParams.set('resourcekey', resourceKey);
-  return { ...options, id: link?.id ?? id, url: open.href, openByDriveId: true };
+  return { ...options, ...driveOpenTarget(link?.id ?? id, link) };
 }
 
 const commentEditorAddresses = [
@@ -485,7 +489,7 @@ export const workflowCommands = Object.freeze([
   'insert-sheet-rows', 'insert-sheet-columns',
   'batch-update-spreadsheet',
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
-  'read-drive-folder', 'read-presentation', 'create-presentation',
+  'read-drive-folder', 'read-presentation', 'create-presentation', 'remove-public-link-access',
   'insert-presentation-slides', 'batch-update-presentation',
   'read-document-structure', 'find-exported-document-range', 'read-presentation-structure',
   'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts', 'read-sheet-cells', 'create-drive-folder', 'export-slide-thumbnail',
@@ -1602,6 +1606,12 @@ export function parseWorkflow(name, raw) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     return { ...parseWorkflow(name, JSON.stringify({ url })), metadataFields: selected };
+  }
+  if (name === 'remove-public-link-access') {
+    if (typeof spec.url !== 'string' || Object.keys(spec).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const link = driveOrEditorLink(spec.url);
+    if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return link.kind === 'drive-file' ? driveOpenTarget(link.id, link) : link;
   }
   if (name === 'read-drive-metadata' && ['access', 'general_access', 'trash'].includes(spec.view)) {
     if (Object.keys(spec).some(key => !['url', 'view', 'title'].includes(key)) || typeof spec.url !== 'string'
@@ -2880,6 +2890,30 @@ function parseDriveShare(spec, verifyOnly) {
   return { ...target, email, permission, notifyPeople };
 }
 
+async function removeDrivePublicLinkAccess(editor, labelledButton) {
+  if (!editor.controlMatchEnabled || !labelledButton) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+  if (editor.spec.openByDriveId) {
+    editor.stage = 'drive_general_access';
+    const opened = await editor.reopen();
+    const link = editorLink(opened.documentReference);
+    // The verified Drive redirect must resolve to an editor for the same
+    // ID. The ordinary Drive viewer has a different permission surface.
+    if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    }
+    const resolved = new Editor(editor.perform, link, editor.platform);
+    resolved.controlMatchEnabled = editor.controlMatchEnabled;
+    resolved.pinSession(opened);
+    editor = resolved;
+  }
+  const result = await readDriveGeneralAccess(editor, labelledButton, { verifyPrivateOpener: true });
+  if (result.visibleAccess.audience !== 'restricted') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  // The dialog and the separately verified private toolbar agree. The
+  // public mode alone cannot attribute a grant to this file: Google can
+  // inherit it from a parent. Do not select or save a change for that case.
+  return { ...result, changed: false, outcome: 'verified' };
+}
+
 const nativeShareOpeners = Object.freeze({ role: 'button', labels: [
   'Share', 'Поделиться', 'Настройки доступа', ...privateEditorShareControl.labels,
 ] });
@@ -2904,16 +2938,20 @@ function visibleGeneralAccessDialog(frame, title) {
   return matchingModes.length === 1 && matchingModes[0].label === mode ? displayShareAudiences.get(mode) : null;
 }
 
-async function readDriveGeneralAccess(editor, labelledButton, { requireEditorToolbar = false } = {}) {
+async function readDriveGeneralAccess(editor, labelledButton, { requireEditorToolbar = false, verifyPrivateOpener = false } = {}) {
   if (!editor.controlMatchEnabled || !labelledButton) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
   const opened = await editor.openExactEditor();
   editor.stage = 'drive_general_access';
   const title = visibleEditorTitle(opened.title, editor.spec.kind);
   if (!title) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   let audience = visibleGeneralAccessDialog(opened, title);
+  // A pre-opened dialog can contain unsaved choices. Verification of an
+  // already-private file requires its native toolbar before a fresh open.
+  if (verifyPrivateOpener && audience) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   if (!audience) {
-    const frame = requireEditorToolbar ? opened : await editor.observe({ controlMatch: nativeShareOpeners });
-    const opening = frame.controls.filter(item => item.role === 'button' && nativeShareOpeners.labels.includes(item.label));
+    const opener = verifyPrivateOpener ? privateEditorShareControl : nativeShareOpeners;
+    const frame = requireEditorToolbar ? opened : await editor.observe({ controlMatch: opener });
+    const opening = frame.controls.filter(item => item.role === 'button' && opener.labels.includes(item.label));
     const lines = driveShareLines(frame);
     // The pending form can have a submit button labelled Share too. The
     // verified reader must never press it when opening or reconciling access.
@@ -8960,6 +8998,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'upload-drive-file-version') return uploadDriveFileVersion(editor, spec);
   if (name === 'move-drive-file') return moveDriveFile(editor, spec, embeddedItemActions);
   if (name === 'trash-drive-file') return trashDriveFile(editor, spec, selectedControlMatch);
+  if (name === 'remove-public-link-access') return removeDrivePublicLinkAccess(editor, labelledButton);
   if (name === 'read-drive-metadata' && spec.view === 'trash') return readDriveTrashTarget(editor, spec, selectedControlMatch);
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);

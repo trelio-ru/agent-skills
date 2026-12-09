@@ -79,7 +79,7 @@ const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'open-man
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows',
   'get-document', 'read-document', 'export-file', 'verify-drive-share', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
-  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
+  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata', 'remove-public-link-access',
   'list-drive-file-versions', 'fetch-drive-file-version',
   'read-drive-profile', 'list-shared-drives', 'read-sheet-cells', 'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts',
   ...driveRowCommands, ...driveCollectionCommands]);
