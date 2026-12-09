@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
 
@@ -33,7 +34,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   const directory = await mkdtemp(join(tmpdir(), 'ordinary-drive-copy-'));
   t.after(() => rm(directory, { force: true, recursive: true }));
   const spec = parse(command, { url: original, sourceFolderUrl: folderId, destinationFolderUrl: folder });
-  assert.throws(() => parse(command, { url: original }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parse(command, { url: original, sourceFolderUrl: null }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse(command, { url: original, sourceFolderUrl: folderId, destinationFolderUrl: root }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse(command, { url: editorUrl('document', sourceId), sourceFolderUrl: folderId }), /EDITORS_SPEC_INVALID/u);
   assert.equal(parse(command, { url: original, sourceFolderUrl: 'root' }).sourceFolder.url, root);
@@ -42,11 +43,13 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
 
   function fixture({ cross = false, named = false, wrongFolder = false, wrongPlacement = false, lostMoveReply = false,
     loseOriginal = false, changeAccess = false, lostReply = false, wrongBytes = false, shiftSelection = false,
-    emptyClipboard = 0, copyLabel = 'Make a copy', existing = false, generic = false } = {}) {
+    emptyClipboard = 0, copyLabel = 'Make a copy', existing = false, generic = false,
+    sourceParent = folder, missingSource = false, misleadingLink = false, otherSession = false } = {}) {
     let url = original, selected, menu = false, copyClicks = 0, downloads = 0;
     let panel, details, rename, renamed = copyTitle;
     const trace = { moves: [], names: [], clipboardMisses: 0, destinationVerified: false };
-    const identifiers = [], locationReads = [], rows = [[otherId, sourceTitle], [sourceId, sourceTitle], ['old_drive_copy_01', copyTitle]];
+    const identifiers = [], locationReads = [], rows = [[otherId, sourceTitle], ['old_drive_copy_01', copyTitle]];
+    if (!missingSource) rows.splice(1, 0, [sourceId, sourceTitle]);
     if (existing) rows.push([copyId, copyTitle]);
     const destinationRows = [[acrossNeighbor, named ? newTitle : copyTitle]];
     const ready = () => ({ state: 'ready', sessionId: 'native-copy-test' });
@@ -55,7 +58,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     const readbackTitle = () => url === original ? sourceTitle : url === copied ? renamed : 'Destination';
     async function perform(op, args) {
       if (op === 'navigate') {
-        assert.ok([original, copied, folder, across].includes(args.url));
+        assert.ok([original, copied, sourceParent, across].includes(args.url));
         url = args.url;
         locationReads.push(url);
         menu = false;
@@ -69,11 +72,11 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           details = true;
           return observe();
         } else if (args.x === 50) {
-          assert.equal(url, folder);
+          assert.equal(url, sourceParent);
           assert.equal(selected, sourceId);
           menu = true;
         } else if (args.x === 60) {
-          assert.equal(url, folder);
+          assert.equal(url, sourceParent);
           assert.equal(selected, sourceId);
           assert.ok(menu);
           if (cross) assert.ok(trace.destinationVerified);
@@ -125,7 +128,10 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           trace.clipboardMisses++;
           return { ...ready(), state: 'error', reason: 'clipboard_empty' };
         }
-        return { ...ready(), kind: 'trelio.browser-copied-reference/v1', url: viewer(selected) };
+        // Simulate a shortcut whose link resolves to the requested file.
+        // That still cannot prove the identity of the selected Drive row.
+        return { ...ready(), kind: 'trelio.browser-copied-reference/v1',
+          url: viewer(misleadingLink && selected === otherId ? sourceId : selected) };
       }
       if (op === 'download-attachment') {
         assert.equal(args.internalDriveRead, true);
@@ -142,12 +148,12 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       let controls;
       let text = '';
       if (args.controlMatch) {
-        assert.equal(args.expectedPageUrl, folder);
+        assert.equal(args.expectedPageUrl, sourceParent);
         const { role, labels, requiredSelection } = args.controlMatch;
         assert.deepEqual(requiredSelection, { role: 'row', attribute: 'data-id', value: sourceId });
         if (role === 'button') {
           assert.ok(labels.includes('More actions'));
-          controls = [control(role, 'More actions', 50)];
+          controls = selected === requiredSelection.value ? [control(role, 'More actions', 50)] : [];
         } else {
           assert.ok(menu && labels.includes(copyLabel));
           controls = shiftSelection ? [] : [control(role, copyLabel, 60)];
@@ -182,7 +188,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         }
         controls = rowsHere().map(([id, name], index) => ({ ...control('row', name, index + 1, 100),
           rowIndex: index + 1, selected: selected === id }));
-      } else if (url === across || url === folder) {
+      } else if (url === across || url === sourceParent) {
         controls = selected ? [control('button', 'Copy link', 20)] : [];
         if (url === across) controls.push(control('button', details ? 'Hide details' : 'View details', 40));
       } else if (rename) {
@@ -197,6 +203,8 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         frameId: 'frame', title: readbackTitle() + ' - Google Drive', text,
         controls: controls.filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())),
         scanLimited: false, nextOffset: null, nextControlsOffset: null,
+        ...(url === root ? { pageVerified: args.expectedPageUrl === root,
+          ...(otherSession ? { sessionId: 'another-private-session' } : {}) } : {}),
         ...(args.embeddedControlPath ? { embeddedControlPath: args.embeddedControlPath } : {}),
         ...(args.embeddedTextPath ? { embeddedTextPath: args.embeddedTextPath } : {}),
         ...(args.controlView === 'rows' ? { rowViewport: { rowCount: rowsHere().length, top: 0, remaining: 0, height: 100 } } : {}),
@@ -249,6 +257,44 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   await writeHost(hostUrl, markers, false);
   await writeHost(genericHostUrl, [...markers.filter(name => name !== 'DRIVE_MOVE_FOLDER'), 'EMBEDDED_ITEM_ACTION'], true);
   const host = await import(hostUrl), genericHost = await import(genericHostUrl);
+  const packageDir = join(directory, 'package');
+  const artifact = JSON.parse(buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url))).packageBytes);
+  for (const item of artifact.files) {
+    const target = pathToFileURL(join(packageDir, item.path));
+    await mkdir(new URL('.', target), { recursive: true });
+    await writeFile(target, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const packaged = await import(pathToFileURL(join(packageDir, 'trelio-google-editors.mjs')).href);
+  for (const { input = {}, options, error } of [
+    { options: { lostReply: true } },
+    { input: { new_title: newTitle, parent_folder: 'root' }, options: { named: true } },
+    { input: { new_title: newTitle, parent_folder: acrossId }, options: { named: true, cross: true } },
+    { options: { missingSource: true }, error: 'EDITORS_TARGET_UNVERIFIED' },
+    { options: { missingSource: true, misleadingLink: true }, error: 'EDITORS_UI_UNSUPPORTED' },
+    { options: { otherSession: true }, error: 'EDITORS_SESSION_CHANGED' },
+  ]) {
+    const scenario = fixture({ sourceParent: root, ...options });
+    host.useFixture(scenario.perform);
+    const result = await packaged.runEditors([command, '--spec', JSON.stringify({ url: original, ...input })], {
+      TRELIO_SKILL_ID: 'google-editors-web', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"one-private-account"}',
+      TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+    });
+    if (error) {
+      assert.equal(result.code, error);
+      assert.equal(result.outcome, 'not_dispatched');
+      assert.equal(scenario.clickCount(), 0);
+      assert.deepEqual(scenario.trace.moves, []);
+      continue;
+    }
+    assert.deepEqual(result, { schemaVersion: 1, state: 'ready', ...expected,
+      name: options.named ? newTitle : copyTitle, parentUrl: options.cross ? across : root });
+    assert.equal(scenario.clickCount(), 1);
+    assert.ok(scenario.rows.some(([id]) => id === sourceId));
+    const copyRows = options.cross ? scenario.destinationRows : scenario.rows;
+    assert.ok(copyRows.some(([id]) => id === copyId));
+    assert.deepEqual(scenario.trace.moves, options.cross ? [[copied, acrossId]] : []);
+    assert.deepEqual(scenario.trace.names, options.named ? [newTitle] : []);
+  }
   for (const options of [{}, { emptyClipboard: 1 }, { emptyClipboard: 2 }, { named: true, lostMoveReply: true },
     { wrongFolder: true }, { wrongBytes: true }, { wrongPlacement: true },
     { loseOriginal: true }, { changeAccess: true }, { generic: true }, { generic: true, wrongPlacement: true }]) {

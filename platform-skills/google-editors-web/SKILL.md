@@ -97,7 +97,7 @@ metadata:
   `{url, sourceFolderUrl, destinationFolderUrl}`. Источник — папка или `root`.
 - `trash-drive-file {url, folderUrl?}` отправляет точный файл в Корзину.
 - `create-file` — `{mime_type, title, parent_folder_id?}`. В папке сверяет новый ID.
-- `copy-file` — `{url, new_title?, parent_folder?}`. Для обычного файла добавь `sourceFolderUrl`.
+- `copy-file` — `{url, new_title?, parent_folder?}`. Для вложенного обычного файла нужен `sourceFolderUrl`.
 - `create-presentation-from-template` — `template_presentation_id`/`template_presentation_url`,
   `title?`, `parent_folder_id?`. При `unknown` сверь `reference` и обе папки.
 - `duplicate-sheet-in-new-spreadsheet` — `{url, sheet, newTitle, newSheetName?}`

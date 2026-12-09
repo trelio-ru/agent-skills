@@ -1652,8 +1652,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'copy-file' && ['new_title', 'parent_folder'].some(key => Object.hasOwn(spec, key))) {
     const { url, new_title: title, parent_folder: parent, sourceFolderUrl, ...extra } = spec;
     if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    // Both shapes reach the existing copy and placement checks. Ordinary
-    // Drive files still require the skill's explicit source folder.
+    // Both shapes reach the same native copy and placement checks.
     spec = { url, ...(title == null ? {} : { newTitle: title }),
       ...(parent == null ? {} : { destinationFolderUrl: parent }), ...(sourceFolderUrl === undefined ? {} : { sourceFolderUrl }) };
   }
@@ -2126,8 +2125,12 @@ export function parseWorkflow(name, raw) {
   }
   const ordinaryCopy = name === 'copy-file' && link.kind === 'drive-file';
   if (ordinaryCopy) {
-    if (typeof spec.sourceFolderUrl !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
-    const sourceFolder = copyFolderAddress(spec.sourceFolderUrl);
+    // The connector has no source-folder field. The personal root is the
+    // only candidate available without a folder ID; the workflow still has
+    // to prove membership there and bind the selected row to the file ID.
+    const { sourceFolderUrl = 'root' } = spec;
+    if (typeof sourceFolderUrl !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const sourceFolder = copyFolderAddress(sourceFolderUrl);
     // The move picker binds a named destination to its folder ID. My Drive
     // can still be the source, including for a copy that stays in the root.
     if ((destinationFolder?.collection || spec.destination === 'my_drive') && !sourceFolder.collection) {
