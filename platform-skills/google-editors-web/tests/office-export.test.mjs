@@ -653,6 +653,16 @@ test('Sheets assigns mixed values, formulas and clears with ordered nonoverlappi
     { values: [field('number', 2), field('formula', '=A3+10'), field('string', '=literal')] },
     { values: [field('number', 3), field('formula', '=A4+10'), field('bool', true)] },
   ] } };
+  const start = { updateCells: { fields: 'userEnteredValue', start: { sheetId: 0, rowIndex: 2, columnIndex: 1 }, rows: [
+    { values: [field('number', 17), {}, field('formula', '=B3+1')] },
+    {},
+    { values: [field('bool', false), field('string', 'end')] },
+    { values: [] },
+  ] } };
+  const skip = { updateCells: { ...start.updateCells, rows: [{}, { values: [] }] } };
+  const shorterAppend = { appendCells: { ...append.appendCells, rows: [
+    append.appendCells.rows[0], { values: append.appendCells.rows[1].values.slice(0, 2) },
+  ] } };
   const updateBlocks = [
     ['B3:B4', { B3: ['formula', '=A1+1'], B4: ['formula', '=C3+1'] }],
     ['C3:D4', { C3: ['number', 7], D3: ['string', '=literal'], C4: ['string', '001'], D4: ['blank', ''] }],
@@ -663,6 +673,12 @@ test('Sheets assigns mixed values, formulas and clears with ordered nonoverlappi
     ['B3:B4', { B3: ['formula', '=A3+10'], B4: ['formula', '=A4+10'] }],
     ['C3:C4', { C3: ['string', '=literal'], C4: ['bool', true] }],
   ];
+  const startBlocks = [
+    ['B3:C3', { B3: ['number', 17], C3: ['blank', ''] }],
+    ['D3', { D3: ['formula', '=B3+1'] }],
+    ['B5:C5', { B5: ['bool', false], C5: ['string', 'end'] }],
+  ];
+  const shorterAppendBlocks = [...appendBlocks.slice(0, 2), ['C3', { C3: ['string', '=literal'] }]];
   const plan = request => parseWorkflow(command, JSON.stringify({ spreadsheet_id, requests: [request] }));
   const archiveRows = cells => {
     const data = Object.entries(cells).sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)) || a.localeCompare(b));
@@ -675,12 +691,17 @@ test('Sheets assigns mixed values, formulas and clears with ordered nonoverlappi
     };
     return '<worksheet><sheetData>' + data.map(entry => '<row>' + cell(entry) + '</row>').join('') + '</sheetData></worksheet>';
   };
-  for (const mode of ['update', 'append', 'formula_as_text', 'formula_validation_lost', 'concurrent', 'merged']) await t.test(mode, async () => {
-    const appending = mode === 'append';
-    const expected = appending ? appendBlocks : updateBlocks;
-    const request = appending ? append : update;
+  for (const mode of ['update', 'append', 'formula_as_text', 'formula_validation_lost', 'concurrent', 'merged', 'ragged_start',
+    'ragged_append', 'ragged_touched_merge', 'all_omitted']) await t.test(mode, async () => {
+    const appending = ['append', 'ragged_append'].includes(mode);
+    const raggedStart = ['ragged_start', 'ragged_touched_merge'].includes(mode);
+    const expected = mode === 'all_omitted' ? [] : raggedStart ? startBlocks
+      : mode === 'ragged_append' ? shorterAppendBlocks : appending ? appendBlocks : updateBlocks;
+    const request = mode === 'all_omitted' ? skip : raggedStart ? start
+      : mode === 'ragged_append' ? shorterAppend : appending ? append : update;
     const book = { A1: ['number', 3], B2: ['formula', '=""'],
-      ...(!appending && { D4: ['formula', '=A1'], B5: ['number', 9], C5: ['string', 'old'], D5: ['formula', '=A1+3'] }) };
+      ...(!appending && { D4: ['formula', '=A1'], B5: ['number', 9], C5: ['string', 'old'], D5: ['formula', '=A1+3'] }),
+      ...(raggedStart && { C3: ['number', 99], B4: ['number', 23] }) };
     const identity = { state: 'ready', sessionId: 'mixed-workbook-fixture', documentReference: url };
     const calls = [];
     let neighbor = 900, serial = 0, modeView = 'editor', address = 'A1', selected = 'A1', downloads = 0;
@@ -731,6 +752,8 @@ test('Sheets assigns mixed values, formulas and clears with ordered nonoverlappi
         'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
         'xl/worksheets/sheet1.xml': archiveRows(book).replace('</worksheet>',
           (mode === 'merged' ? '<mergeCells><mergeCell ref="D4:D5"/></mergeCells>' : '')
+          + (mode === 'ragged_start' ? '<mergeCells><mergeCell ref="B4:C4"/></mergeCells>' : '')
+          + (mode === 'ragged_touched_merge' ? '<mergeCells><mergeCell ref="B5:C5"/></mergeCells>' : '')
           + (mode === 'formula_validation_lost' && calls.length === 0
             ? '<dataValidations><dataValidation type="whole" sqref="B3"><formula1>7</formula1></dataValidation></dataValidations>' : '')
           + '</worksheet>'),
@@ -742,14 +765,23 @@ test('Sheets assigns mixed values, formulas and clears with ordered nonoverlappi
         sha256: createHash('sha256').update(current).digest('hex') };
     };
     const result = executeWorkflow(command, plan(request), fake, { platform: 'linux' });
-    if (['update', 'append'].includes(mode)) {
+    if (['update', 'append', 'ragged_start', 'ragged_append'].includes(mode)) {
       const range = appending ? 'A3:C4' : 'B3:D5';
       assert.deepEqual((await result).batch.steps, [{ request: appending ? 'appendCells' : 'updateCells', sheetId: 0, range, outcome: 'verified' }]);
       assert.deepEqual(calls, expected.map(([range]) => range));
       assert.deepEqual([book.B2, neighbor], [['formula', '=""'], 900]);
-      if (appending) assert.deepEqual(book.C4, ['bool', true]);
+      if (mode === 'ragged_start') {
+        assert.deepEqual([book.B4, book.D4, book.D5], [['number', 23], ['formula', '=A1'], ['formula', '=A1+3']]);
+        assert.equal(book.C3, undefined);
+      } else if (mode === 'ragged_append') assert.equal(book.C4, undefined);
+      else if (appending) assert.deepEqual(book.C4, ['bool', true]);
       else assert.ok(!book.D4 && !book.B5 && !book.C5 && !book.D5);
-    } else if (mode === 'merged') {
+    } else if (mode === 'all_omitted') {
+      assert.equal((await result).batch.steps[0].outcome, 'unchanged');
+      assert.deepEqual(book.D4, ['formula', '=A1']);
+      assert.deepEqual(calls, []);
+      assert.equal(downloads, 1);
+    } else if (['merged', 'ragged_touched_merge'].includes(mode)) {
       await assert.rejects(result, { code: 'EDITORS_RANGE_MERGED', outcome: 'not_dispatched' });
       assert.deepEqual(calls, []);
     } else {

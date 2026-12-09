@@ -674,18 +674,18 @@ const verifySheetClipboardSize = html => {
 };
 
 function batchRows(input, rectangle) {
-  const source = rectangle && input === undefined ? [] : input;
-  const width = rectangle ? rectangle.right - rectangle.column : source?.[0]?.values?.length;
+  const source = input === undefined ? [] : input;
+  const rangeWidth = rectangle ? rectangle.right - rectangle.column : undefined;
   const height = rectangle ? rectangle.bottom - rectangle.row : source?.length;
-  if (!Array.isArray(source) || !width || !height || source.length > height) {
+  if (!Array.isArray(source) || source.length > height) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   let formulas = 0;
   const formulaColumns = [];
   const rows = source.map((row, rowIndex) => {
     if (!batchRecord(row, ['values'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    const values = rectangle && row.values === undefined ? [] : row.values;
-    if (!Array.isArray(values) || values.length > width || !rectangle && values.length !== width) {
+    const values = row.values === undefined ? [] : row.values;
+    if (!Array.isArray(values) || rangeWidth !== undefined && values.length > rangeWidth) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     return values.map((cell, columnIndex) => {
@@ -704,7 +704,11 @@ function batchRows(input, rectangle) {
       return text;
     });
   });
-  const clearMissing = rows.length < height || rows.some(row => row.length < width);
+  const width = rangeWidth ?? rows.reduce((largest, row) => Math.max(largest, row.length), 0);
+  // Only an explicit GridRange clears omitted RowData. An omitted trailing
+  // cell in a Start request has no write, while an explicit empty CellData
+  // still clears the entered value under this field mask.
+  const clearMissing = rectangle !== undefined && (rows.length < height || rows.some(row => row.length < width));
   if (clearMissing) {
     // Outside the XLSX grid an absent record cannot prove a cleared cell.
     if (rectangle.bottom > MAX_XLSX_ROW || rectangle.right > MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
@@ -849,7 +853,7 @@ function parseSheetBatch(spec) {
       const { rows, width, formulas, formulaColumns, clearMissing: padded } = batchRows(params.rows, target);
       clearMissing = padded;
       if (appending) {
-        if (!batchIndex(params.sheetId) || rows.at(-1).every(value => value === '')) {
+        if (!batchIndex(params.sheetId) || !rows.length || rows.at(-1).every(value => value === '')) {
           throw new EditorFailure('EDITORS_SPEC_INVALID');
         }
         target = { sheetId: params.sheetId, row: 0, column: 0, bottom: rows.length, right: width };
@@ -859,9 +863,18 @@ function parseSheetBatch(spec) {
         }
         const { sheetId, rowIndex: row = 0, columnIndex: column = 0 } = params.start;
         if (![sheetId, row, column].every(batchIndex)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+        // A trailing sequence with no CellData never increases the write
+        // area. Empty rows in the middle still advance the physical row.
+        while (rows.at(-1)?.length === 0) rows.pop();
+        if (!rows.length) {
+          if (row >= MAX_XLSX_ROW || column >= MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
+          return { action, sheetId, command: 'write-sheet-batch-blocks', spec: {
+            ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), blocks: [],
+          } };
+        }
         target = { sheetId, row, column, bottom: row + rows.length, right: column + width };
       }
-      if (formulas && (appending || formulas !== rows.length * width)) {
+      if (rows.some(values => values.length !== width) || formulas && (appending || formulas !== rows.length * width)) {
         if (target.bottom > MAX_XLSX_ROW || target.right > MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
         const address = sheetBatchTabUrl(link, target.sheetId);
         const bounds = { startRow: target.row + 1, endRow: target.bottom, startColumn: target.column + 1, endColumn: target.right };
@@ -3388,11 +3401,11 @@ function checkUnmergedSheetRange(archive, spec, stage) {
   const workbook = exportedWorkbookMetadata(archive, { deriveUsedRange: false });
   const target = workbook.find(sheet => sheet.name === spec.sheet);
   if (!target || target.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
-  const { bounds } = spec;
+  const areas = spec.blocks?.map(block => block.spec.bounds) ?? [spec.bounds];
   for (const range of target.mergedRanges) {
     const merged = parseRange(range, { maximumCells: Infinity });
-    if (bounds.startRow <= merged.endRow && merged.startRow <= bounds.endRow
-        && bounds.startColumn <= merged.endColumn && merged.startColumn <= bounds.endColumn) {
+    if (areas.some(bounds => bounds.startRow <= merged.endRow && merged.startRow <= bounds.endRow
+        && bounds.startColumn <= merged.endColumn && merged.startColumn <= bounds.endColumn)) {
       throw new EditorFailure('EDITORS_RANGE_MERGED', stage);
     }
   }
@@ -3555,6 +3568,7 @@ async function writeSheetFormulas(editor, spec) {
 
 async function writeSheetBatchBlocks(editor, spec) {
   let blocks = spec.blocks;
+  if (!blocks.length) return { outcome: 'unchanged' };
   let bounds = spec.bounds;
   if (spec.appendBounds) {
     editor.stage = 'append_blocks_target';
@@ -3569,12 +3583,12 @@ async function writeSheetBatchBlocks(editor, spec) {
     const shift = rectangle => ({ ...rectangle, startRow: rectangle.startRow + last, endRow: rectangle.endRow + last });
     bounds = shift(spec.appendBounds);
     if (bounds.endRow > MAX_XLSX_ROW) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
-    checkUnmergedSheetRange(archive, { ...spec, bounds }, editor.stage);
     blocks = blocks.map(block => {
       const bounds = shift(block.spec.bounds);
       const address = sheetBatchRange(bounds);
       return { ...block, spec: { ...block.spec, bounds, range: address, address } };
     });
+    checkUnmergedSheetRange(archive, { ...spec, bounds, blocks }, editor.stage);
   }
 
   const range = sheetBatchRange(bounds);
