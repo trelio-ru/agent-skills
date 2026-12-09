@@ -90,9 +90,8 @@ metadata:
 - `read-drive-profile` без параметров читает имя и адрес текущего аккаунта.
 - `rename-file` принимает `{url, newTitle, title?}` или `{fileId, name}`.
   ID сверяется до ввода и после сохранения. При `unknown` перечитай тот же файл.
-- `move-drive-file` принимает `{fileId, addParents, removeParents}` или
-  `{url, sourceFolderUrl, destinationFolderUrl}`.
-  Источник может быть `root`.
+- `move-drive-file` — `{fileId, addParents, removeParents}` или
+  `{url, sourceFolderUrl, destinationFolderUrl}`. Источник — папка или `root`.
 - `trash-drive-file {url, folderUrl?}` отправляет точный файл в Корзину.
 - `create-file` — `{mime_type, title, parent_folder_id?}`. В папке сверяет новый ID.
 - `copy-file` — `{url, new_title?, parent_folder?}`. Для обычного файла добавь `sourceFolderUrl`.
