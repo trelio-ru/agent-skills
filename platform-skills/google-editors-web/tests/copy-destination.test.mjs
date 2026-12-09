@@ -42,7 +42,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
 
   function fixture({ cross = false, named = false, wrongFolder = false, wrongPlacement = false, lostMoveReply = false,
     loseOriginal = false, changeAccess = false, lostReply = false, wrongBytes = false, shiftSelection = false,
-    emptyClipboard = 0, copyLabel = 'Make a copy', existing = false } = {}) {
+    emptyClipboard = 0, copyLabel = 'Make a copy', existing = false, generic = false } = {}) {
     let url = original, selected, menu = false, copyClicks = 0, downloads = 0;
     let panel, details, rename, renamed = copyTitle;
     const trace = { moves: [], names: [], clipboardMisses: 0, destinationVerified: false };
@@ -155,10 +155,16 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       } else if (args.embeddedControlPath) {
         if (!panel || panel === 'access') return { ...ready(), state: 'error', reason: 'stale_frame' };
         assert.equal(url, copied);
-        if (args.driveFolderChoice) {
-          const action = panel === 'results' ? 'select' : 'move';
-          assert.deepEqual(args.driveFolderChoice, { folderId: acrossId, action });
-          controls = action === 'select' ? [control('button', 'Select Drive folder', 83)] : [control('button', 'Move', 84)];
+        if (args.driveFolderChoice || args.embeddedItemAction) {
+          const activating = panel === 'results';
+          if (generic) {
+            assert.equal(args.driveFolderChoice, undefined);
+            assert.deepEqual(args.embeddedItemAction, { itemId: acrossId, action: activating ? 'activate' : 'confirm' });
+          } else {
+            assert.equal(args.embeddedItemAction, undefined);
+            assert.deepEqual(args.driveFolderChoice, { folderId: acrossId, action: activating ? 'select' : 'move' });
+          }
+          controls = activating ? [control('button', generic ? '' : 'Select Drive folder', 83)] : [control('button', 'Move', 84)];
         } else controls = panel === 'start' ? [control('button', 'Search', 81)] : [control('textbox', 'Search', 82)];
       } else if (args.embeddedTextPath) {
         if (existing && url === copied) text = 'File details\nType\nPlain text';
@@ -222,22 +228,36 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE',
     'EMBEDDED_TEXT', 'EMBEDDED_CONTROL_INPUT', 'DRIVE_MOVE_FOLDER', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS',
     'SELECTED_CONTROL_MATCH', 'COPIED_REFERENCE', 'LABELLED_BUTTON', 'ATTACHMENT_FILE', 'INTERNAL_DRIVE_READ'];
-  await writeFile(new URL(hostUrl), markers.map(name =>
+  const genericHostUrl = pathToFileURL(join(directory, 'protected-generic-browser.mjs')).href;
+  const writeHost = (url, capabilities, generic) => writeFile(new URL(url), capabilities.map(name =>
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    import assert from 'node:assert/strict';
     let perform;
     export function useFixture(value) { perform = value; }
-    export function runVisualSession({ operation, args }) { return perform(operation, args); }
+    export function runVisualSession({ operation, args, referenceRoutes }) {
+      const picker = referenceRoutes.find(route => route.prefix === '/file/d/');
+      assert.deepEqual(picker.inputPanelPaths, ['/picker/minpick/main']);
+      if (${generic}) {
+        assert.deepEqual(picker.embeddedItemActions, [{ path: '/picker/minpick/main', root: { tag: 'table', role: 'grid' },
+          item: { tag: 'tr' }, itemKey: 'data-target-folder-id', activation: [{ tag: 'td' }, { tag: 'th' }], activationKey: 'name',
+          confirmLabels: ['Переместить', 'Move'] }]);
+        assert.ok(referenceRoutes.filter(route => route.embeddedItemActions).every(route => route.suffix === '/view'));
+      } else assert.equal(picker.embeddedItemActions, undefined);
+      return perform(operation, args);
+    }
   `);
-  const host = await import(hostUrl);
+  await writeHost(hostUrl, markers, false);
+  await writeHost(genericHostUrl, [...markers.filter(name => name !== 'DRIVE_MOVE_FOLDER'), 'EMBEDDED_ITEM_ACTION'], true);
+  const host = await import(hostUrl), genericHost = await import(genericHostUrl);
   for (const options of [{}, { emptyClipboard: 1 }, { emptyClipboard: 2 }, { named: true, lostMoveReply: true },
     { wrongFolder: true }, { wrongBytes: true }, { wrongPlacement: true },
-    { loseOriginal: true }, { changeAccess: true }]) {
+    { loseOriginal: true }, { changeAccess: true }, { generic: true }, { generic: true, wrongPlacement: true }]) {
     const scenario = fixture({ cross: true, ...options });
-    host.useFixture(scenario.perform);
+    (options.generic ? genericHost : host).useFixture(scenario.perform);
     const result = await runEditors([command, '--spec', JSON.stringify({ url: original, sourceFolderUrl: folder,
       destinationFolderUrl: acrossId, ...(options.named ? { newTitle } : {}) })], {
       TRELIO_SKILL_ID: 'google-editors-web', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"one-private-account"}',
-      TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+      TRELIO_VISUAL_SESSION_MODULE_URL: options.generic ? genericHostUrl : hostUrl,
     });
     if (options.wrongFolder) {
       assert.equal(result.code, 'EDITORS_TARGET_UNVERIFIED');
@@ -286,14 +306,14 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   // two-folder read-back, without a copy or rename on either path.
   const move = 'move-drive-file';
   const movedFile = { kind: 'drive-file', id: copyId, url: copied, sourceFolderUrl: folder, destinationFolderUrl: across };
-  for (const options of [{ lostMoveReply: true }, { wrongPlacement: true }, { wrongFolder: true }, { wrongSource: true }]) {
+  for (const options of [{ lostMoveReply: true }, { wrongPlacement: true }, { wrongFolder: true }, { wrongSource: true }, { generic: true }, { generic: true, lostMoveReply: true }]) {
     const scenario = fixture({ cross: true, existing: true, ...options });
-    host.useFixture(scenario.perform);
+    (options.generic ? genericHost : host).useFixture(scenario.perform);
     const input = { fileId: copyId, addParents: acrossId, removeParents: options.wrongSource ? acrossId : folderId,
       name: null, file_uri: null, mime_type: null };
     const result = await runEditors([move, '--spec', JSON.stringify(input)], {
       TRELIO_SKILL_ID: 'google-editors-web', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"one-private-account"}',
-      TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+      TRELIO_VISUAL_SESSION_MODULE_URL: options.generic ? genericHostUrl : hostUrl,
     });
     assert.equal(scenario.clickCount(), 0);
     assert.deepEqual(scenario.trace.names, []);
@@ -335,7 +355,7 @@ test('native copy destinations accept exact folder links, native IDs and My Driv
   }
 });
 
-function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrongReadback, stagingFault, afterPicker } = {}) {
+function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrongReadback, stagingFault, afterPicker, generic } = {}) {
   const type = kind[command];
   const original = editorUrl(type, sourceId), copied = editorUrl(type, copyId), other = editorUrl(type, otherId);
   const viewer = 'https://drive.google.com/file/d/' + copyId + '/view';
@@ -388,13 +408,16 @@ function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrong
       if (!args.embeddedControlPath && view === 'access') {
         add('button', 'Change access', () => { trace.confirms++; });
       } else if (!args.embeddedControlPath) add('button', 'Move', () => { panel = 'start'; });
-      else if (args.driveFolderChoice) {
+      else if (args.driveFolderChoice || args.embeddedItemAction) {
         assert.equal(panel, 'results');
-        const { folderId: expected, action } = args.driveFolderChoice;
+        assert.equal(Boolean(args.embeddedItemAction), Boolean(generic));
+        const { itemId: expected, action } = args.embeddedItemAction ?? {
+          itemId: args.driveFolderChoice.folderId, action: args.driveFolderChoice.action === 'select' ? 'activate' : 'confirm',
+        };
         assert.equal(expected, folderId);
-        if (action === 'select') add('button', 'Select Drive folder', () => { selectedFolder = expected; });
+        if (action === 'activate') add('button', generic ? '' : 'Select Drive folder', () => { selectedFolder = expected; });
         else {
-          assert.equal(action, 'move');
+          assert.equal(action, 'confirm');
           assert.equal(selectedFolder, expected);
           add('button', 'Move', () => {
             trace.moves.push({ from: url, idOfDestination: selectedFolder });
@@ -566,6 +589,8 @@ test('copy and template placement retain the exact ID even with an existing same
   for (const [command, options, destinationFolderUrl] of [
     ['copy-file', { failPopup: true }, folder],
     ['create-presentation-from-template', {}, folder],
+    ['create-presentation-from-template', { generic: true }, folder],
+    ['copy-file', { generic: true, changeAccess: true }, folder],
     ['create-presentation-from-template', {}, 'root'],
     ['create-presentation-from-template', { changeAccess: true }, folder],
     ['copy-file', { wrongReadback: true }, folder],
@@ -580,7 +605,7 @@ test('copy and template placement retain the exact ID even with an existing same
     const { spec } = parseCommand([command, '--spec', JSON.stringify(input)]);
     assert.deepEqual(spec, parse(command, legacy));
     assert.equal(spec.destinationFolder.url, destinationFolderUrl === 'root' ? root : folder);
-    const run = executeWorkflow(command, spec, perform, { driveCollectionControls: true, driveRootPicker: true });
+    const run = executeWorkflow(command, spec, perform, { driveCollectionControls: true, driveRootPicker: true, embeddedItemActions: options.generic });
     if (options.wrongDestination) {
       await assert.rejects(run, { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
       assert.equal(trace.copies, 0);

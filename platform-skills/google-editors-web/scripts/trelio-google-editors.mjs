@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, pickerFieldLabels, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
+import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMoveLabels, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, pickerFieldLabels, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
 export const SKILL_VERSION = '1.4.1';
@@ -35,6 +35,12 @@ const presentationOrderedItems = {
   idPath: [{ tag: 'g' }, { tag: 'svg' }, { tag: 'g' }, { tag: 'g' }],
   idPrefix: 'filmstrip-slide-',
   indexSeparator: '-',
+};
+// The signed provider alone names the rendered picker fields. The host
+// compares their opaque identity without exposing the row or reading a list.
+const driveMoveItemAction = {
+  path: driveMovePickerPath, root: { tag: 'table', role: 'grid' }, item: { tag: 'tr' }, itemKey: 'data-target-folder-id',
+  activation: [{ tag: 'td' }, { tag: 'th' }], activationKey: 'name', confirmLabels: driveMoveLabels,
 };
 const startPages = {
   document: 'https://docs.google.com/document/u/0/',
@@ -255,7 +261,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     // The policy stays the same for every command in one signed owner session.
     // Drive uses the same read-only properties frame on exact viewer and
     // folder routes. Search results and the account home get no panel grant.
-    const driveMovePicker = embeddedInput && host.VISUAL_DRIVE_MOVE_FOLDER_API === 'trelio.visual-drive-move-folder/v1';
+    const embeddedItemActions = embeddedInput && host.VISUAL_EMBEDDED_ITEM_ACTION_API === 'trelio.visual-embedded-item-action/v1';
+    const driveMovePicker = embeddedInput && (embeddedItemActions || host.VISUAL_DRIVE_MOVE_FOLDER_API === 'trelio.visual-drive-move-folder/v1');
     const sessionReferences = referenceRoutes.map(route => {
       if (revisionHistory && route.origin === 'https://docs.google.com' && route.suffix === '/edit') {
         route = { ...route, readGoogleRevisions: true };
@@ -264,7 +271,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         ...(orderedItemsEnabled ? { orderedItems: presentationOrderedItems } : {}) };
       if (embeddedText && route.origin === 'https://drive.google.com' && (route.suffix === '/view' || route.prefix.endsWith('/folders/'))) {
         return { ...route, readPanelPaths: [drivePropertiesPath],
-          ...(driveMovePicker && route.suffix === '/view' ? { controlPanelPaths: [driveMovePickerPath], inputPanelPaths: [driveMovePickerPath] } : {}) };
+          ...(driveMovePicker && route.suffix === '/view' ? { controlPanelPaths: [driveMovePickerPath], inputPanelPaths: [driveMovePickerPath],
+            ...(embeddedItemActions ? { embeddedItemActions: [driveMoveItemAction] } : {}) } : {}) };
       }
       if (embeddedInput && route.prefix === '/spreadsheets/d/') {
         return { ...route, controlPanelPaths: [sheetPickerPath], inputPanelPaths: [sheetPickerPath] };
@@ -392,7 +400,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       const result = await executeWorkflow(operation, parsed.spec, perform, {
         driveCollectionControls, driveFolderDetails, labelledButton, internalOfficeExports, temporaryDownloads, sheetPdfExport,
-        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory,
+        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, embeddedItemActions,
       });
       if (['trelio.browser-file/v1', 'trelio.browser-png-file/v1', 'trelio.visual-browser/v1'].includes(result.kind)) return result;
       return { schemaVersion: 1, state: 'ready', ...result };

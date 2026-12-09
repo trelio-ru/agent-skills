@@ -22,6 +22,7 @@ const officeImport = Object.freeze({
 const officeFormat = name => /\.(docx|xlsx|pptx)$/iu.exec(name)?.[1]?.toLowerCase();
 export const drivePropertiesPath = '/odp/embed';
 export const driveMovePickerPath = '/picker/minpick/main';
+export const driveMoveLabels = Object.freeze(['Переместить', 'Move']);
 export const sheetPickerPath = '/picker';
 const UI = Object.freeze({
   edit: ['Edit', 'Правка'],
@@ -2190,10 +2191,10 @@ async function prepareDriveMoveDestination(editor, spec) {
   return { folder, name };
 }
 
-async function moveDriveFile(editor, spec) {
+async function moveDriveFile(editor, spec, embeddedItemActions) {
   const initial = await openDriveMetadata(editor, true);
   try {
-    return await moveDriveFileFromVerifiedSource(editor, spec, initial);
+    return await moveDriveFileFromVerifiedSource(editor, spec, initial, undefined, embeddedItemActions);
   } catch (error) {
     // Only read-back can resolve a possible move. Give the caller the same
     // file reference and folders that were verified before the picker input.
@@ -2205,7 +2206,7 @@ async function moveDriveFile(editor, spec) {
   }
 }
 
-async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination) {
+async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination, embeddedItemActions) {
   const result = { outcome: 'verified', kind: initial.kind, id: spec.id, url: initial.url, name: initial.name,
     sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
   const originalFolder = new Editor(editor.perform, spec.sourceFolder, editor.platform);
@@ -2218,15 +2219,14 @@ async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDe
   const { folder: destination, name: folderName } = preparedDestination
     ?? await prepareDriveMoveDestination(editor, spec.destinationFolder);
   editor.stage = 'drive_move_picker';
-  const moveLabels = ['Переместить', 'Move'];
-  const isMoveButton = item => item.role === 'button' && moveLabels.includes(item.label);
+  const isMoveButton = item => item.role === 'button' && driveMoveLabels.includes(item.label);
   const frame = await waitForDriveObservation(editor, await editor.reopen(), view =>
     view.nextControlsOffset !== null || view.controls.some(isMoveButton));
   const visible = frame.controls.filter(isMoveButton);
   // The viewer's URL settles before the toolbar mounts. Reuse the frame
   // that first proves the action is available, or narrow a paged result.
   const open = frame.nextControlsOffset === null && !frame.scanLimited && visible.length === 1
-    ? { frame, item: visible[0] } : await editor.localized(moveLabels, 'button');
+    ? { frame, item: visible[0] } : await editor.localized(driveMoveLabels, 'button');
   try {
     await editor.call('click', { frameId: open.frame.frameId, x: open.item.x, y: open.item.y, expectedButtonLabel: open.item.label });
   } catch (error) {
@@ -2245,12 +2245,17 @@ async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDe
 
   // The rendered name only finds the row. The Chromium adapter binds both
   // the selection and the final button to the ID of the intended folder.
-  const choice = (action, labels) => movePickerControl(editor, { driveFolderChoice: { folderId: spec.destinationFolder.id, action } },
-    item => item.role === 'button' && labels.includes(item.label));
-  await clickMovePickerControl(editor, () => choice('select', ['Select Drive folder']));
+  const choice = action => {
+    const itemId = spec.destinationFolder.id;
+    const key = embeddedItemActions ? { embeddedItemAction: { itemId, action } }
+      : { driveFolderChoice: { folderId: itemId, action: action === 'activate' ? 'select' : 'move' } };
+    const labels = action === 'activate' ? [embeddedItemActions ? '' : 'Select Drive folder'] : driveMoveLabels;
+    return movePickerControl(editor, key, item => item.role === 'button' && labels.includes(item.label));
+  };
+  await clickMovePickerControl(editor, () => choice('activate'));
   editor.stage = 'drive_move_readback';
   try {
-    try { await clickMovePickerControl(editor, () => choice('move', moveLabels)); }
+    try { await clickMovePickerControl(editor, () => choice('confirm')); }
     catch (error) {
       if (error.browser?.reason !== 'stale_frame') throw error;
     }
@@ -3404,7 +3409,7 @@ async function findEditorCopy(editor, temporaryTitle) {
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'copy_search', 'unknown');
 }
 
-async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive, { preparedDestination, driveRootPicker } = {}) {
+async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive, { preparedDestination, driveRootPicker, embeddedItemActions } = {}) {
   const revisionCopy = command === 'copy-file-revision';
   let stagingDialog;
   if (revisionCopy) {
@@ -3496,7 +3501,7 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
         const viewer = new Editor(editor.perform, driveMetadataSpec(copied, newTitle), editor.platform);
         viewer.sessionId = editor.sessionId;
         await moveDriveFileFromVerifiedSource(viewer, { ...viewer.spec, sourceFolder, destinationFolder: spec.destinationFolder },
-          { kind: copied.kind, url: copied.url, name: newTitle }, preparedDestination);
+          { kind: copied.kind, url: copied.url, name: newTitle }, preparedDestination, embeddedItemActions);
       } else {
         const root = new Editor(editor.perform, sourceFolder, editor.platform);
         root.sessionId = editor.sessionId;
@@ -5485,7 +5490,7 @@ async function selectDriveFileForAction(editor, initial) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
-async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, selectedControlMatch) {
+async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, selectedControlMatch, embeddedItemActions) {
   if (!driveCollectionControls || !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
   viewer.stage = 'drive_copy_original';
   const opened = viewer.verifyTitle(await viewer.reopen());
@@ -5556,7 +5561,7 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
         // Move only the byte-verified new ID. The shared move path checks
         // both parents and leaves any separate access question to the user.
         await moveDriveFileFromVerifiedSource(copy, { ...copy.spec, sourceFolder: spec.sourceFolder,
-          destinationFolder: spec.destinationFolder }, reference, preparedDestination);
+          destinationFolder: spec.destinationFolder }, reference, preparedDestination, embeddedItemActions);
         if (!await findDriveChild(folder, spec, title)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
       }
       return { outcome: 'verified', kind: reference.kind, id: reference.id, url: reference.url,
@@ -6513,7 +6518,7 @@ async function readDriveProfile(editor) {
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
   internalOfficeExports = false, temporaryDownloads = false, sheetPdfExport = true, controlMatchEnabled = false,
-  selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
+  selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true, embeddedItemActions = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -6550,13 +6555,13 @@ export async function executeWorkflow(name, spec, perform, {
     return bulkUpdateFileComments(editor, spec);
   }
   if (name === 'copy-file' && spec.kind === 'drive-file') {
-    return copyOrdinaryDriveFile(editor, spec, driveCollectionControls, selectedControlMatch);
+    return copyOrdinaryDriveFile(editor, spec, driveCollectionControls, selectedControlMatch, embeddedItemActions);
   }
   if (editorCopyCommands.includes(name)) {
     const preparedDestination = spec.destinationFolder && !spec.destinationFolder.collection
       ? await prepareDriveMoveDestination(editor, spec.destinationFolder) : undefined;
     return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
-      Boolean(spec.destinationFolder) || spec.kind === 'spreadsheets' && driveCollectionControls, { preparedDestination, driveRootPicker });
+      Boolean(spec.destinationFolder) || spec.kind === 'spreadsheets' && driveCollectionControls, { preparedDestination, driveRootPicker, embeddedItemActions });
   }
   if (name === 'copy-file-revision') return copyEditorFile(editor, spec, null, name, driveCollectionControls);
   if (name === 'duplicate-sheet-in-new-spreadsheet') return duplicateSheetInNewSpreadsheet(editor, spec);
@@ -6566,7 +6571,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'list-drive-file-versions') return listDriveFileVersions(editor, spec);
   if (name === 'fetch-drive-file-version') return fetchDriveFileVersion(editor, spec);
   if (name === 'upload-drive-file-version') return uploadDriveFileVersion(editor, spec);
-  if (name === 'move-drive-file') return moveDriveFile(editor, spec);
+  if (name === 'move-drive-file') return moveDriveFile(editor, spec, embeddedItemActions);
   if (name === 'trash-drive-file') return trashDriveFile(editor, spec, selectedControlMatch);
   if (name === 'read-drive-metadata' && spec.view === 'trash') return readDriveTrashTarget(editor, spec, selectedControlMatch);
   if (directRead) editor.stage = 'document_navigation';
