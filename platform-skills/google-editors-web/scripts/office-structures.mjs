@@ -896,7 +896,7 @@ function chartPlot(plot) {
     series };
 }
 
-export function* exportedWorkbookCharts(archive, sheetName) {
+export function* exportedWorkbookCharts(archive, sheetName, { summaryOnly = false } = {}) {
   const read = openOfficeParts(archive);
   const sheets = workbookSheets(read).filter(sheet => sheetName === undefined || sheetName === sheet.name);
   if (sheetName !== undefined && !sheets.length) throw Error('EDITORS_TARGET_UNVERIFIED');
@@ -914,12 +914,20 @@ export function* exportedWorkbookCharts(archive, sheetName) {
       const chart = chartChild({ inner: read(chartPart) }, 'chartSpace', 'chart');
       if (!chart) invalid();
       const properties = chartChild(frame, 'nvGraphicFramePr', 'cNvPr');
+      const { title, titleReference } = chartTitle(chartChild(chart, 'title'));
       // These identifiers are scoped to this export and sheet. They cannot
       // address an embedded chart in Google Sheets.
-      yield {
+      const summary = {
         sheet, sheetIndex, ...(chartSheet && { chartSheet }),
-        ...definedProperties([['exportId', properties?.attributes.id], ['exportName', properties?.attributes.name]]),
-        ...chartTitle(chartChild(chart, 'title')),
+        ...definedProperties([['exportId', properties?.attributes.id], ['title', title]]),
+      };
+      if (summaryOnly) {
+        yield summary;
+        continue;
+      }
+      yield {
+        ...summary,
+        ...definedProperties([['exportName', properties?.attributes.name], ['titleReference', titleReference]]),
         anchor: { type: localName(anchor.name), ...definedProperties([
           ['start', drawingCell(chartChild(anchor, 'from'))], ['end', drawingCell(chartChild(anchor, 'to'))],
           ['positionEmu', pickAttributes(chartChild(anchor, 'pos'), ['x', 'y'])],

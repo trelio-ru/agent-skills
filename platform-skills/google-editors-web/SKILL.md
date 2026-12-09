@@ -50,7 +50,7 @@ metadata:
 
 - `read-sheet-range` — `A:C`, `2:7`, `A5:B`, R1C1, имя диапазона или вкладка в кавычках.
   A1/R1C1 без имени и gid для `spreadsheet_id`/`spreadsheet_url` — первый видимый лист.
-- `read-workbook-structure` читает области, закрепления и объединения.
+- `read-workbook-structure` — `spreadsheet_id`/`spreadsheet_url`, `charts_only`, `include_conditional_format_rules`.
   `includeSheetIds` — ссылки видимых листов, `limit` — размер страницы,
   `view: "named-ranges"` — имена из XLSX.
 - `read-workbook-format-rules` читает условное форматирование.

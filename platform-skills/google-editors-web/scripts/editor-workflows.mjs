@@ -522,6 +522,18 @@ function spreadsheetLink(id, url) {
   return link;
 }
 
+function parseConnectorWorkbookMetadata({
+  spreadsheet_id: id, spreadsheet_url: url, charts_only: chartsOnly = false,
+  include_conditional_format_rules: includeRules = false, offset = 0, limit, ...extra
+}) {
+  if (Object.keys(extra).length || typeof chartsOnly !== 'boolean' || typeof includeRules !== 'boolean'
+    || !batchIndex(offset) || limit !== undefined && !positiveInteger(limit)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  return { ...spreadsheetLink(id, url), includeSheetIds: true, offset, limit,
+    connectorWorkbookMetadata: { chartsOnly, includeRules } };
+}
+
 const batchRecord = (value, fields) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).every(key => fields.includes(key));
 const batchIndex = value => Number.isSafeInteger(value) && value >= 0;
@@ -968,6 +980,10 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'read-workbook-structure' && ['spreadsheet_id', 'spreadsheet_url', 'charts_only',
+    'include_conditional_format_rules'].some(key => Object.hasOwn(spec, key))) {
+    return parseConnectorWorkbookMetadata(spec);
+  }
   if (name === 'replace-document-text-batch' && Object.hasOwn(spec, 'requests')) return parseConnectorDocumentBatch(spec);
   const connectorDocument = ['document_url', 'document_id', 'tab_id'].some(key => Object.hasOwn(spec, key));
   const connectorDocumentText = connectorDocument && (name === 'read-document' || name === 'read-document-section');
@@ -6424,7 +6440,25 @@ async function readPresentationStructure(editor, spec, orderedItems) {
   return resultPage(archive, withGoogleIds());
 }
 
-async function readWorkbookSheetReferences(editor, spec, archive) {
+function connectorWorkbookSheet(archive, sheet, { chartsOnly, includeRules }) {
+  const { name: title, index, state, chartSheet, frozenRows, frozenColumns, usedRange, mergedRanges, gid, url } = sheet;
+  const properties = {
+    title, index, hidden: state !== 'visible', ...(gid !== undefined && { sheetId: Number(gid) }),
+    ...(!chartSheet && { gridProperties: { frozenRowCount: frozenRows, frozenColumnCount: frozenColumns } }),
+  };
+  // Drawing IDs belong to this XLSX. Native sheet IDs come exclusively
+  // from the selected tab's verified browser reference.
+  const charts = Array.from(exportedWorkbookCharts(archive, title, { summaryOnly: chartsOnly }),
+    ({ sheet: _sheet, sheetIndex: _index, ...chart }) => chart);
+  if (chartsOnly) return { properties, charts };
+  return {
+    properties, charts, ...(url && { url }), ...(chartSheet ? { chartSheet } : { usedRange, mergedRanges }),
+    ...(includeRules && { conditionalFormats: Array.from(exportedWorkbookFormatRules(archive, title),
+      ({ sheet: _sheet, sheetIndex: _index, ...rule }) => rule) }),
+  };
+}
+
+async function readWorkbookSheetReferences(editor, spec, archive, opened) {
   const sheets = [...exportedWorkbookMetadata(archive)];
   const offset = spec.offset ?? 0;
   // Selecting each tab uses several browser observations. Keep the default
@@ -6476,9 +6510,15 @@ async function readWorkbookSheetReferences(editor, spec, archive) {
     editor.navigationUrl = original.href;
     await editor.reopen();
   }
-  const page = pageExport(items);
+  const connector = spec.connectorWorkbookMetadata;
+  const page = pageExport(connector ? items.map(sheet => connectorWorkbookSheet(archive, sheet, connector)) : items);
   const next = offset + (page.nextOffset ?? items.length);
-  return { representation: 'xlsx_export', items: page.items, nextOffset: next < sheets.length ? next : null };
+  const nextOffset = next < sheets.length ? next : null;
+  if (!connector) return { representation: 'xlsx_export', items: page.items, nextOffset };
+  const book = new URL(originalUrl);
+  const title = visibleEditorTitle(opened.title, 'spreadsheets');
+  return { representation: 'xlsx_export', spreadsheetId: spec.id, spreadsheetUrl: book.origin + book.pathname,
+    ...(title && { properties: { title } }), sheets: page.items, nextOffset };
 }
 
 function documentTabEvidence(editor, scope) {
@@ -6536,7 +6576,7 @@ function* nativeDocumentMatches(body, search, instance) {
   }
 }
 
-async function readOfficeStructure(name, editor, spec) {
+async function readOfficeStructure(name, editor, spec, opened) {
   if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') {
     const archive = await officeExport(editor, 'xlsx');
     const read = name === 'read-workbook-charts' ? exportedWorkbookCharts : exportedWorkbookFormatRules;
@@ -6547,7 +6587,7 @@ async function readOfficeStructure(name, editor, spec) {
     if (spec.view === 'named-ranges') {
       return { representation: 'xlsx_export', ...pageExport(exportedWorkbookNamedRanges(archive), spec.offset) };
     }
-    if (name === 'read-workbook-structure' && spec.includeSheetIds) return readWorkbookSheetReferences(editor, spec, archive);
+    if (name === 'read-workbook-structure' && spec.includeSheetIds) return readWorkbookSheetReferences(editor, spec, archive, opened);
     const { includeAnnotations, includeValidation, includeFormatting, cellFields } = spec;
     // The mask controls both the fields decoded from XLSX and the fields
     // returned. Legacy flags still apply to requests without a mask.
@@ -6641,9 +6681,9 @@ async function readConnectorDocumentText(editor, spec) {
   return { ...page, ...documentSection(text, offset, limit) };
 }
 
-async function readDirectDocument(name, editor, spec, orderedItemsEnabled) {
+async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opened) {
   if (name === 'read-presentation-structure') return readPresentationStructure(editor, spec, orderedItemsEnabled);
-  if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec);
+  if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec, opened);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   const allTabs = spec.documentTabScope === 'all';
   try {
@@ -6798,7 +6838,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (directRead) {
     editor.stage = 'document_read';
-    return readDirectDocument(name, editor, spec, orderedItemsEnabled);
+    return readDirectDocument(name, editor, spec, orderedItemsEnabled, opened);
   }
   if (name === 'inspect-file') return {
     kind: spec.kind, title: visibleEditorTitle(opened.title, spec.kind), url: editor.url,

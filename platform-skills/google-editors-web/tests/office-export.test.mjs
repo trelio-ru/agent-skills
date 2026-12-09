@@ -2884,14 +2884,19 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   const gids = { Morning: '77', Budget: '31', Summary: '0' };
   const book = 'https://docs.google.com/spreadsheets/d/synthetic_gid_book/edit';
   const tabUrl = name => `${book}#gid=${gids[name]}`;
+  const { 'xl/worksheets/_rels/sheet2.xml.rels': budgetRelationships, ...chartParts } = chartDrawingFixture();
   const exported = tabOrder => fixtureArchive({
+    ...chartParts,
+    [`xl/worksheets/_rels/sheet${tabOrder.indexOf('Budget') + 1}.xml.rels`]: budgetRelationships,
     'xl/workbook.xml': '<workbook><sheets>' + tabOrder.map((name, index) => `<sheet name="${name}" r:id="tab${index}" sheetId="${41 + index}"`
       + `${name === 'Archive' ? ' state="hidden"' : ''}/>`).join('')
       + '</sheets><definedNames><definedName name="Review">\'Morning\'!$A$2:$B$3</definedName>'
       + '<definedName name="Totals">Budget!$C$5</definedName></definedNames></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships>' + tabOrder.map((_, index) =>
       `<Relationship Id="tab${index}" Type="ooxml/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('') + '</Relationships>',
-    ...Object.fromEntries(tabOrder.map((_, index) => [`xl/worksheets/sheet${index + 1}.xml`, '<worksheet><sheetData/></worksheet>'])),
+    ...Object.fromEntries(tabOrder.map((name, index) => [`xl/worksheets/sheet${index + 1}.xml`,
+      '<worksheet><sheetData/>' + (name === 'Budget' ? '<conditionalFormatting sqref="D1:D3"><cfRule type="cellIs" priority="1" operator="greaterThan">'
+        + '<formula>7</formula></cfRule></conditionalFormatting><drawing r:id="drawing"/>' : '') + '</worksheet>'])),
   });
   const normal = exported(order), changed = exported(['Morning', 'Archive', 'Summary', 'Budget']);
   const filePath = join(directory, 'fixture.xlsx');
@@ -2991,6 +2996,52 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   ]);
   assert.equal(named.downloads(), 1);
   assert.deepEqual(named.selections, []);
+
+  const connector = (input = {}) => parseWorkflow(command, JSON.stringify({
+    spreadsheet_url: start, spreadsheet_id: 'synthetic_gid_book', ...input,
+  }));
+  assert.equal(connector().navigationUrl, start);
+  assert.equal(connector({ spreadsheet_url: null }).url, book);
+  assert.equal(connector({ spreadsheet_url: 'synthetic_gid_book' }).url, book);
+  assert.throws(() => connector({ spreadsheet_id: 'wrong_workbook_123' }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => connector({ charts_only: 'true' }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => connector({ include_conditional_format_rules: 1 }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => connector({ offset: -1 }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => connector({ url: book }), /EDITORS_SPEC_INVALID/u);
+  const readConnector = (fixture, options) => executeWorkflow(command, connector(options), fixture.perform);
+  const metadataFixture = browser();
+  const metadata = await readConnector(metadataFixture, { include_conditional_format_rules: true, limit: 3 });
+  assert.equal(metadata.representation, 'xlsx_export');
+  assert.equal(metadata.spreadsheetId, 'synthetic_gid_book');
+  assert.equal(metadata.spreadsheetUrl, book);
+  assert.deepEqual(metadata.properties, { title: 'Book' });
+  assert.equal(metadata.nextOffset, 3);
+  assert.deepEqual(metadata.sheets.map(sheet => [sheet.properties.title, sheet.properties.sheetId, sheet.properties.hidden]),
+    [['Morning', 77, false], ['Archive', undefined, true], ['Budget', 31, false]]);
+  const budgetMetadata = metadata.sheets[2];
+  assert.equal(budgetMetadata.url, tabUrl('Budget'));
+  assert.equal(budgetMetadata.charts[0].title, 'Revenue & cost\n2026');
+  assert.equal(budgetMetadata.charts[0].exportId, '31');
+  assert.ok(budgetMetadata.charts[0].plots.length);
+  assert.ok(!Object.hasOwn(budgetMetadata.charts[0], 'chartId'));
+  assert.deepEqual(budgetMetadata.conditionalFormats,
+    [{ ranges: ['D1:D3'], type: 'cellIs', priority: '1', operator: 'greaterThan', formulas: ['7'] }]);
+  assert.deepEqual(metadata.sheets[1].conditionalFormats, []);
+  assert.deepEqual(metadataFixture.selections, ['Budget']);
+  assert.equal(metadataFixture.active(), 'Morning');
+
+  const summary = await readConnector(browser(), { charts_only: true, include_conditional_format_rules: true, offset: 2, limit: 1 });
+  const chartSheet = summary.sheets[0];
+  assert.equal(chartSheet.properties.sheetId, 31);
+  assert.deepEqual(chartSheet.charts.map(({ exportId, title }) => [exportId, title]),
+    [['31', 'Revenue & cost\n2026'], ['32', 'Monthly']]);
+  assert.ok(!Object.hasOwn(chartSheet.charts[0], 'plots'));
+  assert.ok(!Object.hasOwn(chartSheet.charts[0], 'anchor'));
+  assert.ok(!Object.hasOwn(chartSheet, 'conditionalFormats'));
+  const connectorTail = await readConnector(browser(), { offset: summary.nextOffset });
+  assert.equal(connectorTail.sheets[0].properties.sheetId, 0);
+  assert.equal(connectorTail.nextOffset, null);
+  await assert.rejects(readConnector(browser({ reorder: true }), { charts_only: true }), /EDITORS_EXPORT_UNVERIFIED/u);
 });
 
 test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {
