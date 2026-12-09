@@ -85,7 +85,7 @@ metadata:
   `download_raw_file: true, include_base64: false`: квитанция.
   `raw_export_mime_type`: явный формат редактора.
 - `read-drive-metadata` — `{url}` или `{fileId,fields?}` для ID/ссылки.
-  `view: "access"` сверяет «Доступно только вам». Роли — в панели доступа.
+  `view: "access"` сверяет «Доступно только вам». `general_access` читает режим диалога.
   `view: "trash"` сверяет ID в личной Корзине. `sizeBytes` — точный размер в байтах.
 - `read-drive-profile`: имя и адрес текущего аккаунта.
 - `rename-file` принимает `{url, newTitle, title?}` или `{fileId, name}`.

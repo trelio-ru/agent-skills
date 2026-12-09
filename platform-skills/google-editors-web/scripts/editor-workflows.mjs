@@ -222,7 +222,14 @@ function driveMetadataSpec(link, title) {
   return { ...editorLink(viewer.href, 'drive-file'), ...options, metadataTarget: { kind: link.kind, url: original.href } };
 }
 
-const driveMetadataFields = ['id', 'name', 'webViewLink', 'size'];
+const driveMetadataFields = ['id', 'name', 'webViewLink', 'size', 'mimeType'];
+
+const nativeDriveMimeByType = new Map([
+  ...officeImport.docx.types.map(label => [label, 'application/vnd.google-apps.document']),
+  ...officeImport.xlsx.types.map(label => [label, 'application/vnd.google-apps.spreadsheet']),
+  ...officeImport.pptx.types.map(label => [label, 'application/vnd.google-apps.presentation']),
+  ...['Google Drive folder', 'Папка на Google Диске'].map(label => [label, 'application/vnd.google-apps.folder']),
+]);
 
 function nativeSlideAnchor(source) {
   const anchors = new URL(source).hash.slice(1);
@@ -1489,7 +1496,7 @@ export function parseWorkflow(name, raw) {
     }
     return { ...parseWorkflow(name, JSON.stringify({ url })), metadataFields: selected };
   }
-  if (name === 'read-drive-metadata' && ['access', 'trash'].includes(spec.view)) {
+  if (name === 'read-drive-metadata' && ['access', 'general_access', 'trash'].includes(spec.view)) {
     if (Object.keys(spec).some(key => !['url', 'view', 'title'].includes(key)) || typeof spec.url !== 'string'
       || (Object.hasOwn(spec, 'title') && typeof spec.title !== 'string')) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const link = editorLink(spec.url);
@@ -2502,10 +2509,13 @@ const drivePropertyNames = {
 };
 
 function addExactDriveSize(properties) {
-  // The list can use compact byte units. Decimal KB/MB labels and rounded
-  // sizes remain display text. A plain integer with a byte unit is exact.
-  const bytes = /^(\d+) (?:байт(?:а|ов)?|bytes?|Б|B)$/u.exec(properties.sizeDisplay ?? '');
-  if (bytes && Number.isSafeInteger(Number(bytes[1]))) properties.sizeBytes = Number(bytes[1]);
+  // Exact byte counts can contain locale-specific grouping. A rounded
+  // KB/MB value, a decimal, or inconsistent grouping stays display text.
+  const bytes = /^((?:\d{1,3}([ ,])\d{3}(?:\2\d{3})*|\d+)) (?:байт(?:а|ов)?|bytes?|Б|B)$/u
+    .exec(displayText(properties.sizeDisplay ?? ''));
+  if (!bytes) return;
+  const size = Number(bytes[1].replace(/[ ,]/gu, ''));
+  if (Number.isSafeInteger(size)) properties.sizeBytes = size;
 }
 
 const driveListPropertyNames = {
@@ -2677,10 +2687,13 @@ async function openDriveMetadata(editor, driveFolderDetails) {
 async function readDriveFileMetadata(editor, driveFolderDetails) {
   const metadata = await openDriveMetadata(editor, driveFolderDetails);
   if (!editor.spec.metadataFields) return metadata;
-  const { id, url: webViewLink, name, properties: { sizeBytes } } = metadata;
+  const { id, url: webViewLink, name, properties: { sizeBytes, typeDisplay } } = metadata;
   // The Files schema uses a decimal byte string. Rounded display sizes
   // and a folder's apparent storage usage must not become an exact size.
-  const visible = { id, webViewLink, ...(name ? { name } : {}),
+  // A compatibility-editor URL can belong to an Office original. Use the
+  // exact Drive details panel's native type, not the editor URL or filename.
+  const mimeType = nativeDriveMimeByType.get(typeDisplay);
+  const visible = { id, webViewLink, ...(name ? { name } : {}), ...(mimeType && { mimeType }),
     ...(metadata.kind !== 'drive-folder' && sizeBytes !== undefined ? { size: String(sizeBytes) } : {}) };
   return Object.fromEntries(editor.spec.metadataFields.filter(field => Object.hasOwn(visible, field))
     .map(field => [field, visible[field]]));
@@ -2703,6 +2716,62 @@ async function readVisibleDriveAccess(editor) {
   }
   return { kind: editor.spec.kind, id: editor.spec.id, url: editor.url,
     visibleAccess: { audience: 'only_current_account', source: 'editor_share_button' } };
+}
+
+const nativeShareOpeners = Object.freeze({ role: 'button', labels: [
+  'Share', 'Поделиться', 'Настройки доступа', ...privateEditorShareControl.labels,
+] });
+const displayShareAudiences = new Map([
+  ['Restricted', 'restricted'], ['Доступ ограничен', 'restricted'], ['Ограниченный доступ', 'restricted'],
+  ['Anyone with the link', 'anyone_with_link'], ['Все, у кого есть ссылка', 'anyone_with_link'],
+]);
+
+function visibleGeneralAccessDialog(frame, title) {
+  if (frame.scanLimited || frame.nextControlsOffset !== null || frame.nextOffset !== null) return null;
+  const lines = frame.text.split('\n').map(displayText);
+  const titleLines = [];
+  for (const [index, line] of lines.entries()) {
+    if ([`Share "${title}"`, `Share “${title}”`, `Поделиться файлом «${title}»`,
+      `Настройки доступа к файлу «${title}»`].includes(line)) titleLines.push(index);
+    if (['Share', 'Поделиться', 'Настройки доступа'].includes(line)
+      && [`"${title}"`, `“${title}”`, `«${title}»`].includes(lines[index + 1])) titleLines.push(index);
+  }
+  const members = lines.flatMap((line, index) => ['People with access', 'Пользователи с доступом'].includes(line) ? [index] : []);
+  const general = lines.flatMap((line, index) => ['General access', 'Общий доступ'].includes(line) ? [index] : []);
+  const done = frame.controls.filter(item => item.role === 'button' && ['Done', 'Готово'].includes(item.label));
+  if (titleLines.length !== 1 || members.length !== 1 || general.length !== 1 || done.length !== 1
+    || titleLines[0] >= members[0] || members[0] >= general[0]) return null;
+  const mode = lines[general[0] + 1];
+  const matchingModes = frame.controls.filter(item => ['button', 'combobox'].includes(item.role) && displayShareAudiences.has(item.label));
+  // The mode must agree with the rendered heading and one live control.
+  // Neither this observation nor an empty roster establishes inheritance.
+  return matchingModes.length === 1 && matchingModes[0].label === mode ? displayShareAudiences.get(mode) : null;
+}
+
+async function readDriveGeneralAccess(editor, labelledButton) {
+  if (!editor.controlMatchEnabled || !labelledButton) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+  const opened = await editor.openExactEditor();
+  editor.stage = 'drive_general_access';
+  const title = visibleEditorTitle(opened.title, editor.spec.kind);
+  if (!title) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  let audience = visibleGeneralAccessDialog(opened, title);
+  if (!audience) {
+    const frame = await editor.observe({ controlMatch: nativeShareOpeners });
+    const [button] = frame.controls;
+    if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length !== 1
+      || button.role !== 'button' || !nativeShareOpeners.labels.includes(button.label)) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    }
+    const { label, x, y } = button;
+    try { await editor.call('click', { frameId: frame.frameId, x, y, expectedButtonLabel: label }); }
+    catch { /* The same read-only dialog can have opened despite a lost reply. */ }
+    await waitForDriveObservation(editor, await editor.observe(), current => {
+      audience = visibleGeneralAccessDialog(current, title);
+      return audience !== null;
+    });
+  }
+  return { kind: editor.spec.kind, id: editor.spec.id, url: editor.url,
+    visibleAccess: { audience, source: 'editor_share_dialog' } };
 }
 
 async function movePickerFrame(editor, args = {}) {
@@ -7964,7 +8033,11 @@ export async function executeWorkflow(name, spec, perform, {
     }
     return downloadDriveOriginal(editor);
   }
-  if (name === 'read-drive-metadata') return spec.view === 'access' ? readVisibleDriveAccess(editor) : readDriveFileMetadata(editor, driveFolderDetails);
+  if (name === 'read-drive-metadata') {
+    if (spec.view === 'access') return readVisibleDriveAccess(editor);
+    if (spec.view === 'general_access') return readDriveGeneralAccess(editor, labelledButton);
+    return readDriveFileMetadata(editor, driveFolderDetails);
+  }
   if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
   if (name === 'export-file') return exportFile(editor, sheetPdfExport);
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);

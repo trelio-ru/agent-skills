@@ -4166,7 +4166,7 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
     `);
   const host = await import(hostUrl);
   const navigated = [];
-  let url, size = '7 bytes', redirect = false, panelReads = 0;
+  let url, size = '7 bytes', type = 'Binary', redirect = false, panelReads = 0;
   host.useFixture(async ({ operation, args, referenceRoutes }) => {
     if (operation === 'navigate') {
       navigated.push(args.url);
@@ -4185,7 +4185,7 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'native',
       title: 'Fixture - Google Drive', documentReference: url, nextControlsOffset: null, scanLimited: false,
       nextOffset: null, controls, ...(panel ? { embeddedTextPath: panel,
-        text: [folder ? 'Folder details' : 'File details', 'Type', folder ? 'Google Drive folder' : 'Binary',
+        text: [folder ? 'Folder details' : 'File details', 'Type', folder ? 'Google Drive folder' : type,
           'Size', size, 'Owner', 'Fixture account', 'Location', 'Fixture parent'].join('\n') }
         : { text: folder ? 'Fixture\nDetails\nActivity' : '' }) };
   });
@@ -4203,6 +4203,21 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
   size = '0 bytes';
   assert.deepEqual(await run({ fileId: viewer, fields: 'size' }), { ...ready, size: '0' });
   assert.deepEqual(await run({ fileId: folderUrl, fields: 'id,size' }), { ...ready, id: 'synthetic_folder_1234' });
+  assert.deepEqual(await run({ fileId: folderUrl, fields: 'mimeType' }), { ...ready, mimeType: 'application/vnd.google-apps.folder' });
+  for (const [label, mime] of [['Google Docs', 'document'], ['Google Таблицы', 'spreadsheet'], ['Google Slides', 'presentation']]) {
+    type = label;
+    assert.deepEqual(await run({ fileId: viewer, fields: 'mimeType,size' }), { ...ready, mimeType: 'application/vnd.google-apps.' + mime, size: '0' });
+  }
+  // An Office original can open in Sheets. Its editor link alone does not
+  // establish a native Google MIME, even after the viewer's ID matches.
+  const bookUrl = 'https://docs.google.com/spreadsheets/d/' + id + '/edit#gid=17';
+  type = 'Microsoft Excel';
+  size = '19\u202f024 байта';
+  assert.deepEqual(await run({ fileId: bookUrl, fields: 'id,mimeType,size' }), { ...ready, id, size: '19024' });
+  size = '1,234,567 bytes';
+  assert.deepEqual(await run({ fileId: viewer, fields: 'size' }), { ...ready, size: '1234567' });
+  size = '1,234 567 bytes';
+  assert.deepEqual(await run({ fileId: viewer, fields: 'size' }), ready);
   const reads = panelReads;
   redirect = true;
   assert.equal((await run({ fileId: id, fields: 'name' })).code, 'EDITORS_TARGET_UNVERIFIED');
@@ -4244,6 +4259,77 @@ test('Drive access metadata requires one positive Share button on the exact nati
     /EDITORS_HOST_UPGRADE_REQUIRED/u);
   assert.throws(() => parser(command, { url: folderUrl, view: 'access' }), /EDITORS_TARGET_INVALID/u);
   assert.throws(() => parser(command, { url: sheetUrl, view: 'access', permissions: true }), /EDITORS_SPEC_INVALID/u);
+});
+
+test('Drive general access reads the exact native dialog without changing its audience or disclosing the roster', async t => {
+  const command = 'read-drive-metadata';
+  const input = parser(command, { url: sheetUrl, view: 'general_access' });
+  const title = 'Review';
+  function fixture({ russian = false, preopened = false, duplicate = false, lost = false, foreign = false,
+    wrongMode = false, clipped = false } = {}) {
+    let panel = preopened;
+    const calls = [];
+    const opener = russian ? 'Поделиться' : 'Share';
+    const mode = russian ? 'Все, у кого есть ссылка' : 'Restricted';
+    const button = (label, x = 30) => ({ role: 'button', label, x, y: 30 });
+    const controls = panel => panel
+      ? [{ ...button(wrongMode ? 'Anyone with the link' : mode), role: 'combobox' }, button(russian ? 'Готово' : 'Done', 45)]
+      : duplicate ? [button(opener), button(opener, 60)] : [button(opener)];
+    const perform = async (op, args) => {
+      calls.push(op);
+      if (op === 'click') {
+        assert.deepEqual(args, { frameId: 'native', x: 30, y: 30, expectedButtonLabel: opener });
+        assert.equal(panel, false, 'opening is the only permitted click');
+        panel = true;
+        if (lost) return { state: 'error', sessionId: 'private-test', reason: 'response_lost' };
+      } else assert.equal(op, 'read-text');
+      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-test', frameId: 'native',
+        documentReference: foreign && panel ? sheetUrl.replace('#gid=0', '#gid=8') : sheetUrl, title: title + ' - Google Sheets',
+        controls: controls(panel), scanLimited: false, nextControlsOffset: null, nextOffset: clipped && panel ? 6000 : null,
+        text: !panel ? 'Toolbar' : (russian ? ['Поделиться', `«${title}»`, 'Пользователи с доступом'] :
+          [`Share "${title}"`, 'People with access']).concat(['Synthetic Person', 'person@example.test',
+          russian ? 'Общий доступ' : 'General access', mode]).join('\n') };
+    };
+    return { calls, perform, run: () => executeWorkflow(command, input, perform, { controlMatchEnabled: true, labelledButton: true }) };
+  }
+  const result = audience => ({ kind: 'spreadsheets', id: 'synthetic_sheet_1234', url: sheetUrl,
+    visibleAccess: { audience, source: 'editor_share_dialog' } });
+  const en = fixture({ lost: true });
+  assert.deepEqual(await en.run(), result('restricted'));
+  assert.equal(en.calls.filter(op => op === 'click').length, 1);
+  const ru = fixture({ russian: true, preopened: true });
+  assert.deepEqual(await ru.run(), result('anyone_with_link'));
+  assert.deepEqual(ru.calls, ['read-text']);
+  const directory = await mkdtemp(join(tmpdir(), 'editor-general-access-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'CONTROL_MATCH', 'LABELLED_BUTTON'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession({ operation, args }) { return perform(operation, args); }
+    `);
+  const packed = fixture();
+  (await import(hostUrl)).useFixture(packed.perform);
+  assert.deepEqual(await packaged.runEditors([command, '--spec', JSON.stringify({ url: sheetUrl, view: 'general_access' })],
+    { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl }),
+    { schemaVersion: 1, state: 'ready', ...result('restricted') });
+  assert.equal(packed.calls.filter(op => op === 'click').length, 1);
+  const ambiguous = fixture({ duplicate: true });
+  await assert.rejects(ambiguous.run(), { code: 'EDITORS_UI_UNSUPPORTED', stage: 'drive_general_access' });
+  assert.ok(ambiguous.calls.every(op => op === 'read-text'));
+  const foreign = fixture({ foreign: true });
+  await assert.rejects(foreign.run(), { code: 'EDITORS_TARGET_UNVERIFIED', stage: 'drive_general_access' });
+  assert.equal(foreign.calls.filter(op => op === 'click').length, 1);
+  for (const bad of [{ wrongMode: true }, { clipped: true }]) {
+    const invalid = fixture({ preopened: true, ...bad });
+    await assert.rejects(invalid.run(), { code: 'EDITORS_UI_UNSUPPORTED', stage: 'drive_general_access' });
+    assert.ok(invalid.calls.every(op => op === 'read-text'));
+  }
+  assert.throws(() => parser(command, { url: folderUrl, view: 'general_access' }), /EDITORS_TARGET_INVALID/u);
 });
 
 test('editor metadata uses the exact Drive viewer and returns the original whole-file link', async () => {
