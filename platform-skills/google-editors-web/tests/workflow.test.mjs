@@ -1052,6 +1052,85 @@ test('insert-document-text leaves a changed DOCX layout unknown after exactly on
   assert.deepEqual(fake.state(), { document: 'ANCHOR added tail\nkeep neighboring paragraph', writes: 1, navigations: 0, exports: 4 });
 });
 
+test('connector insertText and deleteContentRange share ordered exact indices and preserve direct style', async t => {
+  const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const insert = (index, text, target = tabId) => ({ insertText: { text, location: { index, tabId: target } } });
+  const drop = (startIndex, endIndex) => ({ deleteContentRange: { range: { startIndex, endIndex, tabId } } });
+  const edits = [insert(15, ' +💡'), drop(33, 37), insert(39, ' @')];
+  const input = { document_url: url, requests: edits };
+  assert.equal(parseWorkflow(command, JSON.stringify(input)).url, url);
+  for (const [invalid, code] of [
+    [insert(15, '\nnew'), 'EDITORS_SPEC_INVALID'],
+    [insert(15, '\ue000'), 'EDITORS_SPEC_INVALID'],
+    [insert(15, ' '.repeat(513)), 'EDITORS_SPEC_INVALID'],
+    [insert(0, 'x'), 'EDITORS_SPEC_INVALID'],
+    [insert(15, 'x', 't.other'), 'EDITORS_TARGET_INVALID'],
+    [{ insertText: { text: 'x', location: { index: 15 } } }, 'EDITORS_TARGET_INVALID'],
+    [{ insertText: { text: 'x', location: { index: 15, tabId, segmentId: 'header' } } }, 'EDITORS_SPEC_INVALID'],
+    [{ insertText: { text: 'x', endOfSegmentLocation: { tabId } } }, 'EDITORS_SPEC_INVALID'],
+    [{ ...insert(15, 'x'), ...drop(33, 37) }, 'EDITORS_SPEC_INVALID'],
+  ]) assert.throws(() => parseWorkflow(command, JSON.stringify({ ...input, requests: [edits[0], invalid] })), { code });
+
+  const initial = '𝄞 head ANCHOR tail\n\nbefore CUTB after\nC3 stay';
+  const afterFirst = '𝄞 head ANCHOR +💡 tail\n\nbefore CUTB after\nC3 stay';
+  const expected = '𝄞 head ANCHOR +💡 tail\n\nbefore  after @\nC3 stay';
+  const styledDocx = (text, insertedStyle = '<w:b/>') => plainWordFixture(text, '', (paragraph, index) =>
+    index === 0 && paragraph.includes('ANCHOR')
+      ? wordRunFixture('𝄞 head ') + wordRunFixture(paragraph.slice(8, -5), insertedStyle) + wordRunFixture(' tail')
+      : wordRunFixture(paragraph));
+  const fixture = options => docsFixture(t, { initial, openedReference: url, targetReference: url, internalText: true,
+    searchScope: 'All Tabs', namedSearchScope: true, neighbor: 'ANCHOR and CUTB in another tab',
+    exportDocx: text => styledDocx(text), ...options });
+  const cli = await documentInputCli(t, command);
+
+  const mixed = await fixture({ errorAfterClick: 1 });
+  assert.deepEqual(await cli(mixed, input), {
+    schemaVersion: 1, state: 'ready', outcome: 'verified', tabId, url,
+    batch: { requested: 3, verified: 3, insertedCodeUnits: 6, deletedCodeUnits: 4 },
+    verification: 'fresh_text_and_docx_layout',
+  });
+  assert.deepEqual(mixed.state(), { document: expected, writes: 3, navigations: 0, exports: 12 });
+  assert.equal(mixed.neighbor(), 'ANCHOR and CUTB in another tab');
+  const insertOnly = await fixture();
+  const inserted = await cli(insertOnly, { ...input, requests: [edits[0], insert(19, '!')] });
+  assert.deepEqual(inserted.batch, { requested: 2, verified: 2, insertedCodeUnits: 5 });
+  assert.equal(insertOnly.state().document, afterFirst.replace(' +💡', ' +💡!'));
+
+  for (const [invalid, code] of [
+    [insert(18, 'inside surrogate'), 'EDITORS_RANGE_INVALID'],
+    [insert(25, 'empty paragraph'), 'EDITORS_UI_UNSUPPORTED'],
+    [insert(300, 'outside body'), 'EDITORS_RANGE_INVALID'],
+  ]) {
+    const invalidPlan = await fixture();
+    const result = await cli(invalidPlan, { ...input, requests: [edits[0], invalid] });
+    assert.equal(result.code, code);
+    assert.equal(result.stage, 'batch_preflight');
+    assert.deepEqual(result.batch, { requested: 2, verified: 0, insertedCodeUnits: 0, stoppedAt: 2, stepOutcome: 'not_dispatched' });
+    assert.equal(invalidPlan.state().writes, 0);
+  }
+  const repeated = await fixture({ initial: 'repeat | repeat' });
+  const ambiguous = await cli(repeated, { ...input, requests: [insert(7, 'x')] });
+  assert.equal(ambiguous.code, 'EDITORS_TARGET_AMBIGUOUS');
+  assert.equal(repeated.state().writes, 0);
+
+  // With two field units left the longest literal suffix could begin inside
+  // the surrogate pair. Move to the first whole grapheme before using Find.
+  const narrowAnchor = await fixture({ initial: '𝄞y tail' });
+  const longText = 'z'.repeat(510);
+  const narrow = await cli(narrowAnchor, { document_id: new URL(docUrl).pathname.split('/')[3], requests: [insert(4, longText)] });
+  assert.deepEqual(narrow.batch, { requested: 1, verified: 1, insertedCodeUnits: 510 });
+  assert.equal(narrowAnchor.state().document, '𝄞y' + longText + ' tail');
+
+  const changedStyle = await fixture({ exportDocx: (text, writes) => styledDocx(text, writes ? '<w:i/>' : '<w:b/>') });
+  const unknown = await cli(changedStyle, input);
+  assert.equal(unknown.outcome, 'unknown');
+  assert.deepEqual(unknown.batch, {
+    requested: 3, verified: 0, deletedCodeUnits: 0, insertedCodeUnits: 0, stoppedAt: 1, stepOutcome: 'unknown',
+  });
+  assert.equal(changedStyle.state().writes, 1, 'a successful literal insert whose style could not be verified is not replayed');
+  assert.equal(changedStyle.state().document, afterFirst);
+});
+
 test('connector deleteContentRange validates ordered UTF-16 positions before the first edit and verifies both exports', async t => {
   const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
   const id = new URL(docUrl).pathname.split('/')[3];
