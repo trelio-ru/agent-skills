@@ -1475,6 +1475,16 @@ function parseSlideDuplication(request) {
   return { objectId: request.objectId };
 }
 
+function parseSlideMove(request) {
+  if (!batchRecord(request, ['slideObjectIds', 'insertionIndex']) || !batchIndex(request.insertionIndex)
+    || !Array.isArray(request.slideObjectIds) || !request.slideObjectIds.length
+    || request.slideObjectIds.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(id))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (request.slideObjectIds.length !== 1) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_move_plan');
+  return { objectId: request.slideObjectIds[0], insertionIndex: request.insertionIndex };
+}
+
 function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, requests,
   image_uris: imageUris, write_control: writeControl, ...extra }, insertionOnly = true) {
   // Keep the original insert command's accepted empty array while the
@@ -1491,7 +1501,7 @@ function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, 
   const link = editorLink(connectorPresentationSource(reference), 'presentation');
   if (id != null && id !== link.id) throw new EditorFailure('EDITORS_TARGET_INVALID');
   const parseRequest = { createSlide: parseBlankSlideInsert, updateSlideProperties: parseSlideVisibilityUpdate,
-    deleteObject: parseSlideDeletion, duplicateObject: parseSlideDuplication };
+    deleteObject: parseSlideDeletion, duplicateObject: parseSlideDuplication, updateSlidesPosition: parseSlideMove };
   const supported = insertionOnly ? ['createSlide'] : Object.keys(parseRequest);
   const slideOperations = requests.map(request => {
     if (!batchRecord(request, supported) || Object.keys(request).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -8824,21 +8834,48 @@ async function verifySlideSelection(editor, order, id, reference, orderedItems) 
   }
 }
 
-const slideMoveFirstLabels = ['Move slide to beginning', 'Переместить слайд в начало'];
-const slideMoveFirstShortcut = /^(?:(?:ctrl|control|⌘)\+?(?:shift|⇧)\+?|⇧⌘)(?:↑|up(?:arrow)?|arrowup|стрелкавверх)$/iu;
+const slideMoveCommands = {
+  first: { labels: ['Move slide to beginning', 'Переместить слайд в начало'], edge: true, up: true },
+  last: { labels: ['Move slide to end', 'Переместить слайд в конец'], edge: true, up: false },
+  up: { labels: ['Move slide up', 'Переместить слайд вверх'], edge: false, up: true },
+  down: { labels: ['Move slide down', 'Переместить слайд вниз'], edge: false, up: false },
+};
+const moveSlideSubmenu = ['Move slide', 'Переместить слайд'].flatMap(label => [label, label + ' ►', label + ' ▸']);
+const slideMoveShortcut = /^(?:(?:ctrl|control|⌘)(?:\+?(?<shift>shift|⇧))?\+?|(?<mac>⇧⌘))(?<arrow>↑|↓|up(?:arrow)?|down(?:arrow)?|arrow(?:up|down)|стрелка(?:вверх|вниз))$/iu;
 
-async function openMoveSlideFirst(editor, reference) {
-  await editor.click(await markedSlideMenuItem(editor, slideVisibilityMenu.menu, reference));
-  for (const caption of slideMoveFirstLabels) {
-    // The same native menu label can include the documented shortcut.
-    // Use the entire observed label for the protected click and re-hit-test.
-    const matches = label => label === caption || label.startsWith(caption + ' ')
-      && slideMoveFirstShortcut.test(label.slice(caption.length).replace(/[\s()]/gu, ''));
+async function observeSlideMoveLabel(editor, { labels, edge, up }, reference) {
+  for (const caption of labels) {
+    const matches = label => {
+      if (label === caption) return true;
+      if (!label.startsWith(caption + ' ')) return false;
+      // Some accessible labels include the documented shortcut. Recognize
+      // the direction and modifiers without ever sending its keys.
+      const shortcut = slideMoveShortcut.exec(label.slice(caption.length).replace(/[\s()]/gu, ''))?.groups;
+      return shortcut && Boolean(shortcut.shift || shortcut.mac) === edge
+        && /↑|up|вверх/iu.test(shortcut.arrow) === up;
+    };
     const { frame, item } = await editor.control(matches, 'menuitem', caption, undefined, true);
     if (frame.documentReference !== reference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-    if (item) return markedSlideMenuItem(editor, [item.label], reference);
+    if (item) return item.label;
   }
-  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  return null;
+}
+
+async function openSlideMove(editor, reference, command) {
+  await editor.click(await markedSlideMenuItem(editor, slideVisibilityMenu.menu, reference));
+  const choice = slideMoveCommands[command];
+  const direct = await observeSlideMoveLabel(editor, choice, reference);
+  if (direct) return direct;
+  // Other versions of the same top menu group the commands in this submenu.
+  await editor.click(await markedSlideMenuItem(editor, moveSlideSubmenu, reference));
+  const nested = await observeSlideMoveLabel(editor, choice, reference);
+  if (!nested) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  return nested;
+}
+
+async function openMoveSlideFirst(editor, reference) {
+  const label = await openSlideMove(editor, reference, 'first');
+  return markedSlideMenuItem(editor, [label], reference);
 }
 
 async function preflightSlideMoveFirst(editor, order, orderedItems) {
@@ -8977,6 +9014,46 @@ async function duplicateBatchSlide(editor, before, id, orderedItems) {
     { reference: observedReference ?? reference });
 }
 
+function moveSlideItem(items, from, to) {
+  const [item] = items.splice(from, 1);
+  items.splice(to, 0, item);
+}
+
+async function moveBatchSlide(editor, before, { from, to, command }, id, orderedItems) {
+  const { order, copies } = before;
+  const result = { objectId: id, url: `${editor.url}#slide=id.${id}`, position: to, changed: command !== null };
+  if (command === null) return { snapshot: before, result };
+  editor.stage = 'slide_move_selection';
+  if (order.slideIds[from] !== id) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const reference = await selectSlideForMenu(editor, order, id, orderedItems);
+  editor.stage = 'slide_move_menu';
+  const label = await openSlideMove(editor, reference, command);
+  // The chosen item must still address the single selected native slide
+  // in the original full order after the menu or submenu has opened.
+  await verifySlideSelection(editor, order, id, reference, orderedItems);
+  const action = await markedSlideMenuItem(editor, [label], reference);
+  const expectedOrder = [...order.slideIds], expectedCopies = [...copies];
+  moveSlideItem(expectedOrder, from, to);
+  moveSlideItem(expectedCopies, from, to);
+  editor.stage = 'slide_move_readback';
+  let browser;
+  try { await editor.click(action); } catch (error) { browser = error?.browser; }
+  try {
+    for (const wait of [0, 250, 750]) {
+      if (wait) await delay(wait);
+      const observed = await readVerifiedSlideOrder(editor, orderedItems);
+      if (sameSlideStack(observed, order)) continue;
+      if (!isDeepStrictEqual(observed.slideIds, expectedOrder)) break;
+      editor.stage = 'slide_move_readback';
+      const snapshot = await readSlideBatchSnapshot(editor, observed, orderedItems, before);
+      if (isDeepStrictEqual(snapshot.copies, expectedCopies)) return { snapshot, result };
+      break;
+    }
+  } catch (error) { browser ??= error?.browser; }
+  // Once the button may have moved the slide, resolve only by read-back.
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_move_readback', 'unknown', browser), { reference });
+}
+
 async function createBatchSlide(editor, before, position, orderedItems) {
   const { order, states, layouts } = before;
   // At index zero the API uses the first slide's master. Create directly
@@ -9019,13 +9096,15 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
   const hasInsertions = slideOperations.some(step => step.kind === 'createSlide');
   const hasDeletions = slideOperations.some(step => step.kind === 'deleteObject');
   const hasCopies = slideOperations.some(step => step.kind === 'duplicateObject');
-  const typedSteps = hasInsertions || hasDeletions || hasCopies;
+  const hasMoves = slideOperations.some(step => step.kind === 'updateSlidesPosition');
+  const typedSteps = hasInsertions || hasDeletions || hasCopies || hasMoves;
   const verified = [];
   const batch = { requested: slideOperations.length, verified: 0, [typedSteps ? 'steps' : 'updated']: verified };
   const failure = (cause, index) => Object.assign(new EditorFailure(cause.code, cause.stage,
     verified.some(step => step.changed) && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome, cause.browser),
   { batch: { ...batch, stoppedAt: index + 1, stepOutcome: cause.outcome }, reference: cause.reference });
   const ids = [...order.slideIds];
+  const movePlans = new Map();
   const positions = slideOperations.map((step, index) => {
     if (step.kind === 'createSlide') {
       const position = step.insertionIndex ?? ids.length;
@@ -9039,7 +9118,8 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
     const position = ids.indexOf(step.objectId);
     const deletion = step.kind === 'deleteObject';
     const duplicate = step.kind === 'duplicateObject';
-    const stage = deletion ? 'slide_delete_plan' : duplicate ? 'slide_duplicate_plan' : 'slide_skip_plan';
+    const moving = step.kind === 'updateSlidesPosition';
+    const stage = moving ? 'slide_move_plan' : deletion ? 'slide_delete_plan' : duplicate ? 'slide_duplicate_plan' : 'slide_skip_plan';
     if (position === -1) throw failure(new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage), index);
     if (deletion) {
       if (ids.length === 1) throw failure(new EditorFailure('EDITORS_UI_UNSUPPORTED', stage), index);
@@ -9048,13 +9128,25 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
     } else if (duplicate) {
       if (!editor.controlMatchEnabled) throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage), index);
       ids.splice(position + 1, 0, null);
+    } else if (moving) {
+      if (step.insertionIndex > ids.length) throw failure(new EditorFailure('EDITORS_RANGE_INVALID', stage), index);
+      // The connector measures the destination against the order before
+      // removal. The editor's command uses the resulting index instead.
+      const to = step.insertionIndex - Number(position < step.insertionIndex);
+      const command = position === to ? null : to === 0 ? 'first' : to === ids.length - 1 ? 'last'
+        : to === position - 1 ? 'up' : to === position + 1 ? 'down' : undefined;
+      if (command === undefined) throw failure(new EditorFailure('EDITORS_UI_UNSUPPORTED', stage), index);
+      if (command && !editor.controlMatchEnabled) throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage), index);
+      movePlans.set(index, { from: position, to, command });
+      moveSlideItem(ids, position, to);
     }
     return position;
   });
-  editor.stage = hasInsertions ? 'slide_insert_layout' : hasCopies ? 'slide_duplicate_plan' : hasDeletions ? 'slide_delete_plan' : 'slide_skip_plan';
+  editor.stage = hasInsertions ? 'slide_insert_layout' : hasMoves ? 'slide_move_plan'
+    : hasCopies ? 'slide_duplicate_plan' : hasDeletions ? 'slide_delete_plan' : 'slide_skip_plan';
   let snapshot;
   try { snapshot = await readSlideBatchSnapshot(editor, order, orderedItems,
-    { layouts: hasInsertions, properties: hasDeletions, copies: hasCopies }); }
+    { layouts: hasInsertions, properties: hasDeletions, copies: hasCopies || hasMoves }); }
   catch (error) { throw failure(error, 0); }
   const planStates = [...snapshot.states];
   const planLayouts = hasInsertions ? [...snapshot.layouts] : null;
@@ -9071,6 +9163,10 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
     } else if (step.kind === 'duplicateObject') {
       if (planLayouts) planLayouts.splice(position + 1, 0, planLayouts[position]);
       planStates.splice(position + 1, 0, planStates[position]);
+    } else if (step.kind === 'updateSlidesPosition') {
+      const { to } = movePlans.get(index);
+      if (planLayouts) moveSlideItem(planLayouts, position, to);
+      moveSlideItem(planStates, position, to);
     } else {
       if (planStates[position] !== step.isSkipped && !editor.controlMatchEnabled) {
         throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'slide_skip_menu'), index);
@@ -9094,6 +9190,8 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
         result = { objectId: step.objectId, changed: true };
       } else if (step.kind === 'duplicateObject') {
         ({ snapshot, result } = await duplicateBatchSlide(editor, snapshot, step.objectId, orderedItems));
+      } else if (step.kind === 'updateSlidesPosition') {
+        ({ snapshot, result } = await moveBatchSlide(editor, snapshot, movePlans.get(index), step.objectId, orderedItems));
       } else {
         const { objectId, isSkipped } = step;
         const changed = snapshot.states[position] !== isSkipped;
@@ -9107,7 +9205,8 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       throw failure(cause, index);
     }
   }
-  return { url: spec.url, outcome: 'verified', verification: hasCopies ? 'native_slide_order_and_pptx_copy_projection'
+  return { url: spec.url, outcome: 'verified', verification: hasMoves ? 'native_slide_order_and_pptx_object_projection'
+    : hasCopies ? 'native_slide_order_and_pptx_copy_projection'
     : hasDeletions ? 'native_slide_order_and_pptx_remaining_slide_properties' : hasInsertions
     ? 'native_slide_order_and_pptx_blank_layout_and_skip_states' : 'native_slide_order_and_pptx_skip_states', batch };
 }
