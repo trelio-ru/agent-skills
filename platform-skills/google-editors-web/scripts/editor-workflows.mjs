@@ -3406,10 +3406,10 @@ async function prepareDriveMoveDestination(editor, spec) {
   return { folder, name };
 }
 
-async function moveDriveFile(editor, spec, embeddedItemActions) {
+async function moveDriveFile(editor, spec) {
   const initial = await openDriveMetadata(editor, true);
   try {
-    return await moveDriveFileFromVerifiedSource(editor, spec, initial, undefined, embeddedItemActions);
+    return await moveDriveFileFromVerifiedSource(editor, spec, initial);
   } catch (error) {
     // Only read-back can resolve a possible move. Give the caller the same
     // file reference and folders that were verified before the picker input.
@@ -3421,7 +3421,7 @@ async function moveDriveFile(editor, spec, embeddedItemActions) {
   }
 }
 
-async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination, embeddedItemActions) {
+async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination) {
   const result = { outcome: 'verified', kind: initial.kind, id: spec.id, url: initial.url, name: initial.name,
     sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
   const originalFolder = new Editor(editor.perform, spec.sourceFolder, editor.platform);
@@ -3462,10 +3462,9 @@ async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDe
   // the selection and the final button to the ID of the intended folder.
   const choice = action => {
     const itemId = spec.destinationFolder.id;
-    const key = embeddedItemActions ? { embeddedItemAction: { itemId, action } }
-      : { driveFolderChoice: { folderId: itemId, action: action === 'activate' ? 'select' : 'move' } };
-    const labels = action === 'activate' ? [embeddedItemActions ? '' : 'Select Drive folder'] : driveMoveLabels;
-    return movePickerControl(editor, key, item => item.role === 'button' && labels.includes(item.label));
+    const labels = action === 'activate' ? [''] : driveMoveLabels;
+    return movePickerControl(editor, { embeddedItemAction: { itemId, action } },
+      item => item.role === 'button' && labels.includes(item.label));
   };
   await clickMovePickerControl(editor, () => choice('activate'));
   editor.stage = 'drive_move_readback';
@@ -4983,13 +4982,13 @@ async function selectMyDriveCopyDestination(editor, stage, canOpenPicker) {
   // The host activates exactly one named control in the cross-origin Drive
   // picker at a time. No step commits a copy. The final dialog must still
   // attest My Drive in the same frame as the name and sharing checks.
-  for (const step of ['locations', 'root', 'confirm']) {
+  for (const buttonId of ['locations', 'root', 'confirm']) {
     const frame = await editor.observe();
-    try { await editor.call('drive-revision-folder', { frameId: frame.frameId, step }); }
+    try { await editor.call('click-embedded-button', { frameId: frame.frameId, buttonId }); }
     catch (error) {
       if (error.browser?.reason !== 'panel_input_not_dispatched') throw error;
       const fresh = await editor.observe();
-      await editor.call('drive-revision-folder', { frameId: fresh.frameId, step });
+      await editor.call('click-embedded-button', { frameId: fresh.frameId, buttonId });
     }
   }
 }
@@ -5028,13 +5027,13 @@ async function findEditorCopy(editor, temporaryTitle) {
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'copy_search', 'unknown');
 }
 
-async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive, { preparedDestination, driveRootPicker, embeddedItemActions } = {}) {
+async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive, { preparedDestination, driveRootPicker } = {}) {
   const revisionCopy = command === 'copy-file-revision';
   let stagingDialog;
   if (revisionCopy) {
     const { live: { frame, item } } = await chooseFileRevision(editor, spec);
     editor.stage = 'copy_revision_menu';
-    await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, selectedRevisionMenu: true });
+    await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, selectedCardMenu: true });
     await editor.click(await editor.localized(UI.copy, 'menuitem'));
     await selectMyDriveCopyDestination(editor, 'copy_revision_destination', true);
   } else {
@@ -5120,7 +5119,7 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
         const viewer = new Editor(editor.perform, driveMetadataSpec(copied, newTitle), editor.platform);
         viewer.sessionId = editor.sessionId;
         await moveDriveFileFromVerifiedSource(viewer, { ...viewer.spec, sourceFolder, destinationFolder: spec.destinationFolder },
-          { kind: copied.kind, url: copied.url, name: newTitle }, preparedDestination, embeddedItemActions);
+          { kind: copied.kind, url: copied.url, name: newTitle }, preparedDestination);
       } else {
         const root = new Editor(editor.perform, sourceFolder, editor.platform);
         root.sessionId = editor.sessionId;
@@ -5788,11 +5787,9 @@ async function download(editor, format,
   const control = await openDownloadControl(editor, format);
   const source = editor.url;
   const temporaryMimeType = consumeInternally && editor.temporaryDownloads ? downloadFormats[format].mime : null;
-  const legacyOfficeRead = consumeInternally && !temporaryMimeType && editor.internalOfficeExports
-    && ['docx', 'xlsx', 'pptx'].includes(format);
   const request = ({ frame, item }) => editor.perform('download-attachment', {
     frameId: frame.frameId, x: item.x, y: item.y, ...(inlineCsv ? { inlineMimeType: 'text/csv' } : {}),
-    ...(temporaryMimeType ? { temporaryMimeType } : legacyOfficeRead ? { internalOfficeExport: format } : {}),
+    ...(temporaryMimeType && { temporaryMimeType }),
     ...(pngThumbnail !== undefined && { pngThumbnail }),
     ...(svgThumbnail !== undefined && { svgThumbnail }),
   });
@@ -5902,7 +5899,7 @@ async function exportSheetPdf(editor, layout) {
   editor.stage = 'sheet_pdf_download';
   const source = editor.url;
   const receipt = await editor.call('download-attachment', { frameId: frame.frameId, x: button.x, y: button.y,
-    sheetPdfExport: true });
+    pdfFormDownload: true });
   await editor.observe();
   if (editor.url !== source || receipt.kind !== 'trelio.browser-file/v1' || receipt.mimeType !== downloadFormats.pdf.mime) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
@@ -7108,7 +7105,7 @@ async function searchSheetRows(editor, spec) {
   return result;
 }
 
-async function exportFile(editor, sheetPdfExport) {
+async function exportFile(editor, pdfFormDownload) {
   editor.stage = 'export_target';
   const opened = await editor.reopen();
   const { format, print_layout: layout } = editor.spec;
@@ -7118,7 +7115,6 @@ async function exportFile(editor, sheetPdfExport) {
     const link = editorLink(opened.documentReference);
     assertExportKind(link.kind, format, layout, editor.spec.documentTabScope);
     const resolved = new Editor(editor.perform, { ...editor.spec, ...link, openByDriveId: false }, editor.platform);
-    resolved.internalOfficeExports = editor.internalOfficeExports;
     resolved.temporaryDownloads = editor.temporaryDownloads;
     resolved.controlMatchEnabled = editor.controlMatchEnabled;
     editor = resolved;
@@ -7131,7 +7127,7 @@ async function exportFile(editor, sheetPdfExport) {
     // The worksheet print flow uses a separate host download mode. The
     // temporary-file operation cannot be combined with that signed input.
     if (editor.spec.inlineBase64) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-    if (!sheetPdfExport) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
+    if (!pdfFormDownload) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
     return exportSheetPdf(editor, layout);
   }
   if (editor.spec.firstSheet) {
@@ -7662,9 +7658,9 @@ async function openFileRevisions(editor) {
   editor.stage = 'file_revisions';
   await openNativeVersionHistory(editor);
   const observeCards = async controlOffset => {
-    const frame = await editor.observe({ controlView: 'google-revisions',
+    const frame = await editor.observe({ controlView: 'record-cards',
       ...(controlOffset === undefined ? {} : { controlOffset }) });
-    if (frame.googleRevisionHistory !== true) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    if (frame.recordCards !== true) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     return frame;
   };
   // Sheets and Docs can paint the history toolbar before loading any cards.
@@ -8266,7 +8262,7 @@ async function readDriveFolderTrashState(folder) {
 async function trashDriveFile(viewer, spec, selectedControlMatch) {
   viewer.stage = 'drive_trash_viewer';
   const folderTarget = spec.kind === 'drive-folder';
-  if (folderTarget && !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', viewer.stage);
+  if (!selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', viewer.stage);
   const { title, trashed } = folderTarget ? await readDriveFolderTrashState(viewer)
     : await readDriveViewerTrashState(viewer);
   const reference = { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title, trashed: true,
@@ -8291,14 +8287,7 @@ async function trashDriveFile(viewer, spec, selectedControlMatch) {
       if (name !== title) continue;
       list.stage = 'drive_trash_selection';
       await selectDriveRow(list, name, rowIndex, page.rowCount);
-      if (selectedControlMatch) {
-        action = await matchSelectedDriveControl(list, spec.id, 'button', driveTrashButtonLabels);
-      } else {
-        const observed = await list.observe({ driveTrashFileId: spec.id });
-        if (observed.controls.length === 1 && !observed.scanLimited && observed.nextControlsOffset === null) {
-          action = { frame: observed, item: observed.controls[0] };
-        }
-      }
+      action = await matchSelectedDriveControl(list, spec.id, 'button', driveTrashButtonLabels);
       if (action) break;
     }
     cursor = page.nextCursor;
@@ -8333,7 +8322,7 @@ async function trashDriveFile(viewer, spec, selectedControlMatch) {
   }
 }
 
-async function downloadDriveOriginal(editor, internalDriveRead = false) {
+async function downloadDriveOriginal(editor, temporaryOriginal = false) {
   editor.stage = 'drive_original_download';
   const visibleTxt = frame => {
     if (!editor.spec.readOriginalText) return;
@@ -8358,7 +8347,7 @@ async function downloadDriveOriginal(editor, internalDriveRead = false) {
         if (buttons.length) {
           visibleTxt(frame);
           return editor.perform('download-attachment', {
-            frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y, ...(internalDriveRead ? { internalDriveRead: true } : {}),
+            frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y, ...(temporaryOriginal ? { temporaryOriginal: true } : {}),
           });
         }
       }
@@ -8467,7 +8456,7 @@ async function locateOrdinaryDriveCopyParent(viewer, opened) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
 }
 
-async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, selectedControlMatch, embeddedItemActions) {
+async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, selectedControlMatch) {
   if (!driveCollectionControls || !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
   viewer.stage = 'drive_copy_original';
   const opened = viewer.verifyTitle(await viewer.reopen());
@@ -8564,7 +8553,7 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
         // Move only the byte-verified new ID. The shared move path checks
         // both parents and leaves any separate access question to the user.
         await moveDriveFileFromVerifiedSource(copy, { ...copy.spec, sourceFolder: folder.spec,
-          destinationFolder }, reference, preparedDestination, embeddedItemActions);
+          destinationFolder }, reference, preparedDestination);
         if (!await findDriveChild(folder, spec, title)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
       }
       return { outcome: 'verified', kind: reference.kind, id: reference.id, url: reference.url,
@@ -8746,7 +8735,7 @@ async function fetchDriveFileVersion(editor, spec) {
     list.stage = 'drive_version_download';
     const download = await list.localized(UI.download, 'menuitem');
     saved = await list.call('download-attachment', { frameId: download.frame.frameId, x: download.item.x, y: download.item.y,
-      driveVersionDownload: true });
+      preparedAttachment: true });
     if (saved.kind !== 'trelio.browser-file/v1') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', list.stage);
     await list.observe();
   }
@@ -9066,20 +9055,16 @@ function* documentMatches(paragraphs, search, instance) {
 }
 
 async function sampleSlideOrder(editor, offset, orderedItems) {
-  // Select the wire mode from the signed host's capability before reading.
-  // An error in the ordered reader is never a reason to change modes.
-  const args = orderedItems ? { readOrderedItems: true, offset } : { readGoogleSlideMap: true, offset };
-  const result = await editor.perform('read-text', args);
+  if (!orderedItems) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
+  const result = await editor.perform('read-text', { readOrderedItems: true, offset });
   if (result?.state === 'error' && result.reason === 'stale_frame') {
     editor.pinSession(result);
     return null;
   }
   const frame = editor.verifyTarget(editor.acceptReady('read-text', result));
-  if (!orderedItems) return frame;
-  const { googleSlideMap: _legacy, ...nativeFrame } = frame;
-  if (frame.orderedItems?.offset !== offset) return nativeFrame;
+  if (frame.orderedItems?.offset !== offset) return frame;
   const { ids: slideIds, ...order } = frame.orderedItems;
-  return { ...nativeFrame, googleSlideMap: { ...order, slideIds } };
+  return { ...frame, googleSlideMap: { ...order, slideIds } };
 }
 
 async function observeSlideOrder(editor, offset = 0, orderedItems = false) {
@@ -9233,7 +9218,7 @@ async function insertPresentationSlides(editor, spec, orderedItemsEnabled, label
     }
   }
   editor.stage = 'slide_order';
-  const orderedItems = spec.requireBlankLayout && orderedItemsEnabled;
+  const orderedItems = orderedItemsEnabled;
   let order = await readSlideOrder(editor, undefined, { orderedItems });
   const report = { requested: spec.insertions.length, verified: 0, inserted: [] };
   const failStep = (cause, index) => Object.assign(new EditorFailure(cause.code, cause.stage,
@@ -10672,7 +10657,6 @@ async function readDriveViewerText(editor, current, internalDriveText) {
   file.pinSession(opened);
   file.stage = 'document_read';
   file.temporaryDownloads = editor.temporaryDownloads;
-  file.internalOfficeExports = editor.internalOfficeExports;
   file.controlMatchEnabled = editor.controlMatchEnabled;
   const verified = file.verifyTitle(file.verifyTarget(opened));
   if (link.kind === 'drive-file') {
@@ -10766,14 +10750,13 @@ async function readDriveSearchPage(editor, opened, spec, internalDriveText) {
 
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
-  internalOfficeExports = false, temporaryDownloads = false, internalDriveText = false, sheetPdfExport = true, controlMatchEnabled = false,
+  temporaryDownloads = false, internalDriveText = false, pdfFormDownload = true, controlMatchEnabled = false,
   selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
-  embeddedItemActions = false, nativeSheetMenu = true, moveDispatchDeadline = Infinity, filmstripScroll = false,
+  nativeSheetMenu = true, moveDispatchDeadline = Infinity, filmstripScroll = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
   const editor = new Editor(perform, spec, platform, directRead);
-  editor.internalOfficeExports = internalOfficeExports;
   editor.temporaryDownloads = temporaryDownloads;
   editor.controlMatchEnabled = controlMatchEnabled;
   editor.moveDispatchDeadline = moveDispatchDeadline;
@@ -10813,13 +10796,13 @@ export async function executeWorkflow(name, spec, perform, {
     return bulkUpdateFileComments(editor, spec);
   }
   if (name === 'copy-file' && spec.kind === 'drive-file') {
-    return copyOrdinaryDriveFile(editor, spec, driveCollectionControls, selectedControlMatch, embeddedItemActions);
+    return copyOrdinaryDriveFile(editor, spec, driveCollectionControls, selectedControlMatch);
   }
   if (editorCopyCommands.includes(name)) {
     const preparedDestination = spec.destinationFolder && !spec.destinationFolder.collection
       ? await prepareDriveMoveDestination(editor, spec.destinationFolder) : undefined;
     return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
-      Boolean(spec.destinationFolder) || spec.kind === 'spreadsheets' && driveCollectionControls, { preparedDestination, driveRootPicker, embeddedItemActions });
+      Boolean(spec.destinationFolder) || spec.kind === 'spreadsheets' && driveCollectionControls, { preparedDestination, driveRootPicker });
   }
   if (name === 'copy-file-revision') return copyEditorFile(editor, spec, null, name, driveCollectionControls);
   if (name === 'duplicate-sheet-in-new-spreadsheet') return duplicateSheetInNewSpreadsheet(editor, spec);
@@ -10829,7 +10812,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'list-drive-file-versions') return listDriveFileVersions(editor, spec);
   if (name === 'fetch-drive-file-version') return fetchDriveFileVersion(editor, spec);
   if (name === 'upload-drive-file-version') return uploadDriveFileVersion(editor, spec);
-  if (name === 'move-drive-file') return moveDriveFile(editor, spec, embeddedItemActions);
+  if (name === 'move-drive-file') return moveDriveFile(editor, spec);
   if (name === 'trash-drive-file') return trashDriveFile(editor, spec, selectedControlMatch);
   if (name === 'remove-public-link-access') return removeDrivePublicLinkAccess(editor, labelledButton);
   if (name === 'prepare-delete-file' || name === 'read-drive-metadata' && spec.view === 'trash') {
@@ -10858,7 +10841,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
   if (name === 'export-file') {
-    const receipt = await exportFile(editor, sheetPdfExport);
+    const receipt = await exportFile(editor, pdfFormDownload);
     return spec.inlineBase64 ? inlineDriveFile(editor, receipt) : receipt;
   }
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);

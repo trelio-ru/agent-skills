@@ -3415,21 +3415,20 @@ test('ordered Slides insertions use one button click per verified anchor and ret
         return identity();
       }
       if (operation === 'read-text') {
-        assert.ok(!args.readOrderedItems, 'Slide insertion still uses the legacy filmstrip reader.');
         // Both pages of the first observation still show the anchor selected.
         // The next filmstrip read observes the new selection on the same IDs.
-        if (args.readGoogleSlideMap && pendingSelection && anchorPageReads-- === 0) {
+        if (args.readOrderedItems && pendingSelection && anchorPageReads-- === 0) {
           active = pendingSelection;
           pendingSelection = undefined;
         }
         frameId = 'slide-frame-' + ++serial;
         const view = { ...identity(), frameId, kind: 'trelio.browser-text/v1', title: 'Deck - Google Slides', nextControlsOffset: null,
           scanLimited: false, controls: [{ role: 'button', label: 'Nueva diapositiva (Ctrl+M)', x: 7, y: 8 }] };
-        if (!args.readGoogleSlideMap) return view;
-        if (blockedFilmstrip) return { ...view, controls: [], nextOffset: null, googleSlideMap: null };
+        if (!args.readOrderedItems) return view;
+        if (blockedFilmstrip) return { ...view, controls: [], nextOffset: null, orderedItems: null };
         const offset = args.offset;
         return { ...view, controls: [], nextOffset: offset + 2 < stack.length ? offset + 2 : null,
-          googleSlideMap: { offset, total: stack.length, selectedId: active, slideIds: stack.slice(offset, offset + 2),
+          orderedItems: { offset, total: stack.length, selectedId: active, ids: stack.slice(offset, offset + 2),
             orderSha256: createHash('sha256').update(JSON.stringify(stack)).digest('hex') } };
       }
       assert.equal(operation, 'click');
@@ -4290,8 +4289,7 @@ test('native slide links map to PPTX positions only while the browser order is u
 
   assert.equal(parse({ ...connector, view: 'properties' }).view, 'properties');
   assert.equal(parse({ ...connector, view: 'elements' }).view, 'elements');
-  let page = 'editor', mapReads = 0, downloads = 0, orderChanges = false, miscount = false;
-  let useOrderedItems = false, orderedFault;
+  let page = 'editor', downloads = 0, miscount = false, orderedFault;
   const orderedOffsets = [];
   const identity = { state: 'ready', sessionId: 'slide-identity', documentReference: url };
   async function perform(operation, args) {
@@ -4300,15 +4298,7 @@ test('native slide links map to PPTX positions only while the browser order is u
       return identity;
     }
     if (operation === 'read-text') {
-      if (args.readGoogleSlideMap) {
-        assert.equal(useOrderedItems, false, 'A declared orderedItems capability never falls back to the legacy reader.');
-        mapReads++;
-        const slideIds = miscount ? ['p', 'second', 'another'] : ['p', 'second'];
-        return { ...identity, googleSlideMap: { offset: 0, total: slideIds.length, slideIds, selectedId: 'second',
-          orderSha256: (orderChanges && mapReads === 2 ? 'b' : 'a').repeat(64) }, nextOffset: null };
-      }
       if (args.readOrderedItems) {
-        assert.equal(useOrderedItems, true);
         assert.deepEqual(args, { readOrderedItems: true, offset: args.offset });
         orderedOffsets.push(args.offset);
         if (orderedFault === 'unsupported') return { ...identity, state: 'error', reason: 'invalid_input' };
@@ -4316,8 +4306,9 @@ test('native slide links map to PPTX positions only while the browser order is u
         const documentReference = orderedFault === 'page-link' && args.offset === 1
           || orderedFault === 'export-link' && after ? `${presentationUrl}#slide=id.p` : url;
         const orderSha256 = (orderedFault === 'export-order' && after ? 'b' : 'a').repeat(64);
-        return { ...identity, documentReference, controls: [], text: '', nextOffset: args.offset === 0 ? 1 : null,
-          orderedItems: { offset: args.offset, total: 2, ids: [args.offset === 0 ? 'p' : 'second'],
+        const ids = miscount ? ['p', 'second', 'another'] : ['p', 'second'];
+        return { ...identity, documentReference, controls: [], text: '', nextOffset: args.offset + 1 < ids.length ? args.offset + 1 : null,
+          orderedItems: { offset: args.offset, total: ids.length, ids: [ids[args.offset]],
             selectedId: 'second', orderSha256 } };
       }
       const label = { editor: 'Файл', file: 'Скачать ►', download: 'Microsoft PowerPoint (.ppt x )' }[page];
@@ -4333,7 +4324,7 @@ test('native slide links map to PPTX positions only while the browser order is u
       mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
   }
   const read = (options = {}) => executeWorkflow(command, parse({ url, view: 'outline', ...options }), perform,
-    { orderedItemsEnabled: useOrderedItems });
+    { orderedItemsEnabled: true });
   const rewriteFixture = () => writeFile(filePath, bytes);
   const background = { source: 'slide', kind: 'solid', baseColor: { rgb: '#225588' } };
   assert.deepEqual((await read()).items, [{ slide: 2, title: 'Second', slideId: 'second', url }]);
@@ -4348,7 +4339,7 @@ test('native slide links map to PPTX positions only while the browser order is u
     { slide: 2, isSkipped: true, background, slideId: 'second', url },
   ]);
   await rewriteFixture();
-  assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'elements' }), perform), {
+  assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'elements' }), perform, { orderedItemsEnabled: true }), {
     representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: null, items: [
       { slide: 2, kind: 'shape', exportId: '2', name: 'Body', text: 'Body comes first', slideId: 'second', url },
       { slide: 2, kind: 'shape', exportId: '3', name: 'Heading', text: 'Second', slideId: 'second', url },
@@ -4362,7 +4353,7 @@ test('native slide links map to PPTX positions only while the browser order is u
   await rewriteFixture();
   const pageCommand = parseCommand([command, '--spec', JSON.stringify({ ...connector, view: 'page', offset: 2 })]);
   const before = downloads;
-  assert.deepEqual(await executeWorkflow(pageCommand.operation, pageCommand.spec, perform), {
+  assert.deepEqual(await executeWorkflow(pageCommand.operation, pageCommand.spec, perform, { orderedItemsEnabled: true }), {
     representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: null,
     slide: 2, objectId: 'second', pageType: 'SLIDE', url, slideProperties: { isSkipped: true }, exportedBackground: background,
     pageSize: { width: { magnitude: 12192000, unit: 'EMU' }, height: { magnitude: 6858000, unit: 'EMU' } },
@@ -4376,21 +4367,22 @@ test('native slide links map to PPTX positions only while the browser order is u
   });
   assert.equal(downloads - before, 1);
   await rewriteFixture();
-  assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'notes' }), perform), {
+  assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'notes' }), perform, { orderedItemsEnabled: true }), {
     representation: 'pptx_export', nextOffset: null,
     items: [{ slide: 2, title: 'Second', slideId: 'second', url, notesText: 'Confirm & introduce\nQuestions' }],
   });
   await rewriteFixture();
-  orderChanges = true;
-  mapReads = 0;
-  await assert.rejects(executeWorkflow(pageCommand.operation, pageCommand.spec, perform), /EDITORS_EXPORT_UNVERIFIED/u);
+  orderedFault = 'export-order';
+  orderedOffsets.length = 0;
+  await assert.rejects(executeWorkflow(pageCommand.operation, pageCommand.spec, perform, { orderedItemsEnabled: true }), /EDITORS_EXPORT_UNVERIFIED/u);
   await rewriteFixture();
-  orderChanges = false;
+  orderedFault = undefined;
   miscount = true;
   await assert.rejects(read(), /EDITORS_EXPORT_UNVERIFIED/u);
 
   const allSlides = { url: presentationUrl, includeSlideIds: true };
-  useOrderedItems = true;
+  miscount = false;
+  orderedOffsets.length = 0;
   await rewriteFixture();
   assert.deepEqual((await read()).items, [{ slide: 2, title: 'Second', slideId: 'second', url }]);
   assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
@@ -4816,24 +4808,26 @@ test('connector presentation fields return only projected evidence from the exac
   assert.equal(unknownTitle.downloads, 0);
 });
 
-test('the CLI selects signed ordered Slides only for exact structure and keeps legacy hosts', async t => {
+test('the CLI gates exact Slides structure on the shared signed ordered reader', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editors-slide-capabilities-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const baseMarkers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
   const marker = name => `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`;
-  const run = async (label, capabilities, input, command = 'read-presentation-structure') => {
+  const run = async (label, capabilities, input, command = 'read-presentation-structure', referenceVersion = 1) => {
     const file = join(directory, label + '.mjs');
     const source = `
       export const calls = [];
-      export function runVisualSession({ operation, args, referenceRoutes }) {
-        calls.push({ operation, args, referenceRoutes });
+      export function runVisualSession({ operation, args, referenceRoutes, attachmentFilePolicy }) {
+        calls.push({ operation, args, referenceRoutes, attachmentFilePolicy });
         const identity = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'slide-cli',
           documentReference: '${presentationUrl}#slide=id.second', title: '', text: '', controls: [],
           nextControlsOffset: null, scanLimited: false };
         if (operation === 'navigate' || operation === 'read-text' && !args.readGoogleSlideMap && !args.readOrderedItems) return identity;
         return { ...identity, state: 'error', reason: 'invalid_input' };
       }`;
-    await writeFile(file, [...baseMarkers, ...capabilities].map(marker).join('\n') + source);
+    const markers = [...baseMarkers, ...capabilities].map(name =>
+      name === 'DOCUMENT_REFERENCE' ? marker(name).replace('/v1', '/v' + referenceVersion) : marker(name));
+    await writeFile(file, markers.join('\n') + source);
     const module = pathToFileURL(file);
     const result = await runEditors([command, '--spec', JSON.stringify(input)], {
       TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: module.href,
@@ -4858,18 +4852,33 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
 
   const orderedOnly = await run('ordered-only', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], exact);
   assert.deepEqual(orderedOnly.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
+  const declared = await run('declared-reference', ['ORDERED_ITEMS', 'ATTACHMENT_FILE',
+    'PDF_FORM_DOWNLOAD', 'PREPARED_ATTACHMENT', 'RECORD_CARDS', 'EMBEDDED_BUTTON'], exact, 'read-presentation-structure', 2);
+  assert.deepEqual(declared.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
+  const routes = new Map(declared.calls.at(-1).referenceRoutes.map(route => [route.prefix, route]));
+  assert.deepEqual(routes.get('/presentation/d/').selector,
+    { name: 'slide', source: 'fragment', target: 'fragment', prefix: 'id.', format: 'opaque', maxLength: 120 });
+  assert.equal(routes.get('/document/d/').selector.name, 'tab');
+  assert.equal(routes.get('/document/d/').discussionParameter, 'disco');
+  assert.equal(routes.get('/document/d/').recordCards.list.role, 'list');
+  assert.equal(routes.get('/document/d/').embeddedButtons.length, 3);
+  assert.equal(routes.get('/spreadsheets/d/').selector.name, 'gid');
+  assert.equal(routes.get('/spreadsheets/d/').pdfForm.redirectDomain, 'googleusercontent.com');
+  assert.equal(declared.calls.at(-1).attachmentFilePolicy.preparation.path, '/auth_warmup');
   const numbered = await run('numbered-filmstrip', ['SLIDE_REFERENCE', 'ORDERED_ITEMS', 'ORDERED_NUMBER'], exact);
   assert.deepEqual(numbered.calls.at(-1).referenceRoutes.find(route => route.selector === 'slide').orderedItems,
     { ...slideRoute.orderedItems, orderByNumber: true });
   const singleSlide = { presentation_id: 'synthetic_deck_1234', slide_object_id: 'second' };
   const singleSlideLegacy = await run('connector-single-legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], singleSlide);
-  assert.deepEqual(singleSlideLegacy.calls.at(-1).args, { readGoogleSlideMap: true, offset: 0 });
+  assert.equal(singleSlideLegacy.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(singleSlideLegacy.calls, []);
   const singleSlideWithoutNativeIds = await run('connector-single-no-map', ['SLIDE_REFERENCE'], singleSlide);
   assert.equal(singleSlideWithoutNativeIds.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(singleSlideWithoutNativeIds.calls, []);
   const outlineInput = { presentation_url: presentationUrl };
   const outlineLegacy = await run('outline-legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], outlineInput, 'read-presentation-outline');
-  assert.deepEqual(outlineLegacy.calls.at(-1).args, { readGoogleSlideMap: true, offset: 0 });
+  assert.equal(outlineLegacy.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(outlineLegacy.calls, []);
   const outlineNoMap = await run('outline-no-map', ['SLIDE_REFERENCE'], outlineInput, 'read-presentation-outline');
   assert.equal(outlineNoMap.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(outlineNoMap.calls, []);
@@ -4879,8 +4888,8 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
   assert.equal(connectorWithoutNativeIds.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(connectorWithoutNativeIds.calls, []);
   const legacy = await run('legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], exact);
-  assert.deepEqual(legacy.calls.at(-1).args, { readGoogleSlideMap: true, offset: 0 });
-  assert.ok(legacy.calls.every(call => call.referenceRoutes.every(route => !Object.hasOwn(route, 'orderedItems'))));
+  assert.equal(legacy.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(legacy.calls, []);
   const unsupported = await run('unsupported', ['SLIDE_REFERENCE'], { url: presentationUrl, includeSlideIds: true });
   assert.equal(unsupported.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(unsupported.calls, []);
@@ -6200,7 +6209,7 @@ test('CSV MIME and TSV export the physical first tab while legacy CSV follows th
       if (op === 'download-attachment') {
         view = 'editor';
         if (args.x === 5) {
-          assert.equal(args.internalOfficeExport, 'xlsx');
+          assert.equal(args.temporaryMimeType, xlsxMime);
           transfers.push('xlsx');
           await writeFile(filename, archive);
           return { ...observed, kind: 'trelio.browser-file/v1', mimeType: xlsxMime, filePath: filename,
@@ -6224,7 +6233,7 @@ test('CSV MIME and TSV export the physical first tab while legacy CSV follows th
         || control.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
     };
     const spec = parseWorkflow('export-file', JSON.stringify({ url: openedUrl, ...request }));
-    const output = executeWorkflow('export-file', spec, perform, { internalOfficeExports: true });
+    const output = executeWorkflow('export-file', spec, perform, { temporaryDownloads: true });
     if (errorCode) await assert.rejects(output, { code: errorCode, stage: tsv ? 'tsv_first_sheet' : 'csv_first_sheet' });
     else assert.equal((await output).mimeType, expectedMime);
     assert.deepEqual(transfers, wanted);
@@ -6298,15 +6307,14 @@ test('an exact document tab supplies export ranges and verified native paragraph
       assert.equal(menu, 2);
       assert.ok(downloaded < sources.length);
       const { mime, bytes: exported } = sources[downloaded];
-      if (nativeText) assert.equal(args.temporaryMimeType, mime);
-      else assert.equal(args.internalOfficeExport, 'docx');
+      assert.equal(args.temporaryMimeType, mime);
       await writeFile(filePath, exported);
       downloaded++;
       menu = 0;
       return { ...current, kind: 'trelio.browser-file/v1', filePath, mimeType: mime, sizeBytes: exported.length,
         sha256: createHash('sha256').update(exported).digest('hex'), expiresAt: Date.now() + 10_000 };
     };
-    return executeWorkflow(tool, spec, perform, { internalOfficeExports: true, temporaryDownloads: nativeText !== undefined });
+    return executeWorkflow(tool, spec, perform, { temporaryDownloads: true });
   }
   const paragraphs = [
     { kind: 'paragraph', text: 'l😀', offset: 0, endOffset: 3, paragraph: 1 },

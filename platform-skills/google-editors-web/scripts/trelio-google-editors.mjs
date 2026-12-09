@@ -15,6 +15,13 @@ const origins = [
   'https://workspace.google.com', 'https://accounts.google.ru', 'https://accounts.youtube.com',
   'https://google.com', 'https://google.ru', 'https://youtube.com',
 ];
+// The three editors encode their selected document item differently. Keep
+// URL syntax here along with the exact native controls for those editors.
+const referenceSelectors = {
+  tab: { name: 'tab', source: 'query', target: 'query', prefix: 't.', format: 'opaque', maxLength: 80 },
+  gid: { name: 'gid', source: 'query-or-exact-fragment', target: 'fragment', prefix: '', format: 'decimal', maxLength: 14 },
+  slide: { name: 'slide', source: 'fragment', target: 'fragment', prefix: 'id.', format: 'opaque', maxLength: 120 },
+};
 const referenceRoutes = [
   { origin: 'https://docs.google.com', prefix: '/document/d/', suffix: '/edit', selector: 'tab' },
   { origin: 'https://docs.google.com', prefix: '/spreadsheets/d/', suffix: '/edit', selector: 'gid' },
@@ -49,6 +56,21 @@ const documentOrderedItems = {
 const driveMoveItemAction = {
   path: driveMovePickerPath, root: { tag: 'table', role: 'grid' }, item: { tag: 'tr' }, itemKey: 'data-target-folder-id',
   activation: [{ tag: 'td' }, { tag: 'th' }], activationKey: 'name', confirmLabels: driveMoveLabels,
+};
+const driveCopyFolderButtons = [
+  { id: 'locations', labels: ['All locations', 'Все местоположения'] },
+  { id: 'root', labels: ['My Drive', 'Мой диск'] },
+  { id: 'confirm', labels: ['Select', 'Выбрать'] },
+].map(button => ({ ...button, origin: 'https://drive.google.com', pathPrefix: '/picker/' }));
+const editorRevisionCards = {
+  sidebar: { role: 'complementary', className: 'appsDocsRevisionsWizSidebarRevisionsSidebar' },
+  list: { role: 'list', className: 'appsDocsRevisionsWizSidebarRevisionsTilesList' },
+  group: { className: 'appsDocsRevisionsWizSidebarRevisionTile' },
+  labelField: { className: 'appsDocsRevisionsWizSidebarRevisionTitleTextbox' },
+  details: { className: 'appsDocsRevisionsWizSidebarStaticElements' },
+  selectedClass: 'DocsSidebarComponentsSelectedTile',
+  currentLabels: ['Current version', 'Текущая версия'],
+  menuLabels: ['More actions', 'More options', 'Дополнительные действия', 'Другие действия'],
 };
 const startPages = {
   document: 'https://docs.google.com/document/u/0/',
@@ -212,31 +234,32 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     try { adapter = new URL(env.TRELIO_VISUAL_SESSION_MODULE_URL); } catch { throw new EditorFailure('EDITORS_HOST_REQUIRED'); }
     if (env.TRELIO_SKILL_ID !== SKILL_ID || adapter.protocol !== 'file:') throw new EditorFailure('EDITORS_HOST_REQUIRED');
     const host = await import(adapter.href);
+    const referenceSelector = host.VISUAL_DOCUMENT_REFERENCE_API === 'trelio.visual-document-reference/v2';
     if (host.VISUAL_PRESENTATION_API !== 'trelio.visual-presentation/v1'
         || host.VISUAL_SEMANTIC_CONTROLS_API !== 'trelio.visual-semantic-controls/v1'
         || host.VISUAL_FORM_CHECKS_API !== 'trelio.visual-form-checks/v1'
         || host.VISUAL_ATTACHMENT_REDIRECT_API !== 'trelio.visual-attachment-redirect/v1'
         || host.VISUAL_EMBEDDED_PICKER_API !== 'trelio.visual-embedded-picker/v1'
-        || host.VISUAL_DOCUMENT_REFERENCE_API !== 'trelio.visual-document-reference/v1' || typeof host.runVisualSession !== 'function') {
+        || !referenceSelector && host.VISUAL_DOCUMENT_REFERENCE_API !== 'trelio.visual-document-reference/v1'
+        || typeof host.runVisualSession !== 'function') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
+    const selectorFor = name => referenceSelector ? referenceSelectors[name] : name;
+    const slideReference = referenceSelector || host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
     const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
     const orderedItemsEnabled = slideReference && host.VISUAL_ORDERED_ITEMS_API === 'trelio.visual-ordered-items/v1';
     const filmstripScroll = orderedItemsEnabled && host.VISUAL_SCROLLPORT_MATCH_API === 'trelio.visual-scrollport-match/v1';
     const numberedSlideFilmstrip = host.VISUAL_ORDERED_NUMBER_API === 'trelio.visual-ordered-number/v1';
     const documentTree = host.VISUAL_ORDERED_DOCUMENT_TREE_API === 'trelio.visual-ordered-document-tree/v1';
     if (parsed.spec?.allDocumentTabs && !documentTree) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    const legacySlideMap = host.VISUAL_GOOGLE_SLIDE_MAP_API === 'trelio.visual-google-slide-map/v1';
     if (operation === 'export-slide-thumbnail' && (!slideReference || parsed.spec.pngThumbnail !== undefined
       && host.VISUAL_PNG_THUMBNAIL_API !== 'trelio.visual-png-thumbnail/v1' || parsed.spec.svgThumbnail !== undefined
       && (!originalAttachment || host.VISUAL_SVG_THUMBNAIL_API !== 'trelio.visual-svg-thumbnail/v1'))) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'batch-update-presentation' && (!slideReference || !orderedItemsEnabled && !legacySlideMap)
-      || operation === 'insert-presentation-slides' && !slideReference
+    if (['batch-update-presentation', 'insert-presentation-slides'].includes(operation) && !orderedItemsEnabled
       || operation === 'read-presentation-structure' && (parsed.spec.slideId !== undefined || parsed.spec.includeSlideIds)
-        && (!slideReference || !orderedItemsEnabled && !legacySlideMap)) {
+        && !orderedItemsEnabled) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'insert-presentation-slides' && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') {
@@ -265,14 +288,12 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       }
       parsed.spec = parseWorkflow(operation, JSON.stringify(input));
     }
-    if (operation === 'insert-presentation-slides'
-      && !legacySlideMap && !(parsed.spec.requireBlankLayout && orderedItemsEnabled)) {
-      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    }
     const embeddedText = !guest && host.VISUAL_EMBEDDED_TEXT_API === 'trelio.visual-embedded-text/v1';
     const embeddedInput = !guest && host.VISUAL_EMBEDDED_CONTROL_INPUT_API === 'trelio.visual-embedded-control-input/v1';
-    const revisionHistory = !guest && host.VISUAL_GOOGLE_REVISIONS_API === 'trelio.visual-google-revisions/v1';
-    const driveRootPicker = revisionHistory && host.VISUAL_DRIVE_REVISION_FOLDER_API === 'trelio.visual-drive-revision-folder/v1';
+    const pdfFormDownload = originalAttachment && host.VISUAL_PDF_FORM_DOWNLOAD_API === 'trelio.visual-pdf-form-download/v1';
+    const preparedAttachment = originalAttachment && host.VISUAL_PREPARED_ATTACHMENT_API === 'trelio.visual-prepared-attachment/v1';
+    const revisionHistory = !guest && host.VISUAL_RECORD_CARDS_API === 'trelio.visual-record-cards/v1';
+    const driveRootPicker = !guest && host.VISUAL_EMBEDDED_BUTTON_API === 'trelio.visual-embedded-button/v1';
     const baseFields = tablePaste ? fieldCheckPolicy
       : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
     // Keep old hosts and guest sessions on their existing field policy.
@@ -286,27 +307,31 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && parsed.spec.kind !== 'drive-file') && !revisionHistory) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'copy-file-revision' && (!driveRootPicker
-      || host.VISUAL_GOOGLE_REVISION_MENU_API !== 'trelio.visual-google-revision-menu/v1')) {
+    if (operation === 'copy-file-revision' && (!driveRootPicker || !revisionHistory)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     // The policy stays the same for every command in one signed owner session.
     // Drive uses the same read-only properties frame on exact viewer and
     // folder routes. Search results and the account home get no panel grant.
-    const embeddedItemActions = embeddedInput && host.VISUAL_EMBEDDED_ITEM_ACTION_API === 'trelio.visual-embedded-item-action/v1';
-    const driveMovePicker = embeddedInput && (embeddedItemActions || host.VISUAL_DRIVE_MOVE_FOLDER_API === 'trelio.visual-drive-move-folder/v1');
+    const driveMovePicker = embeddedInput && host.VISUAL_EMBEDDED_ITEM_ACTION_API === 'trelio.visual-embedded-item-action/v1';
     const sessionReferences = referenceRoutes.map(route => {
-      if (revisionHistory && route.origin === 'https://docs.google.com' && route.suffix === '/edit') {
-        route = { ...route, readGoogleRevisions: true };
+      if (route.selector !== 'none') route = { ...route, selector: selectorFor(route.selector) };
+      if (route.origin === 'https://docs.google.com' && route.suffix === '/edit') {
+        route = { ...route, ...(revisionHistory && { recordCards: editorRevisionCards }),
+          ...(driveRootPicker && { embeddedButtons: driveCopyFolderButtons }),
+          ...(referenceSelector && { discussionParameter: 'disco' }) };
       }
-      if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: 'slide',
+      if (pdfFormDownload && route.origin === 'https://docs.google.com' && route.prefix === '/spreadsheets/d/') {
+        route = { ...route, pdfForm: { pathSuffix: '/pdf', redirectPathPrefix: '/pdf/', redirectDomain: 'googleusercontent.com' } };
+      }
+      if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: selectorFor('slide'),
         ...(orderedItemsEnabled && { orderedItems: { ...presentationOrderedItems,
           ...(numberedSlideFilmstrip && { orderByNumber: true }) } }) };
       if (documentTree && route.prefix === '/document/d/') return { ...route, orderedItems: documentOrderedItems };
       if (embeddedText && route.origin === 'https://drive.google.com' && (route.suffix === '/view' || route.prefix.endsWith('/folders/'))) {
         return { ...route, readPanelPaths: [drivePropertiesPath],
           ...(driveMovePicker && route.suffix === '/view' ? { controlPanelPaths: [driveMovePickerPath], inputPanelPaths: [driveMovePickerPath],
-            ...(embeddedItemActions ? { embeddedItemActions: [driveMoveItemAction] } : {}) } : {}) };
+            embeddedItemActions: [driveMoveItemAction] } : {}) };
       }
       if (embeddedInput && route.prefix === '/spreadsheets/d/') {
         return { ...route, controlPanelPaths: [sheetPickerPath], inputPanelPaths: [sheetPickerPath] };
@@ -348,13 +373,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const driveCollectionControls = exactDriveRows && captureCopyLink;
     const selectedControlMatch = host.VISUAL_SELECTED_CONTROL_MATCH_API === 'trelio.visual-selected-control-match/v1';
     if (parsed.spec?.searchMimeType && !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    const legacyDriveTrash = host.VISUAL_DRIVE_TRASH_FILE_API === 'trelio.visual-drive-trash-file/v1';
     if ((operation === 'prepare-delete-file' || operation === 'read-drive-metadata' && parsed.spec.view === 'trash')
       && (!exactDriveRows || !selectedControlMatch)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'trash-drive-file' && (!exactDriveRows
-      || !selectedControlMatch && (parsed.spec.kind === 'drive-folder' || !legacyDriveTrash))) {
+    if (operation === 'trash-drive-file' && (!exactDriveRows || !selectedControlMatch)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'read-drive-profile'
@@ -389,7 +412,6 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && host.VISUAL_EPUB_ATTACHMENT_API !== 'trelio.visual-epub-attachment/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    const sheetPdfExport = originalAttachment && host.VISUAL_SHEETS_PDF_EXPORT_API === 'trelio.visual-sheets-pdf-export/v1';
     if (driveRowCommands.includes(operation) && (!rowControls || operation === 'resolve-drive-folder-item' && !captureCopyLink)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
@@ -401,8 +423,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (parsed.spec?.includeDetails && host.VISUAL_ROW_DETAILS_API !== 'trelio.visual-row-details/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    // Trash locates its row with the selected-ID control (or the legacy
-    // equivalent). Other folder flows still need copied links for identity.
+    // Trash uses the selected-ID control. Other folder flows use copied
+    // links to establish the selected file's identity.
     if (operation !== 'trash-drive-file' && parsed.spec?.folder && (!rowControls || !captureCopyLink
       || host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
@@ -411,7 +433,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'fetch-drive-file-version' && (!originalAttachment
-      || host.VISUAL_DRIVE_VERSION_ATTACHMENT_API !== 'trelio.visual-drive-version-attachment/v1'
+      || !preparedAttachment
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
@@ -428,31 +450,33 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       || uploadsOriginal && !originalAttachment)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    const autoDriveRead = host.VISUAL_INTERNAL_DRIVE_READ_API === 'trelio.visual-internal-drive-read/v1';
+    const temporaryOriginal = host.VISUAL_TEMPORARY_ORIGINAL_API === 'trelio.visual-temporary-original/v1';
+    if (uploadsOriginal && !temporaryOriginal) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     const temporaryDownloads = host.VISUAL_TEMPORARY_DOWNLOAD_API === 'trelio.visual-temporary-download/v1';
-    if (parsed.spec?.inlineBase64 && (operation === 'download-drive-original' ? !autoDriveRead : !temporaryDownloads)) {
+    if (parsed.spec?.inlineBase64 && (operation === 'download-drive-original' ? !temporaryOriginal : !temporaryDownloads)) {
       // Inline fetch consumes a private temporary download. Never fall back
       // to creating a retained attachment just to produce encoded text.
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'copy-file' && parsed.spec.kind === 'drive-file' && (!driveCollectionControls || !selectedControlMatch
-      || !autoDriveRead || !originalAttachment || parsed.spec.newTitle != null
+      || !temporaryOriginal || !originalAttachment || parsed.spec.newTitle != null
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (convertsOffice && (!driveCollectionControls || !embeddedText)) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    const perform = (op, { internalDriveRead, ...args }) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
+    const perform = (op, args) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
       semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes: sessionReferences, attachmentDownloads: true,
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
       ...(captureCopyLink ? { captureCopyLink } : {}),
-      ...(originalAttachment ? { attachmentFilePolicy: { origins: [] } } : {}),
+      ...(originalAttachment ? { attachmentFilePolicy: { origins: [], ...(preparedAttachment && {
+        preparation: { sourceOrigin: 'https://drive.google.com', origin: 'https://drive.usercontent.google.com', path: '/auth_warmup' },
+      }) } } : {}),
       ...(guest ? { externalNavigation: false } : tablePaste ? { tablePaste: true } : {}),
-      operation: op, args: internalDriveRead && autoDriveRead ? { ...args, internalDriveRead: true } : args, env });
+      operation: op, args, env });
     dispatched = true;
     if (parsed.spec) {
       const labelledButton = host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';
       const driveFolderDetails = rowControls && labelledButton;
-      const internalOfficeExports = host.VISUAL_INTERNAL_OFFICE_EXPORT_API === 'trelio.visual-internal-office-export/v1';
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       // Stop starting compound effects while the signed browser lease still
       // leaves time to verify the last click and return its progress receipt.
@@ -461,9 +485,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const moveDispatchDeadline = Number.isSafeInteger(browserDeadline) && browserDeadline > 0
         ? performance.now() + (browserDeadline - Date.now()) - readbackReserve : Infinity;
       const result = await executeWorkflow(operation, parsed.spec, perform, {
-        driveCollectionControls, driveFolderDetails, labelledButton, internalOfficeExports, temporaryDownloads, sheetPdfExport,
-        internalDriveText: autoDriveRead && originalAttachment,
-        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, embeddedItemActions, filmstripScroll,
+        driveCollectionControls, driveFolderDetails, labelledButton, temporaryDownloads, pdfFormDownload,
+        internalDriveText: temporaryOriginal && originalAttachment,
+        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, filmstripScroll,
         nativeSheetMenu: host.VISUAL_ALT_SHIFT_S_API === 'trelio.visual-alt-shift-s/v1',
         moveDispatchDeadline,
       });
