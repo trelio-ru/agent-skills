@@ -3,6 +3,7 @@ import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, p
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
+  exportedDefaultInsertionLayout,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -571,6 +572,34 @@ function batchGridRange(range) {
   return { sheetId, row, column, bottom, right };
 }
 
+function sheetBatchTabUrl(link, sheetId) {
+  const address = new URL(link.navigationUrl ?? link.url);
+  address.hash = 'gid=' + sheetId;
+  return address.href;
+}
+
+function parseSheetBatchInsertion(link, params) {
+  if (!batchRecord(params, ['range', 'inheritFromBefore'])
+    || !batchRecord(params.range, ['sheetId', 'dimension', 'startIndex', 'endIndex'])) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const { sheetId, dimension, startIndex, endIndex } = params.range;
+  const { inheritFromBefore = false } = params;
+  const rows = dimension === 'ROWS';
+  if ((!rows && dimension !== 'COLUMNS') || ![sheetId, startIndex, endIndex].every(batchIndex)
+    || endIndex <= startIndex || endIndex > (rows ? MAX_XLSX_ROW : MAX_XLSX_COLUMN)
+    || typeof inheritFromBefore !== 'boolean' || (inheritFromBefore && startIndex === 0)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const command = rows ? 'insert-sheet-rows' : 'insert-sheet-columns';
+  const input = rows ? { beforeRow: startIndex + 1, rowCount: endIndex - startIndex }
+    : { beforeColumn: startIndex + 1, columnCount: endIndex - startIndex };
+  // Both sources have the same default layout in the supported export. The
+  // native menu inserts at this position after the layout has been checked.
+  const spec = parseWorkflow(command, JSON.stringify({ ...input, url: sheetBatchTabUrl(link, sheetId), sheet: 'Sheet' }));
+  return { action: 'insertDimension', sheetId, command, spec };
+}
+
 function parseSheetBatch(spec) {
   const { spreadsheet_id: id, spreadsheet_url: url, requests,
     include_spreadsheet_in_response: include, response_include_grid_data: grid, response_ranges: ranges, ...extra } = spec;
@@ -580,10 +609,11 @@ function parseSheetBatch(spec) {
   }
   const link = spreadsheetLink(id, url);
   const steps = requests.map(request => {
-    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell']) || Object.keys(request).length !== 1) {
+    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension']) || Object.keys(request).length !== 1) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     const [[action, params]] = Object.entries(request);
+    if (action === 'insertDimension') return parseSheetBatchInsertion(link, params);
     let target, command, input, clearMissing;
     if (action === 'repeatCell') {
       if (!batchRecord(params, ['range', 'cell', 'fields']) || params.fields !== 'userEnteredFormat.textFormat.bold'
@@ -616,12 +646,10 @@ function parseSheetBatch(spec) {
       input = formulas ? { formulas: rows } : { rows };
     }
     const { sheetId, row, column, bottom, right } = target;
-    const address = new URL(link.navigationUrl ?? link.url);
-    address.hash = 'gid=' + sheetId;
     const range = `${lettersForColumn(column + 1)}${row + 1}:${lettersForColumn(right)}${bottom}`;
     // Reuse the individual command's address and payload validation. Its
     // sheet label is bound to the exact gid in Chromium before any write.
-    const step = parseWorkflow(command, JSON.stringify({ ...input, url: address.href, sheet: 'Sheet', range }));
+    const step = parseWorkflow(command, JSON.stringify({ ...input, url: sheetBatchTabUrl(link, sheetId), sheet: 'Sheet', range }));
     if (clearMissing) {
       // Retain the checked in-memory HTML so dispatch uses the same bounded
       // payload, including escaping, row delimiters and the host frame token.
@@ -2803,32 +2831,45 @@ async function appendSheetRows(editor, spec) {
   return { ...result, rowsAdded: spec.rows.length };
 }
 
-function sheetInsertionSnapshot(archive, sheetName, stage, insertion) {
+function sheetInsertionLayout(archive, sheetName, stage) {
+  const layout = exportedDefaultInsertionLayout(archive, sheetName);
+  if (layout === null) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+  return layout;
+}
+
+function sheetInsertionSnapshot(archive, sheetName, stage, insertion, verifyLayout) {
   const tabs = exportedWorkbookTabOrder(archive);
   if (!tabs.some(tab => tab.name === sheetName && !tab.chartSheet)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
   // The range limits only the sparse XLSX iteration. Never allocate a full
   // grid or use visible/CSV values, which lose formula and literal types.
   const ranges = tabs.filter(tab => !tab.chartSheet).map(tab => ({ sheet: tab.name, range: 'A1:ZZZ10000000' }));
   const current = createHash('sha256').update(JSON.stringify(tabs) + '\n');
+  if (verifyLayout) current.update(JSON.stringify(sheetInsertionLayout(archive, sheetName, stage)) + '\n');
   const expected = insertion && current.copy();
-  for (const { sheet, cell, formula, error, value } of exportedSheetCellRanges(archive, ranges, { maximumCells: Infinity })) {
-    if (formula === undefined && value === undefined) continue;
+  const cells = exportedSheetCellRanges(archive, ranges, {
+    maximumCells: Infinity, includeFormatting: verifyLayout, includeAnnotations: verifyLayout,
+  });
+  for (const { sheet, cell, formula, error, value, note, hyperlink, format, numberFormat, numberFormatId } of cells) {
+    const metadata = verifyLayout ? [note, hyperlink, format, numberFormat ?? numberFormatId] : [];
+    if (formula === undefined && value === undefined && !metadata.some(value => value !== undefined)) continue;
     // Formula caches can change when Sheets recalculates. Prove the expression
     // instead, and retain the original value and type for all literal cells.
     const type = formula !== undefined ? 'formula' : error ? 'error' : 'value';
     const entry = [sheet, cell, type, formula !== undefined ? formula : value];
+    if (verifyLayout) entry.push(metadata);
     current.update(JSON.stringify(entry) + '\n');
     if (!insertion) continue;
     const { axis, first, count } = insertion;
     if (sheet === sheetName) {
       const { startRow, startColumn } = parseRange(cell);
-      if (axis === 'row' && startRow >= first) entry[1] = lettersForColumn(startColumn) + (startRow + count);
-      if (axis === 'column' && startColumn >= first) {
-        entry[1] = lettersForColumn(startColumn + count) + startRow;
-        // A cell shifted beyond the supported grid cannot be reconciled in
-        // the next export. Catch that from the baseline before the click.
-        parseRange(entry[1]);
+      const row = axis === 'row' && startRow >= first ? startRow + count : startRow;
+      const column = axis === 'column' && startColumn >= first ? startColumn + count : startColumn;
+      // Cells shifted beyond the export grid cannot be reconciled.
+      if (verifyLayout && (row > MAX_XLSX_ROW || column > MAX_XLSX_COLUMN)) {
+        throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
       }
+      if (column !== startColumn || row !== startRow) entry[1] = lettersForColumn(column) + row;
+      if (column !== startColumn) parseRange(entry[1]);
     }
     if (type === 'formula') {
       const translate = axis === 'row' ? translateFormulaAfterRowInsertion : translateFormulaAfterColumnInsertion;
@@ -2884,7 +2925,11 @@ async function insertSheetGrid(editor, spec, axis) {
   await selectExactSheet(editor, spec);
   editor.stage = prefix + '_baseline';
   let baseline;
-  try { baseline = sheetInsertionSnapshot(await officeExport(editor, 'xlsx'), spec.sheet, editor.stage, { axis, first, count }); }
+  try {
+    const archive = await officeExport(editor, 'xlsx');
+    checkSheetBatchState(archive, spec, editor.stage);
+    baseline = sheetInsertionSnapshot(archive, spec.sheet, editor.stage, { axis, first, count }, Boolean(spec.batch));
+  }
   catch (error) {
     if (error instanceof EditorFailure) throw error;
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
@@ -2920,8 +2965,9 @@ async function insertSheetGrid(editor, spec, axis) {
     // Even when Chromium loses the click response, only inspect the export.
     try { await editor.click({ frame, item: actions[0] }); } catch (error) { dispatchFailure = error; }
     const archive = await sheetReadbackAfterWrite(editor);
-    const after = sheetInsertionSnapshot(archive, spec.sheet, editor.stage);
+    const after = sheetInsertionSnapshot(archive, spec.sheet, editor.stage, undefined, Boolean(spec.batch));
     if (after.current !== baseline.expected) throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+    rememberSheetBatchState(archive, spec, editor.stage);
     return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range,
       ...(rows ? { rowsInserted: count } : { columnsInserted: count }), verification: 'xlsx_workbook_cells' };
   } catch (error) {
@@ -4125,7 +4171,9 @@ async function updateSheetBatch(editor, plan) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
   const batch = {};
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
-    'write-sheet-formulas': writeSheetFormulas, 'format-sheet-range': formatSheetRange };
+    'write-sheet-formulas': writeSheetFormulas, 'format-sheet-range': formatSheetRange,
+    'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
+    'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column') };
   const stopped = (error, index, preflight) => {
     const cause = error instanceof EditorFailure ? error
       : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, preflight ? 'not_dispatched' : 'unknown');
@@ -4156,7 +4204,9 @@ async function updateSheetBatch(editor, plan) {
           || [...names.values()].includes(name)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
         names.set(step.sheetId, name);
       }
-      if (step.spec.bounds) checkUnmergedSheetRange(baseline, { ...step.spec, sheet: names.get(step.sheetId) }, 'sheet_batch_preflight');
+      const sheet = names.get(step.sheetId);
+      if (step.action === 'insertDimension') sheetInsertionLayout(baseline, sheet, 'sheet_batch_preflight');
+      if (step.spec.bounds) checkUnmergedSheetRange(baseline, { ...step.spec, sheet }, 'sheet_batch_preflight');
     } catch (error) { throw stopped(error, index, true); }
   }
   for (const [index, step] of plan.steps.entries()) {

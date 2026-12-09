@@ -196,6 +196,49 @@ export function* exportedWorkbookMetadata(archive, { deriveUsedRange = true } = 
   }
 }
 
+// The native insertion menu doesn't expose a format-inheritance control.
+// Both sources are equivalent only on a default-layout sheet. A merge,
+// protection, range rule, dimension override or attached worksheet part
+// would require separately projecting Google's position-dependent behavior.
+export function exportedDefaultInsertionLayout(archive, sheetName) {
+  const read = openOfficeParts(archive);
+  const workbook = first(read('xl/workbook.xml'), 'workbook');
+  const sheets = workbookSheets(read, workbook);
+  const sheet = sheets.find(item => item.name === sheetName);
+  if (!sheet || sheet.chartSheet) return null;
+  const worksheetNames = new Set(sheets.filter(item => !item.chartSheet).map(item => item.name));
+  const definitions = nodes(first(workbook.inner, 'definedNames')?.inner ?? '', 'definedName');
+  if (definitions.some(item => {
+    const target = workbookNamedRangeTarget(textOf(item), worksheetNames);
+    return !target || target.sheet === sheetName;
+  })) return null;
+
+  const relations = posix.join(posix.dirname(sheet.part), '_rels', posix.basename(sheet.part) + '.rels');
+  const sections = children(readWorkbookSheet(read, sheet.part).inner);
+  // This is the subset whose structural meaning we can account for before
+  // either inheritance direction. Viewport scroll and the used-range hint
+  // are intentionally ignored because a fresh native selection changes them.
+  const simpleSections = ['dimension', 'sheetPr', 'sheetViews', 'sheetFormatPr', 'sheetData', 'pageMargins'];
+  if (read.has(relations) || sections.some(section => !simpleSections.includes(section.name))) return null;
+  const sheetViews = sections.find(section => section.name === 'sheetViews');
+  if (nodes(sheetViews?.inner ?? '', 'sheetView').some(view => first(view.inner, 'pane'))) return null;
+  const table = sections.find(section => section.name === 'sheetData');
+  if (!table) return null;
+  for (const row of nodes(table.inner, 'row')) {
+    if (Object.keys(row.attributes).some(field => field !== 'r' && field !== 'spans')) return null;
+    for (const cell of nodes(row.inner, 'c')) {
+      if (integer(cell.attributes.s) !== 0) return null;
+      const kind = first(cell.inner, 'f')?.attributes.t;
+      if (kind === 'array' || kind === 'dataTable') return null;
+    }
+  }
+  const project = ({ name, attributes, inner }) => ({ name, attributes, inner });
+  return {
+    layout: sections.filter(section => ['sheetPr', 'sheetFormatPr', 'pageMargins'].includes(section.name)).map(project),
+    definitions: definitions.map(project),
+  };
+}
+
 function worksheetIntersection(reference, bounds) {
   const { startRow, startColumn, endRow, endColumn } = parseRange(reference, { maximumCells: Infinity });
   const top = Math.max(startRow, bounds.startRow), bottom = Math.min(endRow, bounds.endRow);

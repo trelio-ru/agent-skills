@@ -865,6 +865,20 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
   const operation = 'insert-sheet-rows';
   const input = { url, sheet: 'Data rows', beforeRow: 3, rowCount: 2 };
   const parse = change => parseWorkflow(operation, JSON.stringify({ ...input, ...change }));
+  const batchCommand = 'batch-update-spreadsheet';
+  const dimension = { sheetId: 194, dimension: 'ROWS', startIndex: 2, endIndex: 4 };
+  const batchSpec = (range = dimension, inheritFromBefore = true) => parseWorkflow(batchCommand, JSON.stringify({
+    spreadsheet_url: url, requests: [{ insertDimension: { range, inheritFromBefore } }],
+  }));
+  assert.equal(batchSpec().steps[0].spec.address, 'A3:A4');
+  assert.equal(batchSpec({ ...dimension, sheetId: 0, startIndex: 0 }, false).steps[0].spec.url, url.replace('194', '0'));
+  for (const range of [
+    { ...dimension, startIndex: 0 }, { ...dimension, startIndex: -1 }, { ...dimension, endIndex: 2 },
+    { ...dimension, endIndex: 1_048_577 }, { ...dimension, dimension: 'DIMENSION_UNSPECIFIED' },
+  ]) {
+    assert.throws(() => batchSpec(range), { code: 'EDITORS_SPEC_INVALID' });
+  }
+  assert.throws(() => batchSpec(dimension, 'true'), { code: 'EDITORS_SPEC_INVALID' });
   assert.equal(parse().address, 'A3:A4');
   assert.equal(parse({ rowCount: 1 }).address, 'A3');
   assert.equal(parse({ url: 'synthetic_row_insert_1234' }).url, url.replace('#gid=194', ''));
@@ -877,7 +891,8 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
     'EDITORS_GUEST_READ_ONLY');
 
   function fixture({ loseClick = false, changeAddress = false, wrongControl = false, alterNeighbor = false,
-    alterFormula = false, nothingMoves = false, noMutation = false, russian = false, wrongSheet = false } = {}) {
+    alterFormula = false, nothingMoves = false, noMutation = false, russian = false, wrongSheet = false,
+    styled = false, changedStyleAfterClick = false, changedNeighborStyle = false, concurrentEdit = false, merged = false } = {}) {
     const state = { writes: 0, downloads: 0 };
     const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
     let address = 'A1', selectedAddress, frameId, serial = 0, menu = 'editor';
@@ -944,21 +959,24 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
       menu = 'editor';
       state.downloads += 1;
       const applied = state.writes && !noMutation;
-      const first = applied ? 5 : 3, second = first + 1;
+      const first = applied ? 3 + 2 * state.writes : 3, second = first + 1;
       const data = nothingMoves ? '' : '<row><c r="D1"><f>SUM(A3:A4)+Summary!$C$3</f><v>12</v></c></row>'
         .replace('A3:A4', 'A' + first + ':A' + second)
         + '<row r="' + first + '"><c r="A' + first + '"><v>7</v></c><c r="B' + first
         + '"><f>$A$' + (applied && alterFormula ? 3 : first) + '*2</f><v>14</v></c><c r="C' + first
         + '" t="b"><v>1</v></c><c r="D' + first + '" t="str"><f>CONCAT("A3",A' + first
         + ')</f><v>A37</v></c></row><row r="' + second + '"><c r="A' + second + '" t="inlineStr"><is><t>001</t></is></c></row>';
-      const neighbor = '<c r="C3"><v>' + (applied && alterNeighbor ? '19' : '5') + '</v></c>'
+      const neighbor = '<c r="C3"><v>' + (applied && (alterNeighbor || concurrentEdit && state.downloads > 3) ? '19' : '5') + '</v></c>'
         + (nothingMoves ? '' : '<c r="D3"><f>\'Data rows\'!$A$' + first + ':A' + second + '</f></c>');
       const bytes = fixtureArchive({
         'xl/workbook.xml': '<workbook><sheets><sheet name="Data rows" r:id="main"/><sheet name="Summary" r:id="summary"/></sheets></workbook>',
         'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="summary" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
-        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>header</t></is></c></row>'
-          + data + '</sheetData></worksheet>',
-        'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="3">' + neighbor + '</row></sheetData></worksheet>',
+        'xl/styles.xml': '<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="2"/></cellXfs></styleSheet>',
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"'
+          + (styled || applied && changedStyleAfterClick ? ' s="1"' : '') + ' t="inlineStr"><is><t>header</t></is></c></row>'
+          + data + '</sheetData>' + (merged ? '<mergeCells><mergeCell ref="A1:B1"/></mergeCells>' : '') + '</worksheet>',
+        'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="3">'
+          + (applied && changedNeighborStyle ? neighbor.replace('r="C3"', 'r="C3" s="1"') : neighbor) + '</row></sheetData></worksheet>',
       });
       const filePath = join(directory, 'fixture.xlsx');
       await writeFile(filePath, bytes);
@@ -966,7 +984,43 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
         sha256: createHash('sha256').update(bytes).digest('hex') };
     };
-    return { state, run: () => executeWorkflow(operation, parse(), perform, { platform: 'linux' }) };
+    const run = (command = operation, spec = parse()) => executeWorkflow(command, spec, perform, { platform: 'linux' });
+    return { state, run };
+  }
+
+  const insertion = fixture({ loseClick: true });
+  assert.deepEqual((await insertion.run(batchCommand, batchSpec())).batch, {
+    requested: 1, applied: 1, verified: 1, steps: [{ request: 'insertDimension', sheetId: 194, range: '3:4', outcome: 'verified' }],
+  });
+  assert.deepEqual(insertion.state, { writes: 1, downloads: 3 });
+  const orderedPlan = () => parseWorkflow(batchCommand, JSON.stringify({
+    spreadsheet_url: url, requests: [true, false].map(inheritFromBefore => ({ insertDimension: { range: dimension, inheritFromBefore } })),
+  }));
+  const ordered = fixture();
+  assert.equal((await ordered.run(batchCommand, orderedPlan())).batch.verified, 2);
+  assert.deepEqual(ordered.state, { writes: 2, downloads: 5 });
+  const concurrent = fixture({ concurrentEdit: true });
+  await assert.rejects(concurrent.run(batchCommand, orderedPlan()), error => {
+    assert.equal(error.stage, 'insert_rows_baseline');
+    assert.equal(error.outcome, 'partial');
+    assert.equal(error.batch.applied, 1);
+    assert.equal(error.batch.stoppedAt, 2);
+    return true;
+  });
+  assert.deepEqual(concurrent.state, { writes: 1, downloads: 4 });
+  for (const options of [{ styled: true }, { merged: true }]) {
+    const unsupported = fixture(options);
+    await assert.rejects(unsupported.run(batchCommand, batchSpec()), {
+      stage: 'sheet_batch_preflight', code: 'EDITORS_EXPORT_UNVERIFIED', outcome: 'not_dispatched',
+    });
+    assert.deepEqual(unsupported.state, { writes: 0, downloads: 1 });
+  }
+  for (const options of [{ changedStyleAfterClick: true }, { changedNeighborStyle: true }]) {
+    const changed = fixture(options);
+    await assert.rejects(changed.run(batchCommand, batchSpec()), {
+      stage: 'insert_rows_readback', code: 'EDITORS_ACTION_UNKNOWN', outcome: 'unknown',
+    });
+    assert.deepEqual(changed.state, { writes: 1, downloads: 3 });
   }
 
   for (const options of [{}, { loseClick: true }, { russian: true }]) {
@@ -1115,8 +1169,18 @@ test('a Sheets column insertion binds direction and width to the same selection 
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
         sha256: createHash('sha256').update(bytes).digest('hex') };
     };
-    return { state, run: () => executeWorkflow(operation, parse(), perform, { platform: 'linux' }) };
+    const run = (command = operation, spec = parse()) => executeWorkflow(command, spec, perform, { platform: 'linux' });
+    return { state, run };
   }
+
+  const batchCommand = 'batch-update-spreadsheet';
+  const batch = parseWorkflow(batchCommand, JSON.stringify({ spreadsheet_id: 'synthetic_column_insert_1234', requests: [
+    { insertDimension: { range: { sheetId: 194, dimension: 'COLUMNS', startIndex: 1, endIndex: 3 } } },
+  ] }));
+  const nativeBatch = fixture();
+  assert.deepEqual((await nativeBatch.run(batchCommand, batch)).batch.steps,
+    [{ request: 'insertDimension', sheetId: 194, range: 'B:C', outcome: 'verified' }]);
+  assert.deepEqual(nativeBatch.state, { writes: 1, downloads: 3 });
 
   for (const options of [{}, { lostReply: true }, { russian: true }]) {
     const browser = fixture(options);
