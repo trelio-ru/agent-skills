@@ -93,7 +93,10 @@ export const fieldCheckPolicy = {
   origins: [EDITORS, DRIVE],
   labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox, ...UI.driveFolderName, ...UI.comment],
   adjacentTextboxes: [{ origin: EDITORS, label: UI.sheetNameBox[0], buttonLabels: [
+    // Both English labels identify the same menu next to the address input.
+    // The host still checks exact text, geometry and uniqueness.
     'Name box menu button. Choose a menu item to navigate to its named range.',
+    'Name box menu button. Select one of the menu items to navigate to its corresponding named range.',
     'Кнопка меню для поля названия. Выберите один из пунктов меню, чтобы перейти к соответствующему именованному диапазону.',
   ] }],
 };
