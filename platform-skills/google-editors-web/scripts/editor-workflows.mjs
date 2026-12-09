@@ -268,10 +268,10 @@ function exactPresentationDeck(source, view, offset) {
 const visiblePresentationFields = ['presentationId', 'title', 'pageSize.width.magnitude', 'pageSize.width.unit',
   'pageSize.height.magnitude', 'pageSize.height.unit', 'slides.objectId', 'slides.pageType', 'slides.slideProperties.isSkipped'];
 
-function parsePresentationFields(fields) {
+function parseResponseFields(fields, visibleFields, { expandable, unsupportedCode = 'EDITORS_UI_UNSUPPORTED' } = {}) {
   // Google partial responses accept both path separators and grouped
   // selectors. Resolve only the leaves the browser or a real export proves.
-  if (typeof fields !== 'string' || !fields.trim()) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+  if (typeof fields !== 'string' || !fields.trim()) throw new EditorFailure(unsupportedCode);
   const tokens = fields.match(/[A-Za-z][A-Za-z0-9]*|\S/gu);
   const selected = new Set();
   let index = 0;
@@ -288,16 +288,16 @@ function parsePresentationFields(fields) {
         index++;
         path += '.' + field();
       }
-      const descendants = visiblePresentationFields.filter(leaf => leaf.startsWith(path + '.'));
+      const descendants = visibleFields.filter(leaf => leaf.startsWith(path + '.'));
       if (tokens[index] === '(') {
-        if (!descendants.length) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+        if (!descendants.length) throw new EditorFailure(unsupportedCode);
         index++;
         select(path + '.');
         if (tokens[index++] !== ')') invalidMask();
-      } else if (visiblePresentationFields.includes(path)) selected.add(path);
-      else if (descendants.length && (path === 'pageSize' || path.startsWith('pageSize.'))) {
+      } else if (visibleFields.includes(path)) selected.add(path);
+      else if (descendants.length && expandable && (path === expandable || path.startsWith(expandable + '.'))) {
         descendants.forEach(leaf => selected.add(leaf));
-      } else throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+      } else throw new EditorFailure(unsupportedCode);
       if (tokens[index] !== ',') break;
       index++;
     } while (true);
@@ -305,6 +305,10 @@ function parsePresentationFields(fields) {
   select();
   if (index !== tokens.length) invalidMask();
   return [...selected];
+}
+
+function parsePresentationFields(fields) {
+  return parseResponseFields(fields, visiblePresentationFields, { expandable: 'pageSize' });
 }
 
 function parseConnectorPresentation({ presentation_id: id, presentation_url: url, fields, offset, ...extra }) {
@@ -1212,26 +1216,30 @@ function connectorDocumentAddress(id, url) {
   return { source, link };
 }
 
+const documentBodyFields = ['content.startIndex', 'content.endIndex', 'content.paragraph.elements.startIndex',
+  'content.paragraph.elements.endIndex', 'content.paragraph.elements.textRun.content'];
+const documentTabIdField = 'tabs.tabProperties.tabId';
+const visibleDocumentFields = ['documentId', 'title', documentTabIdField,
+  ...documentBodyFields.flatMap(field => ['body.' + field, 'tabs.documentTab.body.' + field])];
+
 function parseConnectorDocumentMetadata({ document_id: id, document_url: url, fields: mask, ...extra }) {
-  if (Object.keys(extra).length || typeof mask !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
-  // Both partial-response spellings select just the native tab ID. A mask
-  // that asks for an entire document or more tab properties cannot be
-  // satisfied by the browser's verified address and displayed title.
-  const tabField = /^tabs\s*(?:\/\s*tabProperties\s*\/\s*tabId|\(\s*tabProperties\s*(?:\/\s*tabId|\(\s*tabId\s*\))\s*\))$/u;
-  const fields = mask.split(',').map(field => {
-    const selector = field.trim();
-    if (selector === 'documentId' || selector === 'title') return selector;
-    if (tabField.test(selector)) return 'tabs';
+  if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const fields = parseResponseFields(mask, visibleDocumentFields, { unsupportedCode: 'EDITORS_SPEC_INVALID' });
+  const includeTab = fields.includes(documentTabIdField);
+  const nestedBody = fields.some(field => field.startsWith('tabs.documentTab.body.'));
+  if (nestedBody && (!includeTab || fields.some(field => field.startsWith('body.')))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
-  });
+  }
+  const prefix = nestedBody ? 'tabs.documentTab.body.' : 'body.';
+  const bodyFields = fields.filter(field => field.startsWith(prefix)).map(field => field.slice(prefix.length));
   const { source, link } = connectorDocumentAddress(id, url);
   const target = link ?? editorLink(`${EDITORS}/document/d/${source}/edit`, 'document');
-  if (fields.includes('tabs') && !new URL(target.url).searchParams.has('tab')) {
+  if ((includeTab || bodyFields.length) && !new URL(target.url).searchParams.has('tab')) {
     // A selector-free open may show the last active tab, which is not an
     // inventory of the document's tabs. Require an explicit selection.
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
-  return { ...target, metadataFields: fields };
+  return { ...target, metadataFields: fields, ...(bodyFields.length && { bodyFields, nestedBody }) };
 }
 
 function bindDocumentTab(link, tabId) {
@@ -8780,9 +8788,49 @@ async function verifiedDocumentIndexBody(editor, archive) {
   // A list label or expanded tab in the TXT changes its length. Return
   // native coordinates only when the exact tab's two projections agree
   // on the actual text, including tabs and paragraph terminators.
-  const paragraphs = exportedPlainDocumentParagraphs(archive, { readBodyIndices: true });
-  if (!paragraphs) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-  return { paragraphs, body: plainDocumentBody(editor, paragraphs, await exportDocumentText(editor)) };
+  const layout = exportedPlainDocumentLayout(archive, { readBodyIndices: true });
+  if (!layout) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  const paragraphs = layout.map(paragraph => paragraph.text);
+  return { layout, paragraphs, body: plainDocumentBody(editor, paragraphs, await exportDocumentText(editor)) };
+}
+
+async function projectDocumentBody(editor, fields) {
+  editor.stage = 'document_body';
+  const archive = await officeExport(editor, 'docx');
+  const { layout } = await verifiedDocumentIndexBody(editor, archive);
+  const selected = new Set(fields);
+  const bounds = (prefix, startIndex, endIndex) => ({
+    ...(startIndex !== undefined && selected.has(prefix + '.startIndex') && { startIndex }),
+    ...(selected.has(prefix + '.endIndex') && { endIndex }),
+  });
+  // The initial section occupies index 0 and omits its default startIndex.
+  const content = [bounds('content', undefined, 1)];
+  const elementsPath = 'content.paragraph.elements';
+  const wantsElements = fields.some(field => field.startsWith(elementsPath + '.'));
+  let startIndex = 1, bytes = 2 + Buffer.byteLength(JSON.stringify(content[0]));
+  for (const paragraph of layout) {
+    const text = paragraph.text + '\n';
+    const endIndex = startIndex + text.length;
+    const element = bounds('content', startIndex, endIndex);
+    if (wantsElements) {
+      const [run] = paragraph.chunks;
+      // DOCX can place run boundaries differently from Google. Only one
+      // homogeneous span with the same paragraph mark properties establishes
+      // a single text run, including its terminating newline.
+      if (paragraph.chunks.length > 1 || run && run.properties !== exportedParagraphMarkStyle(paragraph.properties).properties) {
+        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+      }
+      element.paragraph = { elements: [{
+        ...bounds(elementsPath, startIndex, endIndex),
+        ...(selected.has(elementsPath + '.textRun.content') && { textRun: { content: text } }),
+      }] };
+    }
+    bytes += Buffer.byteLength(JSON.stringify(element)) + 1;
+    if (bytes > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+    content.push(element);
+    startIndex = endIndex;
+  }
+  return { content };
 }
 
 async function nativeDocumentParagraph(editor, archive, indexWithin) {
@@ -8978,11 +9026,17 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     }
     const { tabId } = documentTabEvidence(editor);
-    return {
+    const includeTab = fields.includes(documentTabIdField);
+    const body = spec.bodyFields && await projectDocumentBody(editor, spec.bodyFields);
+    const result = {
       ...(fields.includes('documentId') ? { documentId: spec.id } : {}),
       ...(title === undefined ? {} : { title }),
-      ...(fields.includes('tabs') ? { tabs: [{ tabProperties: { tabId } }], documentTabScope: 'current' } : {}),
+      ...(includeTab && { tabs: [{ tabProperties: { tabId }, ...(spec.nestedBody && { documentTab: { body } }) }] }),
+      ...(body && !spec.nestedBody && { body }),
+      ...((includeTab || body) && { documentTabScope: 'current' }),
     };
+    if (body && Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+    return result;
   }
   if (name === 'read-presentation-structure') return spec.presentationFields
     ? readConnectorPresentation(editor, spec, opened, orderedItemsEnabled) : readPresentationStructure(editor, spec, orderedItemsEnabled);

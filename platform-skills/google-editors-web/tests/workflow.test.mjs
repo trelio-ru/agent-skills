@@ -26,7 +26,7 @@ async function materializeEditors(directory) {
   return import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')).href);
 }
 
-test('the materialized get-document CLI projects only metadata verified by the exact Docs frame', async t => {
+test('the materialized get-document CLI projects exact metadata and corroborated native body fields', async t => {
   const command = 'get-document';
   const directory = await mkdtemp(join(tmpdir(), 'editor-document-fields-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -37,7 +37,7 @@ test('the materialized get-document CLI projects only metadata verified by the e
   }
   const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD'];
   await writeFile(new URL(hostUrl), features.map(name =>
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
       let perform;
@@ -93,6 +93,64 @@ test('the materialized get-document CLI projects only metadata verified by the e
   assert.deepEqual(await run({ document_url: first, fields: 'documentId' }), { ...ready, documentId: id });
   observed = { ...frame, title: '', documentReference: undefined, text: 'You need access' };
   assert.equal((await run({ document_url: first, fields: 'documentId' })).code, 'EDITORS_DOCUMENT_ACCESS_REQUIRED');
+
+  const mask = 'body(content(startIndex,endIndex,paragraph(elements(startIndex,endIndex,textRun(content)))))';
+  const content = [{ endIndex: 1 },
+    { startIndex: 1, endIndex: 5, paragraph: { elements: [{ startIndex: 1, endIndex: 5, textRun: { content: 'A📄\n' } }] } },
+    { startIndex: 5, endIndex: 6, paragraph: { elements: [{ startIndex: 5, endIndex: 6, textRun: { content: '\n' } }] } },
+    { startIndex: 6, endIndex: 10, paragraph: { elements: [{ startIndex: 6, endIndex: 10, textRun: { content: 'B\tβ\n' } }] } },
+  ];
+  const plainDoc = text => plainWordFixture(text, '', paragraph =>
+    wordRunFixture(paragraph, '').replaceAll('\t', '</w:t><w:tab/><w:t xml:space="preserve">'));
+  const text = 'A📄\n\nB\tβ';
+  const useBodyFixture = async (options = {}, transform) => {
+    const bodyFixture = await docsFixture(t, { initial: text, openedReference: first, targetReference: first,
+      exportDocx: plainDoc, internalText: true, ...options });
+    host.useFixture(async ({ operation, args, externalNavigation }) => {
+      assert.notEqual(externalNavigation, true);
+      assert.ok(['navigate', 'read-text', 'click', 'download-attachment'].includes(operation));
+      const observed = await bodyFixture.perform(operation, args);
+      return transform ? transform(observed, operation, bodyFixture) : observed;
+    });
+    return bodyFixture;
+  };
+  const plain = await useBodyFixture();
+  assert.deepEqual(await run({ document_url: first, fields: `documentId,${mask}` }, true),
+    { ...ready, documentId: id, body: { content }, documentTabScope: 'current' });
+  assert.deepEqual(await run({ document_url: first, fields: `tabs(tabProperties/tabId,documentTab(${mask}))` }),
+    { ...ready, tabs: [{ tabProperties: { tabId: 't.selected' }, documentTab: { body: { content } } }], documentTabScope: 'current' });
+  assert.deepEqual(await run({ document_url: first, fields: 'body/content/endIndex' }),
+    { ...ready, body: { content: [{ endIndex: 1 }, { endIndex: 5 }, { endIndex: 6 }, { endIndex: 10 }] }, documentTabScope: 'current' });
+  assert.deepEqual(plain.state(), { document: text, writes: 0, navigations: 3, exports: 6 });
+  assert.equal((await run({ document_url: docUrl, fields: mask })).code, 'EDITORS_TARGET_INVALID');
+  for (const fields of [
+    'body(content(paragraph))', 'body(content(paragraph(elements(textRun(textStyle))))))',
+    'tabs(documentTab(body/content/startIndex))', 'body/content/startIndex,tabs(tabProperties/tabId,documentTab/body/content/startIndex)',
+    'body(content(table))',
+  ]) {
+    assert.equal((await run({ document_url: first, fields })).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.deepEqual(plain.state(), { document: text, writes: 0, navigations: 3, exports: 6 });
+
+  await useBodyFixture({ initial: 'AB', exportDocx: value => plainWordFixture(value, '',
+    () => wordRunFixture('A', '<w:b/>') + wordRunFixture('B', '')) });
+  assert.deepEqual(await run({ document_url: first, fields: 'body(content(startIndex,endIndex))' }),
+    { ...ready, body: { content: [{ endIndex: 1 }, { startIndex: 1, endIndex: 4 }] }, documentTabScope: 'current' });
+  assert.equal((await run({ document_url: first, fields: mask })).code, 'EDITORS_UI_UNSUPPORTED');
+  await useBodyFixture({ initial: 'A', exportDocx: value => plainWordFixture(value, '', () => wordRunFixture('A', '<w:b/>')) });
+  assert.equal((await run({ document_url: first, fields: mask })).code, 'EDITORS_UI_UNSUPPORTED');
+  await useBodyFixture({ exportDocx: value => plainWordFixture(value, '<w:tbl/>') });
+  assert.equal((await run({ document_url: first, fields: mask })).code, 'EDITORS_UI_UNSUPPORTED');
+  await useBodyFixture({ exportDocx: () => plainDoc('different text') });
+  assert.equal((await run({ document_url: first, fields: mask })).code, 'EDITORS_EXPORT_UNVERIFIED');
+  await useBodyFixture({}, (observed, op, fixture) => op === 'read-text' && fixture.state().exports === 2
+    ? { ...observed, documentReference: neighbor } : observed);
+  assert.equal((await run({ document_url: first, fields: mask })).code, 'EDITORS_TARGET_UNVERIFIED');
+
+  await useBodyFixture({ initial: 'A'.repeat(14_000) });
+  const oversized = await run({ document_url: first, fields: mask });
+  assert.equal(oversized.code, 'EDITORS_RESULT_TOO_LARGE');
+  assert.ok(!Object.hasOwn(oversized, 'body'));
 });
 
 test('editor exports resolve Drive IDs and MIME types without losing the source selector', async () => {
