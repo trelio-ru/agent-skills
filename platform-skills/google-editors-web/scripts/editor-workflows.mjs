@@ -2,7 +2,7 @@ import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, p
   wholeSheetValueRange } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
-  exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
+  exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
   exportedDefaultInsertionLayout,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
@@ -3823,6 +3823,20 @@ async function applyDocumentReplacement(editor, spec, before, expected, { scope,
   }
 }
 
+function verifyDocumentParagraphStartStyle(layout, index, run, stage) {
+  const paragraph = exportedParagraphMarkStyle(layout[index].properties);
+  const previous = layout[index - 1];
+  const inherited = previous ? exportedParagraphMarkStyle(previous.properties) : paragraph;
+  const previousRun = previous?.chunks.at(-1);
+  // Find replaces using the style of its selected first text. An insertion
+  // before that text may inherit the preceding paragraph mark instead, so
+  // authorize the prefix route only when the boundary proves the same style.
+  if (inherited.style !== paragraph.style || inherited.properties !== run.properties
+    || previousRun && previousRun.properties !== run.properties) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  }
+}
+
 function planDocumentInsertion(before, { index, anchor, text: inserted }, stage) {
   const { paragraphIndex, offset: end } = documentParagraphPosition(before.paragraphs, index);
   const paragraph = before.layout[paragraphIndex];
@@ -3833,41 +3847,53 @@ function planDocumentInsertion(before, { index, anchor, text: inserted }, stage)
   const boundary = offset => documentGraphemeBoundary(paragraph.text, segments, offset);
   if (!boundary(end)) throw new EditorFailure('EDITORS_RANGE_INVALID', stage);
 
-  // The ordinary Find replace can reapply the style of its first selected
-  // character. Require the whole anchor to have the preceding character's
-  // formatting. This also fixes the expected style of the inserted text.
+  // Find applies the style of its first selected character. Choose a run
+  // that agrees with the inserted text's required style.
+  const atStart = end === 0;
   let runStart = 0;
-  const runIndex = paragraph.chunks.findIndex(chunk => {
+  const runIndex = atStart ? 0 : paragraph.chunks.findIndex(chunk => {
     if (end > runStart && end <= runStart + chunk.text.length) return true;
     runStart += chunk.text.length;
     return false;
   });
-  if (runIndex < 0) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  const run = paragraph.chunks[runIndex];
+  if (!run) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
 
   let search = anchor;
   if (search === undefined) {
-    // Choose the longest suffix that fits the authorized Find fields and the
-    // preceding style. If it repeats, every shorter suffix repeats too.
-    const earliest = Math.max(runStart, end - (512 - inserted.length));
-    const segment = segments.containing(earliest);
-    const start = boundary(earliest) ? earliest : segment.index + segment.segment.length;
-    search = paragraph.text.slice(start, end);
+    // Choose the longest prefix or suffix within a single run and the
+    // Find field limit. If it repeats, a shorter anchor also repeats.
+    const available = 512 - inserted.length;
+    if (atStart) {
+      verifyDocumentParagraphStartStyle(before.layout, paragraphIndex, run, stage);
+      const last = Math.min(run.text.length, available);
+      const finish = boundary(last) ? last : segments.containing(last).index;
+      search = run.text.slice(0, finish);
+    } else {
+      const earliest = Math.max(runStart, end - available);
+      const segment = segments.containing(earliest);
+      const start = boundary(earliest) ? earliest : segment.index + segment.segment.length;
+      search = paragraph.text.slice(start, end);
+    }
     if (!literalText(search, 512) || /[\u2028\u2029]/u.test(search)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
     if (Buffer.byteLength(before.text) + Buffer.byteLength(inserted) > MAX_TEXT_EXPORT_BYTES) {
       throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
     }
   }
-  const start = end - search.length;
-  if (!boundary(start)) throw new EditorFailure('EDITORS_RANGE_INVALID', stage);
-  if (start < runStart) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  // A legacy caller supplies their own preceding anchor. Automatic anchors
+  // have already been bounded to the chosen run's grapheme boundaries.
+  if (anchor !== undefined) {
+    const start = end - anchor.length;
+    if (!boundary(start)) throw new EditorFailure('EDITORS_RANGE_INVALID', stage);
+    if (start < runStart) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  }
 
-  const edit = { search, replacement: search + inserted };
+  const edit = { search, replacement: atStart ? inserted + search : search + inserted };
   const text = expectedDocumentReplacement(before.text, edit, stage);
   const insertion = end - runStart;
   const layout = [...before.layout];
   const paragraphs = [...before.paragraphs];
   const chunks = [...paragraph.chunks];
-  const run = chunks[runIndex];
   chunks[runIndex] = { ...run, text: run.text.slice(0, insertion) + inserted + run.text.slice(insertion) };
   paragraphs[paragraphIndex] = paragraph.text.slice(0, end) + inserted + paragraph.text.slice(end);
   layout[paragraphIndex] = { ...paragraph, text: paragraphs[paragraphIndex], chunks };

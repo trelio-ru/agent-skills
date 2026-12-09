@@ -1052,6 +1052,75 @@ test('insert-document-text leaves a changed DOCX layout unknown after exactly on
   assert.deepEqual(fake.state(), { document: 'ANCHOR added tail\nkeep neighboring paragraph', writes: 1, navigations: 0, exports: 4 });
 });
 
+test('connector insertText can prepend a unique anchor at a verified paragraph boundary', async t => {
+  const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const insert = (index, text) => ({ insertText: { text, location: { index, tabId } } });
+  const drop = (startIndex, endIndex) => ({ deleteContentRange: { range: { startIndex, endIndex, tabId } } });
+  const cli = await documentInputCli(t, command);
+  const plainDocx = text => plainWordFixture(text, '', paragraph => wordRunFixture(paragraph, ''));
+  const formattedBoundary = (text, firstProperties, firstRun = '', secondRun = '') => fixtureArchive({
+    'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+      + text.split('\n').map((paragraph, index) => '<w:p>'
+        + (index === 0 ? '<w:pPr>' + firstProperties + '</w:pPr>' : '')
+        + wordRunFixture(paragraph, index === 0 ? firstRun : secondRun) + '</w:p>').join('')
+      + '<w:sectPr/></w:body></w:document>',
+  });
+  const fixture = options => docsFixture(t, { initial: 'Intro\nALPHA cut\nspare', openedReference: url, targetReference: url,
+    searchScope: 'All Tabs', namedSearchScope: true, internalText: true,
+    neighbor: 'Intro\nALPHA cut\nspare', exportDocx: plainDocx, ...options });
+  const run = (fake, requests) => cli(fake, { document_url: url, requests });
+
+  const beginning = await fixture({ initial: '𝄞START tail\nspare', errorAfterClick: 1 });
+  const first = await run(beginning, [insert(1, 'New ')]);
+  assert.deepEqual(first.batch, { requested: 1, verified: 1, insertedCodeUnits: 4 });
+  assert.deepEqual(beginning.state(), { document: 'New 𝄞START tail\nspare', writes: 1, navigations: 0, exports: 4 });
+  const later = await fixture();
+  const mixed = await run(later, [insert(7, 'Hi '), drop(16, 19)]);
+  assert.deepEqual(mixed.batch, { requested: 2, verified: 2, insertedCodeUnits: 3, deletedCodeUnits: 3 });
+  assert.equal(later.state().document, 'Intro\nHi ALPHA \nspare');
+  assert.equal(later.neighbor(), 'Intro\nALPHA cut\nspare');
+
+  const sameBold = await fixture({
+    exportDocx: text => formattedBoundary(text, '<w:rPr><w:b/></w:rPr>', '<w:b/>', '<w:b/>'),
+  });
+  const bold = await run(sameBold, [insert(7, 'New ')]);
+  assert.equal(bold.outcome, 'verified');
+  assert.equal(sameBold.state().document, 'Intro\nNew ALPHA cut\nspare');
+
+  // The maximum prefix length cuts the next surrogate pair. Take the
+  // previous whole grapheme so the Replace field still fits.
+  const limited = await fixture({ initial: '𝄞🚲 tail' });
+  const text = 'z'.repeat(509);
+  assert.equal((await run(limited, [insert(1, text)])).outcome, 'verified');
+  assert.equal(limited.state().document, text + '𝄞🚲 tail');
+
+  for (const [options, index, code] of [
+    [{ initial: 'Echo\nEcho' }, 1, 'EDITORS_TARGET_AMBIGUOUS'],
+    [{ initial: 'Intro\n\nspare' }, 7, 'EDITORS_UI_UNSUPPORTED'],
+    [{ exportDocx: text => formattedBoundary(text, '<w:rPr><w:b/></w:rPr>') }, 7, 'EDITORS_UI_UNSUPPORTED'],
+    [{ exportDocx: text => formattedBoundary(text, '<w:pStyle w:val="Heading1"/>') }, 7, 'EDITORS_UI_UNSUPPORTED'],
+    [{ exportDocx: text => formattedBoundary(text, '', '<w:b/>') }, 7, 'EDITORS_UI_UNSUPPORTED'],
+    [{ exportDocx: text => formattedBoundary(text, '', '<w:b/>') }, 1, 'EDITORS_UI_UNSUPPORTED'],
+  ]) {
+    const invalid = await fixture(options);
+    const result = await run(invalid, [insert(index, 'New ')]);
+    assert.equal(result.code, code);
+    assert.equal(result.stage, 'batch_preflight');
+    assert.equal(result.batch.stepOutcome, 'not_dispatched');
+    assert.equal(invalid.state().writes, 0);
+  }
+  const invalidTail = await fixture({ exportDocx: text => formattedBoundary(text, '<w:rPr><w:b/></w:rPr>') });
+  const stopped = await run(invalidTail, [insert(3, 'x'), insert(8, 'New ')]);
+  assert.deepEqual(stopped.batch, { requested: 2, verified: 0, insertedCodeUnits: 0, stoppedAt: 2, stepOutcome: 'not_dispatched' });
+  assert.equal(invalidTail.state().writes, 0);
+
+  const altered = await fixture({ exportDocx: (text, writes) => writes ? formattedBoundary(text, '<w:rPr><w:b/></w:rPr>') : plainDocx(text) });
+  const unknown = await run(altered, [insert(1, 'New '), insert(9, 'Next ')]);
+  assert.equal(unknown.outcome, 'unknown');
+  assert.deepEqual(unknown.batch, { requested: 2, verified: 0, insertedCodeUnits: 0, stoppedAt: 1, stepOutcome: 'unknown' });
+  assert.equal(altered.state().writes, 1);
+});
+
 test('connector insertText and deleteContentRange share ordered exact indices and preserve direct style', async t => {
   const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
   const insert = (index, text, target = tabId) => ({ insertText: { text, location: { index, tabId: target } } });

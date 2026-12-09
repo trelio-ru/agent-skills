@@ -1027,6 +1027,15 @@ export function exportedPlainDocumentLayout(archive) {
   return paragraphs;
 }
 
+// Paragraph formatting and direct formatting of its terminating mark are
+// separate from the direct properties of the first or last text run.
+export function exportedParagraphMarkStyle(paragraphProperties) {
+  return {
+    style: first(paragraphProperties, 'w:pStyle')?.attributes['w:val'],
+    properties: first(paragraphProperties, 'w:rPr')?.inner ?? '',
+  };
+}
+
 function wordBoolean(value) {
   if (['0', 'false', 'off'].includes(value)) return false;
   return ['1', 'true', 'on'].includes(value) ? true : undefined;
