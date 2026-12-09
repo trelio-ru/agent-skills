@@ -5,7 +5,7 @@
     ["open-home"], ["navigate"], ["screenshot"], ["read-text"], ["click"], ["type-text"], ["key"], ["scroll"],
     ["download-attachment"], ["upload-file"], ["inspect-file"], ["find-document-text"], ["replace-document-text"],
     ["replace-document-text-batch"], ["delete-document-range"], ["insert-document-text"],
-    ["read-document"], ["read-sheet-range"], ["find-sheet-rows"], ["search-sheet-rows"], ["export-file"], ["create-file"], ["create-document"],
+    ["get-document"], ["read-document"], ["read-sheet-range"], ["find-sheet-rows"], ["search-sheet-rows"], ["export-file"], ["create-file"], ["create-document"],
     ["create-spreadsheet"], ["rename-file"], ["add-sheet"], ["select-sheet"], ["read-document-outline"],
     ["read-document-section"], ["read-sheet-formulas"], ["append-sheet-rows"], ["write-sheet-range"], ["write-sheet-formula"], ["open-sheet-import"], ["show-document-tabs"], ["copy-document"],
     ["write-sheet-formulas"], ["insert-sheet-rows"], ["insert-sheet-columns"], ["format-sheet-range"], ["batch-update-spreadsheet"],
@@ -16,7 +16,7 @@
     ["read-workbook-structure"], ["read-workbook-format-rules"], ["read-workbook-charts"], ["read-sheet-cells"], ["read-presentation-structure"], ["read-presentation-outline"], ["export-slide-thumbnail"], ["read-presentation"], ["create-presentation"], ["insert-presentation-slides"], ["create-drive-folder"]
   ],
   "deniedOptions": [],
-  "readOnlyCommands": [["commands"], ["guides"], ["doctor"], ["inspect-file"], ["select-sheet"], ["read-sheet-range"], ["find-sheet-rows"], ["search-sheet-rows"], ["read-drive-profile"],
+  "readOnlyCommands": [["commands"], ["guides"], ["doctor"], ["inspect-file"], ["get-document"], ["select-sheet"], ["read-sheet-range"], ["find-sheet-rows"], ["search-sheet-rows"], ["read-drive-profile"],
     ["search-drive"], ["recent-drive-files"], ["list-shared-drives"], ["list-drive-file-versions"], ["fetch-drive-file-version"],
     ["read-drive-folder"], ["list-drive-folder"], ["list-drive-folder-items"], ["list-drive-folder-page"], ["resolve-drive-folder-item"], ["download-drive-original"], ["read-file-comments"], ["list-file-revisions"], ["select-file-revision"], ["read-drive-metadata"], ["read-document-structure"], ["find-exported-document-range"],
     ["read-workbook-structure"], ["read-workbook-format-rules"], ["read-workbook-charts"], ["read-sheet-cells"], ["read-presentation-structure"], ["read-presentation-outline"], ["export-slide-thumbnail"], ["read-presentation"]]

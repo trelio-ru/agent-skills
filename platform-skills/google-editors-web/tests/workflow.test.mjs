@@ -26,6 +26,75 @@ async function materializeEditors(directory) {
   return import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')).href);
 }
 
+test('the materialized get-document CLI projects only metadata verified by the exact Docs frame', async t => {
+  const command = 'get-document';
+  const directory = await mkdtemp(join(tmpdir(), 'editor-document-fields-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const policy = JSON.parse(await readFile(join(directory, 'trelio-assistant-execution.json'), 'utf8'));
+  for (const list of [policy.taskCommands, policy.readOnlyCommands]) {
+    assert.ok(list.some(entry => entry.length === 1 && entry[0] === command));
+  }
+  const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const run = (spec, guest = false) => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+    ...(guest ? { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' } : {}),
+  });
+  const id = 'synthetic_document_1234', first = docUrl + '?tab=t.selected', neighbor = docUrl + '?tab=t.other';
+  const ready = { schemaVersion: 1, state: 'ready' };
+  const frame = { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private',
+    title: 'Отчёт 📝 – Google Документы', documentReference: first, text: 'Private document body', controls: [] };
+  const calls = [];
+  let observed = frame;
+  host.useFixture(async ({ operation, args, externalNavigation }) => {
+    assert.ok(['navigate', 'read-text'].includes(operation), 'metadata requires only navigation and observation');
+    assert.notEqual(externalNavigation, true);
+    calls.push(operation === 'navigate' ? args.url : operation);
+    return operation === 'navigate' ? frame : observed;
+  });
+  assert.deepEqual(await run({ document_id: id, fields: 'title, documentId' }, true),
+    { ...ready, documentId: id, title: 'Отчёт 📝' });
+  assert.deepEqual(calls.splice(0), [docUrl, 'read-text']);
+  const decorated = docUrl.replace('/document/d/', '/document/u/3/d/') + '?resourcekey=0-test#tab=t.selected';
+  for (const fields of ['tabs(tabProperties(tabId))', 'tabs / tabProperties / tabId', 'tabs(tabProperties/tabId)']) {
+    assert.deepEqual(await run({ document_id: id, document_url: decorated, fields }), {
+      ...ready, tabs: [{ tabProperties: { tabId: 't.selected' } }], documentTabScope: 'current',
+    });
+    assert.deepEqual(calls.splice(0), [first + '&resourcekey=0-test', 'read-text']);
+  }
+  for (const fields of [undefined, null, '', '*', 'body(content)', 'tabs', 'tabs(tabProperties)',
+    'tabs(tabProperties(tabId,index))', 'title,,documentId', 'title,revisionId']) {
+    assert.equal((await run({ document_url: first, fields })).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.equal((await run({ document_id: id, fields: 'tabs/tabProperties/tabId' })).code, 'EDITORS_TARGET_INVALID');
+  assert.equal((await run({ document_url: first, document_id: 'other_synthetic_id_1234', fields: 'title' })).code,
+    'EDITORS_TARGET_INVALID');
+  assert.equal((await run({ document_url: sheetUrl, fields: 'documentId' })).code, 'EDITORS_TARGET_INVALID');
+  assert.deepEqual(calls, [], 'invalid or incomplete projections fail before any browser activity');
+
+  for (const actual of [neighbor, docUrl, first.replace(id, 'synthetic_other_doc_1234')]) {
+    observed = { ...frame, documentReference: actual };
+    const result = await run({ document_url: first, fields: 'title,tabs/tabProperties/tabId' });
+    assert.equal(result.code, 'EDITORS_TARGET_UNVERIFIED');
+    assert.equal(result.stage, 'document_navigation');
+    assert.equal(result.outcome, 'not_dispatched');
+  }
+  observed = { ...frame, title: 'Loading or truncated title' };
+  assert.equal((await run({ document_url: first, fields: 'title' })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.deepEqual(await run({ document_url: first, fields: 'documentId' }), { ...ready, documentId: id });
+  observed = { ...frame, title: '', documentReference: undefined, text: 'You need access' };
+  assert.equal((await run({ document_url: first, fields: 'documentId' })).code, 'EDITORS_DOCUMENT_ACCESS_REQUIRED');
+});
+
 test('editor exports resolve Drive IDs and MIME types without losing the source selector', async () => {
   const command = 'export-file';
   const id = 'synthetic_document_1234';

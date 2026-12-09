@@ -466,7 +466,7 @@ function parseFileComments(input) {
 
 export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'replace-document-text-batch', 'delete-document-range',
-  'insert-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
+  'insert-document-text', 'read-document', 'get-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
   'create-file', 'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'write-sheet-formulas', 'show-document-tabs', 'copy-document',
   'insert-sheet-rows', 'insert-sheet-columns',
@@ -573,7 +573,7 @@ const documentTabCommands = ['read-document', 'read-document-section', 'read-doc
   'find-exported-document-range', 'replace-document-text-batch', 'delete-document-range', 'insert-document-text'];
 const editorCopyCommands = ['copy-document', 'copy-file', 'create-presentation-from-template'];
 const folderCopyCommands = ['copy-file', 'create-presentation-from-template'];
-export const directDocumentReads = ['read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
+export const directDocumentReads = ['get-document', 'read-document', 'read-document-section', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original',
   ...officeStructuralReads];
 export const driveRowCommands = ['list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item'];
@@ -1076,6 +1076,28 @@ function connectorDocumentAddress(id, url) {
   return { source, link };
 }
 
+function parseConnectorDocumentMetadata({ document_id: id, document_url: url, fields: mask, ...extra }) {
+  if (Object.keys(extra).length || typeof mask !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+  // Both partial-response spellings select just the native tab ID. A mask
+  // that asks for an entire document or more tab properties cannot be
+  // satisfied by the browser's verified address and displayed title.
+  const tabField = /^tabs\s*(?:\/\s*tabProperties\s*\/\s*tabId|\(\s*tabProperties\s*(?:\/\s*tabId|\(\s*tabId\s*\))\s*\))$/u;
+  const fields = mask.split(',').map(field => {
+    const selector = field.trim();
+    if (selector === 'documentId' || selector === 'title') return selector;
+    if (tabField.test(selector)) return 'tabs';
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  });
+  const { source, link } = connectorDocumentAddress(id, url);
+  const target = link ?? editorLink(`${EDITORS}/document/d/${source}/edit`, 'document');
+  if (fields.includes('tabs') && !new URL(target.url).searchParams.has('tab')) {
+    // A selector-free open may show the last active tab, which is not an
+    // inventory of the document's tabs. Require an explicit selection.
+    throw new EditorFailure('EDITORS_TARGET_INVALID');
+  }
+  return { ...target, metadataFields: fields };
+}
+
 function bindDocumentTab(link, tabId) {
   const linkedTab = new URL(link.url).searchParams.get('tab');
   // Keep the original account-independent link identity and its separate
@@ -1226,6 +1248,7 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'get-document') return parseConnectorDocumentMetadata(spec);
   if (name === 'read-workbook-structure' && ['spreadsheet_id', 'spreadsheet_url', 'charts_only',
     'include_conditional_format_rules'].some(key => Object.hasOwn(spec, key))) {
     return parseConnectorWorkbookMetadata(spec);
@@ -7406,6 +7429,21 @@ async function readConnectorDocumentText(editor, spec) {
 }
 
 async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opened) {
+  if (name === 'get-document') {
+    const fields = spec.metadataFields;
+    const title = fields.includes('title') ? visibleEditorTitle(opened.title, 'document') : undefined;
+    // The fallback in visibleEditorTitle is useful for diagnostic display.
+    // It could be an interstitial or a truncated browser title here.
+    if (title !== undefined && (!title || title === opened.title)) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    const { tabId } = documentTabEvidence(editor);
+    return {
+      ...(fields.includes('documentId') ? { documentId: spec.id } : {}),
+      ...(title === undefined ? {} : { title }),
+      ...(fields.includes('tabs') ? { tabs: [{ tabProperties: { tabId } }], documentTabScope: 'current' } : {}),
+    };
+  }
   if (name === 'read-presentation-structure') return spec.presentationFields
     ? readConnectorPresentation(editor, spec, opened, orderedItemsEnabled) : readPresentationStructure(editor, spec, orderedItemsEnabled);
   if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec, opened);
