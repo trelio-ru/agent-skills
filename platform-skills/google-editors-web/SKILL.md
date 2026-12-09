@@ -76,10 +76,9 @@ metadata:
 - `list-drive-folder {url,top_k?}` и `list-drive-folder-page` читают папку или `root`.
   `includeLinks: true` добавляет типы, ID и ссылки, `includeDetails: true` —
   видимые свойства. `resolve-drive-folder-item` даёт ссылку по имени и позиции.
-- `search-drive` и `recent-drive-files` читают поиск и «Недавние» с именами,
-  позициями, типами, ID и ссылками. `list-shared-drives` даёт имена, ID и ссылки
-  видимых общих дисков. Для этих списков и папок передавай `nextCursor` как
-  `cursor` в той же сессии с неизменными папкой или запросом.
+- `search-drive`, `recent-drive-files`, `list-shared-drives` дают ID и ссылки.
+  Продолжай `nextCursor` как `cursor` в той же сессии и области.
+  Форму коннектора поиска описывают `guides`.
 - `download-drive-original` скачивает оригинал по точной `/file/d/…/view`
   и выдаёт файловую квитанцию.
 - `read-drive-metadata` — `{url}` или `{fileId,fields?}` для ID/ссылки.

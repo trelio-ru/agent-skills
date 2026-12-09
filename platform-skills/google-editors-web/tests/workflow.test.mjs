@@ -2486,6 +2486,88 @@ test('Drive collection pages bind the query and preserve separate links for equa
   assert.equal(clicks, 2, 'a stale page or cursor never selects a row');
 });
 
+test('the materialized Drive connector search preserves sparse folder pages and links only native results', async t => {
+  const command = 'search-drive';
+  const directory = await mkdtemp(join(tmpdir(), 'search-connector-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const requestedQueries = [], copied = [];
+  const refs = [docUrl, folderUrl, 'https://drive.google.com/file/d/synthetic_search_binary/view'];
+  let url, selected, sessionId = 'private', verified = true;
+  host.useFixture(async ({ operation, args }) => {
+    if (operation === 'navigate') {
+      url = args.url;
+      requestedQueries.push(new URL(url).searchParams.get('q'));
+      selected = 0;
+    } else if (operation === 'click') {
+      selected = args.x;
+    } else if (operation === 'capture-copy-link') {
+      assert.equal(args.x, 90);
+      assert.ok(selected);
+      copied.push(refs[selected - 1]);
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: copied.at(-1) };
+    } else assert.equal(operation, 'read-text', 'a metadata page never downloads or hydrates result contents');
+    const rows = args.controlView === 'rows';
+    const controls = rows ? refs.map((_, index) => ({
+      role: 'row', label: 'Same display name', rowIndex: index + 1,
+      selected: selected === index + 1, x: index + 1, y: 30,
+    })) : [{ role: 'button', label: 'Copy link', x: 90, y: 10 }];
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, frameId: 'native',
+      pageVerified: verified && args.expectedPageUrl === url, text: '', controls, nextControlsOffset: null,
+      scanLimited: false, ...(rows ? { rowViewport: { top: 0, remaining: 0, rowCount: refs.length, height: 100 } } : {}) };
+  });
+  const run = spec => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+  });
+  const query = 'Fixture & title:"Same display name"';
+  const plain = await run({ query, topn: 2, best_effort_fetch: false });
+  assert.equal(plain.state, 'ready');
+  assert.deepEqual(plain.items.map(item => [item.kind, item.url]), [['document', docUrl], ['drive-folder', folderUrl]]);
+  assert.equal(requestedQueries.at(-1), query);
+  assert.ok(plain.next_page_token);
+
+  const typed = { query, item_type: 'folder', topn: 1, best_effort_fetch: true };
+  const first = await run(typed);
+  assert.equal(first.state, 'ready');
+  assert.equal(requestedQueries.at(-1), 'type:folder ' + query);
+  assert.deepEqual(first.items, []);
+  assert.ok(first.next_page_token, 'a page of excluded links still advances the original cursor');
+  const next = await run({ ...typed, page_token: first.next_page_token });
+  assert.deepEqual(next.items.map(item => [item.kind, item.id, item.url]), [['drive-folder', 'synthetic_folder_1234', folderUrl]]);
+  assert.ok(next.next_page_token);
+  const last = await run({ ...typed, page_token: next.next_page_token });
+  assert.deepEqual(last.items, []);
+  assert.equal(last.next_page_token, null);
+  assert.equal((await run({ item_type: 'folder' })).items[0].url, folderUrl);
+  assert.equal(requestedQueries.at(-1), 'type:folder');
+
+  const beforeBadCursor = copied.length;
+  assert.equal((await run({ ...typed, query: 'A different query', page_token: first.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  sessionId = 'unrelated-owner-session';
+  assert.equal((await run({ ...typed, page_token: first.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  verified = false;
+  assert.equal((await run(typed)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(copied.length, beforeBadCursor);
+
+  const beforeUnsupported = requestedQueries.length;
+  for (const extra of [{ special_filter_query_str: 'trashed = false' }, { require_viewed_by_user: true },
+    { best_effort_fetch: true }, { item_type: 'image' }, { item_type: 'document' }]) {
+    assert.equal((await run({ query, ...extra })).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  assert.equal((await run({ query, topn: 1, limit: 1 })).code, 'EDITORS_SPEC_INVALID');
+  assert.equal(requestedQueries.length, beforeUnsupported);
+});
+
 test('a Drive collection reports an empty result only after the expected page shows it', async () => {
   const command = 'search-drive';
   const spec = parser(command, { query: 'Missing QA name' });

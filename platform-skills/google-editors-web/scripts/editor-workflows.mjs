@@ -525,6 +525,9 @@ export const driveCollectionCommands = ['search-drive', 'recent-drive-files'];
 export const driveFileVersionCommands = ['list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version'];
 const pageCursorPattern = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
 const driveFolderPageMaximum = 100;
+const driveCollectionPageMaximum = 20;
+const connectorSearchKeys = ['topn', 'page_token', 'item_type', 'require_viewed_by_user', 'special_filter_query_str',
+  'best_effort_fetch', 'fetch_ttl'];
 
 function literalText(value, limit = Infinity, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -1375,6 +1378,28 @@ export function parseWorkflow(name, raw) {
       || offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return exactPresentationDeck(url, view, offset);
   }
+  if (name === 'search-drive' && connectorSearchKeys.some(key => Object.hasOwn(spec, key))) {
+    const { query, topn, page_token: cursor, item_type: itemType, require_viewed_by_user: viewed,
+      special_filter_query_str: apiFilter, best_effort_fetch: fetchText, fetch_ttl: fetchTtl, ...extra } = spec;
+    if (Object.keys(extra).length || query != null && typeof query !== 'string'
+      || topn !== undefined && !positiveInteger(topn)
+      || itemType != null && !['folder', 'document', 'image'].includes(itemType)
+      || viewed !== undefined && typeof viewed !== 'boolean'
+      || fetchText !== undefined && typeof fetchText !== 'boolean'
+      || fetchTtl !== undefined && !Number.isFinite(fetchTtl)
+      || apiFilter != null && typeof apiFilter !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const foldersOnly = itemType === 'folder';
+    // The browser can search for visible folders and verify their native
+    // links. It cannot infer an image MIME, read history, parse API q, or
+    // offer the connector's untyped best-effort content retrieval.
+    if (itemType != null && !foldersOnly || viewed || apiFilter != null || fetchText && !foldersOnly) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
+    }
+    const targetQuery = foldersOnly ? ['type:folder', query?.trim()].filter(Boolean).join(' ') : query;
+    return { ...parseWorkflow(name, JSON.stringify({ query: targetQuery,
+      limit: topn === undefined ? undefined : Math.min(topn, driveCollectionPageMaximum), cursor: cursor ?? undefined })),
+      connectorPage: true, ...(foldersOnly ? { foldersOnly } : {}) };
+  }
   const sharedDrives = name === 'list-shared-drives';
   if (sharedDrives || driveCollectionCommands.includes(name)) {
     const search = name === 'search-drive';
@@ -1382,7 +1407,7 @@ export function parseWorkflow(name, raw) {
       : search ? ['query', 'limit', 'cursor', 'includeDetails'] : ['limit', 'cursor', 'includeDetails'];
     if (Object.keys(spec).some(key => !fields.includes(key))
       || search && (!literalText(spec.query, 300) || !spec.query.trim())
-      || Object.hasOwn(spec, 'limit') && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 20)
+      || Object.hasOwn(spec, 'limit') && (!positiveInteger(spec.limit) || spec.limit > driveCollectionPageMaximum)
       || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))
       || Object.hasOwn(spec, 'includeDetails') && typeof spec.includeDetails !== 'boolean') {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -5776,7 +5801,10 @@ async function scrollDriveRows(editor, frame, deltaY, controlView = 'rows') {
 async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = {}) {
   editor.stage = 'drive_rows';
   const folder = spec.kind === 'drive-folder';
-  const page = (items, rowCount, nextCursor) => ({ kind: spec.kind, items, rowCount, nextCursor,
+  const page = (items, rowCount, nextCursor) => ({ kind: spec.kind,
+    // The continuation belongs to the underlying page, even if its native
+    // links show that none of the observed rows are folders.
+    items: spec.foldersOnly ? items.filter(item => item.kind === 'drive-folder') : items, rowCount, nextCursor,
     ...(spec.connectorPage ? { next_page_token: nextCursor } : {}),
     ...(folder ? { url: editor.url, representation: 'drive_folder_page' } : {}) });
   if (folder) await openDriveList(editor, opened, true);
