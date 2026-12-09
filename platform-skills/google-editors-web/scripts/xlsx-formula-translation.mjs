@@ -80,11 +80,15 @@ export function translateSharedFormula(source, columnOffset, rowOffset) {
 }
 
 export function translateFormulaAfterRowInsertion(source, formulaSheet, targetSheet, beforeRow, rowCount) {
-  return translateFormulaAfterInsertion(source, formulaSheet, targetSheet, 'row', beforeRow, rowCount);
+  return translateFormulaAfterDimensionEdit(source, formulaSheet, targetSheet, 'row', beforeRow, rowCount);
 }
 
 export function translateFormulaAfterColumnInsertion(source, formulaSheet, targetSheet, beforeColumn, columnCount) {
-  return translateFormulaAfterInsertion(source, formulaSheet, targetSheet, 'column', beforeColumn, columnCount);
+  return translateFormulaAfterDimensionEdit(source, formulaSheet, targetSheet, 'column', beforeColumn, columnCount);
+}
+
+export function translateFormulaAfterDimensionDeletion(source, formulaSheet, { sheet, axis, first, count }) {
+  return translateFormulaAfterDimensionEdit(source, formulaSheet, sheet, axis, first, count, true);
 }
 
 /**
@@ -140,14 +144,22 @@ export function translateFormulaAfterSheetRename(source, oldName, newName) {
   return end === source.length && !needsReference && previous !== undefined ? result : null;
 }
 
-/** A structural insertion moves absolute and relative references alike.
+/** A structural edit moves absolute and relative references alike.
  * Only the affected axis on the referenced sheet moves. A whole-row range
  * already spans every column, so inserting a column leaves it intact. */
-function translateFormulaAfterInsertion(source, formulaSheet, targetSheet, axis, before, count) {
+function translateFormulaAfterDimensionEdit(source, formulaSheet, targetSheet, axis, first, count, deleting = false) {
   const isTargetSheet = sheet => sheet.toLowerCase() === targetSheet.toLowerCase();
-  const rowInsertion = axis === 'row';
-  const move = rowInsertion ? coordinate => shiftedRow(coordinate, Number(coordinate) >= before ? count : 0)
-    : coordinate => shiftedColumn(coordinate, columnIndex(coordinate) >= before ? count : 0);
+  const rowsAxis = axis === 'row';
+  const move = coordinate => {
+    const position = rowsAxis ? Number(coordinate) : columnIndex(coordinate);
+    const edge = deleting ? first + count : first;
+    // An endpoint inside a deleted span can turn into a different range
+    // endpoint or a #REF!. Leave those cases to Google until both outcomes
+    // have a verified export representation.
+    if (deleting && position >= first && position < edge) return null;
+    const offset = position < edge ? 0 : deleting ? -count : count;
+    return (rowsAxis ? shiftedRow : shiftedColumn)(coordinate, offset);
+  };
   let end = 0, result = '';
   let explicitSheet, previousReference, rangeSheet;
   for (const match of source.matchAll(token)) {
@@ -157,14 +169,17 @@ function translateFormulaAfterInsertion(source, formulaSheet, targetSheet, axis,
     if (ambiguousSheetRange) return null;
     if (sheet) {
       explicitSheet = sheet.startsWith("'") ? sheet.slice(1, -1).replaceAll("''", "'") : sheet;
+      if (deleting && (rangeSheet || /[\[\]:]/u.test(explicitSheet))) return null;
     } else if (original === ':') {
       // In Other!A1:B4, B4 belongs to Other unless it has its own qualifier.
       rangeSheet = previousReference;
       previousReference = undefined;
     } else if (original.trim()) {
       const currentSheet = explicitSheet ?? rangeSheet ?? formulaSheet;
-      const reference = name && !/^\s*\(/u.test(source.slice(end)) && cellReference.exec(original);
-      if (isTargetSheet(currentSheet) && (rowInsertion ? rows : columns)) {
+      const call = name && /^\s*\(/u.test(source.slice(end));
+      const reference = name && !call && cellReference.exec(original);
+      if (deleting && call && /(?:^|\.)(?:INDIRECT(?:\.EXT)?|IMPORTRANGE|EVALUATE|OFFSET)$/iu.test(name)) return null;
+      if (isTargetSheet(currentSheet) && (rowsAxis ? rows : columns)) {
         const [from, colon, to] = original.split(/(\s*:\s*)/u);
         const moveEndpoint = endpoint => {
           const [, absolute, coordinate] = wholeAxis.exec(endpoint);
@@ -176,9 +191,9 @@ function translateFormulaAfterInsertion(source, formulaSheet, targetSheet, axis,
         result += start + colon + finish;
       } else if (isTargetSheet(currentSheet) && reference && columnIndex(reference[2]) <= MAX_COLUMN) {
         const [, absoluteColumn, column, absoluteRow, row] = reference;
-        const shifted = move(rowInsertion ? row : column);
+        const shifted = move(rowsAxis ? row : column);
         if (shifted === null) return null;
-        result += absoluteColumn + (rowInsertion ? column : shifted) + absoluteRow + (rowInsertion ? shifted : row);
+        result += absoluteColumn + (rowsAxis ? column : shifted) + absoluteRow + (rowsAxis ? shifted : row);
       } else {
         if (name?.includes('$') && !reference) return null;
         result += original;

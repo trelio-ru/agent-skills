@@ -7,7 +7,7 @@ import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocu
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MAX_XLSX_COLUMN, MAX_XLSX_ROW, translateFormulaAfterColumnInsertion, translateFormulaAfterRowInsertion,
+import { MAX_XLSX_COLUMN, MAX_XLSX_ROW, translateFormulaAfterColumnInsertion, translateFormulaAfterDimensionDeletion, translateFormulaAfterRowInsertion,
   translateFormulaAfterSheetRename } from './xlsx-formula-translation.mjs';
 import { basename, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -860,6 +860,25 @@ function parseSheetBatchInsertion(link, params) {
   return { action: 'insertDimension', sheetId, command, spec };
 }
 
+function parseSheetBatchDeletion(link, params) {
+  if (!batchRecord(params, ['range']) || !batchRecord(params.range, ['sheetId', 'dimension', 'startIndex', 'endIndex'])) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const { sheetId, dimension, startIndex, endIndex } = params.range;
+  const rows = dimension === 'ROWS';
+  if ((!rows && dimension !== 'COLUMNS') || ![sheetId, startIndex, endIndex].every(batchIndex)
+    || endIndex <= startIndex || endIndex > (rows ? MAX_XLSX_ROW : MAX_XLSX_COLUMN)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const axis = rows ? 'row' : 'column', first = startIndex + 1, count = endIndex - startIndex;
+  // Unlike a cell range, the Name Box's whole-row/column address selects
+  // exactly what the native dimension menu will remove.
+  const label = rows ? String : lettersForColumn;
+  const address = label(first) + ':' + label(endIndex);
+  return { action: 'deleteDimension', sheetId, command: 'delete-sheet-dimension',
+    spec: { ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), address, axis, first, count } };
+}
+
 const validSheetTitle = title => literalText(title, 100) && displayText(title) === title && Boolean(title);
 
 const sheetFreezeAxes = {
@@ -960,13 +979,14 @@ function parseSheetBatch(spec) {
   }
   const link = spreadsheetLink(id, url);
   const steps = requests.map(request => {
-    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'addSheet', 'updateSheetProperties',
+    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'deleteDimension', 'addSheet', 'updateSheetProperties',
       'updateSpreadsheetProperties', 'mergeCells', 'unmergeCells'])
       || Object.keys(request).length !== 1) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     const [[action, params]] = Object.entries(request);
     if (action === 'insertDimension') return parseSheetBatchInsertion(link, params);
+    if (action === 'deleteDimension') return parseSheetBatchDeletion(link, params);
     if (action === 'addSheet') return parseSheetBatchAddition(link, params);
     if (action === 'updateSheetProperties') return parseSheetBatchProperties(link, params);
     if (action === 'updateSpreadsheetProperties') return parseSpreadsheetBatchTitle(link, params);
@@ -3969,6 +3989,69 @@ async function insertSheetGrid(editor, spec, axis) {
   }
 }
 
+function sheetDimensionDeleteLabel(label, spec) {
+  const rows = spec.axis === 'row';
+  const [first, last] = spec.address.split(':');
+  // Both the Edit submenu and the contextual wording can carry the exact
+  // span. A generic Delete, Clear or cell-shift command never identifies it.
+  const prefixes = rows
+    ? ['row', 'rows', 'delete row', 'delete rows', 'строка', 'строки', 'удалить строку', 'удалить строки']
+    : ['column', 'columns', 'delete column', 'delete columns', 'столбец', 'столбцы', 'удалить столбец', 'удалить столбцы'];
+  const match = /^(.*?)\s+([a-z]+|\d+(?:[ ,]\d{3})*)(?:\s*[-–—]\s*([a-z]+|\d+(?:[ ,]\d{3})*))?$/iu.exec(displayText(label));
+  if (!match || !prefixes.includes(match[1].toLowerCase())) return false;
+  const coordinate = value => value?.replace(/[ ,]/gu, '').toUpperCase();
+  return coordinate(match[2]) === first && (coordinate(match[3]) ?? coordinate(match[2])) === last;
+}
+
+async function deleteSheetDimension(editor, spec) {
+  editor.stage = 'sheet_delete_dimension_baseline';
+  const archive = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(archive, spec, editor.stage);
+  if ((await activeExportedSheet(editor, exportedWorkbookTabOrder(archive))).name !== spec.sheet) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const layout = sheetInsertionLayout(archive, spec.sheet, editor.stage);
+  const current = sheetDeletionSnapshot(archive, editor.stage, []);
+  if (current !== spec.deletionBefore) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+
+  const { check } = await selectSheetWriteAddress(editor, spec.address, 'sheet_delete_dimension');
+  editor.stage = 'sheet_delete_dimension_menu';
+  await editor.click(await editor.menuControl('edit', () => editor.localized(UI.edit, 'menuitem')));
+  const submenu = await editor.observe();
+  // Only an observed submenu opener is safe before the exact destructive
+  // choice has been attested. A bare Delete item could act immediately.
+  const choices = submenu.controls.filter(item => item.role === 'menuitem'
+    && /^(?:Delete|Удалить)\s*[►▸›]$/u.test(displayText(item.label)));
+  if (submenu.scanLimited || submenu.nextControlsOffset !== null || choices.length !== 1) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  await editor.click({ frame: submenu, item: choices[0] });
+  const frame = await editor.observe({ checks: [check] });
+  if (!matchedField(frame, check)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const actions = frame.controls.filter(item => item.role === 'menuitem' && sheetDimensionDeleteLabel(item.label, spec));
+  if (frame.scanLimited || frame.nextControlsOffset !== null || actions.length !== 1) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+
+  editor.stage = 'sheet_delete_dimension_readback';
+  let dispatchFailure;
+  try {
+    // The effect can outlive a lost click response. Only export after this
+    // point, so one requested deletion can never remove the next span too.
+    try { await editor.click({ frame, item: actions[0] }); } catch (error) { dispatchFailure = error; }
+    const after = await sheetReadbackAfterWrite(editor);
+    if (JSON.stringify(sheetInsertionLayout(after, spec.sheet, editor.stage)) !== JSON.stringify(layout)
+      || sheetDeletionSnapshot(after, editor.stage, []) !== spec.deletionAfter) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
+    rememberSheetBatchState(after, spec, editor.stage);
+    return { outcome: 'verified', range: spec.address };
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser ?? dispatchFailure?.browser),
+      { range: spec.address });
+  }
+}
+
 function sheetRangesIntersect(a, b) {
   return a.startRow <= b.endRow && b.startRow <= a.endRow && a.startColumn <= b.endColumn && b.startColumn <= a.endColumn;
 }
@@ -5566,7 +5649,40 @@ function verifySheetRenamePlan(tabs, from, to, stage) {
   return target;
 }
 
-function sheetPropertySnapshot(archive, stage, { rename, hide, freeze } = {}) {
+function sheetDimensionExpression(source, sheet, deletions, stage) {
+  for (const deletion of deletions) {
+    source = typeof source === 'string' && translateFormulaAfterDimensionDeletion(source, sheet, deletion);
+    if (typeof source !== 'string') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+  }
+  return source;
+}
+
+function projectSheetDeleteCell(item, deletions, stage) {
+  let { cell, formula } = item;
+  for (const deletion of deletions) {
+    const { sheet, axis, first, count } = deletion;
+    if (item.sheet === sheet) {
+      const { startRow, startColumn } = parseRange(cell);
+      const position = axis === 'row' ? startRow : startColumn;
+      if (position >= first && position < first + count) return null;
+      if (position >= first + count) {
+        cell = lettersForColumn(startColumn - (axis === 'column' ? count : 0)) + (startRow - (axis === 'row' ? count : 0));
+      }
+    }
+    if (formula !== undefined) formula = sheetDimensionExpression(formula, item.sheet, [deletion], stage);
+  }
+  return { cell, formula };
+}
+
+function sheetDeletionSnapshot(archive, stage, deletions) {
+  try { return sheetPropertySnapshot(archive, stage, { deletions }); }
+  catch (error) {
+    if (error instanceof EditorFailure) throw error;
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+  }
+}
+
+function sheetPropertySnapshot(archive, stage, { rename, hide, freeze, deletions } = {}) {
   const hash = createHash('sha256');
   const record = value => hash.update(JSON.stringify(value) + '\n');
   const sheetName = name => rename && name === rename.from ? rename.to : name;
@@ -5574,6 +5690,14 @@ function sheetPropertySnapshot(archive, stage, { rename, hide, freeze } = {}) {
     const translated = typeof source === 'string' && (rename ? translateFormulaAfterSheetRename(source, rename.from, rename.to) : source);
     if (typeof translated !== 'string') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
     return translated;
+  };
+  const ruleExpression = (source, sheet) => {
+    if (deletions?.length && sheetDimensionExpression(source, sheet, deletions, stage) !== source) {
+      // These rules have their own range/context. A cell-expression
+      // translation can detect a dependency, but cannot project the rule.
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+    }
+    return expression(source);
   };
   // Compare the ordered workbook and every sparse cell, without depending
   // on cached formula values or the location of the editor's viewport.
@@ -5590,11 +5714,14 @@ function sheetPropertySnapshot(archive, stage, { rename, hide, freeze } = {}) {
     const sheet = sheetName(item.sheet);
     if (item.kind === 'dataValidation') {
       const { rangeIndex, range, formula1, formula2, ...rule } = item;
-      record({ ...rule, sheet, formula1: formula1 === undefined ? undefined : expression(formula1),
-        formula2: formula2 === undefined ? undefined : expression(formula2) });
+      record({ ...rule, sheet, formula1: formula1 === undefined ? undefined : ruleExpression(formula1, item.sheet),
+        formula2: formula2 === undefined ? undefined : ruleExpression(formula2, item.sheet) });
       continue;
     }
-    const { cell, formula, error, value, note, hyperlink, format, numberFormat, numberFormatId } = item;
+    const projected = deletions?.length ? projectSheetDeleteCell(item, deletions, stage) : item;
+    if (!projected) continue;
+    const { cell, formula } = projected;
+    const { error, value, note, hyperlink, format, numberFormat, numberFormatId } = item;
     const content = formula === undefined ? ['value', value, error] : ['formula', expression(formula)];
     record([sheet, cell, content, format, numberFormat ?? numberFormatId, note, hyperlink]);
   }
@@ -5603,9 +5730,18 @@ function sheetPropertySnapshot(archive, stage, { rename, hide, freeze } = {}) {
   }
   for (const { sheet, formulas, colorScale, ...rule } of exportedWorkbookFormatRules(archive)) {
     const scale = colorScale && { ...colorScale, thresholds: colorScale.thresholds.map(({ formula, val, ...threshold }) =>
-      ({ ...threshold, formula: formula === undefined ? undefined : expression(formula),
-        val: val === undefined || threshold.type !== 'formula' ? val : expression(val) })) };
-    record({ ...rule, sheet: sheetName(sheet), formulas: formulas?.map(expression), colorScale: scale });
+      ({ ...threshold, formula: formula === undefined ? undefined : ruleExpression(formula, sheet),
+        val: val === undefined || threshold.type !== 'formula' ? val : ruleExpression(val, sheet) })) };
+    record({ ...rule, sheet: sheetName(sheet), formulas: formulas?.map(formula => ruleExpression(formula, sheet)), colorScale: scale });
+  }
+  if (deletions) {
+    for (const chart of exportedWorkbookCharts(archive)) {
+      if (chart.titleReference !== undefined) ruleExpression(chart.titleReference, chart.sheet);
+      for (const plot of chart.plots) for (const series of plot.series) {
+        for (const reference of Object.values(series.references)) ruleExpression(reference, chart.sheet);
+      }
+      record(chart);
+    }
   }
   return hash.digest('hex');
 }
@@ -5983,11 +6119,13 @@ async function renameSpreadsheetInBatch(editor, spec) {
 async function updateSheetBatch(editor, plan) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
   const trackTitle = plan.steps.some(step => step.command === 'rename-spreadsheet');
-  const batch = { trackMerges: trackTitle || plan.steps.some(step => ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet'].includes(step.command)) };
+  const batch = { trackMerges: trackTitle || plan.steps.some(step =>
+    ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet', 'delete-sheet-dimension'].includes(step.command)) };
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
     'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column'), 'rename-sheet': renameSheetInBatch,
+    'delete-sheet-dimension': deleteSheetDimension,
     'merge-sheet-cells': mergeCellsInBatch, 'rename-spreadsheet': renameSpreadsheetInBatch, 'sheet-visibility': setSheetVisibilityInBatch,
     'freeze-sheet': freezeSheetInBatch };
   const stopped = (error, index, preflight) => {
@@ -6015,11 +6153,23 @@ async function updateSheetBatch(editor, plan) {
   const names = new Map();
   const plannedNames = new Map();
   const plannedFreezes = new Map();
-  let baseline, tabs, plannedTabs, plannedMerges;
+  const deletionPlans = [];
+  const deletionSteps = new Map();
+  let baseline, tabs, plannedTabs, plannedMerges, deletionFingerprint;
+  let canProjectDeletion = true;
   for (const [index, step] of plan.steps.entries()) {
     try {
       const creating = step.action === 'addSheet';
       const wholeBook = step.command === 'rename-spreadsheet';
+      const deleting = step.action === 'deleteDimension';
+      if (deleting && !canProjectDeletion) {
+        // Deletions can be composed against the exported grid. Other
+        // edits of that grid don't provide a complete virtual workbook.
+        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'sheet_batch_preflight');
+      }
+      if (!deleting && !wholeBook && !(step.command === 'write-sheet-batch-blocks' && !step.spec.blocks.length)) {
+        canProjectDeletion = false;
+      }
       if (!baseline || !creating && !wholeBook && !names.has(step.sheetId)) {
         await select(step);
         editor.stage = 'sheet_batch_preflight';
@@ -6045,6 +6195,18 @@ async function updateSheetBatch(editor, plan) {
       }
       const sheet = names.get(step.sheetId);
       const plannedName = plannedNames.get(step.sheetId) ?? sheet;
+      if (deleting) {
+        const stage = 'sheet_batch_preflight';
+        sheetInsertionLayout(baseline, sheet, stage);
+        const deletionBefore = deletionFingerprint ?? sheetDeletionSnapshot(baseline, stage, []);
+        deletionPlans.push({ ...step.spec, sheet });
+        const deletionAfter = sheetDeletionSnapshot(baseline, stage, deletionPlans);
+        // A sparse export can't distinguish an edit to empty trailing
+        // dimensions from no edit. Stop before any click in the batch.
+        if (deletionBefore === deletionAfter) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+        deletionSteps.set(index, { deletionBefore, deletionAfter });
+        deletionFingerprint = deletionAfter;
+      }
       if (step.command === 'sheet-visibility') {
         const { target } = validateSheetVisibility(plannedTabs, plannedName, step.spec.hidden, 'sheet_batch_preflight');
         if (step.spec.hidden) target.state = 'hidden';
@@ -6087,7 +6249,7 @@ async function updateSheetBatch(editor, plan) {
   for (const [index, step] of plan.steps.entries()) {
     try {
       await select(step);
-      const spec = { ...step.spec, sheet: names.get(step.sheetId), batch };
+      const spec = { ...step.spec, ...deletionSteps.get(index), sheet: names.get(step.sheetId), batch };
       const result = step.action === 'addSheet' ? await addSheetToBatch(editor, spec) : await handlers[step.command](editor, spec);
       const { outcome, range } = result;
       if (step.action === 'updateSheetProperties') {

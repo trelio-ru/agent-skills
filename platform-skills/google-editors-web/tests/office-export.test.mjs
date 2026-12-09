@@ -11,7 +11,7 @@ import { fixtureArchive } from './fixture-archive.mjs';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { translateFormulaAfterColumnInsertion, translateFormulaAfterRowInsertion,
+import { translateFormulaAfterColumnInsertion, translateFormulaAfterDimensionDeletion, translateFormulaAfterRowInsertion,
   translateFormulaAfterSheetRename } from '../scripts/xlsx-formula-translation.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedPresentationPageSize, exportedPresentationStructure,
@@ -1925,6 +1925,200 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
     await assert.rejects(browser.run(), { code, outcome: 'not_dispatched' });
     assert.deepEqual(browser.state, { writes: 0, downloads: 1 });
   }
+});
+
+test('dimension deletion translates only surviving direct references to the affected grid', () => {
+  const rows = { sheet: 'Data rows', axis: 'row', first: 2, count: 2 };
+  const columns = { sheet: 'Data rows', axis: 'column', first: 2, count: 2 };
+  const translate = (formula, change = rows, sheet = 'Data rows') =>
+    translateFormulaAfterDimensionDeletion(formula, sheet, change);
+  assert.equal(translate('SUM(A$1:$A5)+$D$4+Other!A2&"D4"'), 'SUM(A$1:$A3)+$D$2+Other!A2&"D4"');
+  assert.equal(translate("SUM('Data rows'!$1:5)+'Data rows'!D$4", rows, 'Other'),
+    "SUM('Data rows'!$1:3)+'Data rows'!D$2");
+  assert.equal(translate('SUM($A:E)+SUM(4:5)+$D2', columns), 'SUM($A:C)+SUM(4:5)+$B2');
+  for (const formula of ['A2', 'SUM(A1:A3)', 'SUM(3:6)', 'Other!A1+INDIRECT("A5")',
+    'OFFSET(A1,1,1)', '[Other.xlsx]Sheet!A6', "'Start:End'!A6", "Other!A2:'Data rows'!A5"]) {
+    assert.equal(translate(formula), null, formula);
+  }
+});
+
+test('packaged Sheets dimension deletion attests each native span and reconciles the ordered workbook', async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'sheet-delete-dimension-fixture-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const output = join(temp, 'package');
+  const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
+  for (const item of JSON.parse(packageBytes).files) {
+    const file = join(output, item.path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
+  const hostFile = join(temp, 'host.mjs');
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
+  await writeFile(hostFile, features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      export let runVisualSession;
+      export function useFixture(perform) { runVisualSession = perform; }
+      export async function readSkillInput(stdin) { let text = ''; for await (const chunk of stdin) text += chunk; return JSON.parse(text); }
+    `);
+  const hostUrl = pathToFileURL(hostFile).href;
+  const host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  const url = 'https://docs.google.com/spreadsheets/d/synthetic_dimension_delete/edit#gid=194';
+  const command = 'batch-update-spreadsheet';
+  const deletion = (dimension, startIndex, endIndex, sheetId = 194) =>
+    ({ deleteDimension: { range: { sheetId, dimension, startIndex, endIndex } } });
+  const removeRows = deletion('ROWS', 1, 3);
+  const removeColumns = deletion('COLUMNS', 1, 3);
+  const noOp = { updateCells: { start: { sheetId: 194 }, rows: [], fields: 'userEnteredValue' } };
+  const otherWrite = { updateCells: { start: { sheetId: 194 }, rows: [{ values: [{ userEnteredValue: { stringValue: 'new' } }] }],
+    fields: 'userEnteredValue' } };
+  const run = (...requests) => runPackaged([command, '--input-stdin'], env,
+    Readable.from([JSON.stringify({ spreadsheet_url: url, requests })]));
+  host.useFixture(() => assert.fail('invalid deleteDimension must never reach Chromium'));
+  for (const request of [deletion('ALL', 1, 3), deletion('ROWS', -1, 3), deletion('ROWS', 3, 3),
+    deletion('COLUMNS', 1, 16_385), deletion('COLUMNS', 0), deletion('ROWS', 0, 2, -1),
+    { deleteDimension: { ...removeRows.deleteDimension, inheritFromBefore: false } }]) {
+    assert.equal((await run(request)).code, 'EDITORS_SPEC_INVALID');
+  }
+
+  function fixture({ lost = false, foreign = false, noMutation = false, changedAddress = false, changedNeighbor = false,
+    wrongAction = false, russian = false, unsupportedFormula = false, styled = false, laterConcurrent = false,
+    lateFormula = false, wrongFormula = false, extraMerge = false, bareMenu = false } = {}) {
+    const writes = [];
+    let mode = 'editor', serial = 0, downloads = 0, phase = 0, address = 'A1', selected = 'A1';
+    const identity = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'native-dimensions',
+      title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null };
+    const values = { '2:3': russian ? 'Удалить строки 2–3' : 'Rows 2 - 3', 'B:C': russian ? 'Столбцы B–C' : 'Delete columns B – C' };
+    host.useFixture(async ({ operation, args }) => {
+      if (operation === 'navigate') return identity;
+      if (operation === 'read-text') {
+        const controls = [];
+        const item = (label, role, x, selected = false) => controls.push({ label, role, x, y: 1, selected });
+        if (mode === 'editor') {
+          item('File', 'menuitem', 0);
+          item(russian ? 'Правка' : 'Edit', 'menuitem', 1);
+          item('Data rows', 'option', 2, true);
+          item('Sheet address', 'textbox', 3);
+        }
+        if (mode === 'file') item('Download ►', 'menuitem', 4);
+        if (mode === 'download') item('Microsoft Excel (.xlsx)', 'menuitem', 5);
+        if (mode === 'edit') item(bareMenu ? 'Delete' : russian ? 'Удалить ►' : 'Delete ►', 'menuitem', 6);
+        if (mode === 'delete') {
+          item(wrongAction ? 'Rows 12 - 13' : values[selected], 'menuitem', 7);
+          item('Clear rows 2 - 3', 'menuitem', 8);
+        }
+        const liveUrl = foreign && mode === 'delete' ? url.replace('gid=194', 'gid=195') : url;
+        return { ...identity, frameId: String(++serial), documentReference: liveUrl, text: '',
+          controls: controls.filter(control => !args.controlQuery || control.label?.includes(args.controlQuery)),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.values.includes(address) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (operation === 'click') {
+        if (args.x === 0) mode = 'file';
+        if (args.x === 1) mode = 'edit';
+        if (args.x === 4) mode = 'download';
+        if (args.x === 6) {
+          assert.equal(bareMenu, false, 'a bare Delete control might act immediately');
+          mode = 'delete';
+          if (changedAddress) address = '3:4';
+        }
+        if (args.x === 7) {
+          assert.equal(mode, 'delete');
+          assert.equal(address, selected);
+          assert.ok(!foreign && !wrongAction && !changedAddress);
+          writes.push(selected);
+          if (!noMutation) phase = selected === '2:3' ? 1 : 2;
+          mode = 'editor';
+          if (lost) return { ...identity, state: 'error', reason: 'response_lost' };
+        }
+        assert.notEqual(args.x, 8, 'clear cells cannot replace native dimension deletion');
+        return identity;
+      }
+      if (operation === 'key') {
+        if (args.key === 'Enter') selected = address;
+        else assert.ok(['Control+A', 'Meta+A'].includes(args.key));
+        return identity;
+      }
+      if (operation === 'type-text') { address = args.text; return identity; }
+      assert.equal(operation, 'download-attachment');
+      assert.equal(mode, 'download');
+      assert.equal(args.x, 5);
+      mode = 'editor';
+      downloads++;
+      const position = phase ? '3' : '5', end = phase === 2 ? 'B' : 'D';
+      const expression = unsupportedFormula ? 'A2' : lateFormula ? '$D$5+$C$6'
+        : `$${end}$${phase && wrongFormula ? '5' : position}+SUM(A1:A${position})`;
+      const grid = '<row r="1"><c r="A1" t="inlineStr"><is><t>header</t></is></c>'
+        + `<c r="${end}1"${styled ? ' s="1"' : ''}><f>${expression}</f><v>9</v></c></row>`
+        + (phase ? '' : '<row r="2"><c r="A2"><v>7</v></c><c r="B2"><f>INDIRECT("D5")</f></c></row>'
+          + '<row r="3"><c r="A3" t="inlineStr"><is><t>removed</t></is></c></row>')
+        + `<row r="${phase ? '2' : '4'}"><c r="A${phase ? '2' : '4'}" t="b"><v>1</v></c></row>`
+        + `<row r="${position}"><c r="${end}${position}"><v>17</v></c></row>`
+        + (phase === 2 ? '' : `<row r="${phase ? '4' : '6'}"><c r="C${phase ? '4' : '6'}" t="inlineStr"><is><t>001</t></is></c></row>`);
+      const neighbor = '<row r="1"><c r="A1"><v>'
+        + (phase && changedNeighbor || laterConcurrent && downloads > 3 ? '99' : '5')
+        + `</v></c><c r="B1"><f>'Data rows'!$${end}$${position}</f><v>17</v></c></row>`;
+      const merge = phase && extraMerge ? '<mergeCells><mergeCell ref="C1:D1"/></mergeCells>' : '';
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Data rows" r:id="main"/><sheet name="Summary" r:id="next"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="next" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/styles.xml': '<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="2"/></cellXfs></styleSheet>',
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData>' + grid + '</sheetData></worksheet>',
+        'xl/worksheets/sheet2.xml': '<worksheet><sheetData>' + neighbor + '</sheetData>' + merge + '</worksheet>',
+      });
+      const filePath = join(temp, 'current.xlsx');
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    });
+    return { writes, get downloads() { return downloads; } };
+  }
+
+  for (const options of [{}, { lost: true, russian: true }]) {
+    const browser = fixture(options);
+    const receipt = await run(noOp, removeRows, removeColumns);
+    assert.equal(receipt.state, 'ready', JSON.stringify(receipt));
+    assert.deepEqual(receipt.batch, { requested: 3, applied: 2, verified: 3, steps: [
+      { request: 'updateCells', sheetId: 194, range: undefined, outcome: 'unchanged' },
+      { request: 'deleteDimension', sheetId: 194, range: '2:3', outcome: 'verified' },
+      { request: 'deleteDimension', sheetId: 194, range: 'B:C', outcome: 'verified' },
+    ] });
+    assert.deepEqual(browser.writes, ['2:3', 'B:C']);
+    assert.equal(browser.downloads, 5);
+  }
+  for (const [options, requests, stage] of [
+    [{ wrongAction: true }, [removeRows], 'sheet_delete_dimension_menu'],
+    [{ bareMenu: true }, [removeRows], 'sheet_delete_dimension_menu'],
+    [{ changedAddress: true }, [removeRows], 'sheet_delete_dimension_menu'],
+    [{ foreign: true }, [removeRows], 'sheet_delete_dimension_menu'],
+    [{ unsupportedFormula: true }, [removeRows], 'sheet_batch_preflight'],
+    [{ styled: true }, [removeRows], 'sheet_batch_preflight'],
+    [{ lateFormula: true }, [removeRows, removeColumns], 'sheet_batch_preflight'],
+    [{}, [removeRows, deletion('ROWS', 20, 21)], 'sheet_batch_preflight'],
+    [{}, [otherWrite, removeRows], 'sheet_batch_preflight'],
+  ]) {
+    const browser = fixture(options);
+    const receipt = await run(...requests);
+    assert.equal(receipt.outcome, 'not_dispatched', JSON.stringify(receipt));
+    assert.equal(receipt.stage, stage);
+    assert.deepEqual(browser.writes, []);
+  }
+  for (const options of [{ lost: true, noMutation: true }, { changedNeighbor: true }, { wrongFormula: true }, { extraMerge: true }]) {
+    const browser = fixture(options);
+    const receipt = await run(removeRows, removeColumns);
+    assert.equal(receipt.code, 'EDITORS_ACTION_UNKNOWN', JSON.stringify(receipt));
+    assert.equal(receipt.batch.stoppedAt, 1);
+    assert.deepEqual(browser.writes, ['2:3']);
+  }
+  const concurrent = fixture({ laterConcurrent: true });
+  const receipt = await run(removeRows, removeColumns);
+  assert.equal(receipt.outcome, 'partial');
+  assert.equal(receipt.batch.stoppedAt, 2);
+  assert.deepEqual(concurrent.writes, ['2:3']);
 });
 
 test('Sheets batch adds blank tabs and renames exact gids while preserving dependent formulas', async t => {
