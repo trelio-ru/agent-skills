@@ -60,13 +60,14 @@
 
 ## Google Презентации
 
-`read-presentation` читает текст PPTX по `spec.url`. Для `nextOffset` передай
-`offset` и при необходимости `limit`. Без выгрузки вернётся видимый текст.
-`view: "current"` даёт PNG области браузера. Слайд на кадре сверяй визуально.
+`read-presentation {url}` читает текст PPTX, без выгрузки — видимый текст.
+Для `nextOffset` передай `offset` и при необходимости `limit`.
+`view: "current"` даёт PNG области браузера. Слайд сверяй визуально.
+`read-presentation-outline {presentation_url}` — заголовки и ссылки всех слайдов.
 
-`create-presentation` получает `title`, `rename-file` — точную ссылку файла.
-`export-file` выгружает `pptx`, `odp` и `pdf` через меню Google.
-`export-slide-thumbnail` скачивает PNG по `#slide=id.<objectId>`, сверяя ID.
+`create-presentation {title}`, `rename-file` по точной ссылке файла.
+`export-file` — `pptx`, `odp`, `pdf` через меню Google.
+`export-slide-thumbnail` — PNG по `#slide=id.<objectId>` со сверкой ID.
 
 `insert-presentation-slides --input-stdin` получает `{url, insertions}` в
 `parameters.skillInput`. Шаг — `{insertionIndex?}`. Индекс с нуля задаёт позицию

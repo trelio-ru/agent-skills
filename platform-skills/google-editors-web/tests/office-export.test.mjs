@@ -1917,7 +1917,7 @@ test('native slide links map to PPTX positions only while the browser order is u
   assert.deepEqual(orderedOffsets, []);
 });
 
-test('connector presentation tables page the whole deck from a pinned slide URL', async t => {
+test('connector presentation tables and outline read the whole deck from a pinned slide URL', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editors-presentation-tables-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'tables.pptx');
@@ -1956,12 +1956,13 @@ test('connector presentation tables page the whole deck from a pinned slide URL'
 
   function fixture({ wrongFile = false, changeOrder = false } = {}) {
     let panel = 'editor', downloads = 0;
-    const offsets = [];
+    const offsets = [], navigated = [];
     async function perform(operation, args) {
       const identity = { state: 'ready', sessionId: 'connector-slides', documentReference: wrongFile
         ? 'https://docs.google.com/presentation/d/synthetic_different_deck/edit#slide=id.second' : selectedUrl };
       if (operation === 'navigate') {
-        assert.ok([input.presentation_url, firstUrl, selectedUrl].includes(args.url));
+        assert.ok([input.presentation_url, firstUrl, selectedUrl, presentationUrl].includes(args.url));
+        navigated.push(args.url);
         return identity;
       }
       if (operation === 'read-text') {
@@ -1985,7 +1986,7 @@ test('connector presentation tables page the whole deck from a pinned slide URL'
         sha256: createHash('sha256').update(bytes).digest('hex'),
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
     }
-    return { offsets, downloads: () => downloads, run: async spec => {
+    return { perform, offsets, navigated, downloads: () => downloads, run: async spec => {
       await writeFile(filePath, bytes);
       return executeWorkflow(command, parse(spec), perform, { orderedItemsEnabled: true });
     } };
@@ -2015,6 +2016,60 @@ test('connector presentation tables page the whole deck from a pinned slide URL'
   const changed = fixture({ changeOrder: true });
   await assert.rejects(changed.run(input), { code: 'EDITORS_EXPORT_UNVERIFIED', stage: 'document_read' });
   assert.equal(changed.downloads(), 1);
+
+  const outlineCommand = 'read-presentation-outline';
+  const outlineInput = { presentation_url: input.presentation_url };
+  const parseOutline = spec => parseCommand([outlineCommand, '--spec', JSON.stringify(spec)]);
+  assert.deepEqual(parseOutline(outlineInput), { operation: command, spec: { ...parse(input), view: 'outline' } });
+  assert.deepEqual(parseOutline({ presentation_url: 'synthetic_deck_1234', offset: 1 }), {
+    operation: command, spec: { kind: 'presentation', id: 'synthetic_deck_1234', url: presentationUrl,
+      view: 'outline', includeSlideIds: true, offset: 1 },
+  });
+  for (const invalid of [{}, { presentation_url: null }, { ...outlineInput, url: presentationUrl },
+    { ...outlineInput, presentation_id: 'synthetic_deck_1234' }, { ...outlineInput, slide_object_id: 'second' },
+    { ...outlineInput, view: 'tables' }, { ...outlineInput, offset: -1 }]) {
+    assert.throws(() => parseOutline(invalid), { code: 'EDITORS_SPEC_INVALID' });
+  }
+  assert.throws(() => parseOutline({ presentation_url: selectedUrl + '&slide=id.first' }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => parseOutline({ presentation_url: 'https://docs.google.com/document/d/synthetic_doc_1234/edit' }),
+    { code: 'EDITORS_TARGET_INVALID' });
+
+  const adapter = pathToFileURL(join(directory, 'stock-presentation-outline.mjs'));
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS'];
+  await writeFile(adapter, markers.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    let run;
+    export function useFixture(value) { run = value; }
+    export function runVisualSession({ operation, args }) { return run(operation, args); }
+  `);
+  const host = await import(adapter);
+  const runOutline = async (browser, spec) => {
+    await writeFile(filePath, bytes);
+    host.useFixture(browser.perform);
+    return runEditors([outlineCommand, '--spec', JSON.stringify(spec)], {
+      TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: adapter.href,
+    });
+  };
+  const expectedOutline = { schemaVersion: 1, state: 'ready', representation: 'pptx_export', nextOffset: null,
+    items: [{ slide: 1, slideId: 'first', url: firstUrl, title: 'Same title' },
+      { slide: 2, slideId: 'second', url: selectedUrl, title: 'Same title' }] };
+  const pinnedOutline = fixture();
+  assert.deepEqual(await runOutline(pinnedOutline, outlineInput), expectedOutline);
+  assert.deepEqual(pinnedOutline.offsets, [0, 1, 0]);
+  assert.deepEqual(pinnedOutline.navigated, [input.presentation_url]);
+  const rawIdOutline = fixture();
+  assert.deepEqual(await runOutline(rawIdOutline, { presentation_url: 'synthetic_deck_1234', offset: 1 }),
+    { ...expectedOutline, items: expectedOutline.items.slice(1) });
+  assert.deepEqual(rawIdOutline.navigated, [presentationUrl]);
+  assert.deepEqual(rawIdOutline.offsets, [0, 1, 0]);
+  const movedSelection = fixture();
+  const movedResult = await runOutline(movedSelection, { presentation_url: firstUrl });
+  assert.equal(movedResult.code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(movedSelection.downloads(), 0);
+  const changedOutline = await runOutline(fixture({ changeOrder: true }), outlineInput);
+  assert.equal(changedOutline.code, 'EDITORS_EXPORT_UNVERIFIED');
+  assert.equal(changedOutline.items, undefined);
 });
 
 test('the CLI selects signed ordered Slides only for exact structure and keeps legacy hosts', async t => {
@@ -2022,7 +2077,7 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
   t.after(() => rm(directory, { recursive: true, force: true }));
   const baseMarkers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
   const marker = name => `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`;
-  const run = async (label, capabilities, input) => {
+  const run = async (label, capabilities, input, command = 'read-presentation-structure') => {
     const file = join(directory, label + '.mjs');
     const source = `
       export const calls = [];
@@ -2036,7 +2091,7 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
       }`;
     await writeFile(file, [...baseMarkers, ...capabilities].map(marker).join('\n') + source);
     const module = pathToFileURL(file);
-    const result = await runEditors(['read-presentation-structure', '--spec', JSON.stringify(input)], {
+    const result = await runEditors([command, '--spec', JSON.stringify(input)], {
       TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: module.href,
     });
     return { result, calls: (await import(module)).calls };
@@ -2065,6 +2120,12 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
   const singleSlideWithoutNativeIds = await run('connector-single-no-map', ['SLIDE_REFERENCE'], singleSlide);
   assert.equal(singleSlideWithoutNativeIds.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(singleSlideWithoutNativeIds.calls, []);
+  const outlineInput = { presentation_url: presentationUrl };
+  const outlineLegacy = await run('outline-legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], outlineInput, 'read-presentation-outline');
+  assert.deepEqual(outlineLegacy.calls.at(-1).args, { readGoogleSlideMap: true, offset: 0 });
+  const outlineNoMap = await run('outline-no-map', ['SLIDE_REFERENCE'], outlineInput, 'read-presentation-outline');
+  assert.equal(outlineNoMap.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(outlineNoMap.calls, []);
   const connectorTables = await run('connector-tables', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], { presentation_url: presentationUrl });
   assert.deepEqual(connectorTables.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
   const connectorWithoutNativeIds = await run('connector-tables-no-map', ['SLIDE_REFERENCE'], { presentation_url: presentationUrl });

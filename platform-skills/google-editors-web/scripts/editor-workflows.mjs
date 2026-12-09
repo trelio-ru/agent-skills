@@ -245,6 +245,17 @@ function exactNativeSlide(source, presentationId, objectId) {
   return { ...link, navigationUrl: navigation.href, slideReference: `${link.url}#slide=id.${slideId}` };
 }
 
+const connectorPresentationSource = reference => nativeFileId.test(reference)
+  ? `${EDITORS}/presentation/d/${reference}/edit` : reference;
+
+function exactPresentationDeck(source, view, offset) {
+  const link = editorLink(source, 'presentation');
+  const anchor = nativeSlideAnchor(source);
+  // Pin a link's selection without selecting only that slide in the export.
+  return { ...link, view, includeSlideIds: true, ...(offset === undefined ? {} : { offset }),
+    ...(anchor ? { slideReference: `${link.url}#slide=id.${anchor}` } : {}) };
+}
+
 function connectorSlideTarget(presentationId, presentationUrl, slideId) {
   if (typeof slideId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(slideId)
     || presentationId != null && (typeof presentationId !== 'string' || !nativeFileId.test(presentationId))
@@ -253,8 +264,7 @@ function connectorSlideTarget(presentationId, presentationUrl, slideId) {
   }
   const reference = presentationUrl ?? presentationId;
   if (reference == null) throw new EditorFailure('EDITORS_TARGET_INVALID');
-  const source = nativeFileId.test(reference) ? `${EDITORS}/presentation/d/${reference}/edit` : reference;
-  return exactNativeSlide(source, presentationId, slideId);
+  return exactNativeSlide(connectorPresentationSource(reference), presentationId, slideId);
 }
 
 function parseConnectorSlide(spec) {
@@ -1174,17 +1184,18 @@ export function parseWorkflow(name, raw) {
     spec = { url: source.navigationUrl ?? source.url, sheet, newTitle, ...(newSheetName == null ? {} : { newSheetName }) };
   }
   if (name === 'export-slide-thumbnail') return parseSlideThumbnail(spec);
+  if (name === 'read-presentation-outline') {
+    const { presentation_url: url, offset, ...extra } = spec;
+    if (typeof url !== 'string' || Object.keys(extra).length
+      || offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return exactPresentationDeck(connectorPresentationSource(url), 'outline', offset);
+  }
   if (name === 'read-presentation-structure' && Object.hasOwn(spec, 'slide_object_id')) return parseConnectorSlide(spec);
   if (name === 'read-presentation-structure' && Object.hasOwn(spec, 'presentation_url')) {
     const { presentation_url: url, view = 'tables', offset, ...extra } = spec;
     if (typeof url !== 'string' || view !== 'tables' || Object.keys(extra).length
       || offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    const link = editorLink(url, 'presentation');
-    const anchor = nativeSlideAnchor(url);
-    // The connector reads the whole deck. A slide link may pin the editor's
-    // selection, but must not set slideId and filter the exported tables.
-    return { ...link, view, includeSlideIds: true, ...(offset === undefined ? {} : { offset }),
-      ...(anchor ? { slideReference: `${link.url}#slide=id.${anchor}` } : {}) };
+    return exactPresentationDeck(url, view, offset);
   }
   const sharedDrives = name === 'list-shared-drives';
   if (sharedDrives || driveCollectionCommands.includes(name)) {

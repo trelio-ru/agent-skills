@@ -13,11 +13,11 @@
     ["search-drive"], ["recent-drive-files"], ["list-shared-drives"], ["list-drive-file-versions"], ["fetch-drive-file-version"], ["upload-drive-file-version"], ["move-drive-file"], ["import-office-file"], ["convert-office-file"],
     ["read-drive-folder"], ["list-drive-folder-items"], ["list-drive-folder-page"], ["resolve-drive-folder-item"], ["download-drive-original"], ["read-file-comments"], ["list-file-revisions"], ["select-file-revision"], ["read-drive-metadata"], ["upload-drive-file"], ["read-document-structure"], ["find-exported-document-range"],
     ["trash-drive-file"],
-    ["read-workbook-structure"], ["read-workbook-format-rules"], ["read-workbook-charts"], ["read-sheet-cells"], ["read-presentation-structure"], ["export-slide-thumbnail"], ["read-presentation"], ["create-presentation"], ["insert-presentation-slides"], ["create-drive-folder"]
+    ["read-workbook-structure"], ["read-workbook-format-rules"], ["read-workbook-charts"], ["read-sheet-cells"], ["read-presentation-structure"], ["read-presentation-outline"], ["export-slide-thumbnail"], ["read-presentation"], ["create-presentation"], ["insert-presentation-slides"], ["create-drive-folder"]
   ],
   "deniedOptions": [],
   "readOnlyCommands": [["commands"], ["guides"], ["doctor"], ["inspect-file"], ["select-sheet"], ["read-sheet-range"], ["find-sheet-rows"], ["search-sheet-rows"], ["read-drive-profile"],
     ["search-drive"], ["recent-drive-files"], ["list-shared-drives"], ["list-drive-file-versions"], ["fetch-drive-file-version"],
     ["read-drive-folder"], ["list-drive-folder-items"], ["list-drive-folder-page"], ["resolve-drive-folder-item"], ["download-drive-original"], ["read-file-comments"], ["list-file-revisions"], ["select-file-revision"], ["read-drive-metadata"], ["read-document-structure"], ["find-exported-document-range"],
-    ["read-workbook-structure"], ["read-workbook-format-rules"], ["read-workbook-charts"], ["read-sheet-cells"], ["read-presentation-structure"], ["export-slide-thumbnail"], ["read-presentation"]]
+    ["read-workbook-structure"], ["read-workbook-format-rules"], ["read-workbook-charts"], ["read-sheet-cells"], ["read-presentation-structure"], ["read-presentation-outline"], ["export-slide-thumbnail"], ["read-presentation"]]
 }
