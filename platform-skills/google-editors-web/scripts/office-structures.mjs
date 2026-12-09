@@ -1646,6 +1646,12 @@ export function exportedSlideSkipStates(archive, expectedCount) {
   });
 }
 
+export function exportedSlidePropertiesInOrder(archive, expectedCount) {
+  const read = openOfficeParts(archive);
+  return completePresentationParts(read, expectedCount)
+    .map(({ file }) => exportedSlideProperties(read, file, read(file)));
+}
+
 export function exportedSlidePage(archive, position, expectedCount) {
   const read = openOfficeParts(archive);
   const slide = completePresentationParts(read, expectedCount)[position - 1];

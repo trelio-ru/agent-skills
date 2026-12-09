@@ -2922,6 +2922,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   const link = id => `${presentationUrl}#slide=id.${id}`;
   const step = (objectId, isSkipped) => ({ updateSlideProperties: { objectId, fields: 'isSkipped',
     ...(isSkipped !== undefined && { slideProperties: { isSkipped } }) } });
+  const remove = objectId => ({ deleteObject: { objectId } });
   const input = { presentation_id: presentationId, presentation_url: link('second'),
     requests: [step('second', true), step('second', true), step('first')] };
   const fakeHost = join(directory, 'protected-host.mjs');
@@ -2958,23 +2959,28 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
   assert.equal((await run({ ...input, write_control: { requiredRevisionId: 'native-revision' } })).code, 'EDITORS_UI_UNSUPPORTED');
   assert.equal((await run({ ...input, presentation_id: 'other_synthetic_deck_1' })).code, 'EDITORS_TARGET_INVALID');
-  assert.equal((await run({ ...input, requests: [step('first', true), { deleteObject: { objectId: 'second' } }] })).code, 'EDITORS_SPEC_INVALID');
+  assert.equal((await run({ ...input, requests: [step('first', true), { deleteObject: { objectId: 'second', permanent: true } }] })).code,
+    'EDITORS_SPEC_INVALID');
+  assert.equal((await run({ ...input, requests: [remove('second')] }, environment, 'insert-presentation-slides')).code, 'EDITORS_SPEC_INVALID');
   assert.equal((await run({ ...input, requests: [{ updateSlideProperties: { ...step('first').updateSlideProperties, fields: '*' } }] })).code,
     'EDITORS_UI_UNSUPPORTED');
 
   function fixture({ locale = 'ru', lostReply = false, delayedPublication = false, neighborAt, badOrder = false,
     ambiguousItem = false, wrongMenuTarget = false, invalidExport = false, nonblankFirst = false, wrongNewLayout = false,
-    singleSlide = false, unavailableMove = false, unavailableAfterCreate = false, changedPreviousOrder = false } = {}) {
-    const stack = singleSlide ? ['first'] : ['first', 'second'];
-    const states = new Map([['first', true], ['second', false]]);
-    const layouts = new Map([['first', nonblankFirst ? 2 : 1], ['second', 1]]);
-    const toggles = [], insertions = [], moves = [], dismissed = [], counts = { downloads: 0, menus: 0 };
+    singleSlide = false, unavailableMove = false, unavailableAfterCreate = false, changedPreviousOrder = false,
+    thirdSlide = false, deleteConflict, changedSelectionAfterOpening = false } = {}) {
+    const stack = singleSlide ? ['first'] : thirdSlide ? ['first', 'second', 'third'] : ['first', 'second'];
+    const states = new Map([['first', true], ['second', false], ['third', true]]);
+    const backgrounds = new Map([['first', '102030'], ['second', '405060'], ['third', '708090']]);
+    const layouts = new Map([['first', nonblankFirst ? 2 : 1], ['second', 1], ['third', 1]]);
+    const toggles = [], insertions = [], moves = [], deletions = [], dismissed = [], counts = { downloads: 0, menus: 0 };
     let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, oldStates;
     const english = locale === 'en';
     const slideMenu = english ? 'Slide' : 'Слайд';
     const newSlide = english ? 'New slide (Ctrl+M)' : 'Новый слайд (Ctrl+M)';
     const moveCaption = english ? 'Move slide to beginning' : 'Переместить слайд в начало';
     const moveLabel = `${moveCaption} ${english ? '⇧⌘↑' : 'Ctrl+Shift+↑'}`;
+    const deleteLabel = english ? 'Delete slide' : 'Удалить слайд';
     const identity = () => ({ state: 'ready', sessionId: 'slide-visibility-session', documentReference: link(selected) });
     async function perform({ operation, args, referenceRoutes }) {
       if (operation === 'navigate') {
@@ -2996,7 +3002,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         const lookingForMove = args.controlQuery === moveCaption || args.controlMatch?.labels?.includes(moveLabel);
         seenLabel = {
           editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : args.controlQuery === 'Ctrl+M' ? newSlide : slideMenu,
-          slide: lookingForMove ? moveLabel : states.get(selected) ? english ? 'Unskip slide' : 'Отменить пропуск слайда'
+          slide: lookingForMove ? moveLabel : args.controlMatch?.labels?.includes(deleteLabel) ? deleteLabel
+            : states.get(selected) ? english ? 'Unskip slide' : 'Отменить пропуск слайда'
             : english ? 'Skip slide' : 'Пропускать слайд',
           file: english ? 'Download ►' : 'Скачать ►',
           download: 'Microsoft PowerPoint (.ppt x )',
@@ -3037,6 +3044,17 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           stack.unshift(selected);
           page = 'editor';
           if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
+        } else if (page === 'slide' && seenLabel === deleteLabel) {
+          deletions.push(selected);
+          if (deleteConflict !== 'unchanged') {
+            stack.splice(stack.indexOf(selected), 1);
+            if (deleteConflict === 'order') stack.reverse();
+            selected = stack[0];
+            if (deleteConflict === 'flag') states.set(selected, !states.get(selected));
+            if (deleteConflict === 'background') backgrounds.set(selected, '000000');
+          }
+          page = 'editor';
+          if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
         } else if (page === 'slide') {
           toggles.push(selected);
           if (delayedPublication && toggles.length === 1) oldStates = new Map(states);
@@ -3049,6 +3067,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         } else if (page === 'editor' && seenLabel === slideMenu) {
           counts.menus++;
           page = 'slide';
+          if (changedSelectionAfterOpening) selected = stack.find(id => id !== selected);
         } else page = { editor: 'file', file: 'download' }[page];
         return identity();
       }
@@ -3070,7 +3089,11 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
       };
       for (const [i, id] of stack.entries()) {
         const part = `slide${stack.length - i}.xml`;
-        files[`ppt/slides/${part}`] = `<p:sld show="${invalidExport && i === 0 ? 'unknown' : Number(!pptxStates.get(id))}">` + tree + '</p:sld>';
+        const color = backgrounds.get(id);
+        const background = color ? '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="' + color + '"/>'
+          + '</a:solidFill></p:bgPr></p:bg>' : '';
+        files[`ppt/slides/${part}`] = `<p:sld show="${invalidExport && i === 0 ? 'unknown' : Number(!pptxStates.get(id))}">`
+          + '<p:cSld>' + background + '<p:spTree/></p:cSld></p:sld>';
         files[`ppt/slides/_rels/${part}.rels`] = wrap([rel('layout', 'slideLayout', `../slideLayouts/slideLayout${layouts.get(id)}.xml`)]);
       }
       for (const n of [1, 2]) {
@@ -3085,7 +3108,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
     }
     host.useBrowser(perform);
-    return { stack, toggles, insertions, moves, dismissed, counts, states };
+    return { stack, toggles, insertions, moves, deletions, dismissed, counts, states };
   }
   for (const locale of ['ru', 'en']) {
     const browser = fixture({ locale, lostReply: true, delayedPublication: locale === 'ru' });
@@ -3225,6 +3248,55 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   assert.deepEqual(wrongMove.moves, ['new-1']);
   assert.deepEqual(wrongMove.toggles, []);
 
+  for (const locale of ['ru', 'en']) {
+    const browser = fixture({ locale, thirdSlide: true, lostReply: true });
+    const receipt = await run({ ...input, requests: [
+      remove('first'), create({ insertionIndex: 1 }), step('third', false), remove('second'),
+    ] });
+    assert.deepEqual(receipt, { schemaVersion: 1, state: 'ready', url: presentationUrl, outcome: 'verified',
+      verification: 'native_slide_order_and_pptx_remaining_slide_properties', batch: { requested: 4, verified: 4, steps: [
+        { kind: 'deleteObject', objectId: 'first', changed: true },
+        { ...firstCreated },
+        { kind: 'updateSlideProperties', objectId: 'third', isSkipped: false, changed: true, url: link('third') },
+        { kind: 'deleteObject', objectId: 'second', changed: true },
+      ] } });
+    assert.deepEqual(browser.deletions, ['first', 'second']);
+    assert.deepEqual(browser.insertions, [{ anchor: 'second', id: 'new-1' }]);
+    assert.deepEqual(browser.stack, ['new-1', 'third']);
+  }
+  for (const [requests, code] of [
+    [[step('first', false), remove('first'), remove('second')], 'EDITORS_UI_UNSUPPORTED'],
+    [[remove('second'), step('second', true)], 'EDITORS_TARGET_UNVERIFIED'],
+    [[step('first', false), remove('element-id')], 'EDITORS_TARGET_UNVERIFIED'],
+  ]) {
+    const browser = fixture();
+    const denied = await run({ ...input, requests });
+    assert.equal(denied.code, code);
+    assert.equal(denied.outcome, 'not_dispatched');
+    assert.deepEqual(browser.deletions, []);
+    assert.deepEqual(browser.toggles, []);
+    assert.deepEqual(browser.counts, { downloads: 0, menus: 0 });
+  }
+  for (const [options, code] of [[{ changedSelectionAfterOpening: true }, 'EDITORS_TARGET_UNVERIFIED'],
+    [{ ambiguousItem: true }, 'EDITORS_UI_UNSUPPORTED'], [{ wrongMenuTarget: true }, 'EDITORS_TARGET_UNVERIFIED']]) {
+    const browser = fixture(options);
+    const denied = await run({ ...input, requests: [remove('second')] });
+    assert.equal(denied.code, code);
+    assert.equal(denied.stage, 'slide_delete_menu');
+    assert.deepEqual(browser.deletions, []);
+  }
+  for (const conflict of ['order', 'flag', 'background', 'unchanged']) {
+    const browser = fixture({ thirdSlide: true, lostReply: true, deleteConflict: conflict });
+    const denied = await run({ ...input, requests: [step('first', false), remove('second'), step('third', false)] });
+    assert.equal(denied.code, 'EDITORS_ACTION_UNKNOWN');
+    assert.equal(denied.stage, 'slide_delete_readback');
+    assert.equal(denied.reference, link('second'));
+    assert.deepEqual(denied.batch, { requested: 3, verified: 1, stoppedAt: 2, stepOutcome: 'unknown', steps: [
+      { kind: 'updateSlideProperties', objectId: 'first', isSkipped: false, changed: true, url: link('first') },
+    ] });
+    assert.deepEqual(browser.deletions, ['second']);
+    assert.deepEqual(browser.toggles, ['first']);
+  }
 });
 
 test('native slide links map to PPTX positions only while the browser order is unchanged', async t => {
