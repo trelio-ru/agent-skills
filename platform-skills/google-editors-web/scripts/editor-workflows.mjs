@@ -3,7 +3,8 @@ import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, p
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
-  exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlidePage, exportedSlidePropertiesInOrder, exportedSlideSkipStates,
+  exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideCopyEvidenceInOrder, exportedSlidePage,
+  exportedSlidePropertiesInOrder, exportedSlideSkipStates,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1440,6 +1441,17 @@ function parseSlideDeletion(request) {
   return { objectId: request.objectId };
 }
 
+function parseSlideDuplication(request) {
+  if (!batchRecord(request, ['objectId', 'objectIds']) || typeof request.objectId !== 'string'
+    || !/^[A-Za-z0-9_-]{1,120}$/u.test(request.objectId)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (request.objectIds != null) {
+    if (typeof request.objectIds !== 'object' || Array.isArray(request.objectIds)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    // The native menu always lets Google assign every ID.
+    if (Object.keys(request.objectIds).length) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_duplicate_plan');
+  }
+  return { objectId: request.objectId };
+}
+
 function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, requests,
   image_uris: imageUris, write_control: writeControl, ...extra }, insertionOnly = true) {
   // Keep the original insert command's accepted empty array while the
@@ -1455,7 +1467,8 @@ function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, 
   if (reference == null) throw new EditorFailure('EDITORS_TARGET_INVALID');
   const link = editorLink(connectorPresentationSource(reference), 'presentation');
   if (id != null && id !== link.id) throw new EditorFailure('EDITORS_TARGET_INVALID');
-  const parseRequest = { createSlide: parseBlankSlideInsert, updateSlideProperties: parseSlideVisibilityUpdate, deleteObject: parseSlideDeletion };
+  const parseRequest = { createSlide: parseBlankSlideInsert, updateSlideProperties: parseSlideVisibilityUpdate,
+    deleteObject: parseSlideDeletion, duplicateObject: parseSlideDuplication };
   const supported = insertionOnly ? ['createSlide'] : Object.keys(parseRequest);
   const slideOperations = requests.map(request => {
     if (!batchRecord(request, supported) || Object.keys(request).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -8582,6 +8595,7 @@ const slideVisibilityMenu = {
   unskip: ['Unskip slide', 'Отменить пропуск слайда'],
 };
 const deleteSlideLabels = ['Delete slide', 'Удалить слайд'];
+const duplicateSlideLabels = ['Duplicate slide', 'Дублировать слайд'];
 
 async function markedSlideMenuItem(editor, labels, reference) {
   // Mark the named menu item in Chromium. The host resolves the same live
@@ -8594,14 +8608,17 @@ async function markedSlideMenuItem(editor, labels, reference) {
   return { frame, item: frame.controls[0] };
 }
 
-async function readSlideBatchSnapshot(editor, order, orderedItems, includeLayouts, includeProperties) {
+async function readSlideBatchSnapshot(editor, order, orderedItems,
+  { layouts: includeLayouts, properties: includeProperties, copies: includeCopies }) {
   try {
     const archive = await exportVerifiedSlides(editor, order, orderedItems);
-    const properties = includeProperties ? exportedSlidePropertiesInOrder(archive, order.total) : undefined;
+    const copies = includeCopies ? exportedSlideCopyEvidenceInOrder(archive, order.total) : undefined;
+    const properties = copies?.map(slide => slide.properties)
+      ?? (includeProperties ? exportedSlidePropertiesInOrder(archive, order.total) : undefined);
     const states = properties ? properties.map(slide => slide.isSkipped) : exportedSlideSkipStates(archive, order.total);
     if (states.includes(null)) throw Error('EDITORS_EXPORT_UNVERIFIED');
     // Both checks refer to the same bytes and verified native order.
-    return { order, states, properties, ...(includeLayouts && { layouts: exportedBlankSlideLayouts(archive, order.total) }) };
+    return { order, states, properties, copies, ...(includeLayouts && { layouts: exportedBlankSlideLayouts(archive, order.total) }) };
   } catch (error) {
     if (error instanceof EditorFailure) throw error;
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
@@ -8678,7 +8695,8 @@ async function moveCreatedSlideFirst(editor, order, slideId, orderedItems) {
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_reorder_readback', 'unknown', browser);
 }
 
-async function changeSlideVisibility(editor, { order, states: previous, layouts, properties }, position, isSkipped, orderedItems) {
+async function changeSlideVisibility(editor, before, position, isSkipped, orderedItems) {
+  const { order, states: previous } = before;
   editor.stage = 'slide_skip_selection';
   const reference = await selectSlideForMenu(editor, order, order.slideIds[position], orderedItems);
   editor.stage = 'slide_skip_menu';
@@ -8698,7 +8716,7 @@ async function changeSlideVisibility(editor, { order, states: previous, layouts,
       const current = await readVerifiedSlideOrder(editor, orderedItems);
       if (!sameSlideStack(current, order)) break;
       editor.stage = 'slide_skip_readback';
-      const snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, Boolean(layouts), Boolean(properties));
+      const snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, before);
       if (snapshot.states.every((flag, index) => flag === expected[index])) return snapshot;
       if (snapshot.states.some((flag, index) => flag !== previous[index])) break;
     }
@@ -8706,17 +8724,22 @@ async function changeSlideVisibility(editor, { order, states: previous, layouts,
   throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_skip_readback', 'unknown', browser), { reference });
 }
 
-async function deleteBatchSlide(editor, { order, layouts, properties }, id, orderedItems) {
-  editor.stage = 'slide_delete_selection';
-  const position = order.slideIds.indexOf(id);
-  if (position === -1) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+async function selectSlideMenuAction(editor, order, id, orderedItems, labels, stage) {
+  editor.stage = stage + '_selection';
+  if (!order.slideIds.includes(id)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const reference = await selectSlideForMenu(editor, order, id, orderedItems);
-  editor.stage = 'slide_delete_menu';
+  editor.stage = stage + '_menu';
   await editor.click(await markedSlideMenuItem(editor, slideVisibilityMenu.menu, reference));
   // The pane can select multiple thumbnails. The order observation requires
   // a single selected slide and its exact URL even after the menu is open.
   await verifySlideSelection(editor, order, id, reference, orderedItems);
-  const action = await markedSlideMenuItem(editor, deleteSlideLabels, reference);
+  return { reference, action: await markedSlideMenuItem(editor, labels, reference) };
+}
+
+async function deleteBatchSlide(editor, before, id, orderedItems) {
+  const { order, properties } = before;
+  const { reference, action } = await selectSlideMenuAction(editor, order, id, orderedItems, deleteSlideLabels, 'slide_delete');
+  const position = order.slideIds.indexOf(id);
   editor.stage = 'slide_delete_readback';
   let browser;
   try { await editor.click(action); } catch (error) { browser = error?.browser; }
@@ -8729,7 +8752,7 @@ async function deleteBatchSlide(editor, { order, layouts, properties }, id, orde
       if (sameSlideStack(current, order)) continue;
       if (current.total !== expectedOrder.length || current.slideIds.some((slide, index) => slide !== expectedOrder[index])) break;
       editor.stage = 'slide_delete_readback';
-      const snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, Boolean(layouts), true);
+      const snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, before);
       // The archive may rename slide parts after deletion. Compare only
       // supported properties matched by the verified surviving native IDs.
       if (isDeepStrictEqual(snapshot.properties, expectedProperties)) return snapshot;
@@ -8739,7 +8762,42 @@ async function deleteBatchSlide(editor, { order, layouts, properties }, id, orde
   throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_delete_readback', 'unknown', browser), { reference });
 }
 
-async function createBatchSlide(editor, { order, states, layouts, properties }, position, orderedItems) {
+async function duplicateBatchSlide(editor, before, id, orderedItems) {
+  const { order, copies } = before;
+  const { reference, action } = await selectSlideMenuAction(editor, order, id, orderedItems, duplicateSlideLabels, 'slide_duplicate');
+  const insertionIndex = order.slideIds.indexOf(id) + 1;
+  const expected = [...copies];
+  expected.splice(insertionIndex, 0, expected[insertionIndex - 1]);
+  editor.stage = 'slide_duplicate_readback';
+  let browser, observedReference;
+  try { await editor.click(action); } catch (error) { browser = error?.browser; }
+  try {
+    for (const wait of [0, 250, 750]) {
+      if (wait) await delay(wait);
+      const current = await readVerifiedSlideOrder(editor, orderedItems);
+      if (sameSlideStack(current, order)) continue;
+      const objectId = current.slideIds[insertionIndex];
+      if (current.total !== order.total + 1 || !objectId || order.slideIds.includes(objectId)
+        || order.slideIds.some((previous, index) => previous !== current.slideIds[index < insertionIndex ? index : index + 1])) break;
+      // The order can advance before the newly duplicated slide is selected.
+      // Another selection gives no evidence that our click produced it.
+      if (current.selectedId === id) continue;
+      if (current.selectedId !== objectId) break;
+      observedReference = `${editor.url}#slide=id.${objectId}`;
+      editor.stage = 'slide_duplicate_readback';
+      const snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, before);
+      if (isDeepStrictEqual(snapshot.copies, expected)) {
+        return { snapshot, result: { objectId, sourceObjectId: id, insertionIndex, url: observedReference, changed: true } };
+      }
+      break;
+    }
+  } catch (error) { browser ??= error?.browser; }
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_duplicate_readback', 'unknown', browser),
+    { reference: observedReference ?? reference });
+}
+
+async function createBatchSlide(editor, before, position, orderedItems) {
+  const { order, states, layouts } = before;
   // At index zero the API uses the first slide's master. Create directly
   // after that anchor first, so the native toolbar uses the same BLANK.
   const creationPosition = position === 0 ? 1 : position;
@@ -8748,7 +8806,7 @@ async function createBatchSlide(editor, { order, states, layouts, properties }, 
   const url = `${editor.url}#slide=id.${slideId}`;
   editor.stage = 'slide_insert_layout';
   try {
-    let snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, true, Boolean(properties));
+    let snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, before);
     requireVerifiedBlankSlide(editor, snapshot.layouts, creationPosition);
     // Never move an unverified creation. Check all previous visibility
     // states and require the new slide's default visible state first.
@@ -8760,7 +8818,7 @@ async function createBatchSlide(editor, { order, states, layouts, properties }, 
     if (position === 0) {
       const moved = await moveCreatedSlideFirst(editor, current, slideId, orderedItems);
       editor.stage = 'slide_reorder_readback';
-      snapshot = await readSlideBatchSnapshot(editor, moved, orderedItems, true, Boolean(properties));
+      snapshot = await readSlideBatchSnapshot(editor, moved, orderedItems, before);
       requireVerifiedBlankSlide(editor, snapshot.layouts, 0, 1);
       if (snapshot.states[0] !== false || states.some((flag, index) => flag !== snapshot.states[index + 1])) {
         throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
@@ -8779,7 +8837,8 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
   const { slideOperations } = spec;
   const hasInsertions = slideOperations.some(step => step.kind === 'createSlide');
   const hasDeletions = slideOperations.some(step => step.kind === 'deleteObject');
-  const typedSteps = hasInsertions || hasDeletions;
+  const hasCopies = slideOperations.some(step => step.kind === 'duplicateObject');
+  const typedSteps = hasInsertions || hasDeletions || hasCopies;
   const verified = [];
   const batch = { requested: slideOperations.length, verified: 0, [typedSteps ? 'steps' : 'updated']: verified };
   const failure = (cause, index) => Object.assign(new EditorFailure(cause.code, cause.stage,
@@ -8798,18 +8857,23 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
     }
     const position = ids.indexOf(step.objectId);
     const deletion = step.kind === 'deleteObject';
-    const stage = deletion ? 'slide_delete_plan' : 'slide_skip_plan';
+    const duplicate = step.kind === 'duplicateObject';
+    const stage = deletion ? 'slide_delete_plan' : duplicate ? 'slide_duplicate_plan' : 'slide_skip_plan';
     if (position === -1) throw failure(new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage), index);
     if (deletion) {
       if (ids.length === 1) throw failure(new EditorFailure('EDITORS_UI_UNSUPPORTED', stage), index);
       if (!editor.controlMatchEnabled) throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage), index);
       ids.splice(position, 1);
+    } else if (duplicate) {
+      if (!editor.controlMatchEnabled) throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage), index);
+      ids.splice(position + 1, 0, null);
     }
     return position;
   });
-  editor.stage = hasInsertions ? 'slide_insert_layout' : hasDeletions ? 'slide_delete_plan' : 'slide_skip_plan';
+  editor.stage = hasInsertions ? 'slide_insert_layout' : hasCopies ? 'slide_duplicate_plan' : hasDeletions ? 'slide_delete_plan' : 'slide_skip_plan';
   let snapshot;
-  try { snapshot = await readSlideBatchSnapshot(editor, order, orderedItems, hasInsertions, hasDeletions); }
+  try { snapshot = await readSlideBatchSnapshot(editor, order, orderedItems,
+    { layouts: hasInsertions, properties: hasDeletions, copies: hasCopies }); }
   catch (error) { throw failure(error, 0); }
   const planStates = [...snapshot.states];
   const planLayouts = hasInsertions ? [...snapshot.layouts] : null;
@@ -8823,6 +8887,9 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
     } else if (step.kind === 'deleteObject') {
       planLayouts?.splice(position, 1);
       planStates.splice(position, 1);
+    } else if (step.kind === 'duplicateObject') {
+      if (planLayouts) planLayouts.splice(position + 1, 0, planLayouts[position]);
+      planStates.splice(position + 1, 0, planStates[position]);
     } else {
       if (planStates[position] !== step.isSkipped && !editor.controlMatchEnabled) {
         throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'slide_skip_menu'), index);
@@ -8844,6 +8911,8 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       } else if (step.kind === 'deleteObject') {
         snapshot = await deleteBatchSlide(editor, snapshot, step.objectId, orderedItems);
         result = { objectId: step.objectId, changed: true };
+      } else if (step.kind === 'duplicateObject') {
+        ({ snapshot, result } = await duplicateBatchSlide(editor, snapshot, step.objectId, orderedItems));
       } else {
         const { objectId, isSkipped } = step;
         const changed = snapshot.states[position] !== isSkipped;
@@ -8857,7 +8926,8 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       throw failure(cause, index);
     }
   }
-  return { url: spec.url, outcome: 'verified', verification: hasDeletions ? 'native_slide_order_and_pptx_remaining_slide_properties' : hasInsertions
+  return { url: spec.url, outcome: 'verified', verification: hasCopies ? 'native_slide_order_and_pptx_copy_projection'
+    : hasDeletions ? 'native_slide_order_and_pptx_remaining_slide_properties' : hasInsertions
     ? 'native_slide_order_and_pptx_blank_layout_and_skip_states' : 'native_slide_order_and_pptx_skip_states', batch };
 }
 

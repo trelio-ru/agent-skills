@@ -1652,6 +1652,31 @@ export function exportedSlidePropertiesInOrder(archive, expectedCount) {
     .map(({ file }) => exportedSlideProperties(read, file, read(file)));
 }
 
+export function exportedSlideCopyEvidenceInOrder(archive, expectedCount) {
+  const read = openOfficeParts(archive);
+  return completePresentationParts(read, expectedCount).map(({ file, slide }) => {
+    const xml = read(file);
+    const tree = slideShapeTree(xml, 'p:sld');
+    if (!tree) invalid();
+    const elements = [...exportedSlideElements(tree, slide)];
+    const positions = new Map(elements.map(({ exportId }, index) => [exportId, index]));
+    const byPosition = ({ slide: _slide, exportId, parentExportId, ...content }) => ({
+      ...content,
+      ...(positions.has(exportId) && { position: positions.get(exportId) }),
+      ...(positions.has(parentExportId) && { parentPosition: positions.get(parentExportId) }),
+    });
+    // Archive and object IDs can be regenerated for the new copy. Compare
+    // the projected content and its structure by position within each page.
+    return {
+      properties: exportedSlideProperties(read, file, xml),
+      layout: exportedSlideLayout(read, file),
+      notes: exportedSpeakerNotes(read, file),
+      elements: elements.map(byPosition),
+      tables: drawingTables(xml, new Map(slideTableFrames(tree, tree.contentOffset))).map(byPosition),
+    };
+  });
+}
+
 export function exportedSlidePage(archive, position, expectedCount) {
   const read = openOfficeParts(archive);
   const slide = completePresentationParts(read, expectedCount)[position - 1];
