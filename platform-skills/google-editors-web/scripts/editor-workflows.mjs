@@ -278,7 +278,7 @@ function assertExportKind(kind, format, layout, documentTabScope) {
   }
 }
 
-function exportLink(value) {
+function driveOrEditorLink(value) {
   let url;
   try { url = new URL(value); } catch { throw new EditorFailure('EDITORS_TARGET_INVALID'); }
   if (url.origin === DRIVE && url.pathname === '/open') {
@@ -312,7 +312,7 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
     // File-level delimited export picks the first tab. The pre-existing
     // short CSV command still serves callers targeting the active tab.
     ...(requestedMime === 'text/csv' || selectedFormat === 'tsv' ? { firstSheet: true } : {}) };
-  const link = url == null ? null : exportLink(url);
+  const link = url == null ? null : driveOrEditorLink(url);
   if (link?.kind === 'drive-folder' || link && id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
   if (link && link.kind !== 'drive-file') {
     assertExportKind(link.kind, selectedFormat, layout, documentTabScope);
@@ -834,6 +834,18 @@ export function parseWorkflow(name, raw) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     spec = { url, newTitle };
+  }
+  if (name === 'upload-drive-file-version' && (Object.hasOwn(spec, 'fileId') || Object.hasOwn(spec, 'file_uri'))) {
+    // The existing version chooser replaces bytes only. Null connector
+    // fields are omitted, so a requested MIME, rename or move must fail
+    // before resolving a target or handing the file to the native picker.
+    const { fileId, file_uri: file, folderUrl, ...extra } = spec;
+    const inactiveFields = ['name', 'mime_type', 'addParents', 'removeParents'];
+    if (Object.entries(extra).some(([field, value]) => value !== null || !inactiveFields.includes(field))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const link = typeof fileId === 'string' && !nativeFileId.test(fileId) ? driveOrEditorLink(fileId) : undefined;
+    spec = { url: link?.navigationUrl ?? link?.url ?? fileId, file, ...(folderUrl === undefined ? {} : { folderUrl }) };
   }
   if (name === 'copy-file' && ['new_title', 'parent_folder'].some(key => Object.hasOwn(spec, key))) {
     const { url, new_title: title, parent_folder: parent, sourceFolderUrl, ...extra } = spec;
@@ -5617,10 +5629,12 @@ async function uploadDriveFileVersion(editor, spec) {
   if (uploaded?.kind !== 'trelio.browser-upload-receipt/v1' || uploaded.state !== 'ready' || uploaded.files?.length !== 1) {
     throw unknown(list.stage);
   }
-  list.pinSession(uploaded);
   const expected = uploaded.files[0];
   list.stage = 'drive_version_readback';
   try {
+    // The chooser has already accepted the file. A receipt from another
+    // owner leaves this upload uncertain and cannot authorize a replay.
+    list.pinSession(uploaded);
     // Native file selection can complete before Drive finishes updating its
     // dialog. A temporarily incomplete render does not end this read-back.
     await waitForDriveVersions(list, name, { expectedCount: count + 1 });

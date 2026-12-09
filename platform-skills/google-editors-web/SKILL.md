@@ -115,7 +115,7 @@ metadata:
 - `export-slide-thumbnail` — `presentation_id`/`presentation_url`, `slide_object_id`,
   `thumbnail_size` (`SMALL`/`MEDIUM`/`LARGE`). `url` без размера — оригинал.
 - Версии файла Диска — `list-drive-file-versions`, `fetch-drive-file-version`,
-  `upload-drive-file-version`.
+  `upload-drive-file-version` с `{fileId, file_uri, folderUrl?}` или `{url, file, folderUrl?}`.
 - `read-file-comments` читает обсуждения по `url` или `id`.
   Для продолжения передай `nextCursor` в той же сессии.
 - `bulk-update-file-comments` для Sheets: `parameters.skillInput` с `url` или

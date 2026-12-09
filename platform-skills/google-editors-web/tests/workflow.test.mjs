@@ -16,6 +16,16 @@ const docUrl = 'https://docs.google.com/document/d/synthetic_document_1234/edit'
 const sheetUrl = 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit#gid=0';
 const docSpec = { url: docUrl, title: 'Fixture', search: 'first marker', replacement: 'second marker' };
 
+async function materializeEditors(directory) {
+  const artifact = JSON.parse(buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url))).packageBytes);
+  for (const item of artifact.files) {
+    const target = pathToFileURL(join(directory, item.path));
+    await mkdir(new URL('.', target), { recursive: true });
+    await writeFile(target, Buffer.from(item.contentBase64, 'base64'));
+  }
+  return import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')).href);
+}
+
 test('editor exports resolve Drive IDs and MIME types without losing the source selector', async () => {
   const command = 'export-file';
   const id = 'synthetic_document_1234';
@@ -2123,12 +2133,14 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   const saved = join(receiptDir, '8e308965-a56c-42d2-8e88-37dbd34f627a.txt');
   const captions = ['More actions', 'File information', 'Manage versions', 'Upload new version'];
   let page, menu = 0, selected = 0, versions = 3, uploads = 0, oldDownloads = 0, wrongBytes = false, rendering = false;
-  let viewsAfterScroll, scrolls = 0, concurrentRevision = false;
+  let viewsAfterScroll, scrolls = 0, concurrentRevision = false, navigations = 0, currentDownloads = 0;
+  let receivedInAnotherSession = false;
   const targets = [];
   async function perform(operation, args) {
     const sessionId = 'synthetic-drive-session';
     const ready = { state: 'ready', sessionId };
     if (operation === 'navigate') {
+      navigations++;
       page = new URL(args.url === openById ? original : args.url);
       if (page.pathname === '/drive/search') assert.equal(page.searchParams.get('q'), `title:"${name}"`);
       else assert.equal(page.href, original);
@@ -2168,7 +2180,8 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
       uploads += 1;
       versions += 1;
       rendering = true;
-      return { ...ready, kind: 'trelio.browser-upload-receipt/v1', files: [{ sizeBytes: bytes.length, sha256 }] };
+      return { ...ready, kind: 'trelio.browser-upload-receipt/v1', files: [{ sizeBytes: bytes.length, sha256 }],
+        ...(receivedInAnotherSession ? { sessionId: 'unverified-drive-session' } : {}) };
     }
     if (operation === 'download-attachment') {
       if (args.driveVersionDownload) {
@@ -2178,6 +2191,8 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
         oldDownloads += 1;
       } else {
         assert.equal(page.href, original);
+        currentDownloads++;
+        if (uploads) assert.equal(args.internalDriveRead, true);
         if (concurrentRevision) versions += 1;
       }
       const content = args.driveVersionDownload ? previousBytes : bytes;
@@ -2245,17 +2260,64 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   await assert.rejects(fetchCurrent(first.items[0].revisionRef), /EDITORS_TARGET_UNVERIFIED/u);
   concurrentRevision = false;
 
-  const update = () => executeWorkflow('upload-drive-file-version', parser('upload-drive-file-version', { url: original, file }), perform);
-  const result = await update();
-  assert.deepEqual(result, { kind: 'drive-file', id: fileId, name, url: original, outcome: 'verified', sizeBytes: bytes.length, sha256 });
+  const command = 'upload-drive-file-version';
+  const connector = { fileId, file_uri: file, name: null, mime_type: null, addParents: null, removeParents: null };
+  const legacyUpload = parser(command, { url: original, file });
+  for (const address of [fileId, original, openById]) {
+    assert.deepEqual(parser(command, { ...connector, fileId: address }), legacyUpload);
+  }
+  const folderUrl = 'https://drive.google.com/drive/folders/synthetic_versions_folder';
+  assert.deepEqual(parser(command, { ...connector, folderUrl, fileId: openById + '&resourcekey=fixture-key' }),
+    parser(command, { url: original + '?resourcekey=fixture-key', file, folderUrl }));
+
+  // Use the packaged provider entry point and private JSON input. The fixture
+  // exposes browser receipts only after the actual command accepts the spec.
+  const packaged = await materializeEditors(join(directory, 'package'));
+  const hostFile = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
+    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'INTERNAL_DRIVE_READ'];
+  await writeFile(new URL(hostFile), markers.map(feature =>
+    `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    let driver;
+    export function useFixture(value) { driver = value; }
+    export const runVisualSession = ({ operation, args }) => driver(operation, args);
+    export async function readSkillInput(stream) { let text = ''; for await (const chunk of stream) text += chunk; return JSON.parse(text); }
+  `);
+  (await import(hostFile)).useFixture(perform);
+  const update = input => packaged.runEditors([command, '--input-stdin'], { TRELIO_SKILL_ID: 'google-editors-web',
+    TRELIO_VISUAL_SESSION_MODULE_URL: hostFile, TRELIO_BROWSER_SESSION_MODULE_URL: hostFile }, Readable.from([JSON.stringify(input)]));
+  const navigationCount = navigations;
+  for (const change of [{ file_uri: null }, { file_uri: 'replacement.bin' }, { file_uri: pathToFileURL(file).href },
+    { fileId: docUrl }, { fileId: folderUrl }, { fileId: openById + '&id=revision_file_decoy_01' },
+    { name: 'another file' }, { mime_type: 'text/plain' }, { addParents: fileId }, { removeParents: fileId },
+    { url: original }, { file }]) {
+    assert.match((await update({ ...connector, ...change })).code, /^EDITORS_(?:SPEC|TARGET)_INVALID$/u);
+  }
+  assert.equal(navigations, navigationCount);
+  assert.equal(uploads, 0);
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(connector)]), /EDITORS_COMMAND_INVALID/u);
+
+  const result = await update(connector);
+  assert.deepEqual(result, { schemaVersion: 1, state: 'ready', kind: 'drive-file', id: fileId, name, url: original,
+    outcome: 'verified', sizeBytes: bytes.length, sha256 });
   await assert.rejects(readFile(saved), { code: 'ENOENT' });
   assert.equal(uploads, 1);
   await assert.rejects(list({ pageToken: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
   await assert.rejects(fetch(), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(oldDownloads, 1, 'a stale revision reference cannot download a different version');
   wrongBytes = true;
-  await assert.rejects(update(), error => error.outcome === 'unknown' && error.reference?.url === original);
+  const unknown = await update({ fileId: original, file_uri: file });
+  assert.equal(unknown.outcome, 'unknown');
+  assert.equal(unknown.reference?.url, original);
   assert.equal(uploads, 2, 'a mismatched receipt cannot replay the Drive upload');
+  receivedInAnotherSession = true;
+  const downloadsBeforeForeignReceipt = currentDownloads;
+  const foreignReceipt = await update(connector);
+  assert.equal(foreignReceipt.outcome, 'unknown');
+  assert.equal(foreignReceipt.reference?.url, original);
+  assert.equal(uploads, 3, 'a receipt from another browser owner cannot replay the Drive upload');
+  assert.equal(currentDownloads, downloadsBeforeForeignReceipt);
   assert.throws(() => parser('list-drive-file-versions', { url: docUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
@@ -2604,13 +2666,7 @@ test('the materialized revisions CLI resolves an exact fileId and keeps legacy w
 
   const directory = await mkdtemp(join(tmpdir(), 'revisions-native-id-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const artifact = JSON.parse(buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url))).packageBytes);
-  for (const item of artifact.files) {
-    const target = pathToFileURL(join(directory, item.path));
-    await mkdir(new URL('.', target), { recursive: true });
-    await writeFile(target, Buffer.from(item.contentBase64, 'base64'));
-  }
-  const packaged = await import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')).href);
+  const packaged = await materializeEditors(directory);
   const common = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
   const markers = (features) => [...common, ...features].map(name =>
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
