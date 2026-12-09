@@ -155,7 +155,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           url: viewer((misleadingLink || searchShortcut && url === search.href) && selected === otherId ? sourceId : selected) };
       }
       if (op === 'download-attachment') {
-        assert.equal(args.temporaryOriginal, true);
+        assert.equal(args.temporaryMimeType, null);
         const content = wrongBytes && url === copied ? Buffer.from('different source bytes') : bytes;
         const filePath = join(directory, `${wrongBytes}-${++downloads}.txt`);
         await writeFile(filePath, content);
@@ -256,9 +256,9 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   const hostUrl = pathToFileURL(join(directory, 'protected-browser.mjs')).href;
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE',
     'EMBEDDED_TEXT', 'EMBEDDED_CONTROL_INPUT', 'EMBEDDED_ITEM_ACTION', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS',
-    'SELECTED_CONTROL_MATCH', 'COPIED_REFERENCE', 'LABELLED_BUTTON', 'ATTACHMENT_FILE', 'TEMPORARY_ORIGINAL'];
+    'SELECTED_CONTROL_MATCH', 'COPIED_REFERENCE', 'LABELLED_BUTTON', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD'];
   await writeFile(new URL(hostUrl), markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v${name === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
     import assert from 'node:assert/strict';
     let perform;
     export function useFixture(value) { perform = value; }

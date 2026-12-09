@@ -1478,7 +1478,8 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       assert.ok(args.x === 0 || args.x === 1 && (exportDocx || confirmingExport));
       const docx = !confirmingExport && Boolean(exportDocx && (withoutTextFormat || args.x === 1));
       const mimeType = docx ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'text/plain';
-      assert.equal(args.temporaryMimeType, internalText ? mimeType : undefined);
+      const readInternally = typeof internalText === 'function' ? internalText() : internalText;
+      assert.equal(args.temporaryMimeType, readInternally ? mimeType : undefined);
       if (blockedExport) return { state: 'error', reason: 'document_blocked' };
       if (tabbedTextExport && !docx && !confirmingExport) {
         exportScope = 'Current Tab';
@@ -2301,10 +2302,10 @@ async function materializeFetchFixture(t, { driveScratch = true, nativeScratch =
   const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ATTACHMENT_FILE'];
-  if (driveScratch) features.push('TEMPORARY_ORIGINAL');
-  if (nativeScratch) features.push('TEMPORARY_DOWNLOAD');
+  const temporaryDownloadVersion = driveScratch ? 2 : 1;
+  if (driveScratch || nativeScratch) features.push('TEMPORARY_DOWNLOAD');
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v${name === 'TEMPORARY_DOWNLOAD' ? temporaryDownloadVersion : 1}';`).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -2340,7 +2341,8 @@ test('materialized fetch routes only verified editor text and returns untampered
   assert.equal((await run({ url: docUrl, ...native }, true)).code, 'EDITORS_GUEST_READ_ONLY');
   assert.equal(browserCalls, 0);
 
-  const doc = await docsFixture(t, { tabbedTextExport: true, neighbor: 'Other tab' });
+  let internalDocText = true;
+  const doc = await docsFixture(t, { tabbedTextExport: true, neighbor: 'Other tab', internalText: () => internalDocText });
   host.useFixture(({ operation, args, externalNavigation }) => {
     assert.equal(externalNavigation, false);
     return doc.perform(operation, args);
@@ -2364,10 +2366,12 @@ test('materialized fetch routes only verified editor text and returns untampered
     if (result.kind === 'trelio.browser-file/v1') receipt = result;
     return result;
   });
+  internalDocText = false;
   const exported = await run({ url: resolvedViewer, ...native });
   assert.ok(receipt);
   assert.deepEqual(exported, receipt);
   assert.equal(await readFile(exported.filePath, 'utf8'), 'first marker\nOther tab');
+  internalDocText = true;
   for (const url of [resolvedViewer, resolvedOpen]) {
     const text = await run({ url });
     assert.equal(text.text, 'first marker\nOther tab');
@@ -2415,7 +2419,7 @@ test('materialized fetch routes only verified editor text and returns untampered
   host.useFixture(async ({ operation, args, externalNavigation }) => {
     assert.notEqual(externalNavigation, true);
     if (operation === 'download-attachment') {
-      assert.equal(args.temporaryOriginal, true);
+      assert.equal(args.temporaryMimeType, null);
       assert.equal(args.frameId, 'text-frame');
       afterDownload = true;
       downloads++;
@@ -2510,7 +2514,7 @@ test('materialized raw fetch releases a whole verified inline download within th
   };
   host.useFixture(({ operation, args }) => {
     if (operation === 'download-attachment') {
-      assert.equal(args.temporaryOriginal, true);
+      assert.equal(args.temporaryMimeType, null);
       assert.equal(args.frameId, 'native-source');
       downloads++;
       return receipt;
@@ -4016,9 +4020,9 @@ test('Drive legacy search hydrates verified text in the same owner without chang
   const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE', 'ATTACHMENT_FILE',
-    'TEMPORARY_DOWNLOAD', 'TEMPORARY_ORIGINAL'];
+    'TEMPORARY_DOWNLOAD'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v${name === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -4096,8 +4100,7 @@ test('Drive legacy search hydrates verified text in the same owner without chang
       if (operation === 'download-attachment') {
         if (url === txt) {
           assert.deepEqual(attachmentFilePolicy, { origins: [] });
-          assert.equal(args.temporaryOriginal, true);
-          assert.equal(args.temporaryMimeType, undefined);
+          assert.equal(args.temporaryMimeType, null);
         } else {
           assert.equal(menu, 2);
           assert.equal(args.temporaryMimeType, row.mime);
@@ -4263,7 +4266,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
       } else {
         assert.equal(page.href, original);
         currentDownloads++;
-        if (uploads) assert.equal(args.temporaryOriginal, true);
+        if (uploads) assert.equal(args.temporaryMimeType, null);
         if (concurrentRevision) versions += 1;
       }
       const content = args.preparedAttachment ? previousBytes : bytes;
@@ -4347,9 +4350,9 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   const hostFile = pathToFileURL(join(directory, 'protected-host.mjs')).href;
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
-    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_ORIGINAL'];
+    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD'];
   await writeFile(new URL(hostFile), markers.map(feature =>
-    `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v${feature === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
     let driver;
     export function useFixture(value) { driver = value; }
     export const runVisualSession = ({ operation, args }) => driver(operation, args);
@@ -4736,7 +4739,7 @@ test('version history opens the native read panel and binds each page to the exa
     { label: 'Version history', role: 'combobox', x: 70, y: 25 },
   ];
   const cards = ['Today, 13:15', 'Named version', 'Yesterday, 08:55'].map((label, index) => ({
-    role: 'listitem', label, itemText: 'Reviewer\nContributor', current: index === 0, selected: index === 0,
+    role: 'listitem', label, itemText: (index === 0 ? 'Current version\n' : '') + 'Reviewer\nContributor', selected: index === 0,
     x: 1120, y: 100 + 50 * index, itemTop: 50 * index,
   }));
   let menu = 0, sessionId = 'revision-owner', history = true, closed = true, emptyReads = 1;
@@ -4772,7 +4775,7 @@ test('version history opens the native read panel and binds each page to the exa
       frameId: `native-${offset}`, documentReference: docUrl, text: '', scanLimited: false,
       nextControlsOffset: visible.length && offset + 2 < cards.length ? offset + 2 : null,
       ...(args.controlView ? { controls: visible,
-        listViewport: { top: 0, remaining: 0, height: 240 }, recordCards: history }
+        listViewport: { top: 0, remaining: 0, height: 240 }, listFields: history }
         : { controls: [controls[menu]] }) };
   }
   const run = (input = {}) => executeWorkflow(command, parser(command, { url: docUrl + '?tab=t.0', limit: 1, ...input }), perform);
@@ -4827,7 +4830,7 @@ test('the materialized revisions CLI resolves an exact fileId and keeps legacy w
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
 
   const cards = ['Current entry', 'Earlier entry'].map((label, index) => ({
-    role: 'listitem', label, itemText: 'Editor from visible history', current: index === 0, selected: index === 0,
+    role: 'listitem', label, itemText: (index === 0 ? 'Current version\n' : '') + 'Editor from visible history', selected: index === 0,
     x: 200, y: 30 + 40 * index, itemTop: 40 * index,
   }));
   const openMenu = ['File', 'Version history', 'See version history', 'Version history'];
@@ -4836,7 +4839,7 @@ test('the materialized revisions CLI resolves an exact fileId and keeps legacy w
     const ordinary = kind === 'drive-file';
     const canonical = ordinary ? viewer : root(kind);
     const destination = canonical + selector;
-    const capabilities = ordinary ? ['ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE'] : ['RECORD_CARDS'];
+    const capabilities = ordinary ? ['ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE'] : ['LIST_FIELDS'];
     const hostUrl = pathToFileURL(join(directory, `host-${kind}.mjs`)).href;
     await writeFile(new URL(hostUrl), markers(capabilities) + `
       let perform;
@@ -4877,17 +4880,17 @@ test('the materialized revisions CLI resolves an exact fileId and keeps legacy w
         return { ...ready, kind: 'trelio.browser-copied-reference/v1', url: copy };
       }
       assert.ok(['navigate', 'read-text', 'click'].includes(operation), operation);
-      if (args.controlView === 'record-cards') {
+      if (args.controlView === 'list-items') {
         assert.equal(menu, 3);
         assert.ok(referenceRoutes.some(route => route.origin === 'https://docs.google.com'
-          && route.recordCards?.sidebar.role === 'complementary'));
+          && route.listFields?.rootPath[0].role === 'complementary'));
       }
       const rows = args.controlView === 'rows';
       const controls = rows ? [1, 2].map(position => ({ ...control('row', 'Binary.txt', position, 100),
         rowIndex: position, selected: selected === position }))
         : onSearch ? [control(menu === 0 ? 'button' : 'menuitem', ['More actions', 'File information', 'Manage versions', 'Close'][menu], 100 + menu),
           ...(selected ? [control('button', 'Copy link', 20)] : [])]
-        : ordinary ? [] : args.controlView === 'record-cards' ? cards
+        : ordinary ? [] : args.controlView === 'list-items' ? cards
           : [control(menu === 3 ? 'combobox' : 'menuitem', openMenu[menu], 100 + menu)];
       return { ...ready, kind: 'trelio.browser-text/v1', frameId: 'frame', documentReference: url,
         title: (ordinary ? 'Binary.txt' : 'Native editor') + ' - ' + suffix, controls, scanLimited: false,
@@ -4895,7 +4898,7 @@ test('the materialized revisions CLI resolves an exact fileId and keeps legacy w
         text: onSearch && menu === 3 ? 'Manage versions\nAbout file versions\nCurrent version\nBinary.txt\nToday\nOwner\nVersion 1\nOriginal.txt\nYesterday\nReviewer\nClose' : '',
         ...(onSearch ? { pageVerified: args.expectedPageUrl === url } : {}),
         ...(rows ? { rowViewport: { rowCount: 2, top: 0, remaining: 0, height: 100 } } : {}),
-        ...(args.controlView === 'record-cards' ? { recordCards: true, listViewport: { top: 0, remaining: 0, height: 240 } } : {}),
+        ...(args.controlView === 'list-items' ? { listFields: true, listViewport: { top: 0, remaining: 0, height: 240 } } : {}),
       };
     });
     const first = await run(input);
@@ -4953,12 +4956,12 @@ test('selecting a spreadsheet revision shows unchanged rows in the selected vers
       }
     }
     const cards = ['Current version', 'Previous version'].map((label, index) => ({
-      role: 'listitem', label, itemText: 'Editor', current: index === 0, selected: index === selected,
+      role: 'listitem', label, itemText: (index === 0 ? 'Current version\n' : '') + 'Editor', selected: index === selected,
       x: 450, y: 100 + 100 * index, itemTop: 100 * index,
     }));
     return { state: 'ready', kind: 'trelio.browser-text/v1', title: 'Review – Google Sheets', sessionId: 'sheet-history-owner',
       frameId: 'native', documentReference: url, text: '', scanLimited: false, nextControlsOffset: null,
-      ...(args.controlView ? { controls: cards, listViewport: { top: 0, remaining: 0, height: 240 }, recordCards: true }
+      ...(args.controlView ? { controls: cards, listViewport: { top: 0, remaining: 0, height: 240 }, listFields: true }
         : { controls: [history, { ...checkbox, checked: showUnmodified }] }) };
   }
   const run = (command, input) => executeWorkflow(command, parser(command, { url: sheetUrl, ...input }), perform);
@@ -4973,14 +4976,15 @@ test('copying an older revision uses its selected menu and fences the single fin
   const copied = docUrl.replace('document_1234', 'historical_copy_5678');
   const name = 'Exact revision copy';
   const cards = ['Current version', '7 Dec, 10:00'].map((label, index) => ({
-    role: 'listitem', label, itemText: 'Reviewer', current: index === 0, selected: index === 0,
+    role: 'listitem', label, itemText: (index === 0 ? 'Current version\n' : '') + 'Reviewer', selected: index === 0,
     itemTop: 60 * index, x: 700, y: 120 + 60 * index,
   }));
   const steps = [];
   let contents = 'Default name', scene = 'history', checked = true, submits = 0, cardMenus = 0, inMyDrive = false;
   const observations = (args = {}) => {
     const render = (role, label, x, state = {}) => ({ role, label, x, y: 22, ...state });
-    const controls = args.controlView ? cards : scene === 'history' ? [render('combobox', 'Version history', 8)]
+    const controls = args.controlView ? cards : args.controlMatch ? [render('button', 'More actions', 16)]
+      : scene === 'history' ? [render('combobox', 'Version history', 8)]
       : scene === 'menu' ? [render('menuitem', 'Make a copy', 24)] : scene === 'dialog' ? [
         render('textbox', 'Name', 40), render('button',
           `Folder picker. Currently selected folder is "${inMyDrive ? 'My Drive' : 'Source folder'}".`, 48),
@@ -4989,16 +4993,21 @@ test('copying an older revision uses its selected menu and fences the single fin
     return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'private-copy-owner',
       title: (scene === 'copied' ? contents : 'Fixture') + ' - Google Docs', documentReference: scene === 'copied' ? copied : docUrl,
       frameId: 'copy-step', text: '', controls, scanLimited: false, nextControlsOffset: null,
-      ...(args.controlView ? { recordCards: true, listViewport: { top: 0, remaining: 0, height: 260 } } : {}),
+      ...(args.controlView ? { listFields: true, listViewport: { top: 0, remaining: 0, height: 260 } } : {}),
       ...(args.checks ? { fieldChecks: args.checks.map(check => ({ id: check.id,
         state: check.values.includes(contents) ? 'matches' : 'different' })) } : {}) };
   };
   const perform = async (operation, args) => {
+    if (args.controlMatch) {
+      assert.equal(operation, 'read-text');
+      assert.equal(args.controlMatch.withinSelectedItem, 'copy-step');
+      assert.equal(cards[1].selected, true);
+    }
     if (operation === 'click') {
-      if (args.selectedCardMenu) {
+      if (args.x === 16) {
         assert.equal(scene, 'history');
         assert.equal(cards[1].selected, true);
-        assert.deepEqual({x: args.x, y: args.y}, {x: cards[1].x, y: cards[1].y});
+        assert.deepEqual(args, { frameId: 'copy-step', x: 16, y: 22 });
         cardMenus++;
         scene = 'menu';
       } else if (scene === 'history') {
@@ -6176,7 +6185,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     if (op === 'capture-copy-link') return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: ordinaryReference };
     if (op === 'download-attachment') {
       readBacks++;
-      assert.equal(args.temporaryOriginal, true);
+      assert.equal(args.temporaryMimeType, null);
       return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', filePath,
         mimeType: 'application/octet-stream', expiresAt: Date.now() + 60_000, ...source, ...(wrongBytes ? { sha256: 'b'.repeat(64) } : {}) };
     }
@@ -6188,9 +6197,9 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   const hostFile = pathToFileURL(join(directory, 'protected-host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
-    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_ORIGINAL', 'LABELLED_BUTTON'];
+    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD', 'LABELLED_BUTTON'];
   await writeFile(new URL(hostFile), features.map(feature =>
-    `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v${feature === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
     let driver;
     export function useFixture(value) { driver = value; }
     export const runVisualSession = ({ operation, args }) => driver(operation, args);

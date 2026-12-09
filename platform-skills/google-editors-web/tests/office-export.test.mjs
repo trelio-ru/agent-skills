@@ -4853,14 +4853,13 @@ test('the CLI gates exact Slides structure on the shared signed ordered reader',
   const orderedOnly = await run('ordered-only', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], exact);
   assert.deepEqual(orderedOnly.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
   const declared = await run('declared-reference', ['ORDERED_ITEMS', 'ATTACHMENT_FILE',
-    'PDF_FORM_DOWNLOAD', 'PREPARED_ATTACHMENT', 'RECORD_CARDS', 'EMBEDDED_BUTTON'], exact, 'read-presentation-structure', 2);
+    'PDF_FORM_DOWNLOAD', 'PREPARED_ATTACHMENT', 'LIST_FIELDS', 'EMBEDDED_BUTTON'], exact, 'read-presentation-structure', 2);
   assert.deepEqual(declared.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
   const routes = new Map(declared.calls.at(-1).referenceRoutes.map(route => [route.prefix, route]));
   assert.deepEqual(routes.get('/presentation/d/').selector,
     { name: 'slide', source: 'fragment', target: 'fragment', prefix: 'id.', format: 'opaque', maxLength: 120 });
   assert.equal(routes.get('/document/d/').selector.name, 'tab');
-  assert.equal(routes.get('/document/d/').discussionParameter, 'disco');
-  assert.equal(routes.get('/document/d/').recordCards.list.role, 'list');
+  assert.equal(routes.get('/document/d/').listFields.rootPath.at(-1).role, 'list');
   assert.equal(routes.get('/document/d/').embeddedButtons.length, 3);
   assert.equal(routes.get('/spreadsheets/d/').selector.name, 'gid');
   assert.equal(routes.get('/spreadsheets/d/').pdfForm.redirectDomain, 'googleusercontent.com');

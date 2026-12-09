@@ -62,15 +62,13 @@ const driveCopyFolderButtons = [
   { id: 'root', labels: ['My Drive', 'Мой диск'] },
   { id: 'confirm', labels: ['Select', 'Выбрать'] },
 ].map(button => ({ ...button, origin: 'https://drive.google.com', pathPrefix: '/picker/' }));
-const editorRevisionCards = {
-  sidebar: { role: 'complementary', className: 'appsDocsRevisionsWizSidebarRevisionsSidebar' },
-  list: { role: 'list', className: 'appsDocsRevisionsWizSidebarRevisionsTilesList' },
-  group: { className: 'appsDocsRevisionsWizSidebarRevisionTile' },
+const editorRevisionFields = {
+  rootPath: [{ role: 'complementary', className: 'appsDocsRevisionsWizSidebarRevisionsSidebar' },
+    { role: 'list', className: 'appsDocsRevisionsWizSidebarRevisionsTilesList' }],
+  itemPath: [{ className: 'appsDocsRevisionsWizSidebarRevisionTile' }, { role: 'listitem' }],
   labelField: { className: 'appsDocsRevisionsWizSidebarRevisionTitleTextbox' },
   details: { className: 'appsDocsRevisionsWizSidebarStaticElements' },
   selectedClass: 'DocsSidebarComponentsSelectedTile',
-  currentLabels: ['Current version', 'Текущая версия'],
-  menuLabels: ['More actions', 'More options', 'Дополнительные действия', 'Другие действия'],
 };
 const startPages = {
   document: 'https://docs.google.com/document/u/0/',
@@ -292,7 +290,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const embeddedInput = !guest && host.VISUAL_EMBEDDED_CONTROL_INPUT_API === 'trelio.visual-embedded-control-input/v1';
     const pdfFormDownload = originalAttachment && host.VISUAL_PDF_FORM_DOWNLOAD_API === 'trelio.visual-pdf-form-download/v1';
     const preparedAttachment = originalAttachment && host.VISUAL_PREPARED_ATTACHMENT_API === 'trelio.visual-prepared-attachment/v1';
-    const revisionHistory = !guest && host.VISUAL_RECORD_CARDS_API === 'trelio.visual-record-cards/v1';
+    const revisionHistory = !guest && host.VISUAL_LIST_FIELDS_API === 'trelio.visual-list-fields/v1';
     const driveRootPicker = !guest && host.VISUAL_EMBEDDED_BUTTON_API === 'trelio.visual-embedded-button/v1';
     const baseFields = tablePaste ? fieldCheckPolicy
       : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
@@ -317,9 +315,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const sessionReferences = referenceRoutes.map(route => {
       if (route.selector !== 'none') route = { ...route, selector: selectorFor(route.selector) };
       if (route.origin === 'https://docs.google.com' && route.suffix === '/edit') {
-        route = { ...route, ...(revisionHistory && { recordCards: editorRevisionCards }),
-          ...(driveRootPicker && { embeddedButtons: driveCopyFolderButtons }),
-          ...(referenceSelector && { discussionParameter: 'disco' }) };
+        route = { ...route, ...(revisionHistory && { listFields: editorRevisionFields }),
+          ...(driveRootPicker && { embeddedButtons: driveCopyFolderButtons }) };
       }
       if (pdfFormDownload && route.origin === 'https://docs.google.com' && route.prefix === '/spreadsheets/d/') {
         route = { ...route, pdfForm: { pathSuffix: '/pdf', redirectPathPrefix: '/pdf/', redirectDomain: 'googleusercontent.com' } };
@@ -450,9 +447,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       || uploadsOriginal && !originalAttachment)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    const temporaryOriginal = host.VISUAL_TEMPORARY_ORIGINAL_API === 'trelio.visual-temporary-original/v1';
+    const temporaryOriginal = host.VISUAL_TEMPORARY_DOWNLOAD_API === 'trelio.visual-temporary-download/v2';
     if (uploadsOriginal && !temporaryOriginal) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    const temporaryDownloads = host.VISUAL_TEMPORARY_DOWNLOAD_API === 'trelio.visual-temporary-download/v1';
+    const temporaryDownloads = temporaryOriginal || host.VISUAL_TEMPORARY_DOWNLOAD_API === 'trelio.visual-temporary-download/v1';
     if (parsed.spec?.inlineBase64 && (operation === 'download-drive-original' ? !temporaryOriginal : !temporaryDownloads)) {
       // Inline fetch consumes a private temporary download. Never fall back
       // to creating a retained attachment just to produce encoded text.

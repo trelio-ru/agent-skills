@@ -2502,7 +2502,7 @@ class Editor {
     const params = { ...(args.controlMatch || args.readOrderedItems ? {} : { includeControls: true }), ...args,
       ...(this.spec.collection ? { expectedPageUrl: this.collectionPageUrl ?? this.url } : {}) };
     const first = await this.perform('read-text', params);
-    if (first?.state !== 'error' || first.reason !== 'stale_frame') return first;
+    if (first?.state !== 'error' || first.reason !== 'stale_frame' || args.controlMatch?.withinSelectedItem) return first;
     // Chromium retired only this observation. Sample the same session once
     // more, with no navigation, old frame token or input to repeat.
     this.pinSession(first);
@@ -5031,9 +5031,13 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
   const revisionCopy = command === 'copy-file-revision';
   let stagingDialog;
   if (revisionCopy) {
-    const { live: { frame, item } } = await chooseFileRevision(editor, spec);
+    const { live: { frame } } = await chooseFileRevision(editor, spec);
     editor.stage = 'copy_revision_menu';
-    await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, selectedCardMenu: true });
+    const menu = await editor.observe({ controlMatch: { role: 'button', labels: revisionMenuLabels,
+      withinSelectedItem: frame.frameId } });
+    if (menu.documentReference !== frame.documentReference || menu.scanLimited || menu.nextControlsOffset !== null
+      || menu.controls.length !== 1) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    await editor.click({ frame: menu, item: menu.controls[0] });
     await editor.click(await editor.localized(UI.copy, 'menuitem'));
     await selectMyDriveCopyDestination(editor, 'copy_revision_destination', true);
   } else {
@@ -7653,15 +7657,24 @@ async function openNativeVersionHistory(editor) {
   await openStage(seeHistory, pane);
 }
 
+const revisionCurrentLabels = ['Current version', 'Текущая версия'];
+const revisionMenuLabels = ['More actions', 'More options', 'Дополнительные действия', 'Другие действия'];
+
 async function openFileRevisions(editor) {
   await editor.openExactEditor(true);
   editor.stage = 'file_revisions';
   await openNativeVersionHistory(editor);
   const observeCards = async controlOffset => {
-    const frame = await editor.observe({ controlView: 'record-cards',
+    const frame = await editor.observe({ controlView: 'list-items',
       ...(controlOffset === undefined ? {} : { controlOffset }) });
-    if (frame.recordCards !== true) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-    return frame;
+    if (frame.listFields !== true) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    // The host reads visible fields. The editor decides which line marks a
+    // current version and keeps that line separate from the author names.
+    return { ...frame, controls: frame.controls.map(item => {
+      const lines = item.itemText.split('\n');
+      return { ...item, current: lines.some(line => revisionCurrentLabels.includes(line)),
+        itemText: lines.filter(line => !revisionCurrentLabels.includes(line)).join('\n') };
+    }) };
   };
   // Sheets and Docs can paint the history toolbar before loading any cards.
   // The exact panel has a current entry, so wait for its first rendered page.
@@ -8347,7 +8360,7 @@ async function downloadDriveOriginal(editor, temporaryOriginal = false) {
         if (buttons.length) {
           visibleTxt(frame);
           return editor.perform('download-attachment', {
-            frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y, ...(temporaryOriginal ? { temporaryOriginal: true } : {}),
+            frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y, ...(temporaryOriginal ? { temporaryMimeType: null } : {}),
           });
         }
       }
