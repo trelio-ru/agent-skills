@@ -937,6 +937,19 @@ function parseSheetBatchAddition(link, params) {
   return { action: 'addSheet', command: 'add-sheet', spec: { ...link, newSheetName: title, sheetIndex: index } };
 }
 
+function parseSheetBatchDuplication(link, params) {
+  if (!batchRecord(params, ['sourceSheetId', 'insertSheetIndex', 'newSheetName'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const { sourceSheetId: sheetId, insertSheetIndex, newSheetName } = params;
+  if (!batchIndex(sheetId) || !batchIndex(insertSheetIndex)
+    || newSheetName !== undefined && newSheetName !== '' && !validSheetTitle(newSheetName)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  return { action: 'duplicateSheet', sheetId, command: 'duplicate-sheet-in-workbook', spec: {
+    ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), sheetId, insertSheetIndex,
+    newSheetName: newSheetName || undefined,
+  } };
+}
+
 function parseSheetBatchProperties(link, params) {
   if (!batchRecord(params, ['properties', 'fields'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (params.fields === 'index') {
@@ -1024,7 +1037,7 @@ function parseSheetBatch(spec) {
   const link = spreadsheetLink(id, url);
   const steps = requests.map(request => {
     if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'deleteDimension', 'addSheet', 'updateSheetProperties',
-      'updateSpreadsheetProperties', 'mergeCells', 'unmergeCells'])
+      'updateSpreadsheetProperties', 'mergeCells', 'unmergeCells', 'duplicateSheet'])
       || Object.keys(request).length !== 1) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
@@ -1032,6 +1045,7 @@ function parseSheetBatch(spec) {
     if (action === 'insertDimension') return parseSheetBatchInsertion(link, params);
     if (action === 'deleteDimension') return parseSheetBatchDeletion(link, params);
     if (action === 'addSheet') return parseSheetBatchAddition(link, params);
+    if (action === 'duplicateSheet') return parseSheetBatchDuplication(link, params);
     if (action === 'updateSheetProperties') return parseSheetBatchProperties(link, params);
     if (action === 'updateSpreadsheetProperties') return parseSpreadsheetBatchTitle(link, params);
     if (action === 'mergeCells' || action === 'unmergeCells') return parseSheetBatchMerge(link, action, params);
@@ -5759,6 +5773,18 @@ function verifySheetAdditionPlan(tabs, spec, stage) {
   }
 }
 
+function verifySheetDuplicationPlan(tabs, name, spec, stage) {
+  const index = tabs.findIndex(tab => tab.name === name && !tab.chartSheet && tab.state === 'visible');
+  if (index < 0) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+  // The native Duplicate command always inserts beside its source. Check
+  // the planned slot before any batch input, including preceding tab moves.
+  if (spec.insertSheetIndex !== index + 1) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  if (spec.newSheetName && tabs.some(tab => displayText(tab.name).toLowerCase() === spec.newSheetName.toLowerCase())) {
+    throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', stage);
+  }
+  return spec.insertSheetIndex;
+}
+
 async function confirmAddedSheet(editor, archive, fingerprint) {
   const tabs = exportedWorkbookTabOrder(archive);
   const added = tabs.at(-1);
@@ -5825,6 +5851,105 @@ async function addSheetToBatch(editor, spec) {
   }
 }
 
+async function duplicateSheetInWorkbook(editor, spec) {
+  editor.stage = 'sheet_duplicate_baseline';
+  const before = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(before, spec, editor.stage);
+  const tabs = exportedWorkbookTabOrder(before);
+  const index = verifySheetDuplicationPlan(tabs, spec.sheet, spec, editor.stage);
+  const sourceUrl = editor.url;
+  const contents = { compareContentAfterMove: true };
+  let original, source;
+  try {
+    original = sheetPropertySnapshot(before, editor.stage, contents);
+    source = sheetPropertySnapshot(before, editor.stage, { ...contents, scope: { only: spec.sheet } });
+  } catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage); }
+
+  editor.stage = 'sheet_duplicate_input';
+  const frame = await editor.observe({ controlQuery: spec.sheet });
+  const tabsToSelect = frame.controls.filter(item => ['button', 'option'].includes(item.role) && item.label === spec.sheet);
+  if (frame.scanLimited || frame.nextControlsOffset !== null || tabsToSelect.length !== 1) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  // Sheets supports bulk Duplicate for a Shift-selected group of tabs.
+  // An ordinary unmodified click on the exact native tab resets that group.
+  await editor.click({ frame, item: tabsToSelect[0] });
+  const selected = await editor.observe();
+  const active = selected.controls.filter(item => item.role === 'option' && item.selected === true);
+  if (selected.scanLimited || selected.nextControlsOffset !== null || active.length !== 1 || active[0].label !== spec.sheet) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const labels = ['Duplicate', 'Создать копию'];
+  await editor.call('key', { frameId: selected.frameId, key: 'Alt+Shift+S' });
+  const action = await editor.localized(labels, 'menuitem');
+  if (selected.controls.some(item => item.role === 'menuitem' && labels.includes(item.label)
+    && item.x === action.item.x && item.y === action.item.y)) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+
+  editor.stage = 'sheet_duplicate_readback';
+  let dispatchFailure;
+  let reference = { kind: 'spreadsheets', url: sourceUrl, sourceSheetId: spec.sheetId, insertSheetIndex: index };
+  let copy;
+  try {
+    try { await editor.click(action); } catch (error) { dispatchFailure = error; }
+    // The edit can select the copy or leave the original active. Export the
+    // same workbook first, then bind the one new name to its native gid.
+    const observed = await editor.observe({}, { allowNewSheet: true });
+    const visible = editorLink(observed.documentReference, 'spreadsheets');
+    editor.url = visible.url;
+    editor.requireActiveSheet();
+    const after = await sheetReadbackAfterWrite(editor);
+    const currentTabs = exportedWorkbookTabOrder(after);
+    const added = currentTabs[index];
+    const remaining = currentTabs.filter((_, position) => position !== index);
+    if (!added || added.chartSheet || added.state !== 'visible' || remaining.some(tab => tab.name === added.name)
+      || JSON.stringify(remaining) !== JSON.stringify(tabs)
+      || sheetPropertySnapshot(after, editor.stage, { ...contents, scope: { except: added.name } }) !== original
+      || sheetPropertySnapshot(after, editor.stage, { ...contents, scope: { only: added.name } }) !== source) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
+    const name = displayText(added.name);
+    if (name !== added.name || remaining.some(tab => displayText(tab.name) === name)) {
+      throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    }
+    if ((await activeExportedSheet(editor, currentTabs)).name !== name) {
+      const workbook = new URL(sourceUrl);
+      workbook.hash = '';
+      await selectExactSheet(editor, { sheet: name, url: workbook.href });
+    }
+    const hash = new URL(editor.url).hash;
+    const newSheetId = Number(/^#gid=(\d+)$/u.exec(hash)?.[1]);
+    if (!batchIndex(newSheetId) || newSheetId === spec.sheetId) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    if (spec.navigationUrl) {
+      const navigation = new URL(spec.navigationUrl);
+      navigation.hash = hash;
+      editor.navigationUrl = navigation.href;
+    }
+    copy = { sheet: name, sheetId: newSheetId, url: editor.url };
+    reference = { ...reference, ...copy };
+    rememberSheetBatchState(after, spec, editor.stage);
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser ?? dispatchFailure?.browser),
+      { reference });
+  }
+
+  if (spec.newSheetName && copy.sheet !== spec.newSheetName) {
+    try {
+      // The copy is already verified. Changing its title is a separate
+      // state transition and only ever runs on the newly resolved gid.
+      const renamed = await renameSheetInBatch(editor, { ...copy, newSheetName: spec.newSheetName, batch: spec.batch });
+      copy = { ...copy, ...renamed };
+    } catch (error) {
+      if (!(error instanceof EditorFailure)) throw error;
+      if (error.outcome === 'not_dispatched') error.outcome = 'partial';
+      error.reference = { ...reference, requestedSheet: spec.newSheetName };
+      throw error;
+    }
+  }
+  return { ...copy, sourceSheetId: spec.sheetId, index, outcome: 'verified' };
+}
+
 function verifySheetRenamePlan(tabs, from, to, stage) {
   const target = tabs.find(tab => tab.name === from && tab.state === 'visible' && !tab.chartSheet);
   if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
@@ -5868,11 +5993,14 @@ function sheetDeletionSnapshot(archive, stage, deletions) {
 }
 
 function sheetPropertySnapshot(archive, stage, {
-  rename, hide, freeze, deletions, compareContentAfterMove = false, horizontalAlignmentRange,
+  rename, hide, freeze, deletions, compareContentAfterMove = false, horizontalAlignmentRange, scope,
 } = {}) {
   const hash = createHash('sha256');
   const record = value => hash.update(JSON.stringify(value) + '\n');
-  const sheetName = name => rename && name === rename.from ? rename.to : name;
+  const includes = name => scope?.only === undefined ? name !== scope?.except : name === scope.only;
+  // When comparing a sheet to its duplicate, normalize the exported owner
+  // labels but keep actual cell and rule references intact.
+  const sheetName = name => scope?.only !== undefined ? '' : rename && name === rename.from ? rename.to : name;
   const expression = source => {
     const translated = typeof source === 'string' && (rename ? translateFormulaAfterSheetRename(source, rename.from, rename.to) : source);
     if (typeof translated !== 'string') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
@@ -5891,7 +6019,7 @@ function sheetPropertySnapshot(archive, stage, {
   // Compare the ordered workbook and every sparse cell, without depending
   // on cached formula values or the location of the editor's viewport. A
   // tab move checks the exact new order separately, so key content by names.
-  const sheets = [...exportedWorkbookMetadata(archive, { deriveUsedRange: false })];
+  const sheets = [...exportedWorkbookMetadata(archive, { deriveUsedRange: false })].filter(tab => includes(tab.name));
   if (compareContentAfterMove) sheets.sort((a, b) => compareText(a.name, b.name));
   for (const { usedRange, ...sheet } of sheets) {
     record({ ...sheet, name: sheetName(sheet.name), state: sheet.name === hide ? 'hidden' : sheet.state,
@@ -5930,14 +6058,15 @@ function sheetPropertySnapshot(archive, stage, {
     const content = formula === undefined ? ['value', value, error] : ['formula', expression(formula)];
     record([sheet, cell, content, style, number, note, hyperlink]);
   }
-  const namedRanges = [...exportedWorkbookNamedRanges(archive)].map(({ name, scope, expression: source }) => {
-    const owner = scope.type === 'sheet'
-      ? { ...scope, sheet: sheetName(scope.sheet), ...(compareContentAfterMove && { sheetIndex: undefined }) } : scope;
+  const namedRanges = [...exportedWorkbookNamedRanges(archive)].filter(({ scope: owner }) =>
+    owner.type === 'sheet' ? includes(owner.sheet) : scope?.only === undefined).map(({ name, scope: ownerScope, expression: source }) => {
+    const owner = ownerScope.type === 'sheet'
+      ? { ...ownerScope, sheet: sheetName(ownerScope.sheet), ...(compareContentAfterMove && { sheetIndex: undefined }) } : ownerScope;
     return JSON.stringify([name, owner, expression(source)]);
   });
   if (compareContentAfterMove) namedRanges.sort();
   for (const entry of namedRanges) hash.update(entry + '\n');
-  const rules = [...exportedWorkbookFormatRules(archive)];
+  const rules = [...exportedWorkbookFormatRules(archive)].filter(rule => includes(rule.sheet));
   if (compareContentAfterMove) rules.sort(bySheet);
   for (const { sheet, formulas, colorScale, ...rule } of rules) {
     const scale = colorScale && { ...colorScale, thresholds: colorScale.thresholds.map(({ formula, val, ...threshold }) =>
@@ -5947,14 +6076,16 @@ function sheetPropertySnapshot(archive, stage, {
       ...(compareContentAfterMove && { sheetIndex: undefined }) });
   }
   if (deletions || compareContentAfterMove) {
-    const charts = [...exportedWorkbookCharts(archive)];
+    const charts = [...exportedWorkbookCharts(archive)].filter(chart => includes(chart.sheet));
     if (compareContentAfterMove) charts.sort(bySheet);
     for (const chart of charts) {
       if (chart.titleReference !== undefined) ruleExpression(chart.titleReference, chart.sheet);
       for (const plot of chart.plots) for (const series of plot.series) {
         for (const reference of Object.values(series.references)) ruleExpression(reference, chart.sheet);
       }
-      record(compareContentAfterMove ? { ...chart, sheetIndex: undefined } : chart);
+      record(scope?.only !== undefined
+        ? { ...chart, sheet: '', sheetIndex: undefined, exportId: undefined, exportName: undefined }
+        : compareContentAfterMove ? { ...chart, sheetIndex: undefined } : chart);
     }
   }
   return hash.digest('hex');
@@ -6403,13 +6534,14 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
   const trackTitle = plan.steps.some(step => step.command === 'rename-spreadsheet');
   const batch = { trackMerges: trackTitle || plan.steps.some(step =>
     ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet', 'delete-sheet-dimension', 'move-sheet-in-workbook',
-      'align-sheet-range'].includes(step.command)) };
+      'align-sheet-range', 'duplicate-sheet-in-workbook'].includes(step.command)) };
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'align-sheet-range': alignSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
     'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column'), 'rename-sheet': renameSheetInBatch,
     'delete-sheet-dimension': deleteSheetDimension,
+    'duplicate-sheet-in-workbook': duplicateSheetInWorkbook,
     'merge-sheet-cells': mergeCellsInBatch, 'rename-spreadsheet': renameSpreadsheetInBatch, 'sheet-visibility': setSheetVisibilityInBatch,
     'freeze-sheet': freezeSheetInBatch, 'move-sheet-in-workbook': moveSheetInWorkbook };
   const stopped = (error, index, preflight) => {
@@ -6479,6 +6611,13 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
       }
       const sheet = names.get(step.sheetId);
       const plannedName = plannedNames.get(step.sheetId) ?? sheet;
+      if (step.action === 'duplicateSheet') {
+        const stage = 'sheet_batch_preflight';
+        if (!nativeSheetMenu) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage);
+        const position = verifySheetDuplicationPlan(plannedTabs, plannedName, step.spec, stage);
+        plannedTabs.splice(position, 0, { name: step.spec.newSheetName ?? '', state: 'visible' });
+        continue;
+      }
       if (deleting) {
         const stage = 'sheet_batch_preflight';
         sheetInsertionLayout(baseline, sheet, stage);
@@ -6551,7 +6690,7 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
         batch.title = result.title;
         report.steps.push({ request: step.action, ...result });
       } else {
-        report.steps.push(step.action === 'addSheet' ? { request: step.action, ...result }
+        report.steps.push(['addSheet', 'duplicateSheet'].includes(step.action) ? { request: step.action, ...result }
           : { request: step.action, sheetId: step.sheetId, range, outcome });
       }
       report.verified++;

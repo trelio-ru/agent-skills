@@ -2633,6 +2633,177 @@ test('Sheets batch adds blank tabs and renames exact gids while preserving depen
   }
 });
 
+test('packaged Sheets duplicate inserts one exact tab and verifies the copy and every prior tab', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-duplicate-batch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const output = join(directory, 'package');
+  const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
+  for (const item of JSON.parse(packageBytes).files) {
+    const file = join(output, item.path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
+  const hostFile = join(directory, 'host.mjs');
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
+  await writeFile(hostFile, features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      export let VISUAL_ALT_SHIFT_S_API;
+      export let runVisualSession;
+      export function useFixture(perform, nativeMenu = true) {
+        runVisualSession = perform;
+        VISUAL_ALT_SHIFT_S_API = nativeMenu ? 'trelio.visual-alt-shift-s/v1' : null;
+      }
+      export async function readSkillInput(stdin) {
+        let body = '';
+        for await (const chunk of stdin) body += chunk;
+        return JSON.parse(body);
+      }
+    `);
+  const hostUrl = pathToFileURL(hostFile).href, host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  const book = 'https://docs.google.com/spreadsheets/d/synthetic_exact_duplicate/edit';
+  const req = (insertSheetIndex = 1, extra = {}) => ({ duplicateSheet: { sourceSheetId: 99, insertSheetIndex, ...extra } });
+  const run = (...requests) => runPackaged(['batch-update-spreadsheet', '--input-stdin'], env, Readable.from([JSON.stringify({
+    spreadsheet_url: book + '?resourcekey=fixture-link#gid=99', requests,
+  })]));
+  host.useFixture(() => assert.fail('invalid input reached Chromium'));
+  for (const invalid of [req(1, { newSheetId: 81 }), req(1, { sourceSheetId: '99' }), req(-1), req(null),
+    req(1, { newSheetName: ' Bad ' }), { duplicateSheet: { sourceSheetId: 99 } }]) {
+    assert.equal((await run(invalid)).code, 'EDITORS_SPEC_INVALID');
+  }
+
+  function fixture({ lost, stayOnSource, wrongPosition, badCopy, badNeighbor, badRule, selectedMultiple, wrongGid,
+    hideSource, unsupportedMenu, changeRename, useRussian, nativeMenu = true } = {}) {
+    const tabs = [{ gid: 99, part: 1, name: 'Source', value: 7 }, { gid: 25, part: 2, name: 'Other', value: 42 }];
+    const writes = [], actions = new Map();
+    let active = tabs[0], panel = 'editor', serial = 0, duplicates = 0, entered = '', narrowed = false;
+    const copyLabel = useRussian ? 'Создать копию' : 'Duplicate';
+    const state = () => ({ state: 'ready', sessionId: 'native-duplicate-fixture',
+      documentReference: `${book}#gid=${wrongGid && narrowed ? 87 : active.gid}`,
+      kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null });
+    const lostReply = () => ({ ...state(), state: 'error', reason: 'response_lost' });
+    host.useFixture(async ({ operation, args }) => {
+      if (operation === 'navigate') {
+        const url = new URL(args.url);
+        assert.equal(url.searchParams.get('resourcekey'), 'fixture-link');
+        active = tabs.find(tab => url.hash === '#gid=' + tab.gid);
+        assert.ok(active);
+        panel = 'editor';
+        return state();
+      }
+      if (operation === 'read-text') {
+        actions.clear();
+        const controls = [];
+        const item = (role, label, action, attrs = {}) => {
+          const x = controls.length + 10;
+          if (action) actions.set(x, action);
+          controls.push({ role, label, x, y: 1, ...attrs });
+        };
+        if (panel === 'file') item('menuitem', 'Download', () => { panel = 'download'; });
+        else if (panel === 'download') item('menuitem', 'Microsoft Excel (.xlsx)');
+        else if (panel === 'menu') {
+          item('menuitem', 'Rename', () => { panel = 'rename'; });
+          if (!unsupportedMenu) item('menuitem', copyLabel, () => {
+            assert.equal(panel, 'menu');
+            writes.push(['duplicate', active.gid]);
+            const copy = { ...active, gid: 700 + duplicates, part: 3 + duplicates++, name: `Copy ${duplicates}`, copy: true };
+            tabs.splice(wrongPosition ? tabs.length : tabs.indexOf(active) + 1, 0, copy);
+            if (!stayOnSource) active = copy;
+            panel = 'editor';
+            return lost ? lostReply() : undefined;
+          });
+        } else if (panel === 'rename') item('textbox', '', undefined, { focused: true });
+        else {
+          item('menuitem', 'File', () => { panel = 'file'; });
+          item('button', 'Document status: Saved to Drive');
+          for (const tab of tabs) {
+            // After a successful duplication the current tab may be the
+            // source or the copy. A plain click selects only one tab.
+            item(tab === active ? 'option' : 'button', tab.name, () => {
+              active = tab;
+              narrowed = true;
+            }, tab === active ? { selected: true } : {});
+          }
+          if (selectedMultiple && narrowed) item('option', 'Other selected tab', undefined, { selected: true });
+        }
+        return { ...state(), frameId: String(++serial), controls: controls.filter(control => !args.controlQuery
+          || control.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (operation === 'click') return actions.get(args.x)() ?? state();
+      if (operation === 'key') {
+        if (args.key === 'Alt+Shift+S') panel = 'menu';
+        else if (args.key === 'Enter' && panel === 'rename') {
+          assert.ok(active.copy, 'rename never targets the source');
+          writes.push(['rename', active.gid, entered]);
+          if (!changeRename) active.name = entered;
+          panel = 'editor';
+          if (lost) return lostReply();
+        } else assert.ok(['Control+A', 'Meta+A'].includes(args.key));
+        return state();
+      }
+      if (operation === 'type-text') { assert.equal(panel, 'rename'); entered = args.text; return state(); }
+      assert.equal(operation, 'download-attachment');
+      assert.equal(panel, 'download');
+      panel = 'editor';
+      const archive = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets>' + tabs.map(({ name, part }) =>
+          `<sheet name="${name}" sheetId="${part}" r:id="tab${part}"${part === 1 && hideSource ? ' state="hidden"' : ''}/>`).join('')
+          + '</sheets><definedNames><definedName name="Input">Source!$A$1</definedName></definedNames></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships>' + tabs.map(({ part }) =>
+          `<Relationship Id="tab${part}" Type="ooxml/worksheet" Target="worksheets/sheet${part}.xml"/>`).join('') + '</Relationships>',
+        ...Object.fromEntries(tabs.map(({ part, value, copy }) => [`xl/worksheets/sheet${part}.xml`,
+          '<worksheet><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" state="frozen"/></sheetView></sheetViews>'
+          + `<sheetData><row r="1"><c r="A1"><v>${part === 2 && badNeighbor && duplicates ? 11 : value}</v></c>`
+          + `<c r="B1"><f>A1+${copy && badCopy ? '2' : '1'}</f><v>${value + 1}</v></c></row></sheetData>`
+          + '<mergeCells><mergeCell ref="A4:A5"/></mergeCells><dataValidations><dataValidation type="whole" operator="greaterThan" sqref="B2">'
+          + `<formula1>${copy && badRule ? '1' : '0'}</formula1></dataValidation></dataValidations></worksheet>`])),
+      });
+      const filePath = join(directory, 'copy.xlsx');
+      await writeFile(filePath, archive);
+      return { ...state(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: archive.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(archive).digest('hex') };
+    }, nativeMenu);
+    return writes;
+  }
+
+  const writes = fixture({ lost: true, useRussian: true });
+  const success = await run(req(1, { newSheetName: 'Result' }), req(3, { sourceSheetId: 25 }));
+  assert.equal(success.state, 'ready', JSON.stringify(success));
+  assert.deepEqual(success.batch.steps, [
+    { request: 'duplicateSheet', sourceSheetId: 99, index: 1, sheet: 'Result', sheetId: 700, url: book + '#gid=700', outcome: 'verified' },
+    { request: 'duplicateSheet', sourceSheetId: 25, index: 3, sheet: 'Copy 2', sheetId: 701, url: book + '#gid=701', outcome: 'verified' },
+  ]);
+  assert.deepEqual(writes, [['duplicate', 99], ['rename', 700, 'Result'], ['duplicate', 25]]);
+
+  const stays = fixture({ stayOnSource: true });
+  assert.equal((await run(req())).batch?.steps[0].sheetId, 700);
+  assert.deepEqual(stays, [['duplicate', 99]]);
+  for (const [options, requests] of [[{}, [req(1), req(0)]], [{}, [req(1, { newSheetName: 'oTheR' })]],
+    [{ selectedMultiple: true }, [req()]], [{ wrongGid: true }, [req()]], [{ hideSource: true }, [req()]],
+    [{ unsupportedMenu: true }, [req()]], [{ nativeMenu: false }, [req()]]]) {
+    const refused = fixture(options);
+    assert.equal((await run(...requests)).outcome, 'not_dispatched');
+    assert.deepEqual(refused, []);
+  }
+  for (const options of [{ wrongPosition: true }, { badCopy: true }, { badNeighbor: true }, { badRule: true }]) {
+    const dispatched = fixture({ lost: true, ...options });
+    const uncertain = await run(req(1, { newSheetName: 'Result' }), req(3, { sourceSheetId: 25 }));
+    assert.equal(uncertain.outcome, 'unknown', JSON.stringify(uncertain));
+    assert.equal(uncertain.stage, 'sheet_duplicate_readback');
+    assert.equal(uncertain.batch.stoppedAt, 1);
+    assert.deepEqual(dispatched, [['duplicate', 99]], 'do not repeat or rename an unverified copy');
+  }
+  const renamed = fixture({ lost: true, changeRename: true });
+  const stopped = await run(req(1, { newSheetName: 'Result' }));
+  assert.equal(stopped.outcome, 'unknown');
+  assert.equal(stopped.reference?.url, book + '#gid=700');
+  assert.deepEqual(renamed, [['duplicate', 99], ['rename', 700, 'Result']]);
+});
+
 test('row insertion follows relative, absolute and qualified references without rewriting quoted text', () => {
   const adjust = (formula, current = 'Data rows') => translateFormulaAfterRowInsertion(formula, current, 'Data rows', 3, 2);
   assert.equal(adjust('=SUM($A$1:B4)+$3:$4+LOG10(A4)+N("A4")'), '=SUM($A$1:B6)+$5:$6+LOG10(A6)+N("A4")');
