@@ -256,6 +256,62 @@ function exactPresentationDeck(source, view, offset) {
     ...(anchor ? { slideReference: `${link.url}#slide=id.${anchor}` } : {}) };
 }
 
+const visiblePresentationFields = ['presentationId', 'title', 'pageSize.width.magnitude', 'pageSize.width.unit',
+  'pageSize.height.magnitude', 'pageSize.height.unit', 'slides.objectId', 'slides.pageType'];
+
+function parsePresentationFields(fields) {
+  // Google partial responses accept both path separators and grouped
+  // selectors. Resolve only the leaves the browser or a real export proves.
+  if (typeof fields !== 'string' || !fields.trim()) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+  const tokens = fields.match(/[A-Za-z][A-Za-z0-9]*|\S/gu);
+  const selected = new Set();
+  let index = 0;
+  const invalidMask = () => { throw new EditorFailure('EDITORS_SPEC_INVALID'); };
+  const field = () => {
+    const name = tokens[index++];
+    if (!name || !/^[A-Za-z][A-Za-z0-9]*$/u.test(name)) invalidMask();
+    return name;
+  };
+  function select(prefix = '') {
+    do {
+      let path = prefix + field();
+      while (tokens[index] === '.' || tokens[index] === '/') {
+        index++;
+        path += '.' + field();
+      }
+      const descendants = visiblePresentationFields.filter(leaf => leaf.startsWith(path + '.'));
+      if (tokens[index] === '(') {
+        if (!descendants.length) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+        index++;
+        select(path + '.');
+        if (tokens[index++] !== ')') invalidMask();
+      } else if (visiblePresentationFields.includes(path)) selected.add(path);
+      else if (descendants.length && path !== 'slides') descendants.forEach(leaf => selected.add(leaf));
+      else throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+      if (tokens[index] !== ',') break;
+      index++;
+    } while (true);
+  }
+  select();
+  if (index !== tokens.length) invalidMask();
+  return [...selected];
+}
+
+function parseConnectorPresentation({ presentation_id: id, presentation_url: url, fields, offset, ...extra }) {
+  if (Object.keys(extra).length || id != null && (typeof id !== 'string' || !nativeFileId.test(id))
+    || url != null && typeof url !== 'string' || fields != null && typeof fields !== 'string'
+    || offset !== undefined && !batchIndex(offset)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const reference = url ?? id;
+  if (reference == null) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const source = connectorPresentationSource(reference);
+  const presentationFields = parsePresentationFields(fields);
+  const includeSlideIds = presentationFields.some(field => field.startsWith('slides.'));
+  if (offset !== undefined && !includeSlideIds) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const link = includeSlideIds ? exactPresentationDeck(source, 'outline', offset) : editorLink(source, 'presentation');
+  if (id != null && id !== link.id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  return { ...link, presentationFields };
+}
+
 function connectorSlideTarget(presentationId, presentationUrl, slideId) {
   if (typeof slideId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(slideId)
     || presentationId != null && (typeof presentationId !== 'string' || !nativeFileId.test(presentationId))
@@ -1372,6 +1428,9 @@ export function parseWorkflow(name, raw) {
     return exactPresentationDeck(connectorPresentationSource(url), 'outline', offset);
   }
   if (name === 'read-presentation-structure' && Object.hasOwn(spec, 'slide_object_id')) return parseConnectorSlide(spec);
+  if (name === 'read-presentation-structure' && (Object.hasOwn(spec, 'fields') || Object.hasOwn(spec, 'presentation_id'))) {
+    return parseConnectorPresentation(spec);
+  }
   if (name === 'read-presentation-structure' && Object.hasOwn(spec, 'presentation_url')) {
     const { presentation_url: url, view = 'tables', offset, ...extra } = spec;
     if (typeof url !== 'string' || view !== 'tables' || Object.keys(extra).length
@@ -7027,6 +7086,52 @@ async function insertPresentationSlides(editor, spec, orderedItemsEnabled) {
     verification: spec.requireBlankLayout ? 'native_slide_order_and_pptx_blank_layout' : 'native_slide_order', batch: report };
 }
 
+async function readVerifiedSlideOrder(editor, orderedItems) {
+  editor.stage = 'slide_order';
+  const first = await observeSlideOrder(editor, 0, orderedItems);
+  const documentReference = `${editor.url}#slide=id.${first.googleSlideMap.selectedId}`;
+  if (first.documentReference !== documentReference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const order = await readSlideOrder(editor, first, { orderedItems, documentReference });
+  if (!order.slideIds.includes(order.selectedId)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  return order;
+}
+
+async function readConnectorPresentation(editor, spec, opened, orderedItems) {
+  const selected = new Set(spec.presentationFields);
+  const result = {};
+  if (selected.has('presentationId')) result.presentationId = spec.id;
+  if (selected.has('title')) {
+    const title = visibleEditorTitle(opened.title, 'presentation');
+    // The host title is the rendered editor caption. A missing product
+    // suffix or a caption at the host's character cap cannot establish it.
+    if (!title || title === opened.title || opened.title.length >= 240) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    result.title = title;
+  }
+  const order = spec.includeSlideIds ? await readVerifiedSlideOrder(editor, orderedItems) : null;
+  if (spec.presentationFields.some(field => field.startsWith('pageSize.'))) {
+    editor.stage = 'document_read';
+    const archive = order ? await exportVerifiedSlides(editor, order, orderedItems) : await officeExport(editor, 'pptx');
+    const size = exportedPresentationPageSize(archive);
+    if (!size) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    const projected = {};
+    for (const [dimension, value] of Object.entries(size)) {
+      const units = Object.entries(value).filter(([field]) => selected.has(`pageSize.${dimension}.${field}`));
+      if (units.length) projected[dimension] = Object.fromEntries(units);
+    }
+    result.pageSize = projected;
+  }
+  if (order) {
+    const { items, nextOffset } = pageExport(order.slideIds.map(objectId => ({
+      ...(selected.has('slides.objectId') && { objectId }), ...(selected.has('slides.pageType') && { pageType: 'SLIDE' }),
+    })), spec.offset);
+    result.slides = items;
+    if (nextOffset !== null) result.nextOffset = nextOffset;
+  }
+  return result;
+}
+
 async function readPresentationStructure(editor, spec, orderedItems) {
   const representation = { representation: 'pptx_export', ...(['elements', 'tables'].includes(spec.view) && { coordinateUnit: 'emu' }) };
   const resultPage = (archive, items) => ({
@@ -7040,14 +7145,10 @@ async function readPresentationStructure(editor, spec, orderedItems) {
     const archive = await officeExport(editor, 'pptx');
     return resultPage(archive, exportedPresentationStructure(archive, spec.slide, spec.view));
   }
-  editor.stage = 'slide_order';
-  const first = await observeSlideOrder(editor, 0, orderedItems);
-  const documentReference = `${spec.url}#slide=id.${first.googleSlideMap.selectedId}`;
-  if (first.documentReference !== documentReference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-  const order = await readSlideOrder(editor, first, { orderedItems, documentReference });
+  const order = await readVerifiedSlideOrder(editor, orderedItems);
   const { slideIds } = order;
   const activePosition = slideIds.indexOf(order.selectedId) + 1;
-  if (!activePosition || spec.slideId !== undefined && order.selectedId !== spec.slideId) {
+  if (spec.slideId !== undefined && order.selectedId !== spec.slideId) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   const position = spec.slideId === undefined ? spec.slide : activePosition;
@@ -7305,7 +7406,8 @@ async function readConnectorDocumentText(editor, spec) {
 }
 
 async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opened) {
-  if (name === 'read-presentation-structure') return readPresentationStructure(editor, spec, orderedItemsEnabled);
+  if (name === 'read-presentation-structure') return spec.presentationFields
+    ? readConnectorPresentation(editor, spec, opened, orderedItemsEnabled) : readPresentationStructure(editor, spec, orderedItemsEnabled);
   if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec, opened);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   const allTabs = spec.documentTabScope === 'all';

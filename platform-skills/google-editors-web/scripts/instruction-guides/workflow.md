@@ -60,10 +60,11 @@
 
 ## Google Презентации
 
-`read-presentation {url}` читает текст PPTX, без выгрузки — видимый текст.
-Для `nextOffset` передай `offset` и при необходимости `limit`.
-`view: "current"` даёт PNG области браузера. Слайд сверяй визуально.
-`read-presentation-outline {presentation_url}` — заголовки и ссылки всех слайдов.
+`read-presentation {url}` — текст PPTX или видимый текст, `view: "current"` —
+PNG. Продолжение по `offset`. Слайд сверяй визуально.
+`read-presentation-outline {presentation_url}` — заголовки и ссылки слайдов.
+`read-presentation-structure` принимает `presentation_id` или `presentation_url`
+и `fields: "presentationId,title,pageSize,slides(objectId,pageType)"`.
 
 `create-presentation {title}`, `rename-file` по точной ссылке файла.
 `export-file` — `pptx`, `odp`, `pdf` через меню Google.

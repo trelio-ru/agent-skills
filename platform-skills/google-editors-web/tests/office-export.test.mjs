@@ -2547,6 +2547,108 @@ test('connector presentation tables and outline read the whole deck from a pinne
   assert.equal(changedOutline.items, undefined);
 });
 
+test('connector presentation fields return only projected evidence from the exact file and native filmstrip', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'presentation-fields-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const anchor = `${presentationUrl}#slide=id.second`;
+  const shared = `${presentationUrl}?resourcekey=0-shared#slide=id.second`;
+  const presentationId = 'synthetic_deck_1234';
+  const fakeHost = join(directory, 'protected-host.mjs');
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS'];
+  await writeFile(fakeHost, markers.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n')
+    + '\nexport let runVisualSession; export function useBrowser(perform) { runVisualSession = perform; }');
+  const url = pathToFileURL(fakeHost).href;
+  const host = await import(url);
+  const run = input => runEditors(['read-presentation-structure', '--spec', JSON.stringify(input)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: url,
+  });
+  host.useBrowser(() => assert.fail('unsupported selectors must fail before Chromium'));
+  for (const fields of ['revisionId', 'locale', 'slides', 'slides(title)', 'slides(pageElements(objectId))']) {
+    assert.equal((await run({ presentation_id: presentationId, fields })).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  assert.equal((await run({ presentation_id: presentationId })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await run({ presentation_url: shared, fields: 'pageSize(width(unit),height,' })).code, 'EDITORS_SPEC_INVALID');
+  assert.equal((await run({ presentation_id: 'unrelated_deck_123', presentation_url: shared, fields: 'title' })).code,
+    'EDITORS_TARGET_INVALID');
+
+  function fixture({ title = 'Roadmap – Google Slides', changedOrder = false, foreignFile = false, foreignSelection = false } = {}) {
+    const calls = [], orderedOffsets = [];
+    let page = 'editor', serial = 0, downloads = 0;
+    const identity = { state: 'ready', sessionId: 'native-presentation-fields', kind: 'trelio.browser-text/v1',
+      documentReference: foreignFile ? anchor.replace(presentationId, 'unrelated_deck_123') : anchor };
+    async function perform({ operation, args, referenceRoutes }) {
+      calls.push(operation);
+      if (operation === 'navigate') {
+        assert.ok([shared, presentationUrl].includes(args.url));
+        return { ...identity, title };
+      }
+      if (operation === 'read-text') {
+        const frameId = 'field-frame-' + ++serial;
+        if (args.readOrderedItems) {
+          assert.ok(referenceRoutes.some(route => route.selector === 'slide' && route.orderedItems));
+          orderedOffsets.push(args.offset);
+          const ids = foreignSelection ? ['native-first', 'not-the-selection'] : ['native-first', 'second'];
+          return { ...identity, title: '', text: '', controls: [], frameId, nextOffset: args.offset === 0 ? 1 : null,
+            orderedItems: { ids: [ids[args.offset]], total: 2, offset: args.offset, selectedId: 'second',
+              orderSha256: (changedOrder && downloads ? 'b' : 'a').repeat(64) } };
+        }
+        assert.equal(args.readGoogleSlideMap, undefined);
+        const label = { editor: 'Файл', file: 'Скачать ►', download: 'Microsoft PowerPoint (.ppt x )' }[page];
+        return { ...identity, title, frameId, controls: [{ role: 'menuitem', label, x: 1, y: 1 }],
+          scanLimited: false, nextControlsOffset: null };
+      }
+      assert.equal(args.frameId, 'field-frame-' + serial);
+      if (operation === 'click') {
+        assert.notEqual(page, 'download');
+        page = { editor: 'file', file: 'download' }[page];
+        return identity;
+      }
+      assert.equal(operation, 'download-attachment');
+      assert.equal(page, 'download');
+      page = 'editor';
+      const filePath = join(directory, 'fields-' + ++downloads + '.pptx');
+      const bytes = fixtureArchive({ 'ppt/presentation.xml': '<p:presentation><p:sldSz cx="10160001" cy="5555555"/></p:presentation>' });
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex'),
+        mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+    }
+    host.useBrowser(perform);
+    return { calls, orderedOffsets, get downloads() { return downloads; } };
+  }
+
+  const brief = fixture();
+  assert.deepEqual(await run({ presentation_id: presentationId, fields: 'title,presentationId' }),
+    { schemaVersion: 1, state: 'ready', title: 'Roadmap', presentationId });
+  assert.deepEqual(brief.orderedOffsets, []);
+  assert.equal(brief.downloads, 0);
+  const ids = fixture();
+  assert.deepEqual(await run({ presentation_url: shared, fields: 'slides.objectId' }),
+    { schemaVersion: 1, state: 'ready', slides: [{ objectId: 'native-first' }, { objectId: 'second' }] });
+  assert.deepEqual(ids.orderedOffsets, [0, 1]);
+  assert.equal(ids.downloads, 0);
+  const exact = { presentation_id: presentationId, presentation_url: shared, offset: 1,
+    fields: 'pageSize(width(unit),height/magnitude),slides(objectId,pageType),slides/objectId' };
+  const combined = fixture();
+  assert.deepEqual(await run(exact), { schemaVersion: 1, state: 'ready',
+    pageSize: { width: { unit: 'EMU' }, height: { magnitude: 5555555 } }, slides: [{ objectId: 'second', pageType: 'SLIDE' }] });
+  assert.deepEqual(combined.orderedOffsets, [0, 1, 0]);
+  assert.equal(combined.downloads, 1);
+  fixture({ changedOrder: true });
+  assert.equal((await run(exact)).code, 'EDITORS_EXPORT_UNVERIFIED');
+  const wrongFile = fixture({ foreignFile: true });
+  assert.equal((await run(exact)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(wrongFile.downloads, 0);
+  const wrongSlide = fixture({ foreignSelection: true });
+  assert.equal((await run(exact)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(wrongSlide.downloads, 0);
+  const unknownTitle = fixture({ title: 'Roadmap – Google Presentaciones' });
+  assert.equal((await run({ presentation_id: presentationId, fields: 'title' })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(unknownTitle.downloads, 0);
+});
+
 test('the CLI selects signed ordered Slides only for exact structure and keeps legacy hosts', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editors-slide-capabilities-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
