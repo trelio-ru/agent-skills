@@ -1327,6 +1327,17 @@ export function parseWorkflow(name, raw) {
     }
     spec = { url, newTitle };
   }
+  if (name === 'upload-drive-file' && Object.hasOwn(spec, 'file_uri')) {
+    const { file_uri: file, file_name: newTitle, parent_folder_id: parent, mime_type: mime, ...extra } = spec;
+    if (Object.keys(extra).length || parent != null && (typeof parent !== 'string' || !nativeFileId.test(parent))
+      || mime != null && typeof mime !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    // The protected native chooser hands Google the original file. It
+    // cannot set the stored MIME, and a download's Content-Type is not
+    // proof of that metadata. Keep the existing byte read-back independent.
+    if (mime != null) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_upload_prepare');
+    spec = { url: parent == null ? 'root' : copyFolderAddress(parent).url, file,
+      ...(newTitle == null ? {} : { newTitle }) };
+  }
   if (name === 'upload-drive-file-version' && (Object.hasOwn(spec, 'fileId') || Object.hasOwn(spec, 'file_uri'))) {
     // The existing version chooser replaces bytes only. Null connector
     // fields are omitted, so a requested MIME, rename or move must fail

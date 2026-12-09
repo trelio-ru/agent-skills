@@ -101,9 +101,8 @@ metadata:
   `new_sheet_name?`. При `null` сохраняется имя вкладки.
 - `copy-sheet-to-spreadsheet` — `{url, sheetId?, destinationUrl}` или
   `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`. Результат — новый gid.
-- `upload-drive-file` принимает `{url, file, newTitle?}` через `parameters.skillInput`.
-  Цель — папка или `root`. Сохраняет одноимённые файлы и сверяет байты
-  новой копии по её ID перед переименованием.
+- `upload-drive-file` через `parameters.skillInput` принимает `{url,file,newTitle?}`
+  или `{file_uri,file_name?,parent_folder_id?}`. Имя задаётся после сверки байтов нового ID.
   `import-office-file` принимает там же `{url, file, newTitle?}`.
   `url` — папка, `file` — абсолютный путь DOCX, XLSX или PPTX. Оригинал
   сохраняется. При неизвестном результате перечитай папку.

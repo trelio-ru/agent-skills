@@ -4251,14 +4251,15 @@ test('original Drive files use the exact viewer and a fresh Download control aft
   assert.equal(downloads, 1, 'a stale viewer does not authorize downloading a different ID');
 });
 
-test('upload keeps the original when Drive opens a conflict and checks the new ID against the frozen SHA-256', async t => {
-  const file = resolve('source.bin');
+test('Drive connector upload keeps both originals and checks a new ID against the frozen SHA-256', async t => {
+  const command = 'upload-drive-file';
   const contents = Buffer.from([1, 2, 3, 4]);
   const source = { sizeBytes: contents.length, sha256: createHash('sha256').update(contents).digest('hex') };
   const directory = await mkdtemp(join(tmpdir(), 'editor-original-readback-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const filePath = join(directory, 'source.bin');
-  await writeFile(filePath, contents);
+  const file = join(directory, 'source.bin');
+  const filePath = join(directory, 'download.bin');
+  await Promise.all([writeFile(file, contents), writeFile(filePath, contents)]);
   const copyUrl = 'https://drive.google.com/file/d/new_attachment_1234/view';
   const spec = parser('upload-drive-file', { url: folderUrl, file });
   const myDrive = 'https://drive.google.com/drive/my-drive';
@@ -4271,7 +4272,7 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
     assert.throws(() => parser('upload-drive-file', { url, file, newTitle: '' }), /EDITORS_SPEC_INVALID/u);
   }
   let page = 'folder', dialog = false, chosen = false, selected = false, saved = false, menuOpen = false;
-  let destination = folderUrl, leavesRootAfterNew = false;
+  let destination = folderUrl, leavesRootAfterNew = false, wrongParent = false;
   let uploads = 0, keeps = 0, saves = 0, wrongBytes = false, discardKeep = false;
   const uploadedName = 'source (1).bin', requestedName = 'verified name.bin';
   let title = uploadedName, renameOpen = false, renameInput, renameSaves = 0, loseViewerAfterRename = false;
@@ -4301,15 +4302,16 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
       ...(selected ? [{ label: 'Copy link', role: 'button', x: 9, y: 1 }] : [])];
     const identity = page === 'file' ? { documentReference: loseViewerAfterRename && renameSaves ? copyUrl.replace('1234', '9999') : copyUrl }
       : destination === myDrive ? { pageVerified: args.expectedPageUrl === myDrive && !(leavesRootAfterNew && menuOpen) }
-        : { documentReference: destination };
+        : { documentReference: wrongParent ? destination.replace('synthetic_folder_1234', 'different_parent_1234') : destination };
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'frame',
       title: (page === 'file' ? title : 'Folder') + ' – Google Drive', ...identity,
       nextControlsOffset: menuOpen && !args.controlQuery ? 40 : null, scanLimited: false,
       text: renameOpen ? 'Rename\nCancel\nOK' : dialog ? 'A file named "source.bin" already exists.' : '', controls };
   };
-  let readBacks = 0;
+  let readBacks = 0, navigations = 0;
   async function perform(op, args) {
     if (op === 'navigate') {
+      navigations++;
       assert.ok([copyUrl, destination].includes(args.url));
       page = args.url === copyUrl ? 'file' : 'folder';
     }
@@ -4356,9 +4358,39 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
     if (op === 'read-text' && completing && --completing === 0) { dialog = false; saved = true; }
     return frame(args);
   }
-  const run = (target = spec) => executeWorkflow('upload-drive-file', target, perform);
-  assert.deepEqual(await run(), { kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2,
-    name: 'source (1).bin', url: copyUrl, parentUrl: folderUrl, outcome: 'verified', ...source });
+  const run = (target = spec) => executeWorkflow(command, target, perform);
+  const packaged = await materializeEditors(join(directory, 'package'));
+  const hostFile = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
+    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'INTERNAL_DRIVE_READ', 'LABELLED_BUTTON'];
+  await writeFile(new URL(hostFile), features.map(feature =>
+    `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    let driver;
+    export function useFixture(value) { driver = value; }
+    export const runVisualSession = ({ operation, args }) => driver(operation, args);
+    export async function readSkillInput(stream) { let text = ''; for await (const chunk of stream) text += chunk; return JSON.parse(text); }
+  `);
+  (await import(hostFile)).useFixture(perform);
+  const upload = input => packaged.runEditors([command, '--input-stdin'], { TRELIO_SKILL_ID: 'google-editors-web',
+    TRELIO_VISUAL_SESSION_MODULE_URL: hostFile, TRELIO_BROWSER_SESSION_MODULE_URL: hostFile }, Readable.from([JSON.stringify(input)]));
+  const connector = { file_uri: file, parent_folder_id: 'synthetic_folder_1234', file_name: null, mime_type: null };
+  assert.deepEqual(parser(command, connector), spec);
+  assert.deepEqual(parser(command, { file_uri: file }), rootSpec);
+  for (const extra of [{ url: folderUrl }, { file_uri: pathToFileURL(file).href }, { file_name: '' },
+    { parent_folder_id: 'root' }, { parent_folder_id: folderUrl }, { parent_folder_id: 'relative/path' }]) {
+    assert.equal((await upload({ ...connector, ...extra })).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.equal((await upload({ ...connector, mime_type: 'application/octet-stream' })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(connector)]), /EDITORS_COMMAND_INVALID/u);
+  assert.equal(navigations, 0, 'unsupported input must never reach the browser');
+  wrongParent = true;
+  assert.equal((await upload(connector)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(uploads, 0, 'a substituted parent must never reach the chooser');
+  wrongParent = false;
+  assert.deepEqual(await upload(connector), { schemaVersion: 1, state: 'ready',
+    kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2, name: 'source (1).bin', url: copyUrl,
+    parentUrl: folderUrl, outcome: 'verified', ...source });
   assert.deepEqual([uploads, keeps, saves, readBacks], [1, 1, 1, 1]);
   reset();
   discardKeep = true;
@@ -4372,8 +4404,9 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
   reset();
   wrongBytes = false;
   destination = myDrive;
-  assert.deepEqual(await run(rootSpec), { kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2,
-    name: 'source (1).bin', url: copyUrl, parentUrl: myDrive, outcome: 'verified', ...source });
+  assert.deepEqual(await upload({ file_uri: file, parent_folder_id: null }), { schemaVersion: 1, state: 'ready',
+    kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2, name: 'source (1).bin', url: copyUrl,
+    parentUrl: myDrive, outcome: 'verified', ...source });
   assert.deepEqual([uploads, keeps, saves, readBacks], [1, 1, 1, 3]);
   reset();
   leavesRootAfterNew = true;
@@ -4383,8 +4416,12 @@ test('upload keeps the original when Drive opens a conflict and checks the new I
   leavesRootAfterNew = false;
   const named = parser('upload-drive-file', { url: 'root', file, newTitle: requestedName });
   const identity = { kind: 'drive-file', id: 'new_attachment_1234', url: copyUrl, parentUrl: myDrive, ...source };
-  assert.deepEqual(await run(named), { ...identity, name: requestedName, outcome: 'verified' });
+  const namedInput = { file_uri: file, file_name: requestedName };
+  assert.deepEqual(parser(command, namedInput), named);
+  assert.deepEqual(await upload(namedInput), { schemaVersion: 1, state: 'ready',
+    ...identity, name: requestedName, outcome: 'verified' });
   assert.deepEqual([uploads, keeps, saves, renameSaves], [1, 1, 1, 1]);
+  assert.deepEqual(await readFile(file), contents);
   reset();
   wrongBytes = true;
   await assert.rejects(run(named), { stage: 'drive_upload_readback', outcome: 'unknown' });
