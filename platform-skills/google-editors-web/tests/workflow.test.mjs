@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { fixtureArchive } from './fixture-archive.mjs';
@@ -4274,7 +4274,8 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   let page = 'folder', dialog = false, chosen = false, selected = false, saved = false, menuOpen = false;
   let destination = folderUrl, leavesRootAfterNew = false, wrongParent = false;
   let uploads = 0, keeps = 0, saves = 0, wrongBytes = false, discardKeep = false;
-  const uploadedName = 'source (1).bin', requestedName = 'verified name.bin';
+  const requestedName = 'verified name.bin';
+  let uploadedName = 'source (1).bin', chosenFile = file, ordinaryReference = copyUrl;
   let title = uploadedName, renameOpen = false, renameInput, renameSaves = 0, loseViewerAfterRename = false;
   let completing = 0;
   const reset = () => {
@@ -4294,7 +4295,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
       { label: 'Upload', role: 'button', x: 5, y: 1 },
     ];
     else if (args.controlView === 'rows') controls = [
-      { label: 'source.bin', role: 'row', rowIndex: 1, selected: false, x: 8, y: 1 },
+      { label: basename(chosenFile), role: 'row', rowIndex: 1, selected: false, x: 8, y: 1 },
       ...(saved ? [{ label: uploadedName, role: 'row', rowIndex: 2, selected, x: 6, y: 1 }] : []),
     ];
     else controls = [...(destination === folderUrl ? [{ label: 'List', role: 'radio', checked: true, x: 1, y: 1 }] : []),
@@ -4306,7 +4307,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'frame',
       title: (page === 'file' ? title : 'Folder') + ' – Google Drive', ...identity,
       nextControlsOffset: menuOpen && !args.controlQuery ? 40 : null, scanLimited: false,
-      text: renameOpen ? 'Rename\nCancel\nOK' : dialog ? 'A file named "source.bin" already exists.' : '', controls };
+      text: renameOpen ? 'Rename\nCancel\nOK' : dialog ? `A file named "${basename(chosenFile)}" already exists.` : '', controls };
   };
   let readBacks = 0, navigations = 0;
   async function perform(op, args) {
@@ -4317,7 +4318,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     }
     if (op === 'upload-files-with-receipt') {
       uploads++;
-      assert.deepEqual(args.files, [file]);
+      assert.deepEqual(args.files, [chosenFile]);
       assert.equal(args.x, 3);
       menuOpen = false;
       dialog = true;
@@ -4348,7 +4349,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
       if (op === 'type-text') renameInput = args.text;
       else assert.ok(['Control+A', 'Meta+A'].includes(args.key));
     }
-    if (op === 'capture-copy-link') return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: copyUrl };
+    if (op === 'capture-copy-link') return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: ordinaryReference };
     if (op === 'download-attachment') {
       readBacks++;
       assert.equal(args.internalDriveRead, true);
@@ -4372,7 +4373,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     export async function readSkillInput(stream) { let text = ''; for await (const chunk of stream) text += chunk; return JSON.parse(text); }
   `);
   (await import(hostFile)).useFixture(perform);
-  const upload = input => packaged.runEditors([command, '--input-stdin'], { TRELIO_SKILL_ID: 'google-editors-web',
+  const upload = (input, entry = command) => packaged.runEditors([entry, '--input-stdin'], { TRELIO_SKILL_ID: 'google-editors-web',
     TRELIO_VISUAL_SESSION_MODULE_URL: hostFile, TRELIO_BROWSER_SESSION_MODULE_URL: hostFile }, Readable.from([JSON.stringify(input)]));
   const connector = { file_uri: file, parent_folder_id: 'synthetic_folder_1234', file_name: null, mime_type: null };
   assert.deepEqual(parser(command, connector), spec);
@@ -4436,6 +4437,26 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     return true;
   });
   assert.deepEqual([uploads, keeps, saves, renameSaves], [1, 1, 1, 1]);
+  // The Office spelling shares the same ordinary upload even if Drive
+  // supplies an editor URL for the new original. No Save-as route runs.
+  loseViewerAfterRename = false;
+  const importMode = 'keep_source_file_type', importCommand = 'import-office-file';
+  for (const [extension, editorKind] of [['DOC', 'document'], ['ods', 'spreadsheets'], ['odp', 'presentation']]) {
+    chosenFile = resolve('source.' + extension);
+    uploadedName = 'source (1).' + extension;
+    ordinaryReference = `https://docs.google.com/${editorKind}/d/new_attachment_1234/edit`;
+    reset();
+    const priorReads = readBacks;
+    assert.deepEqual(await upload({ source_file: chosenFile, upload_mode: importMode }, importCommand),
+      { schemaVersion: 1, state: 'ready', ...identity, name: 'source', outcome: 'verified' });
+    assert.deepEqual([uploads, keeps, saves, renameSaves, readBacks - priorReads], [1, 1, 1, 1, 1]);
+  }
+  reset();
+  wrongBytes = true;
+  const mismatch = await upload({ source_file: chosenFile, upload_mode: importMode }, importCommand);
+  assert.equal(mismatch.outcome, 'unknown');
+  assert.equal(mismatch.reference.url, copyUrl);
+  assert.deepEqual([uploads, renameSaves], [1, 0]);
 });
 
 test('Office imports accept a protected source path and an exact Drive folder', () => {
@@ -4451,6 +4472,28 @@ test('Office imports accept a protected source path and an exact Drive folder', 
   const saved = { url: folderUrl, originalUrl: docUrl, originalName: 'source.docx' };
   assert.equal(parser('convert-office-file', saved).original.url, docUrl);
   assert.throws(() => parser('convert-office-file', { ...saved, originalUrl: sheetUrl }), /EDITORS_TARGET_INVALID/u);
+});
+
+test('connector keep-source import derives the filename stem and refuses native conversion before upload', () => {
+  const operation = 'import-office-file', mode = 'keep_source_file_type';
+  const source = resolve('This.file.XLSX');
+  const args = { source_file: source, upload_mode: mode };
+  assert.deepEqual(parser(operation, { ...args, parent_folder_id: null, title: null }), {
+    kind: 'drive-folder', url: 'https://drive.google.com/drive/my-drive', file: source,
+    collection: true, newTitle: 'This.file', keepSourceFileType: true,
+  });
+  const parent = 'synthetic_parent_1234';
+  assert.deepEqual(parser(operation, { ...args, title: 'Pinned name', parent_folder_id: parent }),
+    { ...parser('upload-drive-file', { url: `https://drive.google.com/drive/folders/${parent}`, file: source, newTitle: 'Pinned name' }),
+      keepSourceFileType: true });
+  for (const upload_mode of [undefined, 'native_google_docs', 'native_google_sheets', 'native_google_slides']) {
+    assert.throws(() => parser(operation, { ...args, upload_mode }), { code: 'EDITORS_UI_UNSUPPORTED', stage: 'office_import_mode' });
+  }
+  for (const patch of [{ upload_mode: 'ignored' }, { source_file: 'relative.ods' },
+    { source_file: resolve('source.pdf') }, { parent_folder_id: docUrl },
+    { url: folderUrl }, { title: '' }, { title: 3 }]) {
+    assert.throws(() => parser(operation, { ...args, ...patch }), /EDITORS_SPEC_INVALID/u);
+  }
 });
 
 

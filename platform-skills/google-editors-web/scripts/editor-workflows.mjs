@@ -1338,6 +1338,25 @@ export function parseWorkflow(name, raw) {
     spec = { url: parent == null ? 'root' : copyFolderAddress(parent).url, file,
       ...(newTitle == null ? {} : { newTitle }) };
   }
+  if (name === 'import-office-file' && Object.hasOwn(spec, 'source_file')) {
+    const { source_file: file, parent_folder_id: parent, title, upload_mode: mode, ...extra } = spec;
+    if (Object.keys(extra).length || typeof file !== 'string'
+      || !/\.(?:docx?|odt|rtf|html?|txt|xlsx?|ods|csv|tsv|pptx?|odp)$/iu.test(basename(file))
+      || parent != null && (typeof parent !== 'string' || parent !== 'root' && !nativeFileId.test(parent))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    // Keep-mode has one result: the original bytes with the requested
+    // title (or filename stem). The existing Save-as path creates a second
+    // file, so an implicit native import cannot fall through to that path.
+    if (mode === undefined || ['native_google_docs', 'native_google_sheets', 'native_google_slides'].includes(mode)) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'office_import_mode');
+    }
+    if (mode !== 'keep_source_file_type') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const folder = copyFolderAddress(parent ?? 'root');
+    return { ...parseWorkflow('upload-drive-file', JSON.stringify({
+      url: folder.url, file, newTitle: title ?? basename(file).replace(/\.[^.]+$/u, ''),
+    })), keepSourceFileType: true };
+  }
   if (name === 'upload-drive-file-version' && (Object.hasOwn(spec, 'fileId') || Object.hasOwn(spec, 'file_uri'))) {
     // The existing version chooser replaces bytes only. Null connector
     // fields are omitted, so a requested MIME, rename or move must fail
@@ -6756,8 +6775,12 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
         if (candidates.length > 1) throw Error('ambiguous new file');
         if (candidates.length === 1) {
           reference = await driveRowReference(editor, candidates[0].label, candidates[0].rowIndex);
-          const format = officeFormat(name);
-          if (reference.kind !== 'drive-file' && (!format || officeImport[format].kind !== reference.kind)) {
+          // A raw import may have a compatibility-editor link even for
+          // older and OpenDocument extensions. The exact Drive viewer and
+          // original byte comparison below prove format preservation.
+          const compatibilityKind = officeImport[officeFormat(name)]?.kind;
+          if (reference.kind !== 'drive-file' && reference.kind !== compatibilityKind
+            && !(spec.keepSourceFileType && Object.values(officeImport).some(({ kind }) => kind === reference.kind))) {
             throw Error('original not available for verification');
           }
           // For conversion the accepted native file input and new exact
@@ -6769,6 +6792,7 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
           // an Office original. Download the same ID from its Drive viewer
           // and keep the original only if its bytes match the frozen input.
           const viewer = `${DRIVE}/file/d/${reference.id}/view`;
+          if (spec.keepSourceFileType) reference = { ...reference, kind: 'drive-file', url: viewer };
           const target = new Editor(editor.perform, editorLink(viewer, 'drive-file'), editor.platform, true);
           target.sessionId = editor.sessionId;
           await target.reopen();
@@ -7614,7 +7638,9 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') return readSheetRange(editor, spec, name === 'find-sheet-rows');
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
-  if (name === 'upload-drive-file') return uploadDriveFile(editor, opened, spec);
+  if (name === 'upload-drive-file' || name === 'import-office-file' && spec.keepSourceFileType) {
+    return uploadDriveFile(editor, opened, spec);
+  }
   if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
   if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');

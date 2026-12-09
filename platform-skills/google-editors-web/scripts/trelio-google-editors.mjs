@@ -292,12 +292,13 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       return route;
     });
     const rowControls = host.VISUAL_ROW_CONTROLS_API === 'trelio.visual-row-controls/v1';
+    const uploadsDriveFile = operation === 'upload-drive-file' || parsed.spec?.keepSourceFileType === true;
     if (['read-file-comments', 'bulk-update-file-comments'].includes(operation) && (host.VISUAL_LIST_ITEMS_API !== 'trelio.visual-list-items/v1'
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if ((operation === 'rename-file' && parsed.spec.kind === 'drive-file'
-      || operation === 'upload-drive-file' && parsed.spec.newTitle !== undefined)
+      || uploadsDriveFile && parsed.spec.newTitle !== undefined)
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'duplicate-sheet-in-new-spreadsheet' && (host.VISUAL_ALT_SHIFT_S_API !== 'trelio.visual-alt-shift-s/v1'
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1'
@@ -381,10 +382,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    const uploadsOriginal = ['upload-drive-file', 'upload-drive-file-version'].includes(operation);
+    const uploadsOriginal = uploadsDriveFile || operation === 'upload-drive-file-version';
+    const convertsOffice = !uploadsDriveFile && ['import-office-file', 'convert-office-file'].includes(operation);
     if ((uploadsOriginal || operation === 'import-office-file') && (!rowControls || !captureCopyLink
       || host.VISUAL_FILE_UPLOAD_RECEIPT_API !== 'trelio.visual-file-upload-receipt/v1'
-      || operation === 'upload-drive-file' && parsed.spec.collection && !driveCollectionControls
+      || uploadsDriveFile && parsed.spec.collection && !driveCollectionControls
       || uploadsOriginal && !originalAttachment)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
@@ -394,8 +396,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (['import-office-file', 'convert-office-file'].includes(operation)
-      && (!driveCollectionControls || !embeddedText)) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (convertsOffice && (!driveCollectionControls || !embeddedText)) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     const perform = (op, { internalDriveRead, ...args }) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
       semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes: sessionReferences, attachmentDownloads: true,
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
