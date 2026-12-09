@@ -847,6 +847,24 @@ function parseSheetBatchRename(link, params) {
     spec: { ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), sheetId, newSheetName: title } };
 }
 
+function parseSpreadsheetBatchTitle(link, params) {
+  if (!batchRecord(params, ['properties', 'fields']) || params.fields !== 'title'
+    || !batchRecord(params.properties, ['title'])) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const { title } = params.properties;
+  // The protected editor title collapses whitespace in its read-back.
+  if (!validNewTitle(title, 'spreadsheets') || displayText(title) !== title) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  // The title belongs to the whole book. Keep the shared access key but
+  // do not navigate away from the active sheet only to change its title.
+  const address = new URL(link.navigationUrl ?? link.url);
+  address.hash = '';
+  return { action: 'updateSpreadsheetProperties', command: 'rename-spreadsheet',
+    spec: { ...editorLink(address.href, 'spreadsheets'), newTitle: title } };
+}
+
 const sheetMergeActions = {
   MERGE_ALL: ['Merge all', 'Объединить все'],
   MERGE_ROWS: ['Merge horizontally', 'Объединить по горизонтали'],
@@ -879,7 +897,7 @@ function parseSheetBatch(spec) {
   const link = spreadsheetLink(id, url);
   const steps = requests.map(request => {
     if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'addSheet', 'updateSheetProperties',
-      'mergeCells', 'unmergeCells'])
+      'updateSpreadsheetProperties', 'mergeCells', 'unmergeCells'])
       || Object.keys(request).length !== 1) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
@@ -887,6 +905,7 @@ function parseSheetBatch(spec) {
     if (action === 'insertDimension') return parseSheetBatchInsertion(link, params);
     if (action === 'addSheet') return parseSheetBatchAddition(link, params);
     if (action === 'updateSheetProperties') return parseSheetBatchRename(link, params);
+    if (action === 'updateSpreadsheetProperties') return parseSpreadsheetBatchTitle(link, params);
     if (action === 'mergeCells' || action === 'unmergeCells') return parseSheetBatchMerge(link, action, params);
     let target, command, input, clearMissing;
     if (action === 'repeatCell') {
@@ -5366,14 +5385,54 @@ async function mergeCellsInBatch(editor, spec) {
   }
 }
 
+function sheetBatchWorkbookTitle(frame, expected, stage) {
+  const title = visibleEditorTitle(frame.title, 'spreadsheets');
+  if (!title || title === frame.title || (expected !== undefined && title !== expected)) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+  }
+  return title;
+}
+
+async function renameSpreadsheetInBatch(editor, spec) {
+  editor.stage = 'spreadsheet_title_baseline';
+  const before = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(before, spec, editor.stage);
+  const title = sheetBatchWorkbookTitle(await editor.observe(), spec.batch.title, editor.stage);
+  const receipt = { title: spec.newTitle, url: spec.url };
+  if (title === receipt.title) return { ...receipt, outcome: 'unchanged' };
+
+  editor.stage = 'spreadsheet_title_input';
+  let lostReply = false;
+  try { await renameFile(editor, spec.newTitle); }
+  catch (error) {
+    if (error?.outcome !== 'unknown') throw error;
+    lostReply = true;
+  }
+  editor.stage = 'spreadsheet_title_readback';
+  try {
+    // The title input can save on blur. Resolve an uncertain response
+    // with an exact reopen, without re-entering the title or pressing Enter.
+    if (lostReply) sheetBatchWorkbookTitle(await editor.reopen(), receipt.title, editor.stage);
+    const after = await sheetReadbackAfterWrite(editor);
+    checkSheetBatchState(after, spec, editor.stage);
+    sheetBatchWorkbookTitle(await editor.observe(), receipt.title, editor.stage);
+    return { ...receipt, outcome: 'verified' };
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), {
+      reference: { kind: 'spreadsheets', url: spec.url, requestedTitle: spec.newTitle },
+    });
+  }
+}
+
 async function updateSheetBatch(editor, plan) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
-  const batch = { trackMerges: plan.steps.some(step => step.command === 'merge-sheet-cells') };
+  const trackTitle = plan.steps.some(step => step.command === 'rename-spreadsheet');
+  const batch = { trackMerges: trackTitle || plan.steps.some(step => step.command === 'merge-sheet-cells') };
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
     'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column'), 'rename-sheet': renameSheetInBatch,
-    'merge-sheet-cells': mergeCellsInBatch };
+    'merge-sheet-cells': mergeCellsInBatch, 'rename-spreadsheet': renameSpreadsheetInBatch };
   const stopped = (error, index, preflight) => {
     const cause = error instanceof EditorFailure ? error
       : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, preflight ? 'not_dispatched' : 'unknown');
@@ -5385,7 +5444,16 @@ async function updateSheetBatch(editor, plan) {
   const select = async step => {
     editor.url = step.spec.url;
     editor.navigationUrl = step.spec.navigationUrl;
-    await editor.openExactEditor();
+    const wholeBook = step.command === 'rename-spreadsheet';
+    const frame = await editor.openExactEditor(wholeBook);
+    if (wholeBook && editor.navigationUrl) {
+      // Reopen the same gid during title verification, including links
+      // which need their resource key to reach this workbook.
+      const navigation = new URL(editor.navigationUrl);
+      navigation.hash = new URL(editor.url).hash;
+      editor.navigationUrl = navigation.href;
+    }
+    if (trackTitle) batch.title = sheetBatchWorkbookTitle(frame, batch.title, editor.stage);
   };
   const names = new Map();
   const plannedNames = new Map();
@@ -5393,7 +5461,8 @@ async function updateSheetBatch(editor, plan) {
   for (const [index, step] of plan.steps.entries()) {
     try {
       const creating = step.action === 'addSheet';
-      if (!baseline || !creating && !names.has(step.sheetId)) {
+      const wholeBook = step.command === 'rename-spreadsheet';
+      if (!baseline || !creating && !wholeBook && !names.has(step.sheetId)) {
         await select(step);
         editor.stage = 'sheet_batch_preflight';
         if (!baseline) {
@@ -5402,7 +5471,7 @@ async function updateSheetBatch(editor, plan) {
           plannedTabs = tabs.map(tab => ({ ...tab }));
           rememberSheetBatchState(baseline, { batch }, editor.stage);
         }
-        if (!creating) {
+        if (!creating && !wholeBook) {
           const sheet = await activeExportedSheet(editor, tabs);
           const name = displayText(sheet.name);
           if (sheet.chartSheet || name !== sheet.name || tabs.filter(tab => displayText(tab.name) === name).length !== 1
@@ -5410,6 +5479,7 @@ async function updateSheetBatch(editor, plan) {
           names.set(step.sheetId, name);
         }
       }
+      if (wholeBook) continue;
       if (creating) {
         verifySheetAdditionPlan(plannedTabs, step.spec, 'sheet_batch_preflight');
         plannedTabs.push({ name: step.spec.newSheetName ?? '', state: 'visible' });
@@ -5447,6 +5517,9 @@ async function updateSheetBatch(editor, plan) {
       if (step.action === 'updateSheetProperties') {
         names.set(step.sheetId, result.sheet);
         report.steps.push({ request: step.action, sheetId: step.sheetId, ...result });
+      } else if (step.command === 'rename-spreadsheet') {
+        batch.title = result.title;
+        report.steps.push({ request: step.action, ...result });
       } else {
         report.steps.push(step.action === 'addSheet' ? { request: step.action, ...result }
           : { request: step.action, sheetId: step.sheetId, range, outcome });

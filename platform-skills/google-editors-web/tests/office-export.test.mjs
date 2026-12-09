@@ -1073,6 +1073,146 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
   assert.deepEqual(unverified.applied, ['italic', 'underline']);
 });
 
+test('Sheets batch changes the workbook title in order and reconciles a lost response without retyping', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sheet-title-batch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const filePath = join(dir, 'book.xlsx');
+  const id = 'synthetic_book_title_batch', book = `https://docs.google.com/spreadsheets/d/${id}/edit`;
+  const command = 'batch-update-spreadsheet';
+  const url = book + '#gid=99';
+  const title = 'Updated workbook';
+  const rename = { updateSpreadsheetProperties: { properties: { title }, fields: 'title' } };
+  const merge = { mergeCells: {
+    range: { sheetId: 99, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 2 }, mergeType: 'MERGE_ALL',
+  } };
+  const parse = (...requests) => parseWorkflow(command, JSON.stringify({
+    spreadsheet_id: id, spreadsheet_url: book + '?resourcekey=fixture-link#gid=7', requests,
+  }));
+  assert.equal(parseCommand([command, '--input-stdin']).inputStdin, true);
+  for (const invalid of [
+    { fields: 'properties.title', properties: { title } }, { fields: '*', properties: { title } },
+    { fields: 'title', properties: { title, locale: 'ru' } }, { fields: 'title', properties: {} },
+    { fields: 'title', properties: { title: '' } }, { fields: 'title', properties: { title: 'Two  spaces' } },
+    { fields: 'title', properties: { title: 'x'.repeat(240) } },
+  ]) assert.throws(() => parse(merge, { updateSpreadsheetProperties: invalid }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseWorkflow(command, JSON.stringify({
+    spreadsheet_id: 'different_book_native_01', spreadsheet_url: book, requests: [rename],
+  })), { code: 'EDITORS_TARGET_INVALID' });
+
+  function fixture({ start = 'Original workbook', lost = false, applyTitle = true,
+    changedCells = false, changedGeometry = false, differentBook = false } = {}) {
+    const writes = [], typedTitles = [], navigated = [];
+    let activeTitle = start, focus, pendingTitle, nameBox = 'A1', selected, frameId = 0, merged = false, menu = 'editor';
+    const state = () => ({ state: 'ready', sessionId: 'native-owner', kind: 'trelio.browser-text/v1',
+      documentReference: differentBook && navigated.length ? url.replace(id, 'synthetic_other_title_book') : url,
+      title: activeTitle + ' - Google Sheets', scanLimited: false, nextControlsOffset: null });
+    const controls = {
+      editor: [[0, 'File', 'menuitem'], [1, 'Rows', 'option'], [2, 'Rename', 'textbox'],
+        [3, 'Document status: Saved to Drive', 'button'], [4, 'Sheet address', 'textbox'], [5, 'Format', 'menuitem']],
+      file: [[6, 'Download', 'menuitem']],
+      download: [[7, 'Microsoft Excel (.xlsx)', 'menuitem']],
+      format: [[8, 'Merge cells ►', 'menuitem']],
+      merge: [[9, 'Merge all', 'menuitem']],
+    };
+    const perform = async (op, args) => {
+      if (op === 'navigate') {
+        assert.equal(args.url, book + '?resourcekey=fixture-link#gid=99',
+          'reopen the confirmed active gid in the original shared book');
+        navigated.push(args.url);
+        menu = 'editor';
+        return state();
+      }
+      if (op === 'read-text') {
+        return { ...state(), frameId: String(++frameId),
+          controls: controls[menu].filter(([, label]) => !args.controlQuery || label.includes(args.controlQuery))
+            .map(([x, label, role]) => ({ x, label, role, y: 1, ...(role === 'option' ? { selected: true } : {}) })),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.values.includes(check.label === 'Rename' ? pendingTitle : nameBox) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, String(frameId));
+      if (op === 'click') {
+        if (args.x === 2 || args.x === 4) focus = args.x === 2 ? 'title' : 'address';
+        else if (args.x === 9) {
+          assert.equal(menu, 'merge');
+          assert.equal(selected, 'A2:B2');
+          writes.push('merge');
+          merged = true;
+          menu = 'editor';
+        } else {
+          menu = { 0: 'file', 5: 'format', 6: 'download', 8: 'merge' }[args.x];
+          assert.ok(menu);
+        }
+        return state();
+      }
+      if (op === 'key') {
+        if (args.key === 'Enter' && focus === 'title') {
+          writes.push('rename');
+          if (applyTitle) activeTitle = pendingTitle;
+          focus = undefined;
+          if (lost) return { ...state(), state: 'error', reason: 'response_lost' };
+        } else if (args.key === 'Enter' && focus === 'address') selected = nameBox;
+        else assert.equal(args.key, 'Control+A');
+        return state();
+      }
+      if (op === 'type-text') {
+        if (focus === 'title') {
+          typedTitles.push(args.text);
+          pendingTitle = args.text;
+        } else {
+          assert.equal(focus, 'address');
+          nameBox = args.text;
+        }
+        return state();
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      const renamed = writes.includes('rename');
+      const mainMerge = merged ? '<mergeCells><mergeCell ref="A2:B2"/></mergeCells>' : '';
+      const otherMerge = '<mergeCells><mergeCell ref="' + (renamed && changedGeometry ? 'C2:E2' : 'C2:D2') + '"/></mergeCells>';
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Other" r:id="other"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c></row></sheetData>'
+          + mainMerge + '</worksheet>',
+        'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row><c r="A1"><v>'
+          + (renamed && changedCells ? '43' : '42') + '</v></c></row></sheetData>' + otherMerge + '</worksheet>',
+      });
+      await writeFile(filePath, bytes);
+      return { ...state(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    };
+    return { writes, typedTitles, navigated, run: (...requests) => executeWorkflow(command, parse(...requests), perform, { platform: 'linux' }) };
+  }
+
+  for (const lost of [false, true]) {
+    const browser = fixture({ lost });
+    const result = await browser.run(rename, merge, rename);
+    assert.deepEqual(result.batch, { requested: 3, verified: 3, applied: 2, steps: [
+      { request: 'updateSpreadsheetProperties', title, url: book, outcome: 'verified' },
+      { request: 'mergeCells', sheetId: 99, range: 'A2:B2', outcome: 'verified' },
+      { request: 'updateSpreadsheetProperties', title, url: book, outcome: 'unchanged' },
+    ] });
+    assert.deepEqual(browser.writes, ['rename', 'merge']);
+    assert.deepEqual(browser.typedTitles, [title], 'a lost response and repeated title never retype a name');
+    assert.equal(browser.navigated.length, 1);
+  }
+  const existing = fixture({ start: title });
+  assert.equal((await existing.run(rename)).batch.applied, 0);
+  assert.deepEqual(existing.writes, []);
+  assert.deepEqual(existing.typedTitles, []);
+  for (const options of [{ lost: true, applyTitle: false }, { changedCells: true }, { changedGeometry: true },
+    { lost: true, differentBook: true }]) {
+    const browser = fixture(options);
+    await assert.rejects(browser.run(rename, merge), error => error.code === 'EDITORS_ACTION_UNKNOWN'
+      && error.stage === 'spreadsheet_title_readback' && error.outcome === 'unknown'
+      && error.reference.url === book && error.reference.requestedTitle === title && error.batch.stoppedAt === 1);
+    assert.deepEqual(browser.writes, ['rename']);
+    assert.deepEqual(browser.typedTitles, [title]);
+  }
+});
+
 test('Sheets batch merge and unmerge pin one native range and verify the resulting workbook geometry', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-merge-batch-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
