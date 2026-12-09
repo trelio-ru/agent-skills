@@ -3454,6 +3454,16 @@ test('the materialized Drive connector search translates supported filters and p
   assert.equal((await run({ ...owned, special_filter_query_str: "'me' in owners", page_token: eligible.next_page_token })).code,
     'EDITORS_TARGET_UNVERIFIED');
 
+  const trashed = { topn: 1, query: 'Retired fixture', special_filter_query_str: "trashed = true and 'me' in owners" };
+  const inTrash = await run(trashed);
+  assert.equal(requestedQueries.at(-1), 'owner:me is:trashed Retired fixture');
+  assert.deepEqual(inTrash.items.map(item => item.url), [docUrl]);
+  assert.ok(inTrash.next_page_token);
+  const trashNext = await run({ ...trashed, page_token: inTrash.next_page_token });
+  assert.deepEqual(trashNext.items.map(item => item.url), [folderUrl]);
+  assert.equal((await run({ ...trashed, special_filter_query_str: "'me' in owners", page_token: inTrash.next_page_token })).code,
+    'EDITORS_TARGET_UNVERIFIED');
+
   const parentSearch = { topn: 1, special_filter_query_str: "'synthetic_folder_1234' in parents" };
   const inFolder = await run(parentSearch);
   assert.equal(inFolder.state, 'ready');
@@ -3489,6 +3499,7 @@ test('the materialized Drive connector search translates supported filters and p
     { best_effort_fetch: true }, { special_filter_query_str: "starred = true or 'me' in owners" },
     { special_filter_query_str: "'first@example.test' in owners and 'second@example.test' in owners" },
     { special_filter_query_str: "starred = true and visibility = 'anyoneWithLink'" },
+    { special_filter_query_str: 'starred = true and trashed = true' },
     { query: 'owner:another@example.test', special_filter_query_str: "'me' in owners" },
     { item_type: 'image', special_filter_query_str: "mimeType = 'application/vnd.google-apps.folder'" }]) {
     assert.equal((await run({ query, ...extra })).code, 'EDITORS_UI_UNSUPPORTED');

@@ -615,21 +615,25 @@ const driveSearchKinds = {
 };
 
 function nativeDriveSearchFilters(filter) {
-  let owner, starred = false, folder = false;
+  let owner, state, folder = false;
   for (const term of filter.trim().split(/\s+and\s+/iu)) {
     const identity = /^'(me|[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})'\s+in\s+owners$/u.exec(term);
+    const requestedState = /^(starred|trashed)\s*=\s*true$/u.exec(term)?.[1];
     if (identity) {
       // Independent owners in API q are conjunctive. The web People chip
       // may merge multiple identities, so admit only one distinct owner.
       if (owner && owner !== identity[1]) return null;
       owner = identity[1];
-    } else if (/^starred\s*=\s*true$/u.test(term)) starred = true;
-    else if (/^mimeType\s*=\s*'application\/vnd\.google-apps\.folder'$/u.test(term)) folder = true;
+    } else if (requestedState) {
+      // Do not assume two values of the same search operator compose as AND.
+      if (state && state !== requestedState) return null;
+      state = requestedState;
+    } else if (/^mimeType\s*=\s*'application\/vnd\.google-apps\.folder'$/u.test(term)) folder = true;
     else return null;
   }
   // Keep the entire query clause set or refuse it. API q is never pasted
   // into Google's web search and unsupported conditions cannot disappear.
-  return { folder, terms: [...(owner ? ['owner:' + owner] : []), ...(starred ? ['is:starred'] : [])] };
+  return { folder, terms: [...(owner ? ['owner:' + owner] : []), ...(state ? ['is:' + state] : [])] };
 }
 
 function literalText(value, limit = Infinity, allowEmpty = false) {
