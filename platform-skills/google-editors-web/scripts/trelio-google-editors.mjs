@@ -435,6 +435,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       const result = await executeWorkflow(operation, parsed.spec, perform, {
         driveCollectionControls, driveFolderDetails, labelledButton, internalOfficeExports, temporaryDownloads, sheetPdfExport,
+        internalDriveText: autoDriveRead && originalAttachment,
         controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, embeddedItemActions,
       });
       if (['trelio.browser-file/v1', 'trelio.browser-png-file/v1', 'trelio.visual-browser/v1'].includes(result.kind)) return result;

@@ -3478,8 +3478,9 @@ test('the materialized Drive connector search translates supported filters and p
     page_token: inFolder.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
   const rootParent = await run({ ...parentSearch, special_filter_query_str: "'root' in parents" });
   assert.equal(rootParent.url, 'https://drive.google.com/drive/my-drive');
+  assert.deepEqual((await run({ ...parentSearch, best_effort_fetch: true })).items.map(item => item.textFetch), ['host_required']);
   const beforeBadParent = requestedQueries.length;
-  for (const extra of [{ query }, { item_type: 'folder' }, { best_effort_fetch: true },
+  for (const extra of [{ query }, { item_type: 'folder' },
     { special_filter_query_str: "'synthetic_folder_1234' in parents and starred = true" }]) {
     assert.equal((await run({ ...parentSearch, ...extra })).code, 'EDITORS_UI_UNSUPPORTED');
   }
@@ -3496,7 +3497,7 @@ test('the materialized Drive connector search translates supported filters and p
 
   const beforeUnsupported = requestedQueries.length;
   for (const extra of [{ special_filter_query_str: 'trashed = false' }, { require_viewed_by_user: true },
-    { best_effort_fetch: true }, { special_filter_query_str: "starred = true or 'me' in owners" },
+    { special_filter_query_str: "starred = true or 'me' in owners" },
     { special_filter_query_str: "'first@example.test' in owners and 'second@example.test' in owners" },
     { special_filter_query_str: "starred = true and visibility = 'anyoneWithLink'" },
     { special_filter_query_str: 'starred = true and trashed = true' },
@@ -3506,6 +3507,167 @@ test('the materialized Drive connector search translates supported filters and p
   }
   assert.equal((await run({ query, topn: 1, limit: 1 })).code, 'EDITORS_SPEC_INVALID');
   assert.equal(requestedQueries.length, beforeUnsupported);
+});
+
+test('Drive legacy search hydrates verified text in the same owner without changing metadata pagination', async t => {
+  const command = 'search-drive';
+  const directory = await mkdtemp(join(tmpdir(), 'search-native-hydration-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const receipts = join(directory, 'attachments');
+  await mkdir(receipts);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE', 'ATTACHMENT_FILE',
+    'TEMPORARY_DOWNLOAD', 'INTERNAL_DRIVE_READ'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const exactDoc = docUrl + '?tab=t.fixture', protectedDoc = exactDoc + '&resourcekey=0-private-lookup';
+  const denied = 'https://docs.google.com/document/d/synthetic_denied_1234/edit?tab=t.fixture';
+  const deck = 'https://docs.google.com/presentation/d/synthetic_deck_1234/edit';
+  const book = sheetUrl.split('#')[0];
+  const txt = 'https://drive.google.com/file/d/synthetic_plain_1234/view';
+  const png = 'https://drive.google.com/file/d/synthetic_image_1234/view';
+  const xlsxMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const pptxMime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  const rows = [
+    { url: protectedDoc, reference: exactDoc, name: 'Same title', mime: 'text/plain', text: 'Verified doc 🎯', label: 'Plain Text (.txt)' },
+    { url: denied, reference: denied, name: 'Same title' },
+    { url: book, reference: sheetUrl, name: 'Workbook', mime: xlsxMime, label: 'Microsoft Excel (.xlsx)', bytes: fixtureArchive({
+      'xl/workbook.xml': '<workbook><sheets><sheet name="Budget" sheetId="1" r:id="r1"/>'
+        + '<sheet name="Hidden" state="hidden" sheetId="2" r:id="r2"/></sheets></workbook>',
+      'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="r1" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
+        + '<Relationship Id="r2" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+      'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="4"><c r="C4"><v>99</v></c></row></sheetData></worksheet>',
+      'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="1"><c r="A1"><v>123456</v></c></row></sheetData></worksheet>',
+    }) },
+    { url: deck, reference: deck, name: 'Deck', mime: pptxMime, label: 'Microsoft PowerPoint (.pptx)', bytes: fixtureArchive({
+      'ppt/presentation.xml': '<p:presentation><p:sldId r:id="r1"/></p:presentation>',
+      'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="r1" Type="urn:test/slide" Target="slides/slide1.xml"/></Relationships>',
+      'ppt/slides/slide1.xml': '<p:sld><a:p><a:r><a:t>Verified slide</a:t></a:r></a:p></p:sld>',
+    }) },
+    { url: txt, reference: txt, name: 'Plain.txt', mime: 'text/plain', text: 'Verified TXT' },
+    { url: png, reference: png, name: 'Preview.png' },
+    { url: folderUrl, reference: folderUrl, name: 'Folder' },
+  ];
+  function fixture({ switchOwner = false, veryLong = false } = {}) {
+    let url, menu, selected;
+    const opened = [], downloaded = [], files = [];
+    const el = (label, x, role) => ({ label, x, y: 1, role });
+    host.useFixture(async ({ operation, args, attachmentFilePolicy }) => {
+      if (operation === 'navigate') {
+        url = args.url;
+        menu = 0;
+        selected = undefined;
+        if (url !== undefined && !new URL(url).pathname.startsWith('/drive/search')) opened.push(url);
+      }
+      const frame = { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'native-owner', frameId: 'private-frame',
+        controls: [], text: '', nextOffset: null, nextControlsOffset: null, scanLimited: false };
+
+      if (new URL(url).pathname.startsWith('/drive/search')) {
+        const view = { ...frame, pageVerified: args.expectedPageUrl === url };
+        if (operation === 'click') {
+          selected = args.x;
+          return view;
+        }
+        if (operation === 'capture-copy-link') {
+          return { ...frame, kind: 'trelio.browser-copied-reference/v1', url: rows[selected - 1].url };
+        }
+        assert.ok(['navigate', 'read-text'].includes(operation), 'A catalogue page cannot download content');
+        if (args.controlView !== 'rows') return { ...view, controls: [el('Copy link', 90, 'button')] };
+        return { ...view, rowViewport: { top: 0, remaining: 0, height: 100, rowCount: rows.length },
+          controls: rows.map(({ name }, i) => ({ ...el(name, i + 1, 'row'), rowIndex: i + 1, selected: selected === i + 1 })) };
+      }
+
+      const row = rows.find(row => row.url === url);
+      assert.ok(row, 'Only the native copied link can open a file');
+      assert.ok(url !== png && url !== folderUrl, 'Folder and nontext binary are metadata only');
+      const view = { ...frame, documentReference: row.reference, title: row.name + ' - Google Drive' };
+      if (switchOwner && url === protectedDoc) return { ...view, sessionId: 'unrelated-owner' };
+      if (url === denied) return { ...frame, text: 'You need access' };
+      if (operation === 'click') {
+        assert.ok(url !== txt);
+        assert.equal(args.x, menu + 1);
+        menu++;
+        return view;
+      }
+      if (operation === 'download-attachment') {
+        if (url === txt) {
+          assert.deepEqual(attachmentFilePolicy, { origins: [] });
+          assert.equal(args.internalDriveRead, true);
+          assert.equal(args.temporaryMimeType, undefined);
+        } else {
+          assert.equal(menu, 2);
+          assert.equal(args.temporaryMimeType, row.mime);
+        }
+        downloaded.push(row.reference);
+        const filePath = join(receipts, `00000000-0000-4000-8000-${String(downloaded.length).padStart(12, '0')}.bin`);
+        files.push(filePath);
+        const bytes = row.bytes ?? Buffer.from(veryLong && url === protectedDoc ? '\\'.repeat(6500) : row.text);
+        await writeFile(filePath, bytes, { mode: 0o600 });
+        return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: view.sessionId, mimeType: row.mime,
+          filePath, sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+          expiresAt: Date.now() + 60_000 };
+      }
+      assert.ok(['navigate', 'read-text'].includes(operation));
+      const label = url === txt ? 'Download' : ['File', 'Download', row.label][menu];
+      const shown = !args.controlQuery || label.toLowerCase().includes(args.controlQuery.toLowerCase());
+      return { ...view, controls: shown ? [el(label, menu + 1, url === txt ? 'button' : 'menuitem')] : [] };
+    });
+    return { opened, downloaded, files };
+  }
+  const input = { query: 'Read through browser', topn: 7, best_effort_fetch: true };
+  const run = (spec = input) => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+  });
+  const complete = fixture();
+  const result = await run();
+  assert.equal(result.state, 'ready');
+  assert.deepEqual(result.items.map(item => item.textFetch),
+    ['verified', 'unavailable', 'verified', 'verified', 'verified', 'unsupported_type', 'unsupported_type']);
+  assert.deepEqual(result.items.map(item => item.text),
+    ['Verified doc 🎯', undefined, '["Budget"]\nC4\t99', 'Verified slide', 'Verified TXT', undefined, undefined]);
+  assert.equal(result.items[2].textScope, 'visible_workbook');
+  assert.equal(result.items[2].omittedHiddenSheets, 1);
+  assert.deepEqual(complete.opened, [protectedDoc, denied, book, deck, txt]);
+  assert.deepEqual(complete.downloaded, [exactDoc, sheetUrl, deck, txt]);
+  const printed = JSON.stringify(result);
+  for (const hidden of ['0-private-lookup', '123456', ...complete.files]) {
+    assert.ok(!printed.includes(hidden));
+  }
+  for (const path of complete.files) await assert.rejects(readFile(path), { code: 'ENOENT' });
+
+  const first = fixture();
+  const page = await run({ ...input, topn: 1 });
+  assert.ok(page.next_page_token);
+  const after = await run({ ...input, page_token: page.next_page_token });
+  assert.equal(after.next_page_token, null);
+  assert.equal(after.items.length, 6);
+  assert.ok(after.items.every(item => !Object.hasOwn(item, 'textFetch')));
+  assert.deepEqual(first.opened, [protectedDoc]);
+
+  const metadata = fixture();
+  const typed = await run({ ...input, item_type: 'document' });
+  assert.ok(typed.items.every(item => !Object.hasOwn(item, 'textFetch')));
+  assert.deepEqual((await run({ ...input, fetch_ttl: 0 })).items.map(item => item.textFetch), rows.map(() => 'deadline'));
+  assert.equal((await run({ ...input, fetch_ttl: -1 })).code, 'EDITORS_SPEC_INVALID');
+  assert.deepEqual(metadata.opened, []);
+
+  const changed = fixture({ switchOwner: true });
+  assert.deepEqual((await run()).items.map(item => item.textFetch), rows.map(() => 'session_changed'));
+  assert.deepEqual(changed.opened, [protectedDoc]);
+  assert.deepEqual(changed.downloaded, []);
+  const large = fixture({ veryLong: true });
+  const bounded = await run();
+  assert.equal(bounded.items[0].textFetch, 'budget');
+  assert.equal(Object.hasOwn(bounded.items[0], 'text'), false);
+  assert.equal(bounded.items[4].text, 'Verified TXT', 'shorter succeeding files still fit');
+  assert.deepEqual(large.downloaded, [exactDoc, sheetUrl, deck, txt]);
 });
 
 test('a Drive collection reports an empty result only after the expected page shows it', async () => {

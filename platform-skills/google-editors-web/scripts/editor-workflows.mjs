@@ -1765,20 +1765,23 @@ export function parseWorkflow(name, raw) {
       || fetchTtl !== undefined && !Number.isFinite(fetchTtl)
       || apiFilter != null && typeof apiFilter !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
     const limit = topn === undefined ? undefined : Math.min(topn, driveCollectionPageMaximum);
+    // Hydration belongs to the legacy first page. Explicit item types and
+    // continuations keep the connector's metadata-only behaviour.
+    const hydration = fetchText && itemType == null && cursor == null ? { hydrationSeconds: fetchTtl ?? 10 } : {};
+    if (hydration.hydrationSeconds < 0) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const parent = typeof apiFilter === 'string' && /^'([^']+)'\s+in\s+parents$/u.exec(apiFilter.trim())?.[1];
     if (parent && (parent === 'root' || nativeFileId.test(parent))) {
       // A folder's native list constrains membership to its direct children.
       // The list does not apply the search box's text or other restrictions.
-      if (query?.trim() || itemType != null || viewed || fetchText) {
+      if (query?.trim() || itemType != null || viewed) {
         throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
       }
-      return parseWorkflow('list-drive-folder-page', JSON.stringify({
+      return { ...parseWorkflow('list-drive-folder-page', JSON.stringify({
         url: copyFolderAddress(parent).url, page_size: limit, page_token: cursor ?? null,
-      }));
+      })), ...hydration };
     }
     const filters = apiFilter == null ? { terms: [] } : nativeDriveSearchFilters(apiFilter);
-    if (!filters || viewed || fetchText && itemType == null
-      || filters.folder && itemType != null && itemType !== 'folder') {
+    if (!filters || viewed || filters.folder && itemType != null && itemType !== 'folder') {
       throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
     }
     const searchItemType = filters.folder ? 'folder' : itemType ?? undefined;
@@ -1796,7 +1799,7 @@ export function parseWorkflow(name, raw) {
     }
     const targetQuery = operators.length ? [...operators, query?.trim()].filter(Boolean).join(' ') : query;
     return { ...parseWorkflow(name, JSON.stringify({ query: targetQuery, limit, cursor: cursor ?? undefined })),
-      connectorPage: true, ...(searchItemType ? { searchItemType } : {}) };
+      connectorPage: true, ...(searchItemType ? { searchItemType } : hydration) };
   }
   const sharedDrives = name === 'list-shared-drives';
   if (sharedDrives || driveCollectionCommands.includes(name)) {
@@ -7139,7 +7142,7 @@ async function scrollDriveRows(editor, frame, deltaY, controlView = 'rows') {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
-async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = {}) {
+async function driveOrderedPage(editor, opened, spec, { includeLinks = true, navigationLinks } = {}) {
   editor.stage = 'drive_rows';
   const folder = spec.kind === 'drive-folder';
   const allowedKinds = driveSearchKinds[spec.searchItemType];
@@ -7280,7 +7283,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
   // linked page, every URL comes from the same native single-row selection
   // used by Search and Recent. A failed selection cannot yield a partial page.
   if (includeLinks && (!folder || spec.includeLinks === true)) {
-    const readReference = driveReferenceReader(editor);
+    const readReference = driveReferenceReader(editor, navigationLinks);
     for (const [index, { name, rowIndex }] of items.entries()) {
       items[index] = { ...items[index], ...await readReference(name, rowIndex, count) };
     }
@@ -7347,7 +7350,7 @@ async function selectDriveRow(editor, name, rowIndex, expectedCount) {
   return { selectedFrame: await verifySelected(), verifySelected };
 }
 
-async function driveRowReference(editor, name, rowIndex, expectedCount) {
+async function driveRowReference(editor, name, rowIndex, expectedCount, navigationLinks) {
   const { verifySelected } = await selectDriveRow(editor, name, rowIndex, expectedCount);
   // The host binds the intercepted Copy Link result to the exact visible
   // list and fresh click. No new tabs, Drive mutations or clipboard read.
@@ -7357,16 +7360,19 @@ async function driveRowReference(editor, name, rowIndex, expectedCount) {
   if (receipt.kind !== 'trelio.browser-copied-reference/v1') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const target = editorLink(receipt.url);
   await verifySelected();
+  // Keep the copied resource key only in the private navigation for this
+  // result. The public row, cursor and error receipts use the canonical URL.
+  navigationLinks?.set(rowIndex, target.navigationUrl ?? target.url);
   return { kind: target.kind, name, rowIndex, id: target.id, url: target.url };
 }
 
-function driveReferenceReader(editor) {
+function driveReferenceReader(editor, navigationLinks) {
   let reopenEachRow = false;
   const reopenList = async () => openDriveList(editor, await editor.reopen(), true);
   return async (name, rowIndex, count) => {
     if (reopenEachRow) await reopenList();
     try {
-      return await driveRowReference(editor, name, rowIndex, count);
+      return await driveRowReference(editor, name, rowIndex, count, navigationLinks);
     } catch (error) {
       if (reopenEachRow || error.browser?.reason !== 'clipboard_empty') throw error;
       // Drive can stop sending clipboard receipts in an open listing.
@@ -7374,7 +7380,7 @@ function driveReferenceReader(editor) {
       // This retries reading a row link only, including after a file write.
       reopenEachRow = true;
       await reopenList();
-      return driveRowReference(editor, name, rowIndex, count);
+      return driveRowReference(editor, name, rowIndex, count, navigationLinks);
     }
   };
 }
@@ -9318,9 +9324,89 @@ async function readDriveProfile(editor) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
+async function readDriveSearchText(source, url, ordinaryFile) {
+  const { operation, spec } = parseDriveFetch(JSON.stringify({ url }));
+  const perform = async (operation, args) => {
+    const frame = await source.perform(operation, args);
+    if (typeof frame?.sessionId === 'string' && frame.sessionId !== source.sessionId) {
+      // Check even refusals and wait replies, before they can be classified
+      // as an ordinary per-file failure or cause another navigation.
+      throw new EditorFailure('EDITORS_SESSION_CHANGED', 'drive_search_text');
+    }
+    return frame;
+  };
+  const file = new Editor(perform, spec, source.platform, true);
+  file.sessionId = source.sessionId;
+  file.temporaryDownloads = source.temporaryDownloads;
+  file.controlMatchEnabled = source.controlMatchEnabled;
+  file.stage = 'document_navigation';
+  const opened = file.verifyTitle(await file.reopen());
+  if (ordinaryFile) {
+    return readDriveOriginalText(file, await downloadDriveOriginal(file, true));
+  }
+  file.stage = 'document_read';
+  return readDirectDocument(operation, file, spec, false, opened);
+}
+
+function driveSearchTextFits(page) {
+  // The host carries the structured result and its text serialization in a
+  // 40 kB envelope. Reserve 4 kB for the surrounding skill response.
+  const body = JSON.stringify(page);
+  return Buffer.byteLength(body) + Buffer.byteLength(JSON.stringify(body)) <= 36_000;
+}
+
+async function hydrateDriveSearch(editor, opened, spec, internalDriveText) {
+  const navigationLinks = new Map();
+  const page = await driveOrderedPage(editor, opened, spec, { navigationLinks });
+  const until = performance.now() + spec.hydrationSeconds * 1000;
+  let stopped;
+  // Metadata and its continuation are fixed before opening any individual
+  // file. Finish an admitted native read and its temporary file handling
+  // before spending the remaining budget on another navigation.
+  for (const [index, row] of page.items.entries()) {
+    row.textFetch = stopped ?? 'deadline';
+    if (stopped || performance.now() >= until) continue;
+    const ordinaryFile = row.kind === 'drive-file';
+    const readableType = row.kind !== 'drive-folder' && (!ordinaryFile || /\.txt$/iu.test(row.name));
+    if (!readableType) {
+      row.textFetch = 'unsupported_type';
+      continue;
+    }
+    if (ordinaryFile ? !internalDriveText : !editor.temporaryDownloads) {
+      row.textFetch = 'host_required';
+      continue;
+    }
+    const url = navigationLinks.get(row.rowIndex);
+    try {
+      const result = await readDriveSearchText(editor, url, ordinaryFile);
+      if (typeof result.text !== 'string' || result.nextOffset != null) {
+        row.textFetch = 'too_large';
+        continue;
+      }
+      page.items[index] = { ...row, textFetch: 'verified', text: result.text, textRepresentation: result.representation,
+        ...(result.scope === 'visible_workbook' && { textScope: result.scope, omittedHiddenSheets: result.omittedHiddenSheets,
+          omittedChartTabs: result.omittedChartTabs }) };
+      if (!driveSearchTextFits(page)) {
+        // Keep the exact row and continue: a later short result can fit
+        // even when the previous complete text did not.
+        row.textFetch = 'budget';
+        page.items[index] = row;
+      }
+    } catch (error) {
+      if (error?.code === 'EDITORS_SESSION_CHANGED') stopped = 'session_changed';
+      else if (['EDITORS_DOCUMENT_BLOCKED', 'EDITORS_MANUAL_INPUT_REQUIRED', 'EDITORS_BROWSER_UNAVAILABLE'].includes(error?.code)) {
+        stopped = 'browser_unavailable';
+      }
+      row.textFetch = stopped ?? (error?.code === 'EDITORS_RESULT_TOO_LARGE' ? 'too_large' : 'unavailable');
+    }
+  }
+  return page;
+}
+
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
-  internalOfficeExports = false, temporaryDownloads = false, sheetPdfExport = true, controlMatchEnabled = false,
+  internalOfficeExports = false, temporaryDownloads = false, internalDriveText = false, sheetPdfExport = true,
+  controlMatchEnabled = false,
   selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true, embeddedItemActions = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -9422,6 +9508,9 @@ export async function executeWorkflow(name, spec, perform, {
     return uploadDriveFile(editor, opened, spec);
   }
   if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
+  if (name === 'search-drive' && spec.hydrationSeconds !== undefined) {
+    return hydrateDriveSearch(editor, opened, spec, internalDriveText);
+  }
   if (name === 'list-drive-folder-page' || driveCollectionCommands.includes(name) || spec.collection) {
     return driveOrderedPage(editor, opened, spec);
   }
