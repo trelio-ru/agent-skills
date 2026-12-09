@@ -2428,7 +2428,8 @@ test('native slide links map to PPTX positions only while the browser order is u
     'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
       + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
     'ppt/slides/slide2.xml': '<p:sld><a:p><a:t>First</a:t></a:p></p:sld>',
-    'ppt/slides/slide1.xml': '<p:sld show="0"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/></p:nvSpPr>'
+    'ppt/slides/slide1.xml': '<p:sld show="0"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="225588"/>'
+      + '</a:solidFill></p:bgPr></p:bg><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Body"/></p:nvSpPr>'
       + '<p:txBody><a:p><a:r><a:t>Body comes first</a:t></a:r></a:p></p:txBody></p:sp>'
       + '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Heading"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
       + '<p:txBody><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:txBody></p:sp>'
@@ -2467,10 +2468,12 @@ test('native slide links map to PPTX positions only while the browser order is u
     assert.throws(() => parse(invalid), { code: 'EDITORS_TARGET_INVALID' });
   }
   for (const invalid of [{ ...connector, slide_object_id: 2 }, { ...connector, slide_object_id: 'id.second' },
-    { ...connector, url }, { ...connector, slide: 2 }, { ...connector, view: 'tables' }]) {
+    { ...connector, url }, { ...connector, slide: 2 }, { ...connector, view: 'all' }, { ...connector, view: 'page', offset: -1 }]) {
     assert.throws(() => parse(invalid), { code: 'EDITORS_SPEC_INVALID' });
   }
 
+  assert.equal(parse({ ...connector, view: 'properties' }).view, 'properties');
+  assert.equal(parse({ ...connector, view: 'elements' }).view, 'elements');
   let page = 'editor', mapReads = 0, downloads = 0, orderChanges = false, miscount = false;
   let useOrderedItems = false, orderedFault;
   const orderedOffsets = [];
@@ -2516,6 +2519,7 @@ test('native slide links map to PPTX positions only while the browser order is u
   const read = (options = {}) => executeWorkflow(command, parse({ url, view: 'outline', ...options }), perform,
     { orderedItemsEnabled: useOrderedItems });
   const rewriteFixture = () => writeFile(filePath, bytes);
+  const background = { source: 'slide', kind: 'solid', baseColor: { rgb: '#225588' } };
   assert.deepEqual((await read()).items, [{ slide: 2, title: 'Second', slideId: 'second', url }]);
   await rewriteFixture();
   assert.deepEqual(await read({ includePageSize: true }), {
@@ -2525,7 +2529,7 @@ test('native slide links map to PPTX positions only while the browser order is u
   });
   await rewriteFixture();
   assert.deepEqual((await read({ view: 'properties' })).items, [
-    { slide: 2, isSkipped: true, background: null, slideId: 'second', url },
+    { slide: 2, isSkipped: true, background, slideId: 'second', url },
   ]);
   await rewriteFixture();
   assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'elements' }), perform), {
@@ -2540,6 +2544,22 @@ test('native slide links map to PPTX positions only while the browser order is u
     ],
   });
   await rewriteFixture();
+  const pageCommand = parseCommand([command, '--spec', JSON.stringify({ ...connector, view: 'page', offset: 2 })]);
+  const before = downloads;
+  assert.deepEqual(await executeWorkflow(pageCommand.operation, pageCommand.spec, perform), {
+    representation: 'pptx_export', coordinateUnit: 'emu', nextOffset: null,
+    slide: 2, objectId: 'second', pageType: 'SLIDE', url, slideProperties: { isSkipped: true }, exportedBackground: background,
+    pageSize: { width: { magnitude: 12192000, unit: 'EMU' }, height: { magnitude: 6858000, unit: 'EMU' } },
+    items: [
+      { slide: 2, kind: 'table', exportId: '4', name: 'Same table',
+        transform: { offset: { x: -15, y: 22 }, size: { width: 90, height: 50 } } },
+      { slide: 2, kind: 'group', exportId: '5' },
+      { slide: 2, kind: 'table', exportId: '6', parentExportId: '5', name: 'Same table',
+        transform: { offset: { x: 90, y: 22 }, size: { width: 90, height: 50 } } },
+    ],
+  });
+  assert.equal(downloads - before, 1);
+  await rewriteFixture();
   assert.deepEqual(await executeWorkflow(command, parse({ url, view: 'notes' }), perform), {
     representation: 'pptx_export', nextOffset: null,
     items: [{ slide: 2, title: 'Second', slideId: 'second', url, notesText: 'Confirm & introduce\nQuestions' }],
@@ -2547,7 +2567,7 @@ test('native slide links map to PPTX positions only while the browser order is u
   await rewriteFixture();
   orderChanges = true;
   mapReads = 0;
-  await assert.rejects(executeWorkflow(command, parse({ url, view: 'notes' }), perform), /EDITORS_EXPORT_UNVERIFIED/u);
+  await assert.rejects(executeWorkflow(pageCommand.operation, pageCommand.spec, perform), /EDITORS_EXPORT_UNVERIFIED/u);
   await rewriteFixture();
   orderChanges = false;
   miscount = true;

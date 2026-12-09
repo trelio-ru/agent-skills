@@ -1594,8 +1594,7 @@ function* exportedSlideElements(tree, slide, seen = new Set(), parentExportId) {
   }
 }
 
-export function exportedPresentationPageSize(archive) {
-  const read = openOfficeParts(archive);
+function presentationPageSize(read) {
   const presentation = first(read('ppt/presentation.xml'), 'p:presentation');
   if (!presentation) invalid();
   const [size, duplicate] = nodes(presentation.inner, 'p:sldSz');
@@ -1606,6 +1605,10 @@ export function exportedPresentationPageSize(archive) {
   const width = integer(size.attributes.cx), height = integer(size.attributes.cy);
   if (duplicate || !width || !height) invalid();
   return { width: { magnitude: width, unit: 'EMU' }, height: { magnitude: height, unit: 'EMU' } };
+}
+
+export function exportedPresentationPageSize(archive) {
+  return presentationPageSize(openOfficeParts(archive));
 }
 
 function* presentationSlideParts(read, slide, expectedCount) {
@@ -1641,6 +1644,19 @@ export function exportedSlideSkipStates(archive, expectedCount) {
     // master parts do not determine whether Google skips this position.
     return slideSkipState(slide);
   });
+}
+
+export function exportedSlidePage(archive, position, expectedCount) {
+  const read = openOfficeParts(archive);
+  const slide = completePresentationParts(read, expectedCount)[position - 1];
+  if (!slide) throw Error('EDITORS_RANGE_INVALID');
+  // Parse the properties and element tree from the same internal slide
+  // part so the page can't combine records from different snapshots.
+  const xml = read(slide.file);
+  return {
+    ...exportedSlideProperties(read, slide.file, xml), pageSize: presentationPageSize(read),
+    elements: exportedSlideElements(slideShapeTree(xml, 'p:sld'), position),
+  };
 }
 
 export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {

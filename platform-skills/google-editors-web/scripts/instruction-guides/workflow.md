@@ -66,6 +66,7 @@ PNG. Продолжение по `offset`. Слайд сверяй визуал�
 `read-presentation-structure` принимает `presentation_id` или `presentation_url`
 и `fields: "presentationId,title,pageSize,slides(objectId,pageType)"`.
 Маска `slides(objectId,slideProperties(isSkipped))` читает пропуск из PPTX.
+`slide_object_id` и `view: "page"` дают свойства и объекты одного слайда.
 
 `create-presentation {title}`, `rename-file` по точной ссылке файла.
 `export-file` — `pptx`, `odp`, `pdf` через меню Google.

@@ -3,7 +3,7 @@ import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, p
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
-  exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideSkipStates,
+  exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlidePage, exportedSlideSkipStates,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -325,12 +325,16 @@ function connectorSlideTarget(presentationId, presentationUrl, slideId) {
   return exactNativeSlide(connectorPresentationSource(reference), presentationId, slideId);
 }
 
+const presentationReadViews = ['slides', 'outline', 'tables', 'elements', 'notes', 'properties', 'layout'];
+
 function parseConnectorSlide(spec) {
-  const { presentation_id: presentationId, presentation_url: presentationUrl, slide_object_id: slideId, ...extra } = spec;
-  if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const { presentation_id: presentationId, presentation_url: presentationUrl, slide_object_id: slideId,
+    view = 'slides', offset, ...extra } = spec;
+  if (Object.keys(extra).length || !presentationReadViews.includes(view) && view !== 'page'
+    || offset !== undefined && !batchIndex(offset)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   // The direct PPTX reader verifies the active slide, not a local slide
   // position or an identifier assigned to an object inside the archive.
-  return { ...connectorSlideTarget(presentationId, presentationUrl, slideId), slideId, view: 'slides' };
+  return { ...connectorSlideTarget(presentationId, presentationUrl, slideId), slideId, view, ...(offset === undefined ? {} : { offset }) };
 }
 
 const slideThumbnailPixels = { SMALL: 200, MEDIUM: 800, LARGE: 1600 };
@@ -1771,7 +1775,7 @@ export function parseWorkflow(name, raw) {
   if (structural) {
     const views = name === 'read-document-structure' ? ['blocks', 'text', 'tables', 'footnotes', 'headers-footers', 'text-runs', 'sections']
       : name === 'read-workbook-structure' ? ['named-ranges']
-      : ['slides', 'outline', 'tables', 'elements', 'notes', 'properties', 'layout'];
+      : presentationReadViews;
     if (Object.hasOwn(spec, 'view') && !views.includes(spec.view)
       || ['footnotes', 'headers-footers', 'text-runs', 'sections'].includes(spec.view)
         && (Object.hasOwn(spec, 'paragraph') || Object.hasOwn(spec, 'exportedIndexWithin'))
@@ -7496,7 +7500,7 @@ async function readConnectorPresentation(editor, spec, opened, orderedItems) {
 }
 
 async function readPresentationStructure(editor, spec, orderedItems) {
-  const representation = { representation: 'pptx_export', ...(['elements', 'tables'].includes(spec.view) && { coordinateUnit: 'emu' }) };
+  const representation = { representation: 'pptx_export', ...(['elements', 'tables', 'page'].includes(spec.view) && { coordinateUnit: 'emu' }) };
   const resultPage = (archive, items) => ({
     ...representation,
     ...pageExport(items, spec.offset),
@@ -7517,6 +7521,14 @@ async function readPresentationStructure(editor, spec, orderedItems) {
   const position = spec.slideId === undefined ? spec.slide : activePosition;
   editor.stage = 'document_read';
   const archive = await exportVerifiedSlides(editor, order, orderedItems);
+  if (spec.view === 'page') {
+    const { isSkipped, background, pageSize, elements } = exportedSlidePage(archive, activePosition, order.total);
+    // Native Page identity comes from the signed filmstrip. The elements'
+    // IDs and their local geometry describe the Office export only.
+    return { ...representation, ...pageExport(elements, spec.offset), objectId: order.selectedId, pageType: 'SLIDE',
+      url: `${spec.url}#slide=id.${order.selectedId}`, slide: activePosition,
+      ...(isSkipped !== null && { slideProperties: { isSkipped } }), pageSize, exportedBackground: background };
+  }
   const items = exportedPresentationStructure(archive, position, spec.view, order.total);
   function* withGoogleIds() {
     for (const item of items) {
