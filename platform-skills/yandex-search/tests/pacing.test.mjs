@@ -27,6 +27,9 @@ async function fixture(t) {
       if (input.operation === 'read-text' && input.args.readLinkedItems) {
         return JSON.parse(env.TRELIO_TEST_SEARCH_PAGE);
       }
+      if (input.operation === 'read-text' && input.args.query === 'ничего не нашлось') {
+        return JSON.parse(env.TRELIO_TEST_EMPTY_PAGE || '{}');
+      }
       return input;
     }
   `);
@@ -154,6 +157,23 @@ test('regional pages keep the same unfiltered URL in search, setup and resume', 
   }
 });
 
+test('signed Yandex policy selects web cards and their primary links, excluding typed widgets and ads', async t => {
+  const { env } = await fixture(t);
+  const { linkedItemPolicy: policy } = await run(['open', '--target', 'search'], env);
+  assert.match(policy.item, /li\.serp-item:has\(\.Organic,/u);
+  assert.match(policy.link, /a\.OrganicTitle-Link\[href\]/u);
+  assert.match(policy.link, /\.organic__title-wrapper > a\[href\]/u);
+  assert.doesNotMatch(policy.link, /\bh[23]\b/u);
+  for (const selector of [
+    '[data-fast-name="neuro_answer"]', '[data-fast-name="related_discovery"]',
+    '[data-fast-name^="adv_"]', '[aria-label="Промо"]', 'https://yabs.yandex.ru/',
+  ]) assert.ok(policy.exclude.includes(selector), selector);
+  // The host validates every signed CSS selector against this bound.
+  for (const key of ['root', 'item', 'link', 'exclude', 'nextLink']) {
+    assert.ok(policy[key].length <= 384, key);
+  }
+});
+
 test('ordered hits are returned only for the requested committed search page', async t => {
   const { env } = await fixture(t);
   const url = 'https://yandex.ru/search/?text=audio+test&lr=2&p=1';
@@ -163,8 +183,8 @@ test('ordered hits are returned only for the requested committed search page', a
   ];
   const baseline = { state: 'ready', sessionId: 'session', frameId: 'frame', pageUrl: url,
     linkedItems: { state: 'complete', items: rows, nextUrl: url.replace('p=1', 'p=2') } };
-  const read = observation => run(['read-search-page', '--input-stdin'],
-    { ...env, TRELIO_TEST_SEARCH_PAGE: JSON.stringify(observation) },
+  const read = (observation, empty) => run(['read-search-page', '--input-stdin'],
+    { ...env, TRELIO_TEST_SEARCH_PAGE: JSON.stringify(observation), TRELIO_TEST_EMPTY_PAGE: JSON.stringify(empty) },
     Readable.from([Buffer.from(JSON.stringify({ text: 'audio test', regionId: 2, page: 2 }))]));
   const received = await read(baseline);
   assert.equal(received.state, 'ready');
@@ -174,6 +194,26 @@ test('ordered hits are returned only for the requested committed search page', a
   assert.equal(received.nextPage, 3);
   assert.equal(received.frameId, 'frame');
   assert.deepEqual(received.organicResults, rows.map((row, i) => ({ positionOnPage: i + 1, ...row })));
+  const quickAnswer = { title: 'Быстрый ответ ИИ', url: 'https://yandex.ru/alice/?example=1' };
+  const article = { title: quickAnswer.title, url: 'https://results.example/interview' };
+  const mixed = await read({ ...baseline, linkedItems: {
+    ...baseline.linkedItems, items: [rows[0], quickAnswer, rows[1], article],
+  } });
+  assert.equal(mixed.state, 'ready');
+  assert.deepEqual(mixed.organicResults, [...rows, article].map((row, i) => ({ positionOnPage: i + 1, ...row })));
+  const emptyList = { state: 'complete', items: [] };
+  assert.equal((await read({ ...baseline, linkedItems: emptyList })).state, 'incomplete');
+  assert.equal((await read({ ...baseline, linkedItems: { ...emptyList, items: [quickAnswer] } })).state, 'incomplete');
+  const emptyLabel = { ...baseline, frameId: 'visible-empty', text: 'По вашему запросу ничего не нашлось' };
+  const withoutLinks = { ...baseline, linkedItems: emptyList };
+  const emptyResults = await read(withoutLinks, emptyLabel);
+  assert.equal(emptyResults.state, 'ready');
+  assert.equal(emptyResults.frameId, 'visible-empty');
+  assert.deepEqual(emptyResults.organicResults, []);
+  for (const patch of [{ sessionId: 'other' }, { pageUrl: url.replace('lr=2', 'lr=213') }]) {
+    assert.equal((await read(withoutLinks, { ...emptyLabel, ...patch })).state, 'incomplete');
+  }
+  assert.equal((await read({ ...withoutLinks, linkedItems: { ...emptyList, state: 'partial' } }, emptyLabel)).state, 'incomplete');
   for (const pageUrl of [url + '&rstr=-2', url + '&within=0', url.replace('lr=2', 'lr=98546'),
     url.replace('&lr=2', ''), url.replace('audio+test', 'another+query'), url.replace('&p=1', ''),
     url + '&p=1', url.replace('yandex.ru', 'other.example')]) {

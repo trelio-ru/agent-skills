@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "yandex-search",
-    "version": "1.3.0",
-    "summary": "Региональная выдача с пагинацией и проверенным адресом страницы. Органические результаты доступны в порядке выдачи.",
+    "version": "1.3.1",
+    "summary": "Точнее отделяет органические карточки от спецблоков, рекламы и быстрых ответов ИИ в региональной выдаче Яндекса.",
     "routingSummary": "Search Yandex by region and page, read ordered organic results, and discuss follow-up questions with Alice AI in the managed browser."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.3.0",
+    "version": "1.3.1",
     "minimumHostVersion": "3.40.26",
     "entrypoint": {
       "path": "trelio-yandex-search.mjs",

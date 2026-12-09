@@ -24,16 +24,27 @@ const manualCompletion = {
     }))),
   },
 };
-// Project only the main result link in each rendered card. Sponsored links
-// can be explicit Yandex redirects even if the promo mark is an image. Some
-// special blocks do not have a primary web-result title at all.
+// The result list also contains service widgets and related searches. Use the
+// provider's web-result containers, then select only the primary title link.
+// The host still marks a recognized card with a missing or ambiguous link as
+// partial. A body heading, sitelink or recommendation cannot become its rank.
 const linkedItemPolicy = {
   origin: new URL(targets.search).origin,
   paths: searchPaths,
   root: '#search-result',
-  item: ':scope > li.serp-item',
-  link: 'h2 a[href], h3 a[href], a[href]:has(h2), a[href]:has(h3)',
-  exclude: ':has(a[href^="https://yabs.yandex.ru/"],a[href^="https://yandex.ru/an/count/"],[aria-label="Промо"],[class*="AdvRsyaOrganic"])',
+  item: ':scope > li.serp-item:has(.Organic,.OrganicTitle,.OrganicTitle-Link,.organic__title-wrapper)',
+  link: 'a.OrganicTitle-Link[href], .OrganicTitle a.Link[href], .organic__title-wrapper > a[href]',
+  // Ads can use the organic layout. Keep the existing destination and label
+  // checks, and exclude Yandex's explicitly typed widgets even when they have
+  // an organic-looking title link.
+  exclude: [
+    '[data-fast-name="neuro_answer"]',
+    '[data-fast-name="related_discovery"]',
+    '[data-fast-name^="adv_"]',
+    '[data-fast-name="direct"]',
+    '[data-fast-name="serp-adv"]',
+    ':has(a[href^="https://yabs.yandex.ru/"],a[href^="https://yandex.ru/an/count/"],[aria-label="Промо"],[aria-label="Реклама"],[class*="AdvRsyaOrganic"])',
+  ].join(','),
   nextLink: 'a[aria-label="Следующая страница"], a[rel="next"]',
 };
 
@@ -131,12 +142,19 @@ function searchPageResult(result, requested) {
   }
   const observed = observedSearchPage(pageUrl, requested);
   if (!observed) return { ...identity, state: 'incomplete', reason: 'search_scope_mismatch' };
-  const evidence = { ...identity, page: observed.page, regionId: observed.regionId, device: 'desktop',
-    organicResults: linkedItems.items.map((item, index) => ({ positionOnPage: index + 1, ...item })) };
+  // Some layouts put the quick AI answer into a web-result-shaped card.
+  // Match its label and provider route together so articles about Alice
+  // and ordinary search results hosted by Yandex remain eligible.
+  const organicResults = linkedItems.items.filter(({ title, url }) =>
+    !(/^(?:Быстрый ответ ИИ|Ответ Алисы)$/iu.test(title)
+      && /^https:\/\/(?:www\.)?(?:yandex\.ru|ya\.ru)\/alice(?:[/?#]|$)/iu.test(url)))
+    .map((item, index) => ({ positionOnPage: index + 1, ...item }));
+  const evidence = { ...identity, page: observed.page, regionId: observed.regionId, device: 'desktop', organicResults };
   const next = new URL(requested);
   next.searchParams.set('p', String(observed.page));
   if (observed.regionId !== null) next.searchParams.set('lr', String(observed.regionId));
-  if (linkedItems.state !== 'complete' || linkedItems.nextUrl && !observedSearchPage(linkedItems.nextUrl, next.href)) {
+  if (linkedItems.state !== 'complete' || !organicResults.length
+    || linkedItems.nextUrl && !observedSearchPage(linkedItems.nextUrl, next.href)) {
     return { ...evidence, state: 'incomplete', reason: 'search_page_incomplete' };
   }
   return { ...evidence, state: 'ready', reason: 'none',
@@ -178,7 +196,24 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
     // Read the current committed page without dispatching another query.
     // A redirect, expanded filter, blocked page or missing results cannot
     // attest ranks for the requested region and page.
-    return searchPageResult(await runVisual('read-text', { readLinkedItems: true }), requested);
+    const observation = await runVisual('read-text', { readLinkedItems: true });
+    const parsed = searchPageResult(observation, requested);
+    const { linkedItems, pageUrl, sessionId } = observation;
+    const scope = observation.state === 'ready' && observedSearchPage(pageUrl, requested);
+    if (!scope || !sessionId || !linkedItems || linkedItems.items.length || linkedItems.nextUrl
+      || linkedItems.state === 'partial') return parsed;
+
+    // The host's linked-item projection deliberately has no body text.
+    // Read the explicit empty-state label on the same public search page
+    // before treating zero recognized cards as a legitimate empty result.
+    const empty = await runVisual('read-text', { query: 'ничего не нашлось' });
+    if (empty.state !== 'ready' || empty.sessionId !== sessionId || !empty.frameId
+      || !observedSearchPage(empty.pageUrl, requested)
+      || !/по вашему запросу ничего не нашлось|ничего не нашлось по вашему запросу/iu.test(empty.text ?? '')) {
+      return parsed;
+    }
+    return { schemaVersion: 1, sessionId, frameId: empty.frameId, pageUrl: empty.pageUrl,
+      ...scope, device: 'desktop', organicResults: [], state: 'ready', reason: 'none' };
   } else if (operation === 'open' || operation === 'setup') {
     const target = args.target || 'chat';
     let url = targets[target];
