@@ -2673,6 +2673,7 @@ test('comments read the exact editor panel and group replies before issuing a bo
   assert.deepEqual(first.items[0].replies, [{ author: 'Other Reviewer', displayedTime: '13:20 Сегодня', text: 'Reply text' }]);
   assert.equal(first.items[0].anchorText, 'Вкладка 1\n·\nЦелевая фраза');
   assert.equal(first.items[0].state, 'Открытое');
+  assert.equal(Object.hasOwn(first, 'nextPageToken'), false);
   const rest = await run({ limit: 2, cursor: first.nextCursor });
   assert.deepEqual(rest.items.map(item => item.comment.text), ['Another comment', 'Last comment']);
   assert.equal(rest.nextCursor, null);
@@ -2755,12 +2756,14 @@ test('ordinary Drive comments use the exact preview and read only proved comment
   assert.equal(first.kind, 'drive-file');
   assert.equal(first.items[0].comment.text, 'Current comment');
   assert.equal(first.items[0].replies[0].text, 'Reply');
+  assert.equal(first.nextPageToken, first.nextCursor);
   assert.deepEqual(firstView.operations, ['more', 'show']);
   const nextView = run({ url, id, page_token: first.nextCursor }, { shown: true });
   const next = await nextView.result;
   assert.equal(next.items[0].state, 'Решено');
   assert.equal(next.items[0].comment.text, 'Resolved comment');
   assert.equal(next.nextCursor, null);
+  assert.equal(next.nextPageToken, null);
   assert.deepEqual(nextView.operations, ['more', 'dismiss_menu']);
   const foreign = run({ id }, { foreign: true });
   await assert.rejects(foreign.result, /EDITORS_TARGET_UNVERIFIED/u);
@@ -2777,6 +2780,87 @@ test('ordinary Drive comments use the exact preview and read only proved comment
   assert.throws(() => parser(command, { id, limit: 21 }), /EDITORS_SPEC_INVALID/u);
   assert.equal(parser(command, { id, page_size: 100 }).limit, 20);
   assert.throws(() => parser(command, { id, include_deleted: true }), /EDITORS_UI_UNSUPPORTED/u);
+});
+
+test('the materialized comment CLI accepts typed editor IDs and keeps the browser page token bound to the exact file', async t => {
+  const command = 'read-file-comments';
+  const directory = await mkdtemp(join(tmpdir(), 'editor-comment-connector-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'LIST_ITEMS', 'LABELLED_BUTTON'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const run = spec => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+  });
+  const id = 'synthetic_comments_native_01', opener = 'https://drive.google.com/open?id=' + id;
+  for (const [prefix, kind, scope] of [['document', 'document', 'All tabs'],
+    ['spreadsheet', 'spreadsheets', 'All sheets'], ['presentation', 'presentation', 'All slides']]) {
+    const idField = prefix + '_id', urlField = prefix + '_url';
+    const canonical = `https://docs.google.com/${kind}/d/${id}/edit`;
+    const wrongKind = `https://docs.google.com/${kind === 'document' ? 'spreadsheets' : 'document'}/d/${id}/edit`;
+    const navigated = [];
+    let url = canonical, redirect = canonical, sessionId = 'private', reads = 0;
+    host.useFixture(async ({ operation, args }) => {
+      if (operation === 'navigate') {
+        navigated.push(args.url);
+        url = args.url === opener ? redirect : args.url;
+      } else {
+        assert.equal(operation, 'read-text', 'an already visible discussion panel needs only observation');
+      }
+      const list = args.controlView === 'list-items';
+      if (list) {
+        reads++;
+        assert.equal(args.controlQuery, 'Comment status:');
+      }
+      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, documentReference: url,
+        title: 'Review', frameId: 'native', scanLimited: false, nextControlsOffset: null,
+        text: list ? '' : `All comments\nFor you\nAll types\n${scope}`,
+        controls: list ? ['First', 'Second'].map((text, index) => ({
+          role: 'listitem', itemTop: 16 + index * 80, x: 110, y: 120 + 80 * index,
+          label: 'Comment status: Open. Author: Reviewer. Replies: 0.',
+          itemText: `Reviewer\n13:05 Today\n${text}`,
+        })) : [], ...(list ? { listViewport: { top: 0, remaining: 0, height: 240 } } : {}) };
+    });
+    const first = await run({ [idField]: id, page_size: 1 });
+    assert.equal(first.state, 'ready', JSON.stringify(first));
+    assert.equal(first.kind, kind);
+    assert.equal(first.url, canonical);
+    assert.deepEqual(first.items[0].comment, { author: 'Reviewer', displayedTime: '13:05 Today', text: 'First' });
+    assert.equal(first.items[0].id, undefined);
+    assert.ok(first.nextPageToken);
+    assert.equal(first.nextPageToken, first.nextCursor);
+    assert.deepEqual(navigated, [opener]);
+    const second = await run({ [idField]: id, [urlField]: canonical, page_size: 1, page_token: first.nextPageToken });
+    assert.equal(second.state, 'ready');
+    assert.equal(second.items[0].comment.text, 'Second');
+    assert.equal(second.nextPageToken, null);
+    assert.equal(navigated.at(-1), canonical);
+    assert.equal((await run({ [urlField]: id })).items.length, 2);
+    assert.equal(navigated.at(-1), opener);
+    const beforeInvalid = navigated.length;
+    for (const [input, code] of [
+      [{ [idField]: id, [urlField]: wrongKind }, 'EDITORS_TARGET_INVALID'],
+      [{ [idField]: id, [urlField]: canonical.replace(id, 'synthetic_conflicting_comment_id') }, 'EDITORS_TARGET_INVALID'],
+      [{ [idField]: id, url: canonical }, 'EDITORS_SPEC_INVALID'],
+      [{ [idField]: id, include_deleted: true }, 'EDITORS_UI_UNSUPPORTED'],
+    ]) assert.equal((await run(input)).code, code);
+    assert.equal(navigated.length, beforeInvalid);
+    const beforeRedirect = reads;
+    for (redirect of [wrongKind, canonical.replace(id, 'synthetic_redirected_comment_id')]) {
+      assert.equal((await run({ [idField]: id })).code, 'EDITORS_TARGET_UNVERIFIED');
+    }
+    assert.equal(reads, beforeRedirect, 'a resolver mismatch stops before reading any comments');
+    sessionId = 'unrelated-comment-owner';
+    assert.equal((await run({ [urlField]: canonical, page_token: first.nextPageToken })).code, 'EDITORS_TARGET_UNVERIFIED');
+  }
 });
 
 test('Sheets comment batch binds one publication click to the selected cell and verifies the entire discussion delta', async () => {

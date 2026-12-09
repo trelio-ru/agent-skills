@@ -113,8 +113,7 @@ metadata:
   `thumbnail_size` (`SMALL`/`MEDIUM`/`LARGE`). `url` без размера — оригинал.
 - Версии файла Диска — `list-drive-file-versions`, `fetch-drive-file-version`,
   `upload-drive-file-version` с `{fileId, file_uri, folderUrl?}` или `{url, file, folderUrl?}`.
-- `read-file-comments` читает обсуждения по `url` или `id`.
-  Для продолжения передай `nextCursor` в той же сессии.
+- `read-file-comments` — `url`, `id` или поля коннектора из `guides`.
 - `bulk-update-file-comments` для Sheets: `parameters.skillInput` с `url` или
   `id` и до 20 `comments:[{content,sheet_cell_range:"'Лист 1'!C7"}]`.
   Одна ячейка и одна строка до 512 символов. Сверка — `read-file-comments`.

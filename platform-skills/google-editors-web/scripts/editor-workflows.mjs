@@ -360,8 +360,35 @@ function parseExportSpec({ url, id, format, mime_type: mimeType, title, print_la
   return { ...options, id: link?.id ?? id, url: open.href, openByDriveId: true };
 }
 
-function parseFileComments({ url, id, title, page_size: pageSize, page_token: pageToken, include_deleted: includeDeleted,
-  limit = pageSize, cursor = pageToken ?? undefined, ...extra }) {
+const commentEditorAddresses = [
+  ['document', 'document_id', 'document_url'],
+  ['spreadsheets', 'spreadsheet_id', 'spreadsheet_url'],
+  ['presentation', 'presentation_id', 'presentation_url'],
+];
+const connectorCommentPaging = ['page_size', 'page_token', 'include_deleted'];
+
+function parseFileComments(input) {
+  const typed = commentEditorAddresses.find(([, id, url]) => Object.hasOwn(input, id) || Object.hasOwn(input, url));
+  const connectorComments = Boolean(typed) || connectorCommentPaging.some(key => Object.hasOwn(input, key));
+  let kind;
+  if (typed) {
+    const [expectedKind, idKey, urlKey] = typed;
+    const { [idKey]: id, [urlKey]: url, ...pagination } = input;
+    if (Object.keys(pagination).some(key => !connectorCommentPaging.includes(key))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    // The URL field of each typed connector also admits a raw ID. Retain
+    // the expected editor kind even when Drive must resolve that ID first.
+    kind = expectedKind;
+    if (typeof url === 'string' && nativeFileId.test(url)) {
+      if (id != null && id !== url) throw new EditorFailure('EDITORS_TARGET_INVALID');
+      input = { ...pagination, id: url };
+    } else {
+      input = { ...pagination, id, url };
+    }
+  }
+  const { url, id, title, page_size: pageSize, page_token: pageToken, include_deleted: includeDeleted,
+    limit = pageSize, cursor = pageToken ?? undefined, ...extra } = input;
   if (Object.keys(extra).length || url == null && id == null || url != null && typeof url !== 'string'
     || id != null && (typeof id !== 'string' || !nativeFileId.test(id)) || title !== undefined && typeof title !== 'string'
     || pageSize !== undefined && limit !== pageSize || pageToken != null && cursor !== pageToken
@@ -373,9 +400,10 @@ function parseFileComments({ url, id, title, page_size: pageSize, page_token: pa
   if (includeDeleted) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'file_comments');
   // The connector supplies a maximum, so a larger page_size can continue
   // with the browser's cursor. The legacy limit keeps its declared bounds.
-  const options = { title, limit: limit === undefined ? undefined : Math.min(limit, 20), cursor };
-  if (url == null) return { ...options, id, url: `${DRIVE}/open?id=${id}`, openByDriveId: true };
-  const link = editorLink(url);
+  const options = { title, limit: limit === undefined ? undefined : Math.min(limit, 20), cursor,
+    ...(connectorComments ? { connectorComments } : {}) };
+  if (url == null) return { ...options, ...(kind ? { kind } : {}), id, url: `${DRIVE}/open?id=${id}`, openByDriveId: true };
+  const link = editorLink(url, kind);
   if (link.kind === 'drive-folder' || id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
   return { ...options, ...link };
 }
@@ -5028,9 +5056,10 @@ async function openDriveDiscussion(editor) {
 async function readFileCommentsFromTarget(editor, spec) {
   const opened = await editor.reopen();
   if (spec.openByDriveId) {
-    // The resolver checked the exact ID before discovering the native route.
-    // Pin that session and the resolved file for all following observations.
-    spec = parseFileComments({ url: opened.documentReference, title: spec.title, limit: spec.limit, cursor: spec.cursor });
+    // The resolver checked the exact ID and any expected editor kind.
+    // Retain the requested pagination shape when pinning the native route.
+    spec = { ...parseFileComments({ url: opened.documentReference, title: spec.title, limit: spec.limit, cursor: spec.cursor }),
+      connectorComments: spec.connectorComments };
     const resolved = new Editor(editor.perform, spec, editor.platform);
     resolved.controlMatchEnabled = editor.controlMatchEnabled;
     resolved.pinSession(opened);
@@ -5042,6 +5071,8 @@ async function readFileCommentsFromTarget(editor, spec) {
 
 async function readFileComments(editor, opened, spec) {
   editor.stage = 'file_comments';
+  const page = (items, nextCursor) => ({ kind: spec.kind, url: editor.url, items, nextCursor,
+    ...(spec.connectorComments ? { nextPageToken: nextCursor } : {}) });
   let pane = opened;
   const drivePreview = spec.kind === 'drive-file';
   let controlQuery;
@@ -5076,7 +5107,7 @@ async function readFileComments(editor, opened, spec) {
   const frame = await observeCards();
   if (!drivePreview && !frame.controls.length && !frame.scanLimited && !cursor
     && /^(?:Start a discussion|Начните обсуждение)$/mu.test(pane.text)) {
-    return { kind: spec.kind, url: editor.url, items: [], nextCursor: null };
+    return page([], null);
   }
   const { ordered, moreInPanel } = await readSidePanelCards(editor, observeCards, frame, target);
   const prefixHash = count => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url,
@@ -5086,8 +5117,8 @@ async function readFileComments(editor, opened, spec) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   const end = Math.min(target, ordered.length);
-  return { kind: spec.kind, url: editor.url, items: ordered.slice(after, end).map(discussionCard),
-    nextCursor: moreInPanel || end < ordered.length ? `${end}.${prefixHash(end)}` : null };
+  return page(ordered.slice(after, end).map(discussionCard),
+    moreInPanel || end < ordered.length ? `${end}.${prefixHash(end)}` : null);
 }
 
 // Whole-book snapshots let read-back distinguish a single new thread even
