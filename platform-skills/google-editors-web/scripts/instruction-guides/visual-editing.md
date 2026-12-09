@@ -126,6 +126,7 @@ ID книги. Переданный в ссылке gid должен совпа�
 и `requests:[{replaceAllText:{containsText:{text,matchCase:true},replaceText,tabsCriteria?}}]`.
 `tabsCriteria:{tabIds:[tabId]}` задаёт одну вкладку. Без него — все вкладки.
 Область едина для пакета. Перед кликом сверь число совпадений, после — полный TXT.
+`insertText.endOfSegmentLocation:{tabId}` вставляет в конец тела той же вкладки.
 
 Для отказа браузера до замены сохраняй код и этап. `document_observation` означает проверку текущей вкладки, `document_navigation` – открытие нужной вкладки, `baseline_export` – чтение текста до правки, `replace_dialog` – подготовку формы. Исход `not_dispatched` фиксирует, что клик «Заменить» ещё не отправлялся. Проверки сохранения по-прежнему относятся к `readback`.
 

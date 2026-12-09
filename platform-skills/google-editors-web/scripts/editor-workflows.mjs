@@ -1263,16 +1263,21 @@ function parseConnectorDocumentBatch({ document_id: id, document_url: url, reque
       }
       const [[kind, step]] = Object.entries(request);
       const isDeletion = kind === 'deleteContentRange';
-      if (!batchRecord(step, isDeletion ? ['range'] : ['text', 'location'])) {
+      if (!batchRecord(step, isDeletion ? ['range'] : ['text', 'location', 'endOfSegmentLocation'])) {
         throw new EditorFailure('EDITORS_SPEC_INVALID');
       }
-      const position = isDeletion ? step.range : step.location;
-      if (!batchRecord(position, isDeletion ? ['startIndex', 'endIndex', 'tabId', 'segmentId'] : ['index', 'tabId', 'segmentId'])
+      const atBodyEnd = Object.hasOwn(step, 'endOfSegmentLocation');
+      if (atBodyEnd && Object.hasOwn(step, 'location')) throw new EditorFailure('EDITORS_SPEC_INVALID');
+      const position = isDeletion ? step.range : atBodyEnd ? step.endOfSegmentLocation : step.location;
+      const positionKeys = ['tabId', 'segmentId'];
+      if (isDeletion) positionKeys.push('startIndex', 'endIndex');
+      else if (!atBodyEnd) positionKeys.push('index');
+      if (!batchRecord(position, positionKeys)
         || (position.segmentId != null && position.segmentId !== '')) throw new EditorFailure('EDITORS_SPEC_INVALID');
       const { index, startIndex, endIndex } = position;
       const validPosition = isDeletion
         ? positiveInteger(startIndex) && positiveInteger(endIndex) && endIndex > startIndex && endIndex - startIndex <= 512
-        : positiveInteger(index) && nativeDocumentInsertionText(step.text);
+        : (atBodyEnd || positiveInteger(index)) && nativeDocumentInsertionText(step.text);
       if (!validPosition) throw new EditorFailure('EDITORS_SPEC_INVALID');
       // The API otherwise defaults to the first tab. The selected tab in a
       // share URL is not evidence that it is the stock request's first tab.
@@ -1280,7 +1285,8 @@ function parseConnectorDocumentBatch({ document_id: id, document_url: url, reque
         throw new EditorFailure('EDITORS_TARGET_INVALID');
       }
       tabId = position.tabId;
-      return isDeletion ? { range: { startIndex, endIndex } } : { index, text: step.text };
+      if (isDeletion) return { range: { startIndex, endIndex } };
+      return { ...(atBodyEnd ? { atBodyEnd } : { index }), text: step.text };
     });
     const target = bindDocumentTab(link ?? editorLink(`${EDITORS}/document/d/${source}/edit`, 'document'), tabId);
     return { ...target, positionalEdits };
@@ -4493,8 +4499,14 @@ function verifyDocumentParagraphStartStyle(layout, index, run, stage) {
   }
 }
 
-function planDocumentInsertion(before, { index, anchor, text: inserted }, stage) {
-  const { paragraphIndex, offset: end } = documentParagraphPosition(before.paragraphs, index);
+function planDocumentInsertion(before, { index, atBodyEnd, anchor, text: inserted }, stage) {
+  // The initial section occupies index 0. Counting each paragraph's UTF-16
+  // text and terminator locates the last newline, even if TXT omits it.
+  // Compute this for the current ordered baseline, including earlier steps.
+  const insertionIndex = atBodyEnd
+    ? before.paragraphs.reduce((length, paragraph) => length + paragraph.length + 1, 0)
+    : index;
+  const { paragraphIndex, offset: end } = documentParagraphPosition(before.paragraphs, insertionIndex);
   const paragraph = before.layout[paragraphIndex];
   if (!paragraph || anchor !== undefined && (end < anchor.length || paragraph.text.slice(end - anchor.length, end) !== anchor)) {
     throw new EditorFailure('EDITORS_RANGE_INVALID', stage);

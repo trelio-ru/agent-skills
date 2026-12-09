@@ -1267,6 +1267,46 @@ test('connector insertText can prepend a unique anchor at a verified paragraph b
   assert.equal(altered.state().writes, 1);
 });
 
+test('connector insertText resolves endOfSegmentLocation against the current exact tab body', async t => {
+  const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const normal = { insertText: { text: '+', location: { index: 3, tabId } } };
+  const append = (text, position = { segmentId: '', tabId }) => ({ insertText: { text, endOfSegmentLocation: position } });
+  const input = requests => ({ document_url: url, requests });
+  const cli = await documentInputCli(t, command);
+  const fixture = (initial, options) => docsFixture(t, { initial, openedReference: url, targetReference: url,
+    searchScope: 'All Tabs', namedSearchScope: true, internalText: true, neighbor: initial,
+    exportDocx: text => plainWordFixture(text, '', paragraph => wordRunFixture(paragraph, '<w:b/>')), ...options });
+
+  for (const [invalid, code] of [
+    [append('suffix', { tabId, segmentId: 'header' }), 'EDITORS_SPEC_INVALID'],
+    [append('suffix', {}), 'EDITORS_TARGET_INVALID'],
+    [append('suffix', { tabId: 't.other' }), 'EDITORS_TARGET_INVALID'],
+    [append('new\nparagraph'), 'EDITORS_SPEC_INVALID'],
+    [{ insertText: { ...append('suffix').insertText, location: { index: 1, tabId } } }, 'EDITORS_SPEC_INVALID'],
+  ]) assert.throws(() => parseWorkflow(command, JSON.stringify(input([normal, invalid]))), { code });
+
+  const initial = '𝄞 head\n\nLast🚲';
+  const exact = await fixture(initial, { errorAfterClick: 2 });
+  const result = await cli(exact, input([normal, append(' and 💡'), append('!', { tabId })]));
+  assert.equal(result.outcome, 'verified');
+  assert.deepEqual(result.batch, { requested: 3, verified: 3, insertedCodeUnits: 9 });
+  assert.equal(exact.state().document, '𝄞+ head\n\nLast🚲 and 💡!');
+  assert.equal(exact.state().writes, 3);
+  assert.equal(exact.neighbor(), initial);
+
+  for (const [baseline, code] of [
+    ['first\nend\n', 'EDITORS_UI_UNSUPPORTED'],
+    ['end\nend', 'EDITORS_TARGET_AMBIGUOUS'],
+  ]) {
+    const unsupported = await fixture(baseline);
+    const stopped = await cli(unsupported, input([append(' suffix')]));
+    assert.equal(stopped.code, code);
+    assert.equal(stopped.stage, 'batch_preflight');
+    assert.equal(stopped.batch.stepOutcome, 'not_dispatched');
+    assert.equal(unsupported.state().writes, 0);
+  }
+});
+
 test('connector insertText and deleteContentRange share ordered exact indices and preserve direct style', async t => {
   const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
   const insert = (index, text, target = tabId) => ({ insertText: { text, location: { index, tabId: target } } });
@@ -1282,7 +1322,7 @@ test('connector insertText and deleteContentRange share ordered exact indices an
     [insert(15, 'x', 't.other'), 'EDITORS_TARGET_INVALID'],
     [{ insertText: { text: 'x', location: { index: 15 } } }, 'EDITORS_TARGET_INVALID'],
     [{ insertText: { text: 'x', location: { index: 15, tabId, segmentId: 'header' } } }, 'EDITORS_SPEC_INVALID'],
-    [{ insertText: { text: 'x', endOfSegmentLocation: { tabId } } }, 'EDITORS_SPEC_INVALID'],
+    [{ insertText: { text: 'x', endOfSegmentLocation: { tabId, index: 15 } } }, 'EDITORS_SPEC_INVALID'],
     [{ ...insert(15, 'x'), ...drop(33, 37) }, 'EDITORS_SPEC_INVALID'],
   ]) assert.throws(() => parseWorkflow(command, JSON.stringify({ ...input, requests: [edits[0], invalid] })), { code });
 
