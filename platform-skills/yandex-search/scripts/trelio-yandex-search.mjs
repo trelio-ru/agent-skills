@@ -24,6 +24,10 @@ const manualCompletion = {
     }))),
   },
 };
+const primaryTitleLink = 'a.OrganicTitle-Link[href]';
+const translationProxyLink = '[href^="https://tr-page.yandex.ru/translate?"]';
+const originalTitleLink = `${primaryTitleLink}:not(${translationProxyLink})`;
+
 // The result list also contains service widgets and related searches. Use the
 // provider's web-result containers, then select only the primary title link.
 // The host still marks a recognized card with a missing or ambiguous link as
@@ -37,9 +41,12 @@ const linkedItemPolicy = {
   // If a primary title is present, a secondary link from the same heading
   // must not make that card ambiguous.
   link: [
-    'a.OrganicTitle-Link[href]',
-    ':scope:not(:has(a.OrganicTitle-Link[href])) .OrganicTitle a.Link[href]',
-    ':scope:not(:has(a.OrganicTitle-Link[href],.OrganicTitle a.Link[href])) .organic__title-wrapper > a[href]',
+    // A translated result can display the translated heading and the original
+    // heading in the same card. Retain the original when it is present in
+    // this card and leave a translation-only card readable.
+    `${primaryTitleLink}:not(:scope:has(${originalTitleLink}) ${translationProxyLink})`,
+    `:scope:not(:has(${primaryTitleLink})) .OrganicTitle a.Link[href]`,
+    `:scope:not(:has(${primaryTitleLink},.OrganicTitle a.Link[href])) .organic__title-wrapper > a[href]`,
   ].join(','),
   // Ads can use the organic layout. Keep the existing destination and label
   // checks, and exclude Yandex's explicitly typed widgets even when they have

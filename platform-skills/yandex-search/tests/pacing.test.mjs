@@ -162,6 +162,7 @@ test('signed Yandex policy selects web cards and their primary links, excluding 
   const { linkedItemPolicy: policy } = await run(['open', '--target', 'search'], env);
   assert.match(policy.item, /li\.serp-item:has\(\.Organic,/u);
   assert.match(policy.link, /a\.OrganicTitle-Link\[href\]/u);
+  assert.match(policy.link, /:not\(:scope:has\(a\.OrganicTitle-Link\[href\]:not\(\[href\^="https:\/\/tr-page\.yandex\.ru\/translate\?"\]\)\) \[href\^="https:\/\/tr-page\.yandex\.ru\/translate\?"\]\)/u);
   assert.match(policy.link, /\.organic__title-wrapper > a\[href\]/u);
   assert.match(policy.link, /:scope:not\(:has\(a\.OrganicTitle-Link\[href\]\)\) \.OrganicTitle a\.Link\[href\]/u);
   assert.doesNotMatch(policy.link, /\bh[23]\b/u);
