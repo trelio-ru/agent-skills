@@ -1363,10 +1363,13 @@ test('rename and create use the protected title field, verify saved state and re
   for (const [name, input] of [
     ['rename-file', { url: docUrl, newTitle: 'New title' }],
     ['create-document', { title: 'New title' }],
+    ['create-file', { mime_type: 'application/vnd.google-apps.document', title: 'New title', parent_folder_id: null }],
   ]) {
-    const fake = await docsFixture(t, { createPage: name === 'create-document' });
-    const output = await executeWorkflow(name, parseWorkflow(name, JSON.stringify(input)), fake.perform);
-    assert.deepEqual(output, { outcome: 'verified', title: 'New title', url: docUrl });
+    const fake = await docsFixture(t, { createPage: name !== 'rename-file' });
+    const { spec } = parseCommand([name, '--spec', JSON.stringify(input)]);
+    const output = await executeWorkflow(name, spec, fake.perform);
+    assert.deepEqual(output, { outcome: 'verified', title: 'New title', url: docUrl,
+      ...(name === 'create-file' ? { id: 'synthetic_document_1234', kind: 'document' } : {}) });
     assert.equal(fake.currentTitle(), 'New title');
     assert.equal(fake.state().navigations, 2);
   }
@@ -1429,18 +1432,21 @@ const presentationUrl = 'https://docs.google.com/presentation/d/synthetic_deck_1
 const folderUrl = 'https://drive.google.com/drive/folders/synthetic_folder_1234';
 const parser = (name, spec) => parseWorkflow(name, JSON.stringify(spec));
 
-test('editor creation in a Drive folder requires the new ID in that exact folder', async t => {
+test('editor creation by native MIME requires the new ID in the exact Drive folder', async t => {
   const title = 'Shared title';
   const wrongUrl = docUrl.replace('document_1234', 'different_document_1234');
   const indexedFolder = folderUrl.replace('/drive/folders/', '/drive/u/0/folders/');
-  for (const [command, kind, app, blank, suffix, url] of [
-    ['create-document', 'document', 'Google Docs', 'Blank document', 'Google Docs', docUrl],
-    ['create-spreadsheet', 'spreadsheets', 'Google Sheets', 'Blank spreadsheet', 'Google Sheets', sheetUrl],
-    ['create-presentation', 'presentation', 'Google Slides', 'Blank presentation', 'Google Slides', presentationUrl],
+  for (const [legacy, mime, kind, app, blank, url] of [
+    ['create-document', 'document', 'document', 'Google Docs', 'Blank document', docUrl],
+    ['create-spreadsheet', 'spreadsheet', 'spreadsheets', 'Google Sheets', 'Blank spreadsheet', sheetUrl],
+    ['create-presentation', 'presentation', 'presentation', 'Google Slides', 'Blank presentation', presentationUrl],
   ]) await t.test(kind, async () => {
+    const command = 'create-file';
+    const request = { title, mime_type: 'application/vnd.google-apps.' + mime, parent_folder_id: 'synthetic_folder_1234' };
+    const { spec } = parseCommand([command, '--spec', JSON.stringify(request)]);
+    assert.deepEqual(spec, parser(legacy, { title, folderUrl }));
+    assert.equal(spec.folder.url, folderUrl);
     for (const placed of [true, false]) {
-      const spec = parser(command, { title, folderUrl });
-      assert.equal(spec.folder.url, folderUrl);
       let page = 'folder', currentTitle = 'Untitled', frameId, serial = 0, selected = 0, creates = 0;
       const rows = placed ? [wrongUrl, url] : [wrongUrl];
       const links = [];
@@ -1463,7 +1469,7 @@ test('editor creation in a Drive folder requires the new ID in that exact folder
         frameId = 'create-in-folder-' + ++serial;
         return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'native-folder-owner', frameId,
           documentReference: editing ? url : indexedFolder,
-          title: editing ? currentTitle + ' - ' + suffix : 'Fixture - Google Drive',
+          title: editing ? currentTitle + ' - ' + app : 'Fixture - Google Drive',
           text: '', scanLimited: false,
           nextControlsOffset: !args.controlQuery && ['menu', 'submenu'].includes(page) ? 40 : null,
           ...(args.controlView === 'rows' ? { rowViewport: { rowCount: rows.length, top: 0, remaining: 0, height: 100 } } : {}),
@@ -1508,6 +1514,12 @@ test('editor creation in a Drive folder requires the new ID in that exact folder
     }
   });
   assert.throws(() => parser('create-document', { title, folderUrl: docUrl }), /EDITORS_TARGET_INVALID/u);
+  const native = { title, mime_type: 'application/vnd.google-apps.document', parent_folder_id: null };
+  for (const extra of [{ mime_type: 'text/plain' }, { mime_type: 'constructor' }, { parent_folder_id: folderUrl }, { folderUrl }]) {
+    assert.throws(() => parser('create-file', { ...native, ...extra }), /EDITORS_SPEC_INVALID/u);
+  }
+  assert.equal((await runEditors(['create-file', '--spec', JSON.stringify(native)],
+    { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
 });
 
 test('whole-editor copies use the native menu for each type and return only the new ID', async t => {

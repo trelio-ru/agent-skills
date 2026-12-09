@@ -92,13 +92,10 @@ metadata:
 - `move-drive-file` принимает `{url, sourceFolderUrl, destinationFolderUrl}`.
   Источник может быть `root`.
 - `trash-drive-file {url, folderUrl?}` отправляет точный файл в Корзину.
-- `create-document`, `create-spreadsheet`, `create-presentation` —
-  `{title, folderUrl?}`. В выбранной папке используют «Создать» и сверяют новый ID.
-- `copy-file` и `create-presentation-from-template` принимают
-  `{url, newTitle?, destinationFolderUrl?}`. Шаблон — ссылка или ID.
-  Цель — ссылка, ID или `root`. Для обычного файла задай `sourceFolderUrl`.
-  Его цель `root` допустима внутри корня. При `unknown` сверь `reference`
-  и обе папки. Вопрос Google о доступе решает пользователь.
+- `create-file` — `{mime_type, title, parent_folder_id?}`. В папке сверяет новый ID.
+- `copy-file` — `{url, new_title?, parent_folder?}`. Для обычного файла добавь `sourceFolderUrl`.
+- `create-presentation-from-template` — `template_presentation_id`/`template_presentation_url`,
+  `title?`, `parent_folder_id?`. При `unknown` сверь `reference` и обе папки.
 - `duplicate-sheet-in-new-spreadsheet` — `{url, sheet, newTitle, newSheetName?}`
   или `spreadsheet_id`/`spreadsheet_url`, `source_sheet_name`, `new_file_name`,
   `new_sheet_name?`. При `null` сохраняется имя вкладки.

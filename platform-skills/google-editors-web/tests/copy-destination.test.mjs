@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
-import { runEditors } from '../scripts/trelio-google-editors.mjs';
+import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
 
 const root = 'https://drive.google.com/drive/my-drive';
 const folderId = 'intended_destination_01';
@@ -532,7 +532,14 @@ test('copy and template placement retain the exact ID even with an existing same
     ['copy-file', { wrongDestination: true }, folder],
   ]) await t.test(command + ' ' + JSON.stringify(options) + ' ' + destinationFolderUrl, async () => {
     const { perform, trace, original, copied, other, viewer } = copyFixture(command, options);
-    const spec = parse(command, { url: original, newTitle: title, destinationFolderUrl });
+    const rawParent = destinationFolderUrl === 'root' ? 'root' : command === 'copy-file' && options.wrongReadback ? folder : folderId;
+    const legacy = { url: original, newTitle: title, destinationFolderUrl: rawParent };
+    const input = command === 'copy-file' ? { url: original, new_title: title, parent_folder: rawParent }
+      : destinationFolderUrl === 'root' ? legacy
+      : { template_presentation_url: original, template_presentation_id: sourceId, title, parent_folder_id: folderId };
+    const { spec } = parseCommand([command, '--spec', JSON.stringify(input)]);
+    assert.deepEqual(spec, parse(command, legacy));
+    assert.equal(spec.destinationFolder.url, destinationFolderUrl === 'root' ? root : folder);
     const run = executeWorkflow(command, spec, perform, { driveCollectionControls: true, driveRootPicker: true });
     if (options.wrongDestination) {
       await assert.rejects(run, { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
@@ -564,4 +571,24 @@ test('copy and template placement retain the exact ID even with an existing same
     assert.deepEqual(trace.moves, destinationFolderUrl === 'root' ? [] : [{ from: viewer, idOfDestination: folderId }]);
     assert.equal(trace.confirms, 0, 'placement never approves a separate sharing change');
   });
+});
+
+test('native copy arguments preserve optional defaults and reject conflicting source or destination locators', () => {
+  const source = editorUrl('presentation', sourceId);
+  const command = 'create-presentation-from-template';
+  assert.deepEqual(parse(command, { template_presentation_id: sourceId, template_presentation_url: null,
+    title: null, parent_folder_id: null }), parse(command, { url: source }));
+  const keyed = source + '?resourcekey=synthetic-key#slide=id.one';
+  const selected = parse(command, { template_presentation_id: sourceId, template_presentation_url: keyed });
+  assert.equal(selected.url, source);
+  assert.equal(selected.navigationUrl, source + '?resourcekey=synthetic-key');
+  assert.throws(() => parse(command, { template_presentation_id: sourceId, template_presentation_url: editorUrl('presentation', otherId) }),
+    /EDITORS_TARGET_INVALID/u);
+  for (const extra of [{ template_presentation_id: source }, { parent_folder_id: folder }, { destinationFolderUrl: folder }]) {
+    assert.throws(() => parse(command, { template_presentation_id: sourceId, ...extra }), /EDITORS_SPEC_INVALID/u);
+  }
+  assert.deepEqual(parse('copy-file', { url: source, new_title: null, parent_folder: null }), parse('copy-file', { url: source }));
+  assert.deepEqual(parse('copy-file', { url: source, new_title: title, parent_folder: 'root' }),
+    parse('copy-file', { url: source, newTitle: title, destinationFolderUrl: 'root' }));
+  assert.throws(() => parse('copy-file', { url: source, new_title: title, newTitle: 'Conflicting title' }), /EDITORS_SPEC_INVALID/u);
 });

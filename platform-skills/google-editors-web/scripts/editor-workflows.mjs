@@ -352,7 +352,7 @@ function parseFileComments({ url, id, title, page_size: pageSize, page_token: pa
 export const workflowCommands = Object.freeze([
   'inspect-file', 'find-document-text', 'replace-document-text', 'replace-document-text-batch', 'delete-document-range',
   'insert-document-text', 'read-document', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows', 'export-file',
-  'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
+  'create-file', 'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'write-sheet-formulas', 'show-document-tabs', 'copy-document',
   'insert-sheet-rows', 'insert-sheet-columns',
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
@@ -425,6 +425,11 @@ const fields = {
   'duplicate-sheet-in-new-spreadsheet': ['sheet', 'newTitle', 'newSheetName'],
 };
 const createKind = { 'create-document': 'document', 'create-spreadsheet': 'spreadsheets', 'create-presentation': 'presentation' };
+const createMimeKind = {
+  'application/vnd.google-apps.document': 'document',
+  'application/vnd.google-apps.spreadsheet': 'spreadsheets',
+  'application/vnd.google-apps.presentation': 'presentation',
+};
 const driveEditorMenus = {
   document: {
     groups: ['Google Docs', 'Google Документы'],
@@ -696,6 +701,29 @@ export function parseWorkflow(name, raw) {
     }
     spec = { url, newTitle };
   }
+  if (name === 'copy-file' && ['new_title', 'parent_folder'].some(key => Object.hasOwn(spec, key))) {
+    const { url, new_title: title, parent_folder: parent, sourceFolderUrl, ...extra } = spec;
+    if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    // Both shapes reach the existing copy and placement checks. Ordinary
+    // Drive files still require the skill's explicit source folder.
+    spec = { url, ...(title == null ? {} : { newTitle: title }),
+      ...(parent == null ? {} : { destinationFolderUrl: parent }), ...(sourceFolderUrl === undefined ? {} : { sourceFolderUrl }) };
+  }
+  if (name === 'create-presentation-from-template' && ['template_presentation_id', 'template_presentation_url',
+    'parent_folder_id'].some(key => Object.hasOwn(spec, key))) {
+    const { template_presentation_id: id, template_presentation_url: url, parent_folder_id: parent, title, ...extra } = spec;
+    if (Object.keys(extra).length || id != null && (typeof id !== 'string' || !nativeFileId.test(id))
+      || url != null && typeof url !== 'string' || id == null && url == null
+      || parent != null && (typeof parent !== 'string' || !nativeFileId.test(parent))) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const source = url ?? id;
+    // A template ID and link must name the same presentation. Pass the
+    // original address on so the copy workflow can preserve its resource key.
+    if (id != null && (nativeFileId.test(source) ? source : editorLink(source, 'presentation').id) !== id) {
+      throw new EditorFailure('EDITORS_TARGET_INVALID');
+    }
+    spec = { url: source, ...(title == null ? {} : { newTitle: title }),
+      ...(parent == null ? {} : { destinationFolderUrl: parent }) };
+  }
   if (name === 'read-drive-metadata' && ['access', 'trash'].includes(spec.view)) {
     if (Object.keys(spec).some(key => !['url', 'view', 'title'].includes(key)) || typeof spec.url !== 'string'
       || (Object.hasOwn(spec, 'title') && typeof spec.title !== 'string')) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -803,6 +831,16 @@ export function parseWorkflow(name, raw) {
     if (page.href.length > 1536) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const kind = sharedDrives ? 'drive-shared-drives' : search ? 'drive-search' : 'drive-recent';
     return { ...spec, kind, url: page.href, collection: true };
+  }
+  if (name === 'create-file') {
+    const { mime_type: mime, title, parent_folder_id: parent, ...extra } = spec;
+    if (Object.keys(extra).length || typeof mime !== 'string' || !Object.hasOwn(createMimeKind, mime)
+      || parent != null && (typeof parent !== 'string' || !nativeFileId.test(parent))) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const kind = createMimeKind[mime];
+    if (!validNewTitle(title, kind)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    // An admitted raw folder ID opens the same verified folder route used by
+    // the editor-specific commands. The folder UI and final row prove placement.
+    return { kind, newTitle: title, ...(parent == null ? {} : { folder: copyFolderAddress(parent) }) };
   }
   if (Object.hasOwn(createKind, name)) {
     const kind = createKind[name];
@@ -6039,6 +6077,10 @@ export async function executeWorkflow(name, spec, perform, {
   editor.controlMatchEnabled = controlMatchEnabled;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (name === 'list-shared-drives') return listSharedDrives(editor);
+  if (name === 'create-file') {
+    const result = await createFile(editor, spec);
+    return { ...result, id: editorLink(result.url, spec.kind).id, kind: spec.kind };
+  }
   if (Object.hasOwn(createKind, name)) return createFile(editor, spec);
   if (name === 'insert-document-text') {
     await editor.openExactEditor();
