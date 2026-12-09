@@ -627,7 +627,8 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
   unexpectedEdit = '', createPage = false, copyWithSharing = false, openedReference = null, targetReference = docUrl,
   blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false,
   copyFolder = 'My Drive', searchScope, neighbor, resetScopeBeforeStep, unrelatedEditAt = 1, internalText = false,
-  namedSearchScope = false, exportDocx, nativeReplaceAll = false, tabbedTextExport = false } = {}) {
+  namedSearchScope = false, exportDocx, nativeReplaceAll = false, tabbedTextExport = false, nativeCaseVariants,
+  resetCaseBeforeStep } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   let document = initial;
@@ -695,6 +696,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       control('option', 'All Tabs', () => { exportScope = 'All Tabs'; page = 'export-dialog'; });
     }
     if (page === 'dialog') {
+      if (args.checks && writes + 1 === resetCaseBeforeStep) toggles['Match case'] = true;
       for (const label of ['Find', 'Replace with']) control('textbox', label, () => { field = label; });
       for (const label of Object.keys(toggles)) control('checkbox', label, () => { toggles[label] = !toggles[label]; }, toggles[label]);
       if (searchScope) {
@@ -702,8 +704,25 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
         control('combobox', namedSearchScope ? 'Search' : searchScope, () => { page = 'scope-menu'; });
       }
       if (fields.Find) {
+        const terms = !toggles['Match case'] && nativeCaseVariants?.get(fields.Find) || [fields.Find];
+        const pieces = value => {
+          // Use fixture-provided native spellings independently of the
+          // implementation's Unicode regex and preserve source offsets.
+          const output = [];
+          let cursor = 0;
+          while (true) {
+            let next = -1, length = 0;
+            for (const term of terms) {
+              const found = value.indexOf(term, cursor);
+              if (found >= 0 && (next < 0 || found < next)) { next = found; length = term.length; }
+            }
+            if (next < 0) return [...output, value.slice(cursor)];
+            output.push(value.slice(cursor, next));
+            cursor = next + length;
+          }
+        };
         const content = searchScope === 'All Tabs' && neighbor !== undefined ? document + '\n' + neighbor : document;
-        const count = content.split(fields.Find).length - 1;
+        const count = pieces(content).length - 1;
         text = (count === 0 ? '0' : '1') + ' of ' + count;
         if (count) {
           control('button', 'Replace', () => {
@@ -717,7 +736,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
             assert.ok(nativeReplaceAll, 'legacy edits use the single Replace button');
             writes += 1;
             if (persistWrite) {
-              const replace = value => value.split(fields.Find).join(fields['Replace with']);
+              const replace = value => pieces(value).join(fields['Replace with']);
               document = replace(document) + (writes === unrelatedEditAt ? unexpectedEdit : '');
               if (searchScope === 'All Tabs' && neighbor !== undefined) neighbor = replace(neighbor);
             }
@@ -906,11 +925,69 @@ test('connector Replace all verifies exact scope, total occurrences and ordered 
     { outcome: 'not_dispatched', code: 'EDITORS_RESULT_TOO_LARGE', stage: 'batch_preflight' });
   assert.equal(tooLarge.state().writes, 0);
   for (const options of [{ requests: [steps[0], request('Beta', 'X')] },
-    { requests: [{ replaceAllText: { ...steps[0].replaceAllText, containsText: { text: 'Alpha', matchCase: false } } }] },
+    { requests: [{ replaceAllText: { ...steps[0].replaceAllText, containsText: { text: 'Alpha', matchCase: 'false' } } }] },
     { requests: [{ replaceAllText: { ...steps[0].replaceAllText, tabsCriteria: { tabIds: [tabId, 't.other'] } } }] },
     { requests: steps, write_control: { requiredRevisionId: 'native-revision' } },
     { requests: [...steps, { insertText: { text: 'A', location: { index: 1 } } }] },
   ]) assert.throws(() => parse(options), { code: 'EDITORS_SPEC_INVALID' });
+});
+
+test('connector literal Replace all verifies the inactive case toggle, Unicode matches and the full result', async t => {
+  const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const request = (text, replaceText, matchCase) => ({ replaceAllText: {
+    containsText: { text, matchCase }, replaceText, tabsCriteria: { tabIds: [tabId] },
+  } });
+  const variants = new Map([['ёж.(x)', ['ЁЖ.(x)', 'ёж.(X)']], ['Σ', ['Σ', 'σ', 'ς']], ['ss', ['ss', 'ß']]]);
+  const factory = options => docsFixture(t, {
+    initial: 'ЁЖ.(x)|ёж.(X)|ЕЖ.(x)|Σσς|Café|café|Cafe\u0301|HOLD',
+    neighbor: 'ЁЖ.(x)|Σ|Café', searchScope: 'All Tabs', targetReference: url, openedReference: url,
+    nativeReplaceAll: true, namedSearchScope: true, tabbedTextExport: true, internalText: true,
+    nativeCaseVariants: variants, ...options,
+  });
+  const cli = await documentInputCli(t, command);
+  const run = (fixture, requests) => cli(fixture, { document_url: url, requests });
+  const steps = [
+    request('ёж.(x)', '$&', false),
+    request('Σ', 'Z'),
+    request('Café', 'DONE', true),
+    request('HOLD', 'HOLD', false),
+    request('absent', 'new', false),
+  ];
+  const correct = await factory({ errorAfterClick: 1 });
+  assert.deepEqual(await run(correct, steps), {
+    schemaVersion: 1, state: 'ready', outcome: 'verified', tabId, url, verification: 'fresh_text_export',
+    batch: { requested: 5, verified: 5, replacementsApplied: 3, occurrencesChanged: 6 },
+  });
+  assert.equal(correct.state().document, '$&|$&|ЕЖ.(x)|ZZZ|DONE|café|Cafe\u0301|HOLD');
+  assert.equal(correct.state().writes, 3);
+  assert.equal(correct.neighbor(), 'ЁЖ.(x)|Σ|Café');
+
+  const changedMode = await factory({ resetCaseBeforeStep: 1 });
+  const badMode = await run(changedMode, [steps[0]]);
+  assert.equal(badMode.code, 'EDITORS_FIND_MODE_UNVERIFIED');
+  assert.equal(badMode.outcome, 'not_dispatched');
+  assert.equal(changedMode.state().writes, 0);
+
+  const widerNativeFold = await factory({ initial: 'Die Straße' });
+  const badCount = await run(widerNativeFold, [request('ss', 'XX', false)]);
+  assert.equal(badCount.code, 'EDITORS_TARGET_AMBIGUOUS');
+  assert.equal(badCount.outcome, 'not_dispatched');
+  assert.equal(widerNativeFold.state().writes, 0, 'verify the native count even for a projected no-op');
+
+  for (const [initial, term] of [['I / İ', 'i'], ['ßssß', 'ssß']]) {
+    const sameCountDifferentSpans = await factory({ initial });
+    const ambiguous = await run(sameCountDifferentSpans, [request(term, 'X', false)]);
+    assert.equal(ambiguous.code, 'EDITORS_TARGET_AMBIGUOUS');
+    assert.equal(ambiguous.stage, 'batch_preflight');
+    assert.equal(sameCountDifferentSpans.state().writes, 0);
+  }
+
+  const changedBody = await factory({ unexpectedEdit: ' concurrent edit' });
+  const unknown = await run(changedBody, steps);
+  assert.equal(unknown.outcome, 'unknown');
+  assert.deepEqual(unknown.batch, { requested: 5, verified: 0, replacementsApplied: 0,
+    occurrencesChanged: 0, stoppedAt: 1, stepOutcome: 'unknown' });
+  assert.equal(changedBody.state().writes, 1);
 });
 
 test('a document batch rejects a bad plan before editing and never replays or continues after an uncertain step', async t => {

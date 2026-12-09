@@ -1042,7 +1042,7 @@ function parseConnectorDocumentBatch({ document_id: id, document_url: url, reque
     const step = request.replaceAllText;
     if (!batchRecord(step, ['containsText', 'replaceText', 'tabsCriteria'])
       || !batchRecord(step.containsText, ['text', 'matchCase', 'searchByRegex'])
-      || step.containsText.matchCase !== true
+      || step.containsText.matchCase != null && typeof step.containsText.matchCase !== 'boolean'
       || step.containsText.searchByRegex != null && step.containsText.searchByRegex !== false) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
@@ -1064,7 +1064,10 @@ function parseConnectorDocumentBatch({ document_id: id, document_url: url, reque
   const target = parseWorkflow('replace-document-text-batch', JSON.stringify({
     url: source, ...(tabId && { tabId }), replacements,
   }));
-  return { ...target, replaceAll: true, documentTabScope: tabId ? 'current' : 'all' };
+  // Keep the legacy replacement contract, which always uses Match case.
+  const steps = target.replacements.map((step, index) => requests[index].replaceAllText.containsText.matchCase === true
+    ? step : { ...step, matchCase: false });
+  return { ...target, replacements: steps, replaceAll: true, documentTabScope: tabId ? 'current' : 'all' };
 }
 
 function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, requests,
@@ -1782,7 +1785,7 @@ function visibleEditorTitle(value, kind) {
 
 const findMenu = /^(?:Find and replace|Найти и заменить)(?: [⌘Ctrl].*)?$/u;
 const downloadMenu = /^(?:Download|Скачать)(?: [►▸])?$/u;
-const findOptions = [[UI.regex, false], [UI.accents, false], [UI.matchCase, true]];
+const findOptions = matchCase => [[UI.regex, false], [UI.accents, false], [UI.matchCase, matchCase]];
 
 function documentAccessRequired(frame) {
   if (frame?.state === 'error') {
@@ -2025,14 +2028,14 @@ class Editor {
     return { id, label: control.item.label, match: 'equals', values: [value] };
   }
 
-  async openFindDialog() {
+  async openFindDialog(matchCase = true) {
     const edit = await this.menuControl('edit', () => this.localized(UI.edit, 'menuitem'));
     await this.click(edit);
     const primary = UI.findReplace[Number(edit.item.label === UI.edit[1])];
     await this.click(await this.control(findMenu, 'menuitem', primary));
     // These toggles are potentially remembered by Google, including the
     // live default to ignore accents. Read them again on the final frame.
-    for (const [aliases, expected] of findOptions) {
+    for (const [aliases, expected] of findOptions(matchCase)) {
       const prefix = aliases[Number(primary === UI.findReplace[1])];
       const toggle = await this.control(label => labelledOption(label, prefix), 'checkbox', prefix);
       if (typeof toggle.item.checked !== 'boolean') throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED');
@@ -2040,13 +2043,13 @@ class Editor {
     }
   }
 
-  async count(checks) {
+  async count(checks, matchCase = true) {
     const frame = await this.observe({ checks });
     if (frame.scanLimited || frame.nextOffset !== null || checks.some(check =>
       !frame.fieldChecks?.some(result => result.id === check.id && result.state === 'matches'))) {
       throw new EditorFailure('EDITORS_FIND_UNVERIFIED');
     }
-    if (!findOptions.every(([aliases, expected]) => {
+    if (!findOptions(matchCase).every(([aliases, expected]) => {
       const matching = frame.controls.filter(item => item.role === 'checkbox' && aliases.some(prefix => labelledOption(item.label, prefix)));
       return matching.length === 1 && matching[0].checked === expected;
     })) throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED');
@@ -3922,17 +3925,22 @@ async function selectDocumentSearchScope(editor, requestedLabel) {
 
 async function applyDocumentReplacement(editor, spec, before, expected, { scope, count = 1, replaceAll = false } = {}) {
   editor.stage = 'replace_dialog';
-  await editor.openFindDialog();
+  const matchCase = spec.matchCase ?? true;
+  await editor.openFindDialog(matchCase);
   const scopeLabel = scope === 'all' ? docsAllSearchTabs : docsCurrentSearchTab;
   if (scope) await selectDocumentSearchScope(editor, scopeLabel);
   const search = await editor.setField(UI.find, spec.search, 'search');
   const replacement = await editor.setField(UI.replacement, spec.replacement, 'replacement');
   // Use one frame for the input check, mode, count and final button. Its token
   // is consumed on dispatch, so no other observations may intervene.
-  const result = await editor.count([search, replacement]);
+  const result = await editor.count([search, replacement], matchCase);
   if (result.count !== count) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
   if (scope && !scopeLabel.test(documentSearchScope(result.frame)?.label ?? '')) {
     throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
+  }
+  if (before === expected) {
+    await editor.closeFindDialog();
+    return before;
   }
   const labels = replaceAll ? UI.replaceAll : UI.replace;
   const buttons = result.frame.controls.filter(item => item.role === 'button' && labels.includes(item.label));
@@ -4067,6 +4075,85 @@ function stoppedDocumentBatch(error, index, report, applied, stage) {
     { batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
 }
 
+function literalUnicodeCasePattern(value) {
+  // Use simple Unicode folding locally, with original UTF-16 spans. The
+  // search sent to Docs stays literal.
+  return new RegExp(value.replace(/[.*+?^$|[\]\\(){}]/gu, '\\$&'), 'giu');
+}
+
+function verifyCaselessMatchSpans(text, matches, count, alternative) {
+  const original = text.matchAll(matches);
+  let different = false, alternateCount = 0;
+  for (const span of alternative) {
+    const match = original.next().value;
+    if (match?.index !== span.index || match[0].length !== span[0].length) different = true;
+    alternateCount++;
+  }
+  if (alternateCount === count && different) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', 'batch_preflight');
+}
+
+function* turkicCaseMatches(text, search) {
+  if (!/[Iiİı]/u.test(search) || !(/[İı]/u.test(text) || /[İı]/u.test(search))) return;
+  // Turkic dotted and dotless I form different pairs from Unicode's default
+  // fold. If the two match sets have equal counts, the native counter cannot
+  // distinguish them. Normalize each pair to its own single-unit representative
+  // for this comparison only, preserving all original match offsets.
+  const turkic = value => value.replace(/[Iiİı]/gu, letter => letter === 'I' || letter === 'ı' ? 'ı' : 'İ');
+  yield* turkic(text).matchAll(literalUnicodeCasePattern(turkic(search)));
+}
+
+function* expandedCaseMatches(text, search) {
+  // Some caseless algorithms can expand a character, for example ß into SS.
+  // Check that possible interpretation without using it to choose any edits.
+  const expand = character => {
+    const cased = character.toLowerCase().toUpperCase();
+    return cased.length > character.length ? cased : character;
+  };
+  const expandedSearch = search.replace(/[^\x00-\x7f]/gu, expand);
+  const boundaries = [];
+  let shift = 0;
+  const expandedText = text.replace(/[^\x00-\x7f]/gu, (character, index) => {
+    const updated = expand(character);
+    if (updated.length !== character.length) {
+      const start = index + shift;
+      shift += updated.length - character.length;
+      boundaries.push({ start, end: start + updated.length, shift });
+    }
+    return updated;
+  });
+  if (!boundaries.length && expandedSearch === search) return;
+  let next = 0, priorShift = 0;
+  const sourceIndex = position => {
+    while (boundaries[next]?.end <= position) priorShift = boundaries[next++].shift;
+    // A match starting or ending inside an expansion cannot identify a
+    // literal document substring, since it includes part of one scalar.
+    return boundaries[next]?.start < position ? undefined : position - priorShift;
+  };
+  for (const match of expandedText.matchAll(literalUnicodeCasePattern(expandedSearch))) {
+    const start = sourceIndex(match.index);
+    const end = sourceIndex(match.index + match[0].length);
+    if (start !== undefined && end !== undefined) yield { index: start, 0: text.slice(start, end) };
+  }
+}
+
+function planCaselessDocumentReplacement(text, { search, replacement }) {
+  const matches = literalUnicodeCasePattern(search);
+  const replacementBytes = Buffer.byteLength(replacement);
+  let bytes = Buffer.byteLength(text);
+  let count = 0;
+  for (const [match] of text.matchAll(matches)) {
+    bytes += replacementBytes - Buffer.byteLength(match);
+    count++;
+  }
+  // Replacing a short term can exceed the bounded TXT read-back. The
+  // actual matched spelling can have a different UTF-8 width from search.
+  if (bytes > MAX_TEXT_EXPORT_BYTES) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', 'batch_preflight');
+  verifyCaselessMatchSpans(text, matches, count, turkicCaseMatches(text, search));
+  verifyCaselessMatchSpans(text, matches, count, expandedCaseMatches(text, search));
+  // A callback preserves literal "$" sequences in the replacement.
+  return { expected: text.replace(matches, () => replacement), count };
+}
+
 async function replaceDocumentBatch(editor, spec) {
   if (spec.positionalEdits) return editDocumentPositions(editor, spec.positionalEdits);
   const scope = spec.documentTabScope ?? 'current';
@@ -4079,6 +4166,7 @@ async function replaceDocumentBatch(editor, spec) {
   if (spec.replaceAll) report.occurrencesChanged = 0;
   const planned = (text, edit) => {
     if (!spec.replaceAll) return { expected: expectedDocumentReplacement(text, edit, 'batch_preflight'), count: 1 };
+    if (edit.matchCase === false) return planCaselessDocumentReplacement(text, edit);
     // split/join treats "$" as literal replacement text. The visible match
     // count must agree before the native Replace all button is dispatched.
     const pieces = text.split(edit.search);
@@ -4100,9 +4188,14 @@ async function replaceDocumentBatch(editor, spec) {
   }
   for (const [index, edit] of spec.replacements.entries()) {
     const { expected, count } = planned(before, edit);
-    if (expected !== before) {
+    const changed = expected !== before;
+    // The local fold cannot prove a native no-op. Check the actual dialog
+    // count even when the expected text is unchanged, with no Replace click.
+    if (changed || edit.matchCase === false) {
       try { before = await applyDocumentReplacement(editor, edit, before, expected, { scope, count, replaceAll: spec.replaceAll }); }
       catch (error) { throw stopped(error, index); }
+    }
+    if (changed) {
       report.replacementsApplied++;
       if (spec.replaceAll) report.occurrencesChanged += count;
     }
