@@ -188,7 +188,9 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   const descriptor = JSON.parse(await readFile(join(directory,'trelio-assistant-execution.json'),'utf8'));
   const catalog = await runEditors(['commands'], {});
   assert.equal(descriptor.schemaVersion, 3);
-  const manualOnly = new Set(['setup', 'show-login', 'open-manual', 'disconnect', 'bulk-update-file-comments']);
+  // A verified address read can run in a scoped task. Granting access or
+  // sending the Google notification needs the owner's direct instruction.
+  const manualOnly = new Set(['setup', 'show-login', 'open-manual', 'disconnect', 'bulk-update-file-comments', 'share-drive-file']);
   assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !manualOnly.has(c)).sort());
   // Fetch can run an explicitly requested native file export. The signed
   // read classification matches literal prefixes, so it cannot attest that
@@ -197,7 +199,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.ok(!descriptor.readOnlyCommands.some(args => args[0] === 'fetch-drive-file'));
   assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
     ['commands','guides','doctor','export-slide-thumbnail','inspect-file','get-document','select-sheet','read-sheet-range','find-sheet-rows','search-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
-      'read-drive-profile','list-shared-drives','prepare-delete-file',
+      'read-drive-profile','list-shared-drives','prepare-delete-file','verify-drive-share',
       'read-presentation-structure','read-presentation-outline','read-workbook-structure','read-workbook-format-rules','read-workbook-charts','read-sheet-cells','list-drive-folder','list-drive-folder-items','list-drive-folder-page','resolve-drive-folder-item','download-drive-original','read-file-comments','list-file-revisions','select-file-revision','read-drive-metadata','search-drive','recent-drive-files','list-drive-file-versions','fetch-drive-file-version'].sort());
 
   // Feed the same materialized entrypoint an old and a new host. The old
