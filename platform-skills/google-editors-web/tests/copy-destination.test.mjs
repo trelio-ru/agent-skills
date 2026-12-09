@@ -42,11 +42,12 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
 
   function fixture({ cross = false, named = false, wrongFolder = false, wrongPlacement = false, lostMoveReply = false,
     loseOriginal = false, changeAccess = false, lostReply = false, wrongBytes = false, shiftSelection = false,
-    emptyClipboard = 0, copyLabel = 'Make a copy' } = {}) {
+    emptyClipboard = 0, copyLabel = 'Make a copy', existing = false } = {}) {
     let url = original, selected, menu = false, copyClicks = 0, downloads = 0;
     let panel, details, rename, renamed = copyTitle;
     const trace = { moves: [], names: [], clipboardMisses: 0, destinationVerified: false };
     const identifiers = [], locationReads = [], rows = [[otherId, sourceTitle], [sourceId, sourceTitle], ['old_drive_copy_01', copyTitle]];
+    if (existing) rows.push([copyId, copyTitle]);
     const destinationRows = [[acrossNeighbor, named ? newTitle : copyTitle]];
     const ready = () => ({ state: 'ready', sessionId: 'native-copy-test' });
     const control = (role, label, x, y = 30) => ({ role, label, x, y });
@@ -160,10 +161,13 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           controls = action === 'select' ? [control('button', 'Select Drive folder', 83)] : [control('button', 'Move', 84)];
         } else controls = panel === 'start' ? [control('button', 'Search', 81)] : [control('textbox', 'Search', 82)];
       } else if (args.embeddedTextPath) {
-        assert.equal(url, across);
-        assert.ok(details);
-        assert.equal(copyClicks, 0);
-        text = 'Folder details\nType\nGoogle Drive folder';
+        if (existing && url === copied) text = 'File details\nType\nPlain text';
+        else {
+          assert.equal(url, across);
+          assert.ok(details);
+          assert.equal(copyClicks, 0);
+          text = 'Folder details\nType\nGoogle Drive folder';
+        }
         controls = [];
       } else if (args.controlView === 'rows') {
         if (url === across && details) {
@@ -276,6 +280,42 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     assert.equal(scenario.trace.clipboardMisses, options.emptyClipboard ?? 0);
     assert.deepEqual(scenario.trace.moves, [[copied, acrossId]]);
     assert.deepEqual(scenario.trace.names, options.named ? [newTitle] : []);
+  }
+
+  // The connector move entry must reach the same exact native picker and
+  // two-folder read-back, without a copy or rename on either path.
+  const move = 'move-drive-file';
+  const movedFile = { kind: 'drive-file', id: copyId, url: copied, sourceFolderUrl: folder, destinationFolderUrl: across };
+  for (const options of [{ lostMoveReply: true }, { wrongPlacement: true }, { wrongFolder: true }, { wrongSource: true }]) {
+    const scenario = fixture({ cross: true, existing: true, ...options });
+    host.useFixture(scenario.perform);
+    const input = { fileId: copyId, addParents: acrossId, removeParents: options.wrongSource ? acrossId : folderId,
+      name: null, file_uri: null, mime_type: null };
+    const result = await runEditors([move, '--spec', JSON.stringify(input)], {
+      TRELIO_SKILL_ID: 'google-editors-web', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"one-private-account"}',
+      TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+    });
+    assert.equal(scenario.clickCount(), 0);
+    assert.deepEqual(scenario.trace.names, []);
+    assert.ok(scenario.rows.some(([id]) => id === 'old_drive_copy_01'));
+    assert.ok(scenario.destinationRows.some(([id]) => id === acrossNeighbor));
+    if (options.wrongFolder || options.wrongSource) {
+      assert.equal(result.code, 'EDITORS_TARGET_UNVERIFIED');
+      assert.equal(result.outcome, 'not_dispatched');
+      if (options.wrongSource) assert.equal(result.stage, 'drive_move_source');
+      assert.deepEqual(scenario.trace.moves, []);
+      continue;
+    }
+    assert.deepEqual(scenario.trace.moves, [[copied, acrossId]]);
+    if (options.wrongPlacement) {
+      assert.deepEqual(result, { schemaVersion: 1, state: 'error', code: 'EDITORS_ACTION_UNKNOWN',
+        outcome: 'unknown', stage: 'drive_move_readback', reference: movedFile });
+      assert.ok(scenario.rows.some(([id]) => id === copyId));
+    } else {
+      assert.deepEqual(result, { schemaVersion: 1, state: 'ready', outcome: 'verified', name: copyTitle, ...movedFile });
+      assert.ok(scenario.destinationRows.some(([id]) => id === copyId));
+      assert.ok(!scenario.rows.some(([id]) => id === copyId));
+    }
   }
 });
 

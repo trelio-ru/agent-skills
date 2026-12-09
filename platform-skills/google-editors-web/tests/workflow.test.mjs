@@ -3255,6 +3255,21 @@ test('moving an editor file binds its viewer and both exact folders', () => {
   assert.throws(() => parser(command, { url: sheetUrl, sourceFolderUrl: sheetUrl, destinationFolderUrl }), /EDITORS_TARGET_INVALID/u);
   assert.throws(() => parser(command, { url: sheetUrl, sourceFolderUrl: myDrive + '?authuser=1', destinationFolderUrl }),
     /EDITORS_TARGET_INVALID/u);
+
+  const id = 'synthetic_sheet_1234';
+  const addParents = 'different_folder_1234', removeParents = 'synthetic_folder_1234';
+  const connector = { fileId: sheetUrl, addParents, removeParents, name: null, file_uri: null, mime_type: null };
+  assert.deepEqual(parser(command, connector), spec);
+  for (const fileId of [id, 'https://drive.google.com/open?id=' + id]) {
+    assert.deepEqual(parser(command, { ...connector, fileId }), parser(command, { url: id, sourceFolderUrl: folderUrl, destinationFolderUrl }));
+  }
+  assert.deepEqual(parser(command, { ...connector, removeParents: 'root' }),
+    parser(command, { url: sheetUrl, sourceFolderUrl: 'root', destinationFolderUrl }));
+  for (const change of [{ removeParents: null }, { addParents: 'root' }, { addParents: folderUrl }, { addParents: 123456789012 },
+    { addParents: addParents + ',' + removeParents }, { removeParents: removeParents + ',' + addParents },
+    { name: 'new title' }, { file_uri: '/tmp/fixture.bin' }, { mime_type: 'text/plain' }, { url: sheetUrl }]) {
+    assert.throws(() => parser(command, { ...connector, ...change }), /EDITORS_SPEC_INVALID/u);
+  }
 });
 
 test('ordinary Drive metadata is read from the exact visible properties pane only', async () => {

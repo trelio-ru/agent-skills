@@ -858,6 +858,21 @@ export function parseWorkflow(name, raw) {
     // the Drive API cannot bypass the later file, session and history check.
     spec = { url, ...(limit === undefined ? {} : { limit }), ...(cursor == null ? {} : { cursor }) };
   }
+  if (name === 'move-drive-file' && ['fileId', 'addParents', 'removeParents'].some(key => Object.hasOwn(spec, key))) {
+    // Drive's picker moves to one parent. Require the exact source as well
+    // and refuse mixed changes before any browser input.
+    const { fileId, addParents, removeParents, ...extra } = spec;
+    const inactiveFields = ['file_uri', 'mime_type', 'name'];
+    if (typeof fileId !== 'string' || typeof addParents !== 'string' || !nativeFileId.test(addParents)
+      || typeof removeParents !== 'string' || removeParents !== 'root' && !nativeFileId.test(removeParents)
+      || Object.entries(extra).some(([field, value]) => value !== null || !inactiveFields.includes(field))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const link = nativeFileId.test(fileId) ? undefined : driveOrEditorLink(fileId);
+    const folderUrl = id => `${DRIVE}/drive/folders/${id}`;
+    spec = { url: link?.navigationUrl ?? link?.url ?? fileId,
+      sourceFolderUrl: removeParents === 'root' ? 'root' : folderUrl(removeParents), destinationFolderUrl: folderUrl(addParents) };
+  }
   if (name === 'rename-file' && (Object.hasOwn(spec, 'fileId') || Object.hasOwn(spec, 'name'))) {
     // The connector uses null for an omitted replacement, MIME or parent
     // change. An active change requires its own workflow and read-back.
@@ -2130,7 +2145,18 @@ async function prepareDriveMoveDestination(editor, spec) {
 }
 
 async function moveDriveFile(editor, spec) {
-  return moveDriveFileFromVerifiedSource(editor, spec, await openDriveMetadata(editor, true));
+  const initial = await openDriveMetadata(editor, true);
+  try {
+    return await moveDriveFileFromVerifiedSource(editor, spec, initial);
+  } catch (error) {
+    // Only read-back can resolve a possible move. Give the caller the same
+    // file reference and folders that were verified before the picker input.
+    if (error instanceof EditorFailure && error.outcome === 'unknown') {
+      error.reference = { kind: initial.kind, id: spec.id, url: initial.url,
+        sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
+    }
+    throw error;
+  }
 }
 
 async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination) {
