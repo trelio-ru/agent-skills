@@ -397,7 +397,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if ((operation === 'format-sheet-range' || operation === 'batch-update-spreadsheet'
-      && parsed.spec.steps.some(step => step.command === 'format-sheet-range'))
+      && parsed.spec.steps.some(step => ['format-sheet-range', 'align-sheet-range'].includes(step.command)))
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }

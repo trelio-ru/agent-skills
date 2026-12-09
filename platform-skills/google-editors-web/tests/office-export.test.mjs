@@ -1073,6 +1073,162 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
   assert.deepEqual(unverified.applied, ['italic', 'underline']);
 });
 
+test('the packaged Sheets horizontal alignment verifies each cell without repeating an uncertain click', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-alignment-batch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
+  const output = join(directory, 'package');
+  for (const item of JSON.parse(packageBytes).files) {
+    const file = join(output, item.path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
+  const hostFile = join(directory, 'host.mjs');
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
+  await writeFile(hostFile, features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      export let VISUAL_LABELLED_BUTTON_API;
+      export let runVisualSession;
+      export function useFixture(perform, labelled = true) {
+        runVisualSession = perform;
+        VISUAL_LABELLED_BUTTON_API = labelled ? 'trelio.visual-labelled-button/v1' : null;
+      }
+      export async function readSkillInput(stdin) {
+        let body = '';
+        for await (const chunk of stdin) body += chunk;
+        return JSON.parse(body);
+      }
+    `);
+  const hostUrl = pathToFileURL(hostFile).href, host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  const id = 'synthetic_alignment_1234';
+  const url = `https://docs.google.com/spreadsheets/d/${id}/edit#gid=99`;
+  const mask = 'userEnteredFormat.horizontalAlignment';
+  const request = (alignment, fields = mask, extra = {}) => ({ repeatCell: {
+    range: { sheetId: 99, startRowIndex: 1, endRowIndex: 3, startColumnIndex: 1, endColumnIndex: 2 }, fields,
+    cell: { userEnteredFormat: { horizontalAlignment: alignment, ...extra } },
+  } });
+  const run = (...requests) => runPackaged(['batch-update-spreadsheet', '--input-stdin'], env,
+    Readable.from([JSON.stringify({ spreadsheet_id: id, requests })]));
+  host.useFixture(() => assert.fail('invalid request reached the browser'));
+  for (const invalid of [request(['LEFT']), request('HORIZONTAL_ALIGN_UNSPECIFIED'), request('RIGHT', 'userEnteredFormat'),
+    request('RIGHT', mask, { verticalAlignment: 'TOP' }), request('RIGHT', mask + ',userEnteredFormat.textFormat.bold')]) {
+    assert.equal((await run(invalid)).code, 'EDITORS_SPEC_INVALID');
+  }
+  host.useFixture(() => assert.fail('unlabelled host reached the browser'), false);
+  assert.equal((await run(request('CENTER'))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+
+  function fixture({ russian, lost, partial, wrongSelection, wrongGid, changedNeighbor, changedVertical, changedRule, ambiguous } = {}) {
+    const offsets = { left: 1, center: 2, right: 3 };
+    const labels = russian ? ['По левому краю', 'По центру', 'По правому краю'] : ['Left', 'Center', 'Right'];
+    const horizontal = russian ? 'Горизонтальное выравнивание' : 'Horizontal align';
+    const identity = { state: 'ready', sessionId: 'native-alignment-test', documentReference: url };
+    const clicks = [];
+    let panel = 'editor', address = 'A1', selected, serial = 0, downloads = 0;
+    let first = 'left', second;
+    const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
+    host.useFixture(async ({ operation, args }) => {
+      if (operation === 'navigate') {
+        assert.equal(args.url, url);
+        panel = 'editor';
+        return identity;
+      }
+      if (operation === 'read-text') {
+        const editor = [control('File', 'menuitem', 0), control('Rows', 'option', 1, { selected: true }),
+          control('Sheet address', 'textbox', 2), control(horizontal, 'button', 3), control('Vertical align', 'button', 4)];
+        const controls = {
+          editor, file: [control('Download ►', 'menuitem', 5)], download: [control('Microsoft Excel (.xlsx)', 'menuitem', 6)],
+          alignment: labels.map((label, index) => control(label, index === 1 ? 'button' : 'menuitem', 7 + index)),
+        }[panel];
+        if (panel === 'alignment' && ambiguous) controls.push(control(labels[1], 'menuitem', 10));
+        const documentReference = panel === 'alignment' && wrongGid ? url.replace('=99', '=9') : url;
+        return { ...identity, documentReference, frameId: String(++serial), kind: 'trelio.browser-text/v1',
+          title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null,
+          controls: controls.filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.label === 'Sheet address' && check.values.includes(address)
+              && !(panel === 'alignment' && wrongSelection) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (operation === 'click') {
+        if (args.x >= 7) {
+          assert.equal(panel, 'alignment');
+          assert.equal(selected, 'B2:B3');
+          assert.equal(args.expectedButtonLabel, args.x === 8 ? labels[1] : undefined);
+          first = Object.keys(offsets)[args.x - 7];
+          if (!partial) second = first;
+          clicks.push(first);
+          panel = 'editor';
+          return lost ? { ...identity, state: 'error', reason: 'response_lost' } : identity;
+        }
+        assert.notEqual(args.x, 4, 'the vertical picker is never used');
+        if (args.x === 3) assert.equal(args.expectedButtonLabel, horizontal);
+        panel = { 0: 'file', 2: 'editor', 3: 'alignment', 5: 'download' }[args.x];
+        assert.ok(panel);
+        return identity;
+      }
+      if (operation === 'key') {
+        if (args.key === 'Enter') selected = address;
+        else assert.ok(['Control+A', 'Meta+A'].includes(args.key));
+        return identity;
+      }
+      if (operation === 'type-text') { address = args.text; return identity; }
+      assert.equal(operation, 'download-attachment');
+      assert.equal(panel, 'download');
+      panel = 'editor';
+      downloads++;
+      const xf = (alignment, vertical = '') => '<xf numFmtId="0"><alignment horizontal="' + alignment + '"' + vertical + '/></xf>';
+      const styles = Object.keys(offsets).map(alignment => xf(alignment));
+      const vertical = changedVertical && clicks.length ? 'bottom' : 'top';
+      const styledFormula = offsets[first] + styles.length;
+      const blank = second ? `<row r="3"><c r="B3" s="${offsets[second]}"/></row>` : '';
+      const rule = '<dataValidations><dataValidation type="whole" operator="greaterThan" sqref="B3"><formula1>'
+        + (changedRule && clicks.length ? '1' : '0') + '</formula1></dataValidation></dataValidations>';
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="rows"/><sheet name="Neighbor" r:id="other"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rows" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/styles.xml': '<styleSheet><cellXfs><xf numFmtId="0"/>' + styles.join('')
+          + Object.keys(offsets).map(alignment => xf(alignment, ` vertical="${vertical}"`)).join('') + '</cellXfs></styleSheet>',
+        'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="2"><c r="A2"><v>7</v></c><c r="B2" s="${styledFormula}"><f>A2+3</f><v>10</v></c></row>${blank}</sheetData>${rule}</worksheet>`,
+        'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="1"><c r="A1"><v>'
+          + (changedNeighbor && clicks.length ? '43' : '42') + '</v></c></row></sheetData></worksheet>',
+      });
+      const filePath = join(directory, 'book.xlsx');
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    });
+    return { clicks, downloads: () => downloads };
+  }
+
+  const changed = fixture({ russian: true, lost: true });
+  const result = await run(request('RIGHT', 'userEnteredFormat(horizontalAlignment)'), request('RIGHT'), request('LEFT'), request('CENTER'));
+  assert.equal(result.state, 'ready', JSON.stringify(result));
+  assert.deepEqual(result.batch.steps.map(({ range, outcome }) => [range, outcome]),
+    [['B2:B3', 'verified'], ['B2:B3', 'unchanged'], ['B2:B3', 'verified'], ['B2:B3', 'verified']]);
+  assert.deepEqual(changed.clicks, ['right', 'left', 'center']);
+  assert.ok(changed.downloads() >= 4);
+  const english = fixture();
+  assert.equal((await run(request('CENTER'))).batch?.verified, 1);
+  assert.deepEqual(english.clicks, ['center']);
+  for (const options of [{ wrongSelection: true }, { wrongGid: true }, { ambiguous: true }]) {
+    const browser = fixture(options);
+    assert.equal((await run(request('CENTER'))).outcome, 'not_dispatched');
+    assert.deepEqual(browser.clicks, []);
+  }
+  for (const options of [{ partial: true, lost: true }, { changedNeighbor: true }, { changedVertical: true }, { changedRule: true }]) {
+    const browser = fixture(options);
+    const stopped = await run(request('RIGHT'), request('LEFT'));
+    assert.equal(stopped.code, 'EDITORS_ACTION_UNKNOWN', JSON.stringify(stopped));
+    assert.equal(stopped.stage, 'sheet_alignment_readback');
+    assert.equal(stopped.batch.stoppedAt, 1);
+    assert.deepEqual(browser.clicks, ['right']);
+  }
+});
+
 test('the packaged Sheets freeze step verifies each selected pane and preserves both worksheets', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-freeze-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
