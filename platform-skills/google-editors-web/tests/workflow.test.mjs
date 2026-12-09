@@ -3536,6 +3536,75 @@ test('ordinary Drive metadata is read from the exact visible properties pane onl
   assert.equal(opens, 1, 'a stale panel never substitutes another viewer');
 });
 
+test('the materialized Drive metadata CLI projects only selected evidence from the exact file or folder', async t => {
+  const command = 'read-drive-metadata';
+  const id = 'synthetic_original_1234', viewer = 'https://drive.google.com/file/d/' + id + '/view';
+  const opener = 'https://drive.google.com/open?id=' + id;
+  const redirected = viewer.replace(id, 'synthetic_other_file');
+  const directory = await mkdtemp(join(tmpdir(), 'drive-metadata-connector-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'EMBEDDED_TEXT', 'ROW_CONTROLS', 'LABELLED_BUTTON'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const navigated = [];
+  let url, size = '7 bytes', redirect = false, panelReads = 0;
+  host.useFixture(async ({ operation, args, referenceRoutes }) => {
+    if (operation === 'navigate') {
+      navigated.push(args.url);
+      url = args.url === opener ? redirect ? redirected : viewer : args.url;
+    } else assert.equal(operation, 'read-text', 'a preopened properties panel requires no external input');
+    const folder = url === folderUrl;
+    const panel = args.embeddedTextPath;
+    if (panel) {
+      panelReads++;
+      assert.equal(panel, '/odp/embed');
+      assert.ok(referenceRoutes.some(route => route.readPanelPaths?.includes(panel)));
+    }
+    const controls = folder && args.controlQuery === 'details' ? [
+      { role: 'button', label: 'Hide details', x: 40, y: 10 },
+    ] : [];
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'native',
+      title: 'Fixture - Google Drive', documentReference: url, nextControlsOffset: null, scanLimited: false,
+      nextOffset: null, controls, ...(panel ? { embeddedTextPath: panel,
+        text: [folder ? 'Folder details' : 'File details', 'Type', folder ? 'Google Drive folder' : 'Binary',
+          'Size', size, 'Owner', 'Fixture account', 'Location', 'Fixture parent'].join('\n') }
+        : { text: folder ? 'Fixture\nDetails\nActivity' : '' }) };
+  });
+  const run = spec => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+  });
+  const ready = { schemaVersion: 1, state: 'ready' };
+  assert.deepEqual(await run({ fileId: id, fields: 'id, name,webViewLink,size' }),
+    { ...ready, id, name: 'Fixture', webViewLink: viewer, size: '7' });
+  const legacy = await run({ url: viewer });
+  assert.equal(legacy.properties.ownerDisplay, 'Fixture account');
+  assert.deepEqual(await run({ fileId: viewer }), legacy);
+  size = '1 KB';
+  assert.deepEqual(await run({ fileId: viewer, fields: 'name,size' }), { ...ready, name: 'Fixture' });
+  size = '0 bytes';
+  assert.deepEqual(await run({ fileId: viewer, fields: 'size' }), { ...ready, size: '0' });
+  assert.deepEqual(await run({ fileId: folderUrl, fields: 'id,size' }), { ...ready, id: 'synthetic_folder_1234' });
+  const reads = panelReads;
+  redirect = true;
+  assert.equal((await run({ fileId: id, fields: 'name' })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(panelReads, reads, 'a shortcut redirect cannot read target metadata as the original ID');
+  const traversed = navigated.length;
+  for (const extra of [{ fields: '*' }, { fields: 'id,permissions' }, { fields: 'owners(displayName)' },
+    { fields: 'id,' }, { fields: null }, { includeLabels: 'L1' }, { includePermissionsForView: 'published' },
+    { acknowledgeAbuse: true }, { url: viewer }]) {
+    assert.equal((await run({ fileId: id, ...extra })).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.equal(navigated.length, traversed);
+});
+
 test('Drive access metadata requires one positive Share button on the exact native file', async () => {
   const command = 'read-drive-metadata';
   const input = parser(command, { url: sheetUrl, view: 'access' });

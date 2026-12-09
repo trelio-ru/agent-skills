@@ -221,6 +221,8 @@ function driveMetadataSpec(link, title) {
   return { ...editorLink(viewer.href, 'drive-file'), ...options, metadataTarget: { kind: link.kind, url: original.href } };
 }
 
+const driveMetadataFields = ['id', 'name', 'webViewLink', 'size'];
+
 function nativeSlideAnchor(source) {
   const anchors = new URL(source).hash.slice(1);
   const values = new URLSearchParams(anchors).getAll('slide');
@@ -1065,6 +1067,22 @@ export function parseWorkflow(name, raw) {
     }
     spec = { url: source, ...(title == null ? {} : { newTitle: title }),
       ...(parent == null ? {} : { destinationFolderUrl: parent }) };
+  }
+  if (name === 'read-drive-metadata' && Object.hasOwn(spec, 'fileId')) {
+    const { fileId: url, fields, acknowledgeAbuse, ...extra } = spec;
+    const apiOptions = ['includeLabels', 'includePermissionsForView', 'supportsAllDrives', 'supportsTeamDrives'];
+    // The browser reads visible attributes of the exact item. API-only
+    // projections or warnings cannot be inferred from that panel.
+    if (typeof url !== 'string' || (acknowledgeAbuse != null && acknowledgeAbuse !== false)
+      || Object.entries(extra).some(([key, value]) => !apiOptions.includes(key) || value !== null)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    if (fields === undefined) return parseWorkflow(name, JSON.stringify({ url }));
+    const selected = typeof fields === 'string' ? fields.split(',').map(field => field.trim()) : [];
+    if (!selected.length || selected.some(field => !driveMetadataFields.includes(field))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    return { ...parseWorkflow(name, JSON.stringify({ url })), metadataFields: selected };
   }
   if (name === 'read-drive-metadata' && ['access', 'trash'].includes(spec.view)) {
     if (Object.keys(spec).some(key => !['url', 'view', 'title'].includes(key)) || typeof spec.url !== 'string'
@@ -2220,6 +2238,18 @@ async function openDriveMetadata(editor, driveFolderDetails) {
     return readDriveMetadata(editor, opened ?? await editor.reopen());
   }
   return readDriveMetadata(editor, editor.verifyTitle(opened ?? await editor.reopen()));
+}
+
+async function readDriveFileMetadata(editor, driveFolderDetails) {
+  const metadata = await openDriveMetadata(editor, driveFolderDetails);
+  if (!editor.spec.metadataFields) return metadata;
+  const { id, url: webViewLink, name, properties: { sizeBytes } } = metadata;
+  // The Files schema uses a decimal byte string. Rounded display sizes
+  // and a folder's apparent storage usage must not become an exact size.
+  const visible = { id, webViewLink, ...(name ? { name } : {}),
+    ...(metadata.kind !== 'drive-folder' && sizeBytes !== undefined ? { size: String(sizeBytes) } : {}) };
+  return Object.fromEntries(editor.spec.metadataFields.filter(field => Object.hasOwn(visible, field))
+    .map(field => [field, visible[field]]));
 }
 
 const privateEditorShareControl = Object.freeze({ role: 'button',
@@ -6806,7 +6836,7 @@ export async function executeWorkflow(name, spec, perform, {
     }
     return downloadDriveOriginal(editor);
   }
-  if (name === 'read-drive-metadata') return spec.view === 'access' ? readVisibleDriveAccess(editor) : openDriveMetadata(editor, driveFolderDetails);
+  if (name === 'read-drive-metadata') return spec.view === 'access' ? readVisibleDriveAccess(editor) : readDriveFileMetadata(editor, driveFolderDetails);
   if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
   if (name === 'export-file') return exportFile(editor, sheetPdfExport);
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);
