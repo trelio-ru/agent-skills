@@ -65,9 +65,9 @@ metadata:
   Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
   Для `tables` с `document_id` или `document_url` читай все вкладки, если
   `tab_id` и селектор в ссылке опущены.
-  Абзац задаёт `paragraph` либо `exportedIndexWithin`. Для точной вкладки
-  простого документа `index_within` использует индексы Google Docs.
+  Абзац задаёт `paragraph` или `exportedIndexWithin`, нативный — `index_within`.
   `find-exported-document-range` — `search`, `instance`, `nativeIndices`.
+  Нативные индексы требуют точной вкладки и сверки DOCX с TXT.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,

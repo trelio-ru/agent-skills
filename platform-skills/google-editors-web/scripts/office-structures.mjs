@@ -985,22 +985,29 @@ export function exportedDocumentStructure(archive) {
   return wordBlocks(documentBody(openOfficeParts(archive)));
 }
 
-export function exportedPlainDocumentParagraphs(archive) {
-  return exportedPlainDocumentLayout(archive)?.map(paragraph => paragraph.text) ?? null;
+export function exportedPlainDocumentParagraphs(archive, options) {
+  return exportedPlainDocumentLayout(archive, options)?.map(paragraph => paragraph.text) ?? null;
 }
 
 // A positional edit needs the complete plain paragraph sequence. A dropped
 // table, field, drawing or tracked edit could shift the provider's indices.
-export function exportedPlainDocumentLayout(archive) {
+export function exportedPlainDocumentLayout(archive, { readBodyIndices = false } = {}) {
   const blocks = children(documentBody(openOfficeParts(archive)));
   if (blocks.at(-1)?.name === 'w:sectPr') blocks.pop();
   if (!blocks.length) return null;
+  const controlCharacters = readBodyIndices ? /[\u0000-\u0008\u000a-\u001f\u007f]/u : /[\u0000-\u001f\u007f]/u;
   const paragraphs = [];
   for (const paragraph of blocks) {
     if (paragraph.name !== 'w:p') return null;
     const runs = children(paragraph.inner);
     const paragraphProperties = runs[0]?.name === 'w:pPr' ? runs.shift().inner : '';
-    if (children(paragraphProperties).some(property => ['w:numPr', 'w:sectPr', 'w:pPrChange'].includes(property.name))) return null;
+    if (children(paragraphProperties).some(property => {
+      if (property.name !== 'w:numPr') return ['w:sectPr', 'w:pPrChange'].includes(property.name);
+      // List level and numbering are paragraph formatting rather than
+      // text. Keep tracked list changes out, and accept a plain list
+      // marker only for a read corroborated by the same tab's TXT.
+      return !readBodyIndices || children(property.inner).some(node => !['w:ilvl', 'w:numId'].includes(node.name));
+    })) return null;
     const chunks = [];
     for (const run of runs) {
       if (run.name !== 'w:r') return null;
@@ -1009,8 +1016,9 @@ export function exportedPlainDocumentLayout(archive) {
       if (children(properties).some(property => ['w:vanish', 'w:specVanish', 'w:webHidden', 'w:rPrChange'].includes(property.name))) return null;
       let text = '';
       for (const token of content) {
-        if (token.name !== 'w:t' || token.inner.includes('<')) return null;
-        text += textOf(token);
+        if (readBodyIndices && token.name === 'w:tab' && token.inner === '') text += '\t';
+        else if (token.name === 'w:t' && !token.inner.includes('<')) text += textOf(token);
+        else return null;
       }
       if (!text) continue;
       // Word can rewrite run boundaries during an export. Adjacent runs
@@ -1021,7 +1029,7 @@ export function exportedPlainDocumentLayout(archive) {
     }
     const text = chunks.map(chunk => chunk.text).join('');
     // A soft line break would look like a paragraph separator in TXT.
-    if (!text.isWellFormed() || /[\u0000-\u001f\u007f]/u.test(text)) return null;
+    if (!text.isWellFormed() || controlCharacters.test(text)) return null;
     paragraphs.push({ text, properties: paragraphProperties, chunks });
   }
   return paragraphs;

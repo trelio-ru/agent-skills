@@ -1586,9 +1586,9 @@ export function parseWorkflow(name, raw) {
   if (required.includes('value') && typeof spec.value !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
   // Signed host field checks support single-line values up to 512 code
   // units. Preserve literal spaces and let a blank replacement delete text.
-  // Native Docs search reads exports and may match real paragraph separators.
+  // Native Docs search reads exports and may match literal tabs and paragraph separators.
   // Editor Find and all legacy inputs still use the single-line contract.
-  const search = spec.nativeIndices === true && typeof spec.search === 'string' ? spec.search.replaceAll('\n', ' ') : spec.search;
+  const search = spec.nativeIndices === true && typeof spec.search === 'string' ? spec.search.replace(/[\n\t]/gu, ' ') : spec.search;
   if (required.includes('search') && !literalText(search, 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'replace-document-text-batch' && (!Array.isArray(spec.replacements) || !spec.replacements.length
@@ -7322,16 +7322,17 @@ function plainDocumentBody(editor, paragraphs, exportedText) {
   return docxText + '\n';
 }
 
-async function verifiedPlainDocument(editor, archive) {
-  // DOCX flattens several native structures. Use body indices only for
-  // verified plain paragraphs, corroborated by the same tab's TXT export.
-  const paragraphs = exportedPlainDocumentParagraphs(archive);
+async function verifiedDocumentIndexBody(editor, archive) {
+  // A list label or expanded tab in the TXT changes its length. Return
+  // native coordinates only when the exact tab's two projections agree
+  // on the actual text, including tabs and paragraph terminators.
+  const paragraphs = exportedPlainDocumentParagraphs(archive, { readBodyIndices: true });
   if (!paragraphs) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   return { paragraphs, body: plainDocumentBody(editor, paragraphs, await exportDocumentText(editor)) };
 }
 
 async function nativeDocumentParagraph(editor, archive, indexWithin) {
-  const { paragraphs } = await verifiedPlainDocument(editor, archive);
+  const { paragraphs } = await verifiedDocumentIndexBody(editor, archive);
   // The initial section occupies index 0. A paragraph's newline belongs
   // to that paragraph, even when it contains no characters before it.
   let startIndex = 1;
@@ -7392,7 +7393,7 @@ async function readOfficeStructure(name, editor, spec, opened) {
       ...pageExport(exportedDocumentStructure(archive).filter(block => block.kind === 'table'), spec.offset) };
   }
   if (spec.nativeIndices) {
-    const { body } = await verifiedPlainDocument(editor, archive);
+    const { body } = await verifiedDocumentIndexBody(editor, archive);
     return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor),
       ...pageExport(nativeDocumentMatches(body, spec.search, spec.instance), spec.offset) };
   }
