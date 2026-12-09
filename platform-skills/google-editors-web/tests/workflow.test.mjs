@@ -3568,6 +3568,142 @@ test('the materialized Drive connector search translates supported filters and p
   assert.equal(requestedQueries.length, beforeUnsupported);
 });
 
+test('packed Drive MIME searches verify each exact file in its own properties panel', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'search-mime-connector-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE', 'EMBEDDED_TEXT',
+    'SELECTED_CONTROL_MATCH'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const cases = [
+    { mime: 'document', route: 'document', category: 'document', officeType: 'Microsoft Word', nativeType: 'Google Docs' },
+    { mime: 'spreadsheet', route: 'spreadsheets', category: 'spreadsheet', officeType: 'Microsoft Excel', nativeType: 'Google Таблицы' },
+    { mime: 'presentation', route: 'presentation', category: 'presentation', officeType: 'Microsoft PowerPoint', nativeType: 'Google Slides' },
+  ];
+  let url, selected, reportPanel, files;
+  const queries = [], panels = [], folders = [];
+  const committedFolder = folderUrl.replace('/drive/folders/', '/drive/u/0/folders/');
+  const listPage = () => new URL(url).pathname === '/drive/search' || url === committedFolder;
+  host.useFixture(async ({ operation, args, referenceRoutes }) => {
+    let documentReference, sessionId = 'same-protected-owner';
+    if (operation === 'navigate') {
+      url = args.url;
+      selected = 0;
+      if (new URL(url).pathname === '/drive/search') queries.push(new URL(url).searchParams.get('q'));
+      if (url === folderUrl) { folders.push(url); url = committedFolder; }
+    } else if (operation === 'click') {
+      assert.equal(listPage(), true);
+      selected = args.x;
+    } else if (operation === 'capture-copy-link') {
+      assert.equal(args.x, 90);
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: files[selected - 1].ref };
+    } else assert.equal(operation, 'read-text', 'a metadata-only MIME search neither downloads nor writes content');
+    let text = '', controls = [];
+    const list = args.controlView === 'rows';
+    if (args.embeddedTextPath) {
+      assert.equal(args.embeddedTextPath, '/odp/embed');
+      assert.ok(referenceRoutes.some(route => route.origin === 'https://drive.google.com'
+        && route.prefix === '/file/d/' && route.readPanelPaths.includes(args.embeddedTextPath)));
+      const file = files.find(item => url.split('?')[0] === item.viewer);
+      assert.ok(file, 'read the viewer of the exact native row link');
+      panels.push(file.id);
+      documentReference = reportPanel === 'foreign-file' ? url.replace(file.id, 'different_synthetic_file') : url;
+      if (reportPanel === 'foreign-session') sessionId = 'foreign-owner';
+      text = `File details\nType\n${file.type}`;
+    } else if (args.controlMatch) {
+      assert.equal(args.expectedPageUrl, url, 'named folders bind the native committed route');
+      assert.deepEqual(args.controlMatch.requiredSelection, { role: 'row', attribute: 'data-id', value: files[selected - 1].id });
+      if (reportPanel !== 'foreign-row') controls = [{ role: 'button', label: 'Copy link', x: 90, y: 10 }];
+    } else if (list) {
+      controls = files.map((_, index) => ({ role: 'row', label: 'Same title', rowIndex: index + 1,
+        selected: selected === index + 1, x: index + 1, y: 30 }));
+    } else if (listPage()) {
+      controls = [{ role: 'radio', label: 'List', checked: true, x: 85, y: 10 },
+        { role: 'button', label: 'Copy link', x: 90, y: 10 }];
+    }
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, frameId: 'native', documentReference: documentReference ?? url,
+      pageUrl: url, pageVerified: args.expectedPageUrl === url, title: 'Same title', text, controls,
+      nextOffset: null, scanLimited: false, nextControlsOffset: null,
+      ...(args.embeddedTextPath && { embeddedTextPath: args.embeddedTextPath }),
+      ...(list && { rowViewport: { top: 0, remaining: 0, rowCount: files.length, height: 100 } }) };
+  });
+  const run = input => packaged.runEditors(['search-drive', '--spec', JSON.stringify(input)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+  });
+  for (const { mime, route, category, officeType, nativeType } of cases) {
+    files = [officeType, nativeType].map((type, index) => {
+      const id = `synthetic_mime_${mime}_${index}`;
+      return { id, type, ref: `https://docs.google.com/${route}/d/${id}/edit`,
+        viewer: `https://drive.google.com/file/d/${id}/view` };
+    });
+    const mimeType = 'application/vnd.google-apps.' + mime;
+    const input = { topn: 1, query: 'Fixture', special_filter_query_str: `'me' in owners and mimeType = '${mimeType}'` };
+    const first = await run(input);
+    assert.equal(first.state, 'ready', JSON.stringify(first));
+    assert.equal(queries.at(-1), `type:${category} owner:me Fixture`);
+    assert.deepEqual(first.items, [], 'an Office original can open in the native editor but does not match its MIME');
+    assert.ok(first.next_page_token);
+    const last = await run({ ...input, page_token: first.next_page_token });
+    assert.equal(last.state, 'ready', JSON.stringify(last));
+    assert.deepEqual(last.items.map(row => [row.id, row.mimeType, row.url]), [[files[1].id, mimeType, files[1].ref]]);
+    assert.deepEqual(panels.slice(-2), files.map(file => file.id));
+    assert.equal(last.next_page_token, null);
+    if (mime === 'document') {
+      const typed = await run({ ...input, topn: 2, item_type: 'document', best_effort_fetch: true });
+      assert.deepEqual(typed.items.map(row => [row.id, row.textFetch]), [[files[1].id, undefined]]);
+    }
+    const noTimeForText = await run({ ...input, topn: 2, best_effort_fetch: true, fetch_ttl: 0 });
+    assert.deepEqual(noTimeForText.items.map(row => [row.id, row.textFetch]), [[files[1].id, 'deadline']]);
+    // Both queries use the exact same native web URL, but the second call
+    // asks for a different projection and cannot reuse the MIME token.
+    const legacy = await run({ topn: 1, query: `type:${category} owner:me Fixture`, page_token: first.next_page_token });
+    assert.equal(legacy.code, 'EDITORS_TARGET_UNVERIFIED');
+    const beforeForeignRow = panels.length;
+    reportPanel = 'foreign-row';
+    assert.equal((await run(input)).code, 'EDITORS_TARGET_UNVERIFIED');
+    assert.equal(panels.length, beforeForeignRow, 'a shortcut pointing to the expected link cannot become the native row');
+    for (const [mode, code] of [['foreign-file', 'EDITORS_TARGET_UNVERIFIED'], ['foreign-session', 'EDITORS_SESSION_CHANGED']]) {
+      reportPanel = mode;
+      assert.equal((await run({ ...input, topn: 2 })).code, code);
+    }
+    reportPanel = undefined;
+  }
+  const parentTerm = "'synthetic_folder_1234' in parents";
+  const inParent = { topn: 1, special_filter_query_str: parentTerm + " and mimeType = 'application/vnd.google-apps.presentation'" };
+  const firstInParent = await run(inParent);
+  assert.equal(firstInParent.state, 'ready', JSON.stringify(firstInParent));
+  assert.equal(firstInParent.url, folderUrl);
+  assert.deepEqual(firstInParent.items, []);
+  const verifiedChild = await run({ ...inParent, page_token: firstInParent.next_page_token });
+  assert.deepEqual(verifiedChild.items.map(row => [row.id, row.mimeType]), [[files[1].id, 'application/vnd.google-apps.presentation']]);
+  assert.equal((await run({ ...inParent, special_filter_query_str: parentTerm,
+    page_token: firstInParent.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  const childFolder = 'https://drive.google.com/drive/folders/synthetic_child_folder';
+  files.push({ id: 'synthetic_child_folder', ref: childFolder });
+  const beforePanel = panels.length;
+  const onlyFolders = await run({ topn: 3, special_filter_query_str: parentTerm + " and mimeType = 'application/vnd.google-apps.folder'" });
+  assert.deepEqual(onlyFolders.items.map(row => row.url), [childFolder]);
+  assert.equal(panels.length, beforePanel, 'folder type already follows from the native row link');
+  const before = queries.length, beforeFolders = folders.length;
+  for (const invalid of [{ item_type: 'image', special_filter_query_str: "mimeType = 'application/vnd.google-apps.document'" },
+    { special_filter_query_str: "mimeType = 'application/vnd.google-apps.document' and mimeType = 'application/vnd.google-apps.spreadsheet'" },
+    { special_filter_query_str: parentTerm + " and 'other_synthetic_folder' in parents" },
+    { query: 'Fixture', special_filter_query_str: inParent.special_filter_query_str },
+    { query: 'type:presentation', special_filter_query_str: "mimeType = 'application/vnd.google-apps.spreadsheet'" }]) {
+    assert.equal((await run(invalid)).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  assert.equal(queries.length, before, 'conflicting clauses never dispatch a broader search');
+  assert.equal(folders.length, beforeFolders);
+});
+
 test('Drive legacy search hydrates verified text in the same owner without changing metadata pagination', async t => {
   const command = 'search-drive';
   const directory = await mkdtemp(join(tmpdir(), 'search-native-hydration-'));

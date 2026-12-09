@@ -614,12 +614,21 @@ const driveSearchKinds = {
   document: ['document', 'drive-file'],
   image: ['drive-file'],
 };
+const driveMimeSearchTypes = new Map([
+  ['application/vnd.google-apps.folder', 'folder'],
+  ['application/vnd.google-apps.document', 'document'],
+  ['application/vnd.google-apps.spreadsheet', 'spreadsheet'],
+  ['application/vnd.google-apps.presentation', 'presentation'],
+]);
+const driveFolderMime = 'application/vnd.google-apps.folder';
 
 function nativeDriveSearchFilters(filter) {
-  let owner, state, folder = false;
+  let owner, state, mimeType, parent;
   for (const term of filter.trim().split(/\s+and\s+/iu)) {
     const identity = /^'(me|[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})'\s+in\s+owners$/u.exec(term);
     const requestedState = /^(starred|trashed)\s*=\s*true$/u.exec(term)?.[1];
+    const requestedMime = /^mimeType\s*=\s*'([^']+)'$/u.exec(term)?.[1];
+    const requestedParent = /^'([^']+)'\s+in\s+parents$/u.exec(term)?.[1];
     if (identity) {
       // Independent owners in API q are conjunctive. The web People chip
       // may merge multiple identities, so admit only one distinct owner.
@@ -629,12 +638,19 @@ function nativeDriveSearchFilters(filter) {
       // Do not assume two values of the same search operator compose as AND.
       if (state && state !== requestedState) return null;
       state = requestedState;
-    } else if (/^mimeType\s*=\s*'application\/vnd\.google-apps\.folder'$/u.test(term)) folder = true;
-    else return null;
+    } else if (driveMimeSearchTypes.has(requestedMime)) {
+      // Repeating different type chips broadens a web search. The same
+      // conjunction in Drive q could never match a single file.
+      if (mimeType && mimeType !== requestedMime) return null;
+      mimeType = requestedMime;
+    } else if (requestedParent && (requestedParent === 'root' || nativeFileId.test(requestedParent))) {
+      if (parent && parent !== requestedParent) return null;
+      parent = requestedParent;
+    } else return null;
   }
   // Keep the entire query clause set or refuse it. API q is never pasted
   // into Google's web search and unsupported conditions cannot disappear.
-  return { folder, terms: [...(owner ? ['owner:' + owner] : []), ...(state ? ['is:' + state] : [])] };
+  return { mimeType, parent, terms: [...(owner ? ['owner:' + owner] : []), ...(state ? ['is:' + state] : [])] };
 }
 
 function literalText(value, limit = Infinity, allowEmpty = false) {
@@ -1808,22 +1824,23 @@ export function parseWorkflow(name, raw) {
     // continuations keep the connector's metadata-only behaviour.
     const hydration = fetchText && itemType == null && cursor == null ? { hydrationSeconds: fetchTtl ?? 10 } : {};
     if (hydration.hydrationSeconds < 0) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    const parent = typeof apiFilter === 'string' && /^'([^']+)'\s+in\s+parents$/u.exec(apiFilter.trim())?.[1];
-    if (parent && (parent === 'root' || nativeFileId.test(parent))) {
+    const filters = apiFilter == null ? { terms: [] } : nativeDriveSearchFilters(apiFilter);
+    if (filters?.parent) {
       // A folder's native list constrains membership to its direct children.
-      // The list does not apply the search box's text or other restrictions.
-      if (query?.trim() || itemType != null || viewed) {
+      // Only a positively verified file type can be combined with this list.
+      if (query?.trim() || itemType != null || viewed || filters.terms.length) {
         throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
       }
       return { ...parseWorkflow('list-drive-folder-page', JSON.stringify({
-        url: copyFolderAddress(parent).url, page_size: limit, page_token: cursor ?? null,
-      })), ...hydration };
+        url: copyFolderAddress(filters.parent).url, page_size: limit, page_token: cursor ?? null,
+      })), ...(filters.mimeType && { searchMimeType: filters.mimeType }), ...hydration };
     }
-    const filters = apiFilter == null ? { terms: [] } : nativeDriveSearchFilters(apiFilter);
-    if (!filters || viewed || filters.folder && itemType != null && itemType !== 'folder') {
+    const nativeType = driveMimeSearchTypes.get(filters?.mimeType);
+    if (!filters || viewed || nativeType && itemType != null && itemType !== nativeType) {
       throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
     }
-    const searchItemType = filters.folder ? 'folder' : itemType ?? undefined;
+    const searchItemType = nativeType ?? itemType ?? undefined;
+    const searchMimeType = nativeType && nativeType !== 'folder' ? filters.mimeType : undefined;
     // An explicit type remains one metadata-only page, even if the caller
     // supplied the legacy best-effort hydration flag.
     const operators = [...(searchItemType ? ['type:' + searchItemType] : []), ...filters.terms];
@@ -1838,7 +1855,8 @@ export function parseWorkflow(name, raw) {
     }
     const targetQuery = operators.length ? [...operators, query?.trim()].filter(Boolean).join(' ') : query;
     return { ...parseWorkflow(name, JSON.stringify({ query: targetQuery, limit, cursor: cursor ?? undefined })),
-      connectorPage: true, ...(searchItemType ? { searchItemType } : hydration) };
+      connectorPage: true, ...(searchItemType && { searchItemType }),
+      ...(searchMimeType && { searchMimeType }), ...(!searchItemType || searchMimeType ? hydration : {}) };
   }
   const sharedDrives = name === 'list-shared-drives';
   if (sharedDrives || driveCollectionCommands.includes(name)) {
@@ -7345,8 +7363,12 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
     return start;
   };
   frame = await rewind(frame);
-  const countedPrefix = () => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, count]));
-  const pagePrefix = () => lazyRoot ? createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url])) : countedPrefix();
+  // An exact MIME search can use the same web URL as an ordinary type
+  // search. A cursor must still belong to the same selection contract.
+  const searchScope = spec.searchMimeType ? [spec.searchMimeType] : [];
+  const countedPrefix = () => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, count, ...searchScope]));
+  const pagePrefix = () => lazyRoot
+    ? createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, ...searchScope])) : countedPrefix();
   let prefix = pagePrefix();
   let legacyPrefix = lazyRoot && cursor ? countedPrefix() : null;
   const requestedEnd = after + (spec.limit ?? 20);
@@ -7423,7 +7445,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
   // linked page, every URL comes from the same native single-row selection
   // used by Search and Recent. A failed selection cannot yield a partial page.
   if (includeLinks && (!folder || spec.includeLinks === true)) {
-    const readReference = driveReferenceReader(editor, navigationLinks);
+    const readReference = driveReferenceReader(editor, navigationLinks, Boolean(spec.searchMimeType));
     for (const [index, { name, rowIndex }] of items.entries()) {
       items[index] = { ...items[index], ...await readReference(name, rowIndex, count) };
     }
@@ -7490,7 +7512,7 @@ async function selectDriveRow(editor, name, rowIndex, expectedCount) {
   return { selectedFrame: await verifySelected(), verifySelected };
 }
 
-async function driveRowReference(editor, name, rowIndex, expectedCount, navigationLinks) {
+async function driveRowReference(editor, name, rowIndex, expectedCount, navigationLinks, verifyNativeId = false) {
   const { verifySelected } = await selectDriveRow(editor, name, rowIndex, expectedCount);
   // The host binds the intercepted Copy Link result to the exact visible
   // list and fresh click. No new tabs, Drive mutations or clipboard read.
@@ -7499,20 +7521,26 @@ async function driveRowReference(editor, name, rowIndex, expectedCount, navigati
   const receipt = await editor.call('capture-copy-link', { frameId: frame.frameId, x: item.x, y: item.y });
   if (receipt.kind !== 'trelio.browser-copied-reference/v1') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const target = editorLink(receipt.url);
-  await verifySelected();
+  const selected = await verifySelected();
+  // A shortcut's clipboard link can lead to another ID. For an exact MIME
+  // result, bind the copied link to the native selected row before reading
+  // the properties of that file or using the folder type from the URL.
+  if (verifyNativeId && !await matchSelectedDriveControl(editor, target.id, 'button', UI.driveCopyLink, selected.pageUrl)) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
   // Keep the copied resource key only in the private navigation for this
   // result. The public row, cursor and error receipts use the canonical URL.
   navigationLinks?.set(rowIndex, target.navigationUrl ?? target.url);
   return { kind: target.kind, name, rowIndex, id: target.id, url: target.url };
 }
 
-function driveReferenceReader(editor, navigationLinks) {
+function driveReferenceReader(editor, navigationLinks, verifyNativeId = false) {
   let reopenEachRow = false;
   const reopenList = async () => openDriveList(editor, await editor.reopen(), true);
   return async (name, rowIndex, count) => {
     if (reopenEachRow) await reopenList();
     try {
-      return await driveRowReference(editor, name, rowIndex, count, navigationLinks);
+      return await driveRowReference(editor, name, rowIndex, count, navigationLinks, verifyNativeId);
     } catch (error) {
       if (reopenEachRow || error.browser?.reason !== 'clipboard_empty') throw error;
       // Drive can stop sending clipboard receipts in an open listing.
@@ -7520,7 +7548,7 @@ function driveReferenceReader(editor, navigationLinks) {
       // This retries reading a row link only, including after a file write.
       reopenEachRow = true;
       await reopenList();
-      return driveRowReference(editor, name, rowIndex, count, navigationLinks);
+      return driveRowReference(editor, name, rowIndex, count, navigationLinks, verifyNativeId);
     }
   };
 }
@@ -7627,8 +7655,10 @@ function selectedDriveControl(id, role, labels) {
   return { controlMatch: { role, labels, requiredSelection: { role: 'row', attribute: 'data-id', value: id } } };
 }
 
-async function matchSelectedDriveControl(list, id, role, labels) {
-  const frame = await list.observe(selectedDriveControl(id, role, labels));
+async function matchSelectedDriveControl(list, id, role, labels, expectedPageUrl = list.collectionPageUrl ?? list.url) {
+  // Named folders don't use collection observations. Supply the same page
+  // binding when checking their selected row through the signed host.
+  const frame = await list.observe({ expectedPageUrl, ...selectedDriveControl(id, role, labels) });
   const [item] = frame.controls;
   if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length > 1) {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
@@ -9604,9 +9634,30 @@ function driveSearchTextFits(page) {
   return Buffer.byteLength(body) + Buffer.byteLength(JSON.stringify(body)) <= 36_000;
 }
 
-async function hydrateDriveSearch(editor, opened, spec, internalDriveText) {
+async function filterDriveSearchMime(editor, items, navigationLinks, expected) {
+  if (expected === driveFolderMime) return items.filter(row => row.kind === 'drive-folder').map(row => ({ ...row, mimeType: expected }));
+  const matched = [];
+  for (const row of items) {
+    if (row.kind === 'drive-folder') continue;
+    // Office originals can open in the same editor as native files. The
+    // selected row's URL pins the object, and its own Drive panel supplies
+    // the native type before this row can satisfy an exact MIME predicate.
+    const link = editorLink(navigationLinks.get(row.rowIndex));
+    const file = new Editor(editor.perform, driveMetadataSpec(link), editor.platform);
+    file.sessionId = editor.sessionId;
+    const { properties } = await openDriveMetadata(file);
+    if (nativeDriveMimeByType.get(properties.typeDisplay) === expected) matched.push({ ...row, mimeType: expected });
+  }
+  return matched;
+}
+
+async function readDriveSearchPage(editor, opened, spec, internalDriveText) {
   const navigationLinks = new Map();
   const page = await driveOrderedPage(editor, opened, spec, { navigationLinks });
+  if (spec.searchMimeType) {
+    page.items = await filterDriveSearchMime(editor, page.items, navigationLinks, spec.searchMimeType);
+  }
+  if (spec.hydrationSeconds === undefined) return page;
   const until = performance.now() + spec.hydrationSeconds * 1000;
   let stopped;
   // Metadata and its continuation are fixed before opening any individual
@@ -9761,8 +9812,8 @@ export async function executeWorkflow(name, spec, perform, {
     return uploadDriveFile(editor, opened, spec);
   }
   if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
-  if (name === 'search-drive' && spec.hydrationSeconds !== undefined) {
-    return hydrateDriveSearch(editor, opened, spec, internalDriveText);
+  if (name === 'search-drive' && (spec.searchMimeType || spec.hydrationSeconds !== undefined)) {
+    return readDriveSearchPage(editor, opened, spec, internalDriveText);
   }
   if (name === 'list-drive-folder-page' || driveCollectionCommands.includes(name) || spec.collection) {
     return driveOrderedPage(editor, opened, spec);

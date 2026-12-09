@@ -263,7 +263,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       : { origins: fieldCheckPolicy.origins, labels: fieldCheckPolicy.labels.filter(label => label !== 'Sheet address') };
     // Keep old hosts and guest sessions on their existing field policy.
     const businessFields = embeddedInput ? { ...baseFields, labels: [...baseFields.labels, ...pickerFieldLabels] } : baseFields;
-    if (operation === 'read-drive-metadata' && !['access', 'general_access', 'trash'].includes(parsed.spec.view) && !embeddedText) {
+    if (!embeddedText && (parsed.spec?.searchMimeType && parsed.spec.searchMimeType !== 'application/vnd.google-apps.folder'
+      || operation === 'read-drive-metadata' && !['access', 'general_access', 'trash'].includes(parsed.spec.view))) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if ((operation === 'select-file-revision' || operation === 'list-file-revisions' && parsed.spec.kind !== undefined
@@ -329,6 +330,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && host.VISUAL_EXACT_PAGE_CONTROLS_API === 'trelio.visual-exact-page-controls/v1';
     const driveCollectionControls = exactDriveRows && captureCopyLink;
     const selectedControlMatch = host.VISUAL_SELECTED_CONTROL_MATCH_API === 'trelio.visual-selected-control-match/v1';
+    if (parsed.spec?.searchMimeType && !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     const legacyDriveTrash = host.VISUAL_DRIVE_TRASH_FILE_API === 'trelio.visual-drive-trash-file/v1';
     if ((operation === 'prepare-delete-file' || operation === 'read-drive-metadata' && parsed.spec.view === 'trash')
       && (!exactDriveRows || !selectedControlMatch)) {
