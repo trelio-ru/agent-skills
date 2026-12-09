@@ -514,6 +514,30 @@ B и C опустели, прежние значения сместились н
 [Учебный лист ODU](https://docs.google.com/spreadsheets/d/1fPhvuQarEpXYUaCzMC-J0kZa6uzlUpYdTOo_mJJ4RcA/edit#gid=0) ·
 [Лист из примера Google](https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0)
 
+## Метаданные опубликованных книг Google Таблиц
+
+9 декабря 2026 года в гостевом Chromium `read-workbook-format-rules`
+вернул шесть правил опубликованного учебного примера. На том же ID
+`read-workbook-structure` с `include_conditional_format_rules: true`
+вернул те же шесть правил и подтвердил нативные gid `0` и `990682198`.
+В обоих вызовах диапазоны, типы, приоритеты и формулы совпали с независимым
+разбором штатного XLSX. Коннекторная форма сверила порядок видимых листов
+в двух выгрузках и восстановила исходный `gid=0`.
+[Пример условного форматирования](https://support.google.com/docs/thread/340572342/how-to-use-conditional-formatting-to-indicate-that-checkboxes-in-two-other-cells-have-been-checked?hl=en)
+
+`read-workbook-structure {charts_only: true}` подтвердил две диаграммы
+учебной книги Университета Небраски и порядок её двух видимых листов.
+Количество диаграмм совпало с числом записей в штатном XLSX. Браузер сверил
+нативные gid `0` и `335889105` и восстановил исходный `gid=0`.
+[Учебная книга с диаграммами](https://mathbooks.unl.edu/Contemporary/apdx-sec-bar-google.html)
+
+`read-workbook-structure {view: "named-ranges"}` на опубликованном примере
+с `gid=945866935` вернул 260 определений на трёх страницах. Курсоры
+последовательно дали `109`, `217` и `null`. Имена и выражения на каждой
+странице совпали с `definedNames` в штатном XLSX, а 259 записей получили
+точный локальный адрес листа и диапазона.
+[Пример именованных диапазонов](https://support.google.com/docs/thread/107742620/namedrange-in-formulas-change-when-adding-new-namedranges?hl=en)
+
 ## Элементы добавления строк и столбцов в конец
 
 9 декабря 2026 года в гостевом Chromium на учебном листе ODU с `gid=0`
