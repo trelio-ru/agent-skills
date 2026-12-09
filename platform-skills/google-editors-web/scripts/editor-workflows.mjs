@@ -5840,7 +5840,7 @@ async function moveSheetInWorkbook(editor, spec) {
   try { contents = sheetPropertySnapshot(before, editor.stage, proof); }
   catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage); }
   const step = Math.sign(to - from);
-  const labels = step === 1 ? ['Move right', 'Переместить вправо'] : ['Move left', 'Переместить влево'];
+  const labels = step === 1 ? ['Move right', 'Сдвинуть вправо'] : ['Move left', 'Сдвинуть влево'];
   let index = from, latest = before;
   const reference = () => ({ kind: 'spreadsheets', url: result.url, sheet: spec.sheet, sheetId: spec.sheetId,
     index, destinationIndex: to });

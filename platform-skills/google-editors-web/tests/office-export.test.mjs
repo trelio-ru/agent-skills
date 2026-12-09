@@ -1322,8 +1322,8 @@ test('the packaged Sheets tab move obeys connector indices and checks each nativ
         if (menu === 'file') item('Download ►', 'menuitem', 1);
         if (menu === 'download') item('Microsoft Excel (.xlsx)', 'menuitem', 2);
         if (menu === 'sheet' && !(missingSecond && writes.length)) {
-          item(russian ? 'Переместить вправо' : 'Move right', 'menuitem', 3);
-          item(russian ? 'Переместить влево' : 'Move left', 'menuitem', 4);
+          item(russian ? 'Сдвинуть вправо' : 'Move right', 'menuitem', 3);
+          item(russian ? 'Сдвинуть влево' : 'Move left', 'menuitem', 4);
           item('Hide sheet', 'menuitem', 5);
         }
         const gid = (foreign && menu === 'sheet') ? 28 : active.gid;

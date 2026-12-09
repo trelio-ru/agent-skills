@@ -201,6 +201,7 @@ XLSX после каждого клика подтверждает порядо�
 Живой прогон ещё нужен.
 [Индексы Google Sheets](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/sheets#SheetProperties)
 [Меню вкладки](https://store.ccilearning.com/wp-content/uploads/2025/10/Google-Sheets-Book-SAMPLE.pdf#page=26).
+[Подписи в русском интерфейсе](https://sreda31.com/blog/google/sheets/rabota-s-listami-v-google-sheets/).
 
 С маской `fields: "hidden"` запрос принимает `properties: {sheetId, hidden}`.
 `true` скрывает точный видимый лист через его меню. До клика браузер
