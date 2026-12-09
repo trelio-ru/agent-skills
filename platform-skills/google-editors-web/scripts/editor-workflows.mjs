@@ -7,7 +7,8 @@ import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocu
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { MAX_XLSX_COLUMN, MAX_XLSX_ROW, translateFormulaAfterColumnInsertion, translateFormulaAfterRowInsertion } from './xlsx-formula-translation.mjs';
+import { MAX_XLSX_COLUMN, MAX_XLSX_ROW, translateFormulaAfterColumnInsertion, translateFormulaAfterRowInsertion,
+  translateFormulaAfterSheetRename } from './xlsx-formula-translation.mjs';
 import { basename, isAbsolute } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -810,18 +811,29 @@ function parseSheetBatchInsertion(link, params) {
   return { action: 'insertDimension', sheetId, command, spec };
 }
 
+const validSheetTitle = title => literalText(title, 100) && displayText(title) === title && Boolean(title);
+
 function parseSheetBatchAddition(link, params) {
   if (!batchRecord(params, ['properties'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const { properties = {} } = params;
   if (!batchRecord(properties, ['title', 'index', 'sheetType', 'hidden'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const { title, index, sheetType = 'GRID', hidden = false } = properties;
-  if (title !== undefined && (!literalText(title, 100) || displayText(title) !== title || !title)
+  if (title !== undefined && !validSheetTitle(title)
     || index !== undefined && !batchIndex(index) || sheetType !== 'GRID' || hidden !== false) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   // The UI allocates the gid. There is no exact native action for an
   // assigned ID or for creating a grid with custom dimensions.
   return { action: 'addSheet', command: 'add-sheet', spec: { ...link, newSheetName: title, sheetIndex: index } };
+}
+
+function parseSheetBatchRename(link, params) {
+  if (!batchRecord(params, ['properties', 'fields']) || params.fields !== 'title'
+    || !batchRecord(params.properties, ['sheetId', 'title'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const { sheetId, title } = params.properties;
+  if (!batchIndex(sheetId) || !validSheetTitle(title)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  return { action: 'updateSheetProperties', sheetId, command: 'rename-sheet',
+    spec: { ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), sheetId, newSheetName: title } };
 }
 
 function parseSheetBatch(spec) {
@@ -833,13 +845,14 @@ function parseSheetBatch(spec) {
   }
   const link = spreadsheetLink(id, url);
   const steps = requests.map(request => {
-    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'addSheet'])
+    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'addSheet', 'updateSheetProperties'])
       || Object.keys(request).length !== 1) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     const [[action, params]] = Object.entries(request);
     if (action === 'insertDimension') return parseSheetBatchInsertion(link, params);
     if (action === 'addSheet') return parseSheetBatchAddition(link, params);
+    if (action === 'updateSheetProperties') return parseSheetBatchRename(link, params);
     let target, command, input, clearMissing;
     if (action === 'repeatCell') {
       if (!batchRecord(params, ['range', 'cell', 'fields'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -2902,7 +2915,7 @@ async function openSheetCopyResult(editor) {
   throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
-async function renameActiveSheet(editor, tab, name) {
+async function renameActiveSheet(editor, tab, name, onInput) {
   await openActiveSheetMenu(editor);
   await editor.click(await editor.localized(UI.rename, 'menuitem'));
   const observeField = async (replacing = false) => {
@@ -2919,6 +2932,7 @@ async function renameActiveSheet(editor, tab, name) {
   const field = await observeField();
   await editor.call('key', { frameId: field.frameId, key: editor.platform === 'darwin' ? 'Meta+A' : 'Control+A' });
   const selected = await observeField();
+  onInput?.();
   await editor.call('type-text', { frameId: selected.frameId, text: name });
   // The field can grow horizontally as Sheets renders the new name.
   const entered = await observeField(true);
@@ -4994,13 +5008,105 @@ async function addSheetToBatch(editor, spec) {
   }
 }
 
+function verifySheetRenamePlan(tabs, from, to, stage) {
+  const target = tabs.find(tab => tab.name === from && tab.state === 'visible' && !tab.chartSheet);
+  if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+  if (tabs.some(tab => tab !== target && displayText(tab.name).toLowerCase() === to.toLowerCase())) {
+    throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', stage);
+  }
+  return target;
+}
+
+function sheetRenameSnapshot(archive, from, to, stage) {
+  const hash = createHash('sha256');
+  const record = value => hash.update(JSON.stringify(value) + '\n');
+  const sheetName = name => name === from ? to : name;
+  const expression = source => {
+    const translated = typeof source === 'string' && translateFormulaAfterSheetRename(source, from, to);
+    if (typeof translated !== 'string') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+    return translated;
+  };
+  // Compare the ordered workbook and every sparse cell, without depending
+  // on cached formula values or the location of the editor's viewport.
+  const sheets = [...exportedWorkbookMetadata(archive, { deriveUsedRange: false })];
+  for (const { usedRange, ...sheet } of sheets) record({ ...sheet, name: sheetName(sheet.name) });
+  const ranges = sheets.filter(sheet => !sheet.chartSheet).map(({ name }) => ({ sheet: name, range: 'A1:ZZZ10000000' }));
+  for (const item of exportedSheetCellRanges(archive, ranges, {
+    maximumCells: Infinity, includeFormatting: true, includeAnnotations: true, includeValidation: true,
+  })) {
+    if (item.empty) continue;
+    const sheet = sheetName(item.sheet);
+    if (item.kind === 'dataValidation') {
+      const { rangeIndex, range, formula1, formula2, ...rule } = item;
+      record({ ...rule, sheet, formula1: formula1 === undefined ? undefined : expression(formula1),
+        formula2: formula2 === undefined ? undefined : expression(formula2) });
+      continue;
+    }
+    const { cell, formula, error, value, note, hyperlink, format, numberFormat, numberFormatId } = item;
+    const content = formula === undefined ? ['value', value, error] : ['formula', expression(formula)];
+    record([sheet, cell, content, format, numberFormat ?? numberFormatId, note, hyperlink]);
+  }
+  for (const { name, scope, expression: source } of exportedWorkbookNamedRanges(archive)) {
+    record([name, scope.type === 'sheet' ? { ...scope, sheet: sheetName(scope.sheet) } : scope, expression(source)]);
+  }
+  for (const { sheet, formulas, colorScale, ...rule } of exportedWorkbookFormatRules(archive)) {
+    const scale = colorScale && { ...colorScale, thresholds: colorScale.thresholds.map(({ formula, val, ...threshold }) =>
+      ({ ...threshold, formula: formula === undefined ? undefined : expression(formula),
+        val: val === undefined || threshold.type !== 'formula' ? val : expression(val) })) };
+    record({ ...rule, sheet: sheetName(sheet), formulas: formulas?.map(expression), colorScale: scale });
+  }
+  return hash.digest('hex');
+}
+
+async function renameSheetInBatch(editor, spec) {
+  editor.stage = 'sheet_rename_baseline';
+  const before = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(before, spec, editor.stage);
+  const tabs = exportedWorkbookTabOrder(before);
+  const { sheet: from, newSheetName: to } = spec;
+  verifySheetRenamePlan(tabs, from, to, editor.stage);
+  if ((await activeExportedSheet(editor, tabs)).name !== from) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const result = { sheet: to, url: editor.url };
+  if (from === to) return { ...result, outcome: 'unchanged' };
+  let expected;
+  try { expected = sheetRenameSnapshot(before, from, to, editor.stage); }
+  catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage); }
+  const frame = await editor.observe({ controlQuery: from });
+  const targets = frame.controls.filter(item => ['button', 'option'].includes(item.role) && item.label === from);
+  if (frame.scanLimited || frame.nextControlsOffset !== null || targets.length !== 1) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  let inputStarted = false;
+  const reference = { kind: 'spreadsheets', url: editor.url, sheetId: spec.sheetId, sheet: from, requestedSheet: to };
+  editor.stage = 'sheet_rename_input';
+  try {
+    try { await renameActiveSheet(editor, targets[0], to, () => { inputStarted = true; }); }
+    catch (error) {
+      if (!inputStarted) throw error;
+      // The title field can commit when focus leaves it. After text input
+      // only reconcile the book, even if the Enter response was lost.
+    }
+    editor.stage = 'sheet_rename_readback';
+    const archive = await sheetReadbackAfterWrite(editor);
+    if (sheetRenameSnapshot(archive, to, to, editor.stage) !== expected
+      || (await activeExportedSheet(editor, exportedWorkbookTabOrder(archive))).name !== to) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
+    rememberSheetBatchState(archive, spec, editor.stage);
+    return { ...result, outcome: 'verified' };
+  } catch (error) {
+    if (!inputStarted) throw error;
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), { reference });
+  }
+}
+
 async function updateSheetBatch(editor, plan) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
   const batch = {};
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
-    'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column') };
+    'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column'), 'rename-sheet': renameSheetInBatch };
   const stopped = (error, index, preflight) => {
     const cause = error instanceof EditorFailure ? error
       : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, preflight ? 'not_dispatched' : 'unknown');
@@ -5015,8 +5121,8 @@ async function updateSheetBatch(editor, plan) {
     await editor.openExactEditor();
   };
   const names = new Map();
-  const additions = [];
-  let baseline, tabs;
+  const plannedNames = new Map();
+  let baseline, tabs, plannedTabs;
   for (const [index, step] of plan.steps.entries()) {
     try {
       const creating = step.action === 'addSheet';
@@ -5026,6 +5132,7 @@ async function updateSheetBatch(editor, plan) {
         if (!baseline) {
           baseline = await officeExport(editor, 'xlsx');
           tabs = exportedWorkbookTabOrder(baseline);
+          plannedTabs = tabs.map(tab => ({ ...tab }));
           rememberSheetBatchState(baseline, { batch }, editor.stage);
         }
         if (!creating) {
@@ -5037,11 +5144,18 @@ async function updateSheetBatch(editor, plan) {
         }
       }
       if (creating) {
-        verifySheetAdditionPlan([...tabs, ...additions], step.spec, 'sheet_batch_preflight');
-        additions.push({ name: step.spec.newSheetName ?? '', state: 'visible' });
+        verifySheetAdditionPlan(plannedTabs, step.spec, 'sheet_batch_preflight');
+        plannedTabs.push({ name: step.spec.newSheetName ?? '', state: 'visible' });
         continue;
       }
       const sheet = names.get(step.sheetId);
+      if (step.action === 'updateSheetProperties') {
+        const from = plannedNames.get(step.sheetId) ?? sheet;
+        const to = step.spec.newSheetName;
+        const target = verifySheetRenamePlan(plannedTabs, from, to, 'sheet_batch_preflight');
+        target.name = to;
+        plannedNames.set(step.sheetId, to);
+      }
       if (step.action === 'insertDimension') sheetInsertionLayout(baseline, sheet, 'sheet_batch_preflight');
       if (step.spec.bounds) checkUnmergedSheetRange(baseline, { ...step.spec, sheet }, 'sheet_batch_preflight');
     } catch (error) { throw stopped(error, index, true); }
@@ -5052,8 +5166,13 @@ async function updateSheetBatch(editor, plan) {
       const spec = { ...step.spec, sheet: names.get(step.sheetId), batch };
       const result = step.action === 'addSheet' ? await addSheetToBatch(editor, spec) : await handlers[step.command](editor, spec);
       const { outcome, range } = result;
-      report.steps.push(step.action === 'addSheet' ? { request: step.action, ...result }
-        : { request: step.action, sheetId: step.sheetId, range, outcome });
+      if (step.action === 'updateSheetProperties') {
+        names.set(step.sheetId, result.sheet);
+        report.steps.push({ request: step.action, sheetId: step.sheetId, ...result });
+      } else {
+        report.steps.push(step.action === 'addSheet' ? { request: step.action, ...result }
+          : { request: step.action, sheetId: step.sheetId, range, outcome });
+      }
       report.verified++;
       if (outcome === 'verified') report.applied++;
     } catch (error) { throw stopped(error, index, false); }

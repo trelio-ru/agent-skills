@@ -11,7 +11,8 @@ import { fixtureArchive } from './fixture-archive.mjs';
 import { executeWorkflow, parseWorkflow } from '../scripts/editor-workflows.mjs';
 import { parseCommand, runEditors } from '../scripts/trelio-google-editors.mjs';
 import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from '../scripts/office-export.mjs';
-import { translateFormulaAfterColumnInsertion, translateFormulaAfterRowInsertion } from '../scripts/xlsx-formula-translation.mjs';
+import { translateFormulaAfterColumnInsertion, translateFormulaAfterRowInsertion,
+  translateFormulaAfterSheetRename } from '../scripts/xlsx-formula-translation.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
@@ -1262,22 +1263,28 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
   }
 });
 
-test('Sheets batch addSheet creates one blank tab at the end and binds its optional title to the new gid', async t => {
+test('Sheets batch adds blank tabs and renames exact gids while preserving dependent formulas', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-batch-add-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const book = 'https://docs.google.com/spreadsheets/d/synthetic_add_book_1234/edit';
   const input = book + '?resourcekey=fixture-link#gid=0';
   const command = 'batch-update-spreadsheet';
   const add = properties => ({ addSheet: properties === undefined ? {} : { properties } });
+  const rename = (sheetId, title) => ({ updateSheetProperties: { properties: { sheetId, title }, fields: 'title' } });
   const named = add({ title: 'Result', index: 2, sheetType: 'GRID', hidden: false });
   const parse = (...requests) => parseWorkflow(command, JSON.stringify({ spreadsheet_url: input, requests }));
   for (const props of [{ sheetId: 99 }, { gridProperties: { rowCount: 10 } }, { sheetType: 'OBJECT' }, { hidden: true },
     { title: '' }, { title: ' Leading space' }, { index: '2' }]) {
     assert.throws(() => parse(add(props)), { code: 'EDITORS_SPEC_INVALID' });
   }
+  for (const request of [{ updateSheetProperties: { ...rename(5, 'Good').updateSheetProperties, fields: '*' } },
+    rename(-1, 'Good'), rename(5, ' '), rename('5', 'Good')]) {
+    assert.throws(() => parse(request), { code: 'EDITORS_SPEC_INVALID' });
+  }
 
   function fixture({ loseAdd = false, loseRename = false, renameNotApplied = false, hiddenLast = false, changedPrevious = false,
-    wrongPosition = false, newNotBlank = false, switchOnly = false } = {}) {
+    wrongPosition = false, newNotBlank = false, switchOnly = false, linkedFormula = false,
+    staleFormula = false, changedLiteral = false, staleRule = false } = {}) {
     const tabs = [{ gid: 0, name: 'Original' }, { gid: 5, name: 'Last', hidden: hiddenLast }];
     const actions = new Map(), writes = [];
     let active = tabs[0], mode = 'editor', serial = 0, entered = '', adds = 0;
@@ -1338,7 +1345,6 @@ test('Sheets batch addSheet creates one blank tab at the end and binds its optio
         if (args.key === 'Alt+Shift+S') mode = 'renameMenu';
         else if (args.key === 'Enter' && mode === 'rename') {
           writes.push(['rename', active.gid, entered]);
-          assert.ok(active.gid >= 10);
           if (!renameNotApplied) active.name = entered;
           mode = 'editor';
           if (loseRename) return lost();
@@ -1353,15 +1359,23 @@ test('Sheets batch addSheet creates one blank tab at the end and binds its optio
       assert.equal(op, 'download-attachment');
       assert.equal(mode, 'export');
       mode = 'editor';
+      const renamed = writes.some(([verb, gid]) => verb === 'rename' && gid === 5);
+      const linkedName = staleFormula ? 'Last' : tabs.find(tab => tab.gid === 5).name;
+      const link = name => `'${name.replaceAll("'", "''")}'!$A$1`;
+      const linkedCell = link(linkedName);
+      const crossTab = `<c r="B1"><f>${linkedCell}+N("Last!A1")</f><v>99</v></c>`;
+      const validation = `<dataValidations><dataValidation type="custom" sqref="B1"><formula1>${link(staleRule ? 'Last' : linkedName)}=6</formula1></dataValidation></dataValidations>`;
       const archive = fixtureArchive({
         'xl/workbook.xml': '<workbook><sheets>' + tabs.map(({ gid, name, hidden }) =>
-          `<sheet name="${name}" r:id="tab${gid}"${hidden ? ' state="hidden"' : ''}/>`).join('') + '</sheets></workbook>',
+          `<sheet name="${name}" r:id="tab${gid}"${hidden ? ' state="hidden"' : ''}/>`).join('') + '</sheets>'
+          + (linkedFormula ? `<definedNames><definedName name="Anchor">${linkedCell}</definedName></definedNames>` : '') + '</workbook>',
         'xl/_rels/workbook.xml.rels': '<Relationships>' + tabs.map(({ gid }) =>
           `<Relationship Id="tab${gid}" Type="ooxml/worksheet" Target="worksheets/sheet${gid + 1}.xml"/>`).join('') + '</Relationships>',
         ...Object.fromEntries(tabs.map(({ gid }) => [`xl/worksheets/sheet${gid + 1}.xml`,
           '<worksheet><sheetData>' + (gid < 10 || newNotBlank
-            ? `<row r="1"><c r="A1"><v>${changedPrevious && adds && gid === 0 ? 99 : 1 + gid}</v></c></row>` : '')
-            + '</sheetData></worksheet>'])),
+            ? `<row r="1"><c r="A1"><v>${(changedPrevious && adds || changedLiteral && renamed) && gid === 0 ? 99 : 1 + gid}</v></c>`
+              + (linkedFormula && gid === 0 ? crossTab : '') + '</row>' : '')
+            + '</sheetData>' + (linkedFormula && gid === 0 ? validation : '') + '</worksheet>'])),
       });
       const path = join(directory, 'fixture.xlsx');
       await writeFile(path, archive);
@@ -1400,6 +1414,28 @@ test('Sheets batch addSheet creates one blank tab at the end and binds its optio
     reference: { kind: 'spreadsheets', url: book + '#gid=10', sheetId: 10, sheet: 'Sheet3' },
   });
   assert.deepEqual(renameUncertain.writes, [['add', 5], ['rename', 10, 'Result']]);
+  // The same native tab menu also applies to an existing gid. The fixture
+  // models Google updating references in another tab without editing text literals.
+  const existing = fixture({ linkedFormula: true, loseRename: true });
+  const renamed = await existing.run(rename(5, "Bob's review"), rename(5, "Bob's review"), rename(5, 'Final'));
+  assert.deepEqual(renamed.batch.steps, [
+    { request: 'updateSheetProperties', sheetId: 5, url: book + '#gid=5', outcome: 'verified', sheet: "Bob's review" },
+    { request: 'updateSheetProperties', sheetId: 5, url: book + '#gid=5', outcome: 'unchanged', sheet: "Bob's review" },
+    { request: 'updateSheetProperties', sheetId: 5, url: book + '#gid=5', outcome: 'verified', sheet: 'Final' },
+  ]);
+  assert.equal(renamed.batch.applied, 2);
+  assert.deepEqual(existing.writes, [['rename', 5, "Bob's review"], ['rename', 5, 'Final']]);
+  const conflict = fixture();
+  await assert.rejects(conflict.run(rename(5, 'Result'), add({ title: 'Result' })), {
+    code: 'EDITORS_TARGET_AMBIGUOUS', stage: 'sheet_batch_preflight', outcome: 'not_dispatched',
+  });
+  assert.deepEqual(conflict.writes, []);
+  for (const options of [{ staleFormula: true }, { changedLiteral: true }, { staleRule: true }]) {
+    const suspicious = fixture({ linkedFormula: true, ...options });
+    await assert.rejects(suspicious.run(rename(5, 'Result'), add()), error => error.outcome === 'unknown'
+      && error.stage === 'sheet_rename_readback' && error.reference.url === book + '#gid=5' && error.batch.stoppedAt === 1);
+    assert.deepEqual(suspicious.writes, [['rename', 5, 'Result']]);
+  }
 });
 
 test('row insertion follows relative, absolute and qualified references without rewriting quoted text', () => {
@@ -1410,6 +1446,34 @@ test('row insertion follows relative, absolute and qualified references without 
     '=SUM(\'Data rows\'!$A$5:B6, Book!B3:B4)+C4');
   assert.equal(adjust('=SUM(A:A)'), '=SUM(A:A)');
   assert.equal(adjust('=SUM(Orders[@Amount])'), null);
+});
+
+test('sheet rename projects direct references and normalizes XLSX qualifiers on both sides', () => {
+  const before = `=SUM(Input!$A$2:B5,'Input'!$A:$B,INPUT!$1:3,'Neighbor'!A5:A,Neighbor!Local_Total,Input!Local_Total)`
+    + `+N("Input!A1 ""quoted""")+A1+Input_Total`;
+  const after = `=SUM(Renamed!$A$2:B5,'renamed'!$A:$B,RENAMED!$1:3,Neighbor!A5:A,'NEIGHBOR'!Local_Total,Renamed!Local_Total)`
+    + `+N("Input!A1 ""quoted""")+A1+Input_Total`;
+  const expected = `=SUM('renamed'!$A$2:B5,'renamed'!$A:$B,'renamed'!$1:3,'neighbor'!A5:A,'neighbor'!Local_Total,'renamed'!Local_Total)`
+    + `+N("Input!A1 ""quoted""")+A1+Input_Total`;
+  assert.equal(translateFormulaAfterSheetRename(before, 'Input', 'Renamed'), expected);
+  assert.equal(translateFormulaAfterSheetRename(after, 'Renamed', 'Renamed'), expected);
+  assert.notEqual(translateFormulaAfterSheetRename(before, 'Renamed', 'Renamed'), expected);
+  assert.notEqual(translateFormulaAfterSheetRename(after.replace('Neighbor!A5:A', 'Neighbor!B5:B'), 'Renamed', 'Renamed'), expected);
+  assert.equal(translateFormulaAfterSheetRename("='O''Brien'!B2+'O''Brien Archive'!B2", "O'Brien", "Новый 'Лист'"),
+    "='новый ''лист'''!B2+'o''brien archive'!B2");
+  assert.equal(translateFormulaAfterSheetRename('=SHEET()+N("INDIRECT(Input!A1)")+Library.INDIRECT_LIMIT', 'Input', 'Renamed'),
+    '=SHEET()+N("INDIRECT(Input!A1)")+Library.INDIRECT_LIMIT');
+});
+
+test('sheet rename refuses opaque, external and ambiguous qualifiers before comparing formulas', () => {
+  for (const formula of [
+    '=INDIRECT("Input!A1")', '=_xlfn.Indirect ("A1")', '=INDIRECT.EXT(A1)', '=IMPORTRANGE(A1, B1)', '=SHEET("Input")', '=SHEET(A1)',
+    '=SUM(Input:Neighbor!A1)', '=SUM(Input : Neighbor!A1)', "=SUM('Input:Neighbor'!A1)", "=SUM(Input:'Other sheet'!A1)",
+    '=SUM([other.xlsx]Input!A1)', "=SUM('[other.xlsx]Input'!A1)", "=SUM('Input'!A1:'Neighbor'!A2)",
+    '=SUM(Orders[Total])', '=Input!Orders[@Total]', '=Input!R[-1]C[1]', '=Input!Other!A1', '=Input!SUM(A1)',
+    '=Input!$Total', '=Input!', '=Input!#REF!', '="unclosed', '',
+  ]) assert.equal(translateFormulaAfterSheetRename(formula, 'Input', 'Renamed'), null, formula);
+  assert.equal(translateFormulaAfterSheetRename('=Input!A1', 'Input', 'Renamed:External'), null);
 });
 
 test('column insertion moves only references on the affected axis and sheet', () => {

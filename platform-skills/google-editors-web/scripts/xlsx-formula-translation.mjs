@@ -87,6 +87,59 @@ export function translateFormulaAfterColumnInsertion(source, formulaSheet, targe
   return translateFormulaAfterInsertion(source, formulaSheet, targetSheet, 'column', beforeColumn, columnCount);
 }
 
+/**
+ * Compare the projected pre-rename formula with a fresh XLSX formula.
+ * Both sides quote every local sheet name and fold its case, so exporter
+ * changes such as Input!A1 to 'Input'!A1 do not look like cell edits.
+ * The comparison string is never pasted into a workbook. Preserve every
+ * other token, including strings that happen to contain a sheet name.
+ */
+export function translateFormulaAfterSheetRename(source, oldName, newName) {
+  const before = oldName.toLowerCase(), after = newName.toLowerCase();
+  const opaqueQualifier = /[\[\]:]/u;
+  let end = 0, result = '', previous, needsReference = false;
+  for (const match of source.matchAll(token)) {
+    const [original] = match;
+    const { ambiguousSheetRange, columns, rows, name, sheet } = match.groups;
+    end += original.length;
+    if (ambiguousSheetRange) return null;
+    if (!original.trim()) {
+      result += original;
+      continue;
+    }
+
+    const tail = name ? source.slice(end) : '';
+    const call = name && /^\s*\(/u.test(tail);
+    if (needsReference) {
+      // Require a range or name after !. A function, second qualifier or
+      // malformed absolute token cannot establish a direct local reference.
+      if (!columns && !rows && (!name || call || name.includes('$') && !cellReference.test(name))) return null;
+      needsReference = false;
+    }
+    if (call && (/(?:^|\.)(?:INDIRECT(?:\.EXT)?|IMPORTRANGE|EVALUATE)$/iu.test(name)
+      || /(?:^|\.)SHEET$/iu.test(name) && !/^\s*\(\s*\)/u.test(tail))) {
+      // These calls can obtain their target from text or another workbook.
+      // Equal expression strings cannot establish equality after a rename.
+      return null;
+    }
+
+    if (sheet) {
+      const local = (sheet.startsWith("'") ? sheet.slice(1, -1).replaceAll("''", "'") : sheet).toLowerCase();
+      const canonical = local === before ? after : local;
+      // Brackets identify external workbooks. A colon inside a qualifier,
+      // or immediately before another one, could be a 3-D sheet range.
+      // Apply the same proof to the projected name as to the read-back.
+      if (opaqueQualifier.test(local) || opaqueQualifier.test(canonical) || previous === ':') return null;
+      result += "'" + canonical.replaceAll("'", "''") + "'!";
+      needsReference = true;
+    } else result += original;
+    previous = original;
+  }
+  // Sticky matching stops at the first unrecognized operator, including
+  // a structured-reference bracket outside a string or sheet qualifier.
+  return end === source.length && !needsReference && previous !== undefined ? result : null;
+}
+
 /** A structural insertion moves absolute and relative references alike.
  * Only the affected axis on the referenced sheet moves. A whole-row range
  * already spans every column, so inserting a column leaves it intact. */
