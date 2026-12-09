@@ -128,7 +128,10 @@ ID книги. Переданный в ссылке gid должен совпа�
 Область едина для пакета. Перед кликом сверь число совпадений, после — полный TXT.
 `insertText.endOfSegmentLocation:{tabId}` вставляет в конец тела той же вкладки.
 
-Для отказа браузера до замены сохраняй код и этап. `document_observation` означает проверку текущей вкладки, `document_navigation` – открытие нужной вкладки, `baseline_export` – чтение текста до правки, `replace_dialog` – подготовку формы. Исход `not_dispatched` фиксирует, что клик «Заменить» ещё не отправлялся. Проверки сохранения по-прежнему относятся к `readback`.
+При отказе сохраняй код и этап. `document_observation` сверяет вкладку,
+`document_navigation` открывает её, `baseline_export` читает исходный текст,
+`replace_dialog` готовит форму. `not_dispatched` означает, что клика не было.
+`readback` сверяет сохранение.
 
 `batch-update-presentation --input-stdin`: `presentation_url`/`presentation_id`,
 `requests`: `createSlide` и `updateSlideProperties:{objectId,fields:"isSkipped",slideProperties:{isSkipped}}`.
