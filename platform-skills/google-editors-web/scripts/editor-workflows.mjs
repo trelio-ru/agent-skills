@@ -3,7 +3,8 @@ import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, p
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentParagraphStyleReader, exportedDocumentSections,
   exportedDocumentStructure, exportedDocumentTextRuns,
-  exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
+  exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize,
+  exportedPresentationSlideCount, exportedPresentationStructure,
   exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideCopyEvidenceInOrder, exportedSlidePage,
   exportedSlidePropertiesInOrder, exportedSlideSkipStates,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
@@ -9046,22 +9047,28 @@ function* documentMatches(paragraphs, search, instance) {
   }
 }
 
-async function observeSlideOrder(editor, offset = 0, orderedItems = false) {
+async function sampleSlideOrder(editor, offset, orderedItems) {
   // Select the wire mode from the signed host's capability before reading.
   // An error in the ordered reader is never a reason to change modes.
   const args = orderedItems ? { readOrderedItems: true, offset } : { readGoogleSlideMap: true, offset };
+  const result = await editor.perform('read-text', args);
+  if (result?.state === 'error' && result.reason === 'stale_frame') {
+    editor.pinSession(result);
+    return null;
+  }
+  const frame = editor.verifyTarget(editor.acceptReady('read-text', result));
+  if (!orderedItems) return frame;
+  const { googleSlideMap: _legacy, ...nativeFrame } = frame;
+  if (frame.orderedItems?.offset !== offset) return nativeFrame;
+  const { ids: slideIds, ...order } = frame.orderedItems;
+  return { ...nativeFrame, googleSlideMap: { ...order, slideIds } };
+}
+
+async function observeSlideOrder(editor, offset = 0, orderedItems = false) {
   const until = performance.now() + 8_000;
   do {
-    const result = await editor.perform('read-text', args);
-    if (result?.state === 'error' && result.reason === 'stale_frame') editor.pinSession(result);
-    else {
-      const frame = editor.verifyTarget(editor.acceptReady('read-text', result));
-      if (!orderedItems && frame.googleSlideMap?.offset === offset) return frame;
-      if (orderedItems && frame.orderedItems?.offset === offset) {
-        const { ids: slideIds, ...order } = frame.orderedItems;
-        return { ...frame, googleSlideMap: { ...order, slideIds } };
-      }
-    }
+    const frame = await sampleSlideOrder(editor, offset, orderedItems);
+    if (frame?.googleSlideMap?.offset === offset) return frame;
     await delay(200);
   } while (performance.now() < until);
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
@@ -9264,14 +9271,105 @@ async function insertPresentationSlides(editor, spec, orderedItemsEnabled, label
     verification: spec.requireBlankLayout ? 'native_slide_order_and_pptx_blank_layout' : 'native_slide_order', batch: report };
 }
 
-async function readVerifiedSlideOrder(editor, orderedItems) {
+async function readVerifiedSlideOrder(editor, orderedItems, first) {
   editor.stage = 'slide_order';
-  const first = await observeSlideOrder(editor, 0, orderedItems);
+  first ??= await observeSlideOrder(editor, 0, orderedItems);
   const documentReference = `${editor.url}#slide=id.${first.googleSlideMap.selectedId}`;
   if (first.documentReference !== documentReference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const order = await readSlideOrder(editor, first, { orderedItems, documentReference });
   if (!order.slideIds.includes(order.selectedId)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   return order;
+}
+
+const filmstripMatch = { role: 'scrollport', className: 'punch-filmstrip-scroll', descendantClass: 'punch-filmstrip-thumbnails' };
+
+async function observeFilmstrip(editor, reference) {
+  const frame = await editor.observe({ controlMatch: filmstripMatch });
+  if (frame.documentReference !== reference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const [point] = frame.controls;
+  if (frame.scanLimited || frame.controls.length !== 1 || point.role !== 'scrollport') {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  return { frameId: frame.frameId, ...point };
+}
+
+async function wheelFilmstrip(editor, reference, { frameId, x, y, viewport }, deltaY) {
+  const result = await editor.perform('scroll', { frameId, x, y, deltaY });
+  if (result?.state === 'error' && result.reason === 'stale_frame') editor.pinSession(result);
+  else editor.acceptReady('scroll', result);
+  // A stale receipt can follow native dispatch. Read the actual position
+  // before requesting another wheel, so a delayed receipt cannot skip a view.
+  const until = performance.now() + 2_500;
+  do {
+    const next = await observeFilmstrip(editor, reference);
+    const distance = next.viewport.top - viewport.top;
+    if (distance !== 0) {
+      if (Math.sign(distance) !== Math.sign(deltaY) || Math.abs(distance) > Math.abs(deltaY)) break;
+      return next;
+    }
+    await delay(120);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
+async function materializeSlideFilmstrip(editor, reference) {
+  editor.stage = 'slide_order';
+  let point = await observeFilmstrip(editor, reference);
+  const initialTop = point.viewport.top;
+  async function returnTo(top) {
+    while (point.viewport.top > top) {
+      point = await wheelFilmstrip(editor, reference, point, -Math.min(1_500, point.viewport.top - top));
+    }
+  }
+  // An exact link can open near the end. Sweep from the first thumbnail
+  // in overlapping windows without selecting a different slide. Google
+  // fills the preview groups asynchronously after Chromium moves the strip.
+  if (initialTop > 0) {
+    await returnTo(0);
+    await delay(500);
+  }
+  while (point.viewport.remaining > 0) {
+    const { height, remaining } = point.viewport;
+    const step = Math.min(1_500, remaining, Math.max(1, Math.floor(height * 0.65)));
+    point = await wheelFilmstrip(editor, reference, point, step);
+    await delay(500);
+  }
+  await returnTo(initialTop);
+  if (point.viewport.top !== initialTop) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
+async function readPresentationSnapshot(editor, { orderedItems, filmstripScroll, requireArchive }) {
+  if (!filmstripScroll) {
+    const order = await readVerifiedSlideOrder(editor, orderedItems);
+    if (!requireArchive) return { order };
+    editor.stage = 'document_read';
+    return { order, archive: await exportVerifiedSlides(editor, order, orderedItems) };
+  }
+  editor.stage = 'slide_order';
+  const first = await sampleSlideOrder(editor, 0, orderedItems) ?? await sampleSlideOrder(editor, 0, orderedItems);
+  const prefix = `${editor.url}#slide=id.`;
+  const reference = first?.documentReference;
+  const selected = reference?.startsWith(prefix) ? nativeSlideAnchor(reference) : undefined;
+  if (!selected || reference !== prefix + selected) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const order = first.googleSlideMap ? await readVerifiedSlideOrder(editor, orderedItems, first) : undefined;
+  editor.stage = 'document_read';
+  // The Office export provides the total, while only the native filmstrip
+  // can prove the selected object and IDs. A virtualized prefix is usable
+  // for detecting missing previews, never for pairing with exported slides.
+  const archive = order ? await exportVerifiedSlides(editor, order, orderedItems) : await officeExport(editor, 'pptx');
+  const total = exportedPresentationSlideCount(archive);
+  if (order?.total === total) return { order, archive };
+  if (!total || order?.total > total) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  await materializeSlideFilmstrip(editor, reference);
+  const complete = await readVerifiedSlideOrder(editor, orderedItems);
+  if (complete.total !== total || complete.selectedId !== selected
+    || order?.slideIds.some((id, index) => id !== complete.slideIds[index])) {
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
+  editor.stage = 'document_read';
+  const verified = await exportVerifiedSlides(editor, complete, orderedItems);
+  if (exportedPresentationSlideCount(verified) !== total) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  return { order: complete, archive: verified };
 }
 
 const slideVisibilityMenu = {
@@ -9740,7 +9838,7 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
     ? 'native_slide_order_and_pptx_blank_layout_and_skip_states' : 'native_slide_order_and_pptx_skip_states', batch };
 }
 
-async function readConnectorPresentation(editor, spec, opened, orderedItems) {
+async function readConnectorPresentation(editor, spec, opened, orderedItems, filmstripScroll) {
   const selected = new Set(spec.presentationFields);
   const result = {};
   if (selected.has('presentationId')) result.presentationId = spec.id;
@@ -9753,13 +9851,15 @@ async function readConnectorPresentation(editor, spec, opened, orderedItems) {
     }
     result.title = title;
   }
-  const order = spec.includeSlideIds ? await readVerifiedSlideOrder(editor, orderedItems) : null;
   const includePageSize = spec.presentationFields.some(field => field.startsWith('pageSize.'));
   const includeSkipStates = selected.has('slides.slideProperties.isSkipped');
+  const requireArchive = includePageSize || includeSkipStates;
+  const { order, archive: verified } = spec.includeSlideIds
+    ? await readPresentationSnapshot(editor, { orderedItems, filmstripScroll, requireArchive }) : {};
   let skipStates;
   if (includePageSize || includeSkipStates) {
     editor.stage = 'document_read';
-    const archive = order ? await exportVerifiedSlides(editor, order, orderedItems) : await officeExport(editor, 'pptx');
+    const archive = verified ?? await officeExport(editor, 'pptx');
     if (includePageSize) {
       const size = exportedPresentationPageSize(archive);
       if (!size) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
@@ -9786,7 +9886,7 @@ async function readConnectorPresentation(editor, spec, opened, orderedItems) {
   return result;
 }
 
-async function readPresentationStructure(editor, spec, orderedItems) {
+async function readPresentationStructure(editor, spec, orderedItems, filmstripScroll) {
   const representation = { representation: 'pptx_export', ...(['elements', 'tables', 'page'].includes(spec.view) && { coordinateUnit: 'emu' }) };
   const resultPage = (archive, items) => ({
     ...representation,
@@ -9799,15 +9899,13 @@ async function readPresentationStructure(editor, spec, orderedItems) {
     const archive = await officeExport(editor, 'pptx');
     return resultPage(archive, exportedPresentationStructure(archive, spec.slide, spec.view));
   }
-  const order = await readVerifiedSlideOrder(editor, orderedItems);
+  const { order, archive } = await readPresentationSnapshot(editor, { orderedItems, filmstripScroll, requireArchive: true });
   const { slideIds } = order;
   const activePosition = slideIds.indexOf(order.selectedId) + 1;
   if (spec.slideId !== undefined && order.selectedId !== spec.slideId) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   const position = spec.slideId === undefined ? spec.slide : activePosition;
-  editor.stage = 'document_read';
-  const archive = await exportVerifiedSlides(editor, order, orderedItems);
   if (spec.view === 'page') {
     const { isSkipped, background, pageSize, elements } = exportedSlidePage(archive, activePosition, order.total);
     // Native Page identity comes from the signed filmstrip. The elements'
@@ -10399,7 +10497,7 @@ async function readConnectorDocumentText(editor, spec) {
   return { ...page, ...documentSection(text, offset, limit) };
 }
 
-async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opened) {
+async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opened, filmstripScroll) {
   if (name === 'get-document') {
     const fields = spec.metadataFields;
     const title = fields.includes('title') ? visibleEditorTitle(opened.title, 'document') : undefined;
@@ -10457,7 +10555,8 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
     return result;
   }
   if (name === 'read-presentation-structure') return spec.presentationFields
-    ? readConnectorPresentation(editor, spec, opened, orderedItemsEnabled) : readPresentationStructure(editor, spec, orderedItemsEnabled);
+    ? readConnectorPresentation(editor, spec, opened, orderedItemsEnabled, filmstripScroll)
+    : readPresentationStructure(editor, spec, orderedItemsEnabled, filmstripScroll);
   if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec, opened);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   const allTabs = spec.documentTabScope === 'all';
@@ -10616,7 +10715,7 @@ export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
   internalOfficeExports = false, temporaryDownloads = false, internalDriveText = false, sheetPdfExport = true, controlMatchEnabled = false,
   selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
-  embeddedItemActions = false, nativeSheetMenu = true, moveDispatchDeadline = Infinity,
+  embeddedItemActions = false, nativeSheetMenu = true, moveDispatchDeadline = Infinity, filmstripScroll = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -10745,7 +10844,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (directRead) {
     editor.stage = 'document_read';
-    return readDirectDocument(name, editor, spec, orderedItemsEnabled, opened);
+    return readDirectDocument(name, editor, spec, orderedItemsEnabled, opened, filmstripScroll);
   }
   if (name === 'inspect-file') return {
     kind: spec.kind, title: visibleEditorTitle(opened.title, spec.kind), url: editor.url,

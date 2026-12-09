@@ -4523,12 +4523,15 @@ test('connector presentation tables and outline read the whole deck from a pinne
   assert.throws(() => parse({ presentation_url: 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit' }),
     { code: 'EDITORS_TARGET_INVALID' });
 
-  function fixture({ wrongFile = false, changeOrder = false } = {}) {
+  function fixture({ wrongFile = false, changeOrder = false, virtualized = false,
+    moveSelection = false, selectedReference = selectedUrl, reorderAfterHydration = false } = {}) {
     let panel = 'editor', downloads = 0;
-    const offsets = [], navigated = [];
+    let top = selectedReference === selectedUrl ? 120 : 0, complete = !virtualized, sawTop = top === 0;
+    const offsets = [], navigated = [], wheels = [];
     async function perform(operation, args) {
       const identity = { state: 'ready', sessionId: 'connector-slides', documentReference: wrongFile
-        ? 'https://docs.google.com/presentation/d/synthetic_different_deck/edit#slide=id.second' : selectedUrl };
+        ? 'https://docs.google.com/presentation/d/synthetic_different_deck/edit#slide=id.second'
+        : moveSelection && wheels.length ? firstUrl : selectedReference };
       if (operation === 'navigate') {
         assert.ok([input.presentation_url, firstUrl, selectedUrl, presentationUrl].includes(args.url));
         navigated.push(args.url);
@@ -4538,27 +4541,48 @@ test('connector presentation tables and outline read the whole deck from a pinne
         assert.equal(args.readGoogleSlideMap, undefined);
         if (args.readOrderedItems) {
           offsets.push(args.offset);
-          const currentIds = changeOrder && downloads ? ['second', 'first'] : ['first', 'second'];
-          return { ...identity, orderedItems: { ids: [currentIds[args.offset]], total: 2, offset: args.offset,
-            selectedId: 'second', orderSha256: (changeOrder && downloads ? 'b' : 'a').repeat(64) },
-          controls: [], text: '', nextOffset: args.offset === 0 ? 1 : null };
+          const selectedId = selectedReference === selectedUrl ? 'second' : 'first';
+          // A deep link initially supplies no usable ordered list. A link
+          // at the top can attest a strict prefix with the same selection.
+          if (!complete && selectedId === 'second') return { ...identity, controls: [], text: '', nextOffset: null };
+          const changed = changeOrder && downloads || reorderAfterHydration && downloads === 2;
+          const currentIds = !complete ? ['first'] : changed ? ['second', 'first'] : ['first', 'second'];
+          return { ...identity, orderedItems: { ids: [currentIds[args.offset]], total: currentIds.length, offset: args.offset,
+            selectedId, orderSha256: (changed ? 'b' : 'a').repeat(64) },
+          controls: [], text: '', nextOffset: args.offset + 1 < currentIds.length ? 1 : null };
+        }
+        if (args.controlMatch) {
+          assert.deepEqual(args.controlMatch, { role: 'scrollport', className: 'punch-filmstrip-scroll', descendantClass: 'punch-filmstrip-thumbnails' });
+          return { ...identity, frameId: 'strip-' + top, controls: [
+            { role: 'scrollport', label: '', x: 50, y: 60, viewport: { top, remaining: 200 - top, height: 200 } },
+          ], scanLimited: false, nextControlsOffset: null };
         }
         return { ...identity, frameId: 'observed-control', controls: [
           { role: 'menuitem', label: { editor: 'Файл', file: 'Скачать ►', download: 'Microsoft PowerPoint (.ppt x )' }[panel], x: 1, y: 1 },
         ], scanLimited: false, nextControlsOffset: null };
       }
+      if (operation === 'scroll') {
+        assert.equal(panel, 'editor');
+        assert.equal(args.frameId, 'strip-' + top);
+        assert.deepEqual([args.x, args.y], [50, 60]);
+        wheels.push(args.deltaY);
+        top += args.deltaY;
+        assert.ok(top >= 0 && top <= 200);
+        sawTop ||= top === 0;
+        complete ||= sawTop && top === 200;
+        return identity;
+      }
       if (operation === 'click') { panel = { editor: 'file', file: 'download' }[panel]; return identity; }
       assert.equal(operation, 'download-attachment');
       downloads++;
       panel = 'editor';
+      await writeFile(filePath, bytes);
       return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
         sha256: createHash('sha256').update(bytes).digest('hex'),
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
     }
-    return { perform, offsets, navigated, downloads: () => downloads, run: async spec => {
-      await writeFile(filePath, bytes);
-      return executeWorkflow(command, parse(spec), perform, { orderedItemsEnabled: true });
-    } };
+    return { perform, offsets, navigated, wheels, downloads: () => downloads,
+      run: spec => executeWorkflow(command, parse(spec), perform, { orderedItemsEnabled: true }) };
   }
   const table = (x, width) => ({ exportId: '4', transform: { offset: { x, y: 22 }, size: { width, height: 60 } },
     columnWidths: [width], rowHeights: [60], rows: [[{ column: 1, columnSpan: 1, rowSpan: 1, text }]] });
@@ -4605,7 +4629,7 @@ test('connector presentation tables and outline read the whole deck from a pinne
 
   const adapter = pathToFileURL(join(directory, 'stock-presentation-outline.mjs'));
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
-    'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS'];
+    'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS', 'SCROLLPORT_MATCH'];
   await writeFile(adapter, markers.map(name =>
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
     let run;
@@ -4614,7 +4638,6 @@ test('connector presentation tables and outline read the whole deck from a pinne
   `);
   const host = await import(adapter);
   const runOutline = async (browser, spec) => {
-    await writeFile(filePath, bytes);
     host.useFixture(browser.perform);
     return runEditors([outlineCommand, '--spec', JSON.stringify(spec)], {
       TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: adapter.href,
@@ -4639,6 +4662,28 @@ test('connector presentation tables and outline read the whole deck from a pinne
   const changedOutline = await runOutline(fixture({ changeOrder: true }), outlineInput);
   assert.equal(changedOutline.code, 'EDITORS_EXPORT_UNVERIFIED');
   assert.equal(changedOutline.items, undefined);
+
+  const deepView = fixture({ virtualized: true });
+  assert.deepEqual(await runOutline(deepView, outlineInput), expectedOutline);
+  assert.deepEqual(deepView.wheels, [-120, 130, 70, -80]);
+  assert.deepEqual(deepView.navigated, [input.presentation_url]);
+  assert.equal(deepView.downloads(), 2);
+
+  const prefixView = fixture({ virtualized: true, selectedReference: firstUrl });
+  assert.deepEqual(await runOutline(prefixView, { presentation_url: firstUrl, offset: 1 }),
+    { ...expectedOutline, items: expectedOutline.items.slice(1) });
+  assert.deepEqual(prefixView.wheels, [130, 70, -200]);
+  assert.equal(prefixView.downloads(), 2);
+
+  const movedDuringScroll = fixture({ virtualized: true, moveSelection: true });
+  assert.equal((await runOutline(movedDuringScroll, outlineInput)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.deepEqual(movedDuringScroll.wheels, [-120]);
+  assert.equal(movedDuringScroll.downloads(), 1);
+
+  const reordered = fixture({ virtualized: true, reorderAfterHydration: true });
+  const mismatched = await runOutline(reordered, outlineInput);
+  assert.equal(mismatched.code, 'EDITORS_EXPORT_UNVERIFIED');
+  assert.equal(mismatched.items, undefined);
 });
 
 test('connector presentation fields return only projected evidence from the exact file and native filmstrip', async t => {
@@ -4813,6 +4858,9 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
 
   const orderedOnly = await run('ordered-only', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], exact);
   assert.deepEqual(orderedOnly.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
+  const numbered = await run('numbered-filmstrip', ['SLIDE_REFERENCE', 'ORDERED_ITEMS', 'ORDERED_NUMBER'], exact);
+  assert.deepEqual(numbered.calls.at(-1).referenceRoutes.find(route => route.selector === 'slide').orderedItems,
+    { ...slideRoute.orderedItems, orderByNumber: true });
   const singleSlide = { presentation_id: 'synthetic_deck_1234', slide_object_id: 'second' };
   const singleSlideLegacy = await run('connector-single-legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], singleSlide);
   assert.deepEqual(singleSlideLegacy.calls.at(-1).args, { readGoogleSlideMap: true, offset: 0 });

@@ -223,6 +223,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
     const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
     const orderedItemsEnabled = slideReference && host.VISUAL_ORDERED_ITEMS_API === 'trelio.visual-ordered-items/v1';
+    const filmstripScroll = orderedItemsEnabled && host.VISUAL_SCROLLPORT_MATCH_API === 'trelio.visual-scrollport-match/v1';
+    const numberedSlideFilmstrip = host.VISUAL_ORDERED_NUMBER_API === 'trelio.visual-ordered-number/v1';
     const documentTree = host.VISUAL_ORDERED_DOCUMENT_TREE_API === 'trelio.visual-ordered-document-tree/v1';
     if (parsed.spec?.allDocumentTabs && !documentTree) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     const legacySlideMap = host.VISUAL_GOOGLE_SLIDE_MAP_API === 'trelio.visual-google-slide-map/v1';
@@ -298,7 +300,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         route = { ...route, readGoogleRevisions: true };
       }
       if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: 'slide',
-        ...(orderedItemsEnabled ? { orderedItems: presentationOrderedItems } : {}) };
+        ...(orderedItemsEnabled && { orderedItems: { ...presentationOrderedItems,
+          ...(numberedSlideFilmstrip && { orderByNumber: true }) } }) };
       if (documentTree && route.prefix === '/document/d/') return { ...route, orderedItems: documentOrderedItems };
       if (embeddedText && route.origin === 'https://drive.google.com' && (route.suffix === '/view' || route.prefix.endsWith('/folders/'))) {
         return { ...route, readPanelPaths: [drivePropertiesPath],
@@ -458,7 +461,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const result = await executeWorkflow(operation, parsed.spec, perform, {
         driveCollectionControls, driveFolderDetails, labelledButton, internalOfficeExports, temporaryDownloads, sheetPdfExport,
         internalDriveText: autoDriveRead && originalAttachment,
-        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, embeddedItemActions,
+        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, embeddedItemActions, filmstripScroll,
         nativeSheetMenu: host.VISUAL_ALT_SHIFT_S_API === 'trelio.visual-alt-shift-s/v1',
         moveDispatchDeadline,
       });

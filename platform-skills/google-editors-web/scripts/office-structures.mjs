@@ -1769,6 +1769,10 @@ function completePresentationParts(read, expectedCount) {
   return slides;
 }
 
+export function exportedPresentationSlideCount(archive) {
+  return completePresentationParts(openOfficeParts(archive)).length;
+}
+
 export function exportedSlideSkipStates(archive, expectedCount) {
   const read = openOfficeParts(archive);
   return completePresentationParts(read, expectedCount).map(({ file }) => {
