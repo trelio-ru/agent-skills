@@ -1574,6 +1574,8 @@ Playwright и допущенным Госуслуги client до обычног
 Общий CI блокирует превышение у любого текущего provider source. Полный MCP
 результат независимо ограничен 40 000 байтами на final backend/host boundary;
 offline envelope fixture не заменяет live проверку personal layers при выпуске.
+Основная инструкция `google-editors-web` сохраняет LF на всех checkout.
+При двойной сериализации CRLF расходуют бюджет ответа без изменения текста.
 
 ## Координация Git и релизных версий
 
