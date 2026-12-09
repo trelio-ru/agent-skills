@@ -850,6 +850,16 @@ function connectorDocumentAddress(id, url) {
   return { source, link };
 }
 
+function bindDocumentTab(link, tabId) {
+  const linkedTab = new URL(link.url).searchParams.get('tab');
+  // Keep the original account-independent link identity and its separate
+  // navigation fields. A request cannot silently override a URL's tab.
+  if (linkedTab !== null && linkedTab !== tabId) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const address = new URL(link.navigationUrl ?? link.url);
+  address.searchParams.set('tab', tabId);
+  return editorLink(address.href, 'document');
+}
+
 function parseConnectorDocumentRead(name, { document_id: id, document_url: url, tab_id: tabId, ...options }) {
   const { source, link } = connectorDocumentAddress(id, url);
   const target = { url: source, ...(tabId == null ? {} : { tabId }) };
@@ -876,14 +886,37 @@ function parseConnectorDocumentRead(name, { document_id: id, document_url: url, 
   return { ...target, ...scope, view, ...(offset === undefined ? {} : { offset }) };
 }
 
-function parseConnectorDocumentReplacement({ document_id: id, document_url: url, requests,
+function parseConnectorDocumentBatch({ document_id: id, document_url: url, requests,
   image_uris: imageUris, write_control: writeControl, ...extra }) {
   if (Object.keys(extra).length || imageUris != null || !Array.isArray(requests) || !requests.length || requests.length > 20
     || writeControl != null && (!batchRecord(writeControl, ['requiredRevisionId', 'targetRevisionId'])
       || Object.values(writeControl).some(value => value != null))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  const { source } = connectorDocumentAddress(id, url);
+  const { source, link } = connectorDocumentAddress(id, url);
+  if (Object.hasOwn(requests[0] ?? {}, 'deleteContentRange')) {
+    let tabId;
+    const deleteRanges = requests.map(request => {
+      if (!batchRecord(request, ['deleteContentRange']) || !batchRecord(request.deleteContentRange, ['range'])) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      const { range } = request.deleteContentRange;
+      if (!batchRecord(range, ['startIndex', 'endIndex', 'tabId', 'segmentId'])
+        || (range.segmentId != null && range.segmentId !== '') || !positiveInteger(range.startIndex)
+        || !positiveInteger(range.endIndex) || range.endIndex <= range.startIndex || range.endIndex - range.startIndex > 512) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      // The API otherwise defaults to the first tab. The selected tab in a
+      // share URL is not evidence that it is the stock request's first tab.
+      if (typeof range.tabId !== 'string' || !nativeDocumentTabId.test(range.tabId) || (tabId && range.tabId !== tabId)) {
+        throw new EditorFailure('EDITORS_TARGET_INVALID');
+      }
+      tabId = range.tabId;
+      return { startIndex: range.startIndex, endIndex: range.endIndex };
+    });
+    const target = bindDocumentTab(link ?? editorLink(`${EDITORS}/document/d/${source}/edit`, 'document'), tabId);
+    return { ...target, deleteRanges };
+  }
   const scopes = new Set();
   const replacements = requests.map(request => {
     if (!batchRecord(request, ['replaceAllText'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -919,7 +952,7 @@ export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (name === 'replace-document-text-batch' && Object.hasOwn(spec, 'requests')) return parseConnectorDocumentReplacement(spec);
+  if (name === 'replace-document-text-batch' && Object.hasOwn(spec, 'requests')) return parseConnectorDocumentBatch(spec);
   const connectorDocument = ['document_url', 'document_id', 'tab_id'].some(key => Object.hasOwn(spec, key));
   const connectorDocumentText = connectorDocument && (name === 'read-document' || name === 'read-document-section');
   if (name === 'find-exported-document-range' && Object.hasOwn(spec, 'text_to_find')
@@ -1325,15 +1358,7 @@ export function parseWorkflow(name, raw) {
   const source = sourceKind && rawId ? `${EDITORS}/${sourceKind}/d/${spec.url}/edit`
     : (driveFileVersionCommands.includes(name) || name === 'move-drive-file') && rawId ? `${DRIVE}/file/d/${spec.url}/view` : spec.url;
   let link = editorLink(source, exactKind ?? (name.includes('document') ? 'document' : name.includes('sheet') ? 'spreadsheets' : undefined));
-  if (documentTabScoped && spec.tabId !== undefined) {
-    const linkedTab = new URL(link.url).searchParams.get('tab');
-    // A selector supplied separately cannot silently override the tab in
-    // the user's link. Keep resource keys and in-document anchors for navigation.
-    if (linkedTab !== null && linkedTab !== spec.tabId) throw new EditorFailure('EDITORS_TARGET_INVALID');
-    const address = new URL(link.navigationUrl ?? link.url);
-    address.searchParams.set('tab', spec.tabId);
-    link = editorLink(address.href, 'document');
-  }
+  if (documentTabScoped && spec.tabId !== undefined) link = bindDocumentTab(link, spec.tabId);
   if (name === 'delete-document-range' || name === 'insert-document-text') {
     if (!new URL(link.url).searchParams.has('tab')) throw new EditorFailure('EDITORS_TARGET_INVALID');
     return { ...spec, ...link };
@@ -3751,7 +3776,15 @@ async function replaceDocument(editor, spec) {
   return { outcome: 'verified', replacementCount: 1, originalCount: after.split(spec.search).length - 1, verification: 'fresh_text_export' };
 }
 
+function stoppedDocumentBatch(error, index, report, applied, stage) {
+  const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', stage);
+  const outcome = applied && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome;
+  return Object.assign(new EditorFailure(cause.code, cause.stage, outcome, cause.browser),
+    { batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
+}
+
 async function replaceDocumentBatch(editor, spec) {
+  if (spec.deleteRanges) return deleteDocumentBatch(editor, spec.deleteRanges);
   const scope = spec.documentTabScope ?? 'current';
   if (scope === 'current' && !new URL(editor.url).searchParams.has('tab')) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
@@ -3772,12 +3805,7 @@ async function replaceDocumentBatch(editor, spec) {
     if (size > MAX_TEXT_EXPORT_BYTES) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', 'batch_preflight');
     return { expected: pieces.join(edit.replacement), count };
   };
-  const stopped = (error, index) => {
-    const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
-    const outcome = report.replacementsApplied && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome;
-    return Object.assign(new EditorFailure(cause.code, cause.stage, outcome, cause.browser),
-      { batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
-  };
+  const stopped = (error, index) => stoppedDocumentBatch(error, index, report, report.replacementsApplied, editor.stage);
   // Simulate the ordered edits before dispatching any of them. A later
   // operation can refer to an earlier replacement or make a match ambiguous.
   // Keep only the working text rather than a full snapshot for each step.
@@ -3801,15 +3829,17 @@ async function replaceDocumentBatch(editor, spec) {
   return { outcome: 'verified', ...documentTabEvidence(editor, scope), batch: report, verification: 'fresh_text_export' };
 }
 
-async function deleteDocumentRange(editor, { range, expectedText }) {
-  editor.stage = 'baseline_export';
-  const paragraphs = exportedPlainDocumentParagraphs(await officeExport(editor, 'docx'));
-  if (!paragraphs) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-  const before = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
-  const docxText = paragraphs.join('\n');
-  if (before !== docxText && before !== docxText + '\n') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+async function documentDeletionBaseline(editor, preserveLayout) {
+  const layout = exportedPlainDocumentLayout(await officeExport(editor, 'docx'));
+  if (!layout) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  const paragraphs = layout.map(paragraph => paragraph.text);
+  const text = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+  plainDocumentBody(editor, paragraphs, text);
+  return { paragraphs, text, ...(preserveLayout && { layout }) };
+}
 
-  editor.stage = 'range_preflight';
+function planDocumentDeletion(before, range, stage, expectedText) {
+  const { paragraphs } = before;
   // The initial Docs section occupies index zero. Every verified plain
   // paragraph contributes its UTF-16 text plus one terminating newline,
   // including an empty paragraph. At the newline itself, the next offset
@@ -3823,39 +3853,111 @@ async function deleteDocumentRange(editor, { range, expectedText }) {
     index++;
   }
   const paragraph = paragraphs[index];
-  if (paragraph === undefined || end > paragraph.length) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+  if (paragraph === undefined || end > paragraph.length) throw new EditorFailure('EDITORS_RANGE_INVALID', stage);
 
   const segments = new Intl.Segmenter('und', { granularity: 'grapheme' }).segment(paragraph);
   const boundary = offset => offset === paragraph.length || segments.containing(offset)?.index === offset;
-  if (!boundary(start) || !boundary(end) || paragraph.slice(start, end) !== expectedText) {
-    throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+  const search = paragraph.slice(start, end);
+  if (!boundary(start) || !boundary(end) || !literalText(search, 512) || (expectedText !== undefined && search !== expectedText)) {
+    throw new EditorFailure('EDITORS_RANGE_INVALID', stage);
   }
 
   // Both independent exports anchor the requested text. The one-match
   // dialog additionally proves Google's actual selection in this exact tab.
-  const edit = { search: expectedText, replacement: '' };
-  const expected = expectedDocumentReplacement(before, edit, editor.stage);
+  const edit = { search, replacement: '' };
+  const text = expectedDocumentReplacement(before.text, edit, stage);
   const expectedParagraphs = [...paragraphs];
   expectedParagraphs[index] = paragraph.slice(0, start) + paragraph.slice(end);
   // The protected TXT reader cannot verify a zero-byte native export.
   if (!expectedParagraphs.some(paragraph => paragraph.length)) {
-    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
   }
-  await applyDocumentReplacement(editor, edit, before, expected, { scope: 'current' });
+  let layout;
+  if (before.layout) {
+    layout = [...before.layout];
+    const chunks = [];
+    let offset = 0;
+    for (const chunk of layout[index].chunks) {
+      // Remove only the selected spans. The DOCX reader already normalizes
+      // adjacent runs with the same direct properties, including after a cut.
+      const retained = chunk.text.slice(0, Math.max(0, start - offset)) + chunk.text.slice(Math.max(0, end - offset));
+      offset += chunk.text.length;
+      if (!retained) continue;
+      if (chunks.at(-1)?.properties === chunk.properties) chunks.at(-1).text += retained;
+      else chunks.push({ text: retained, properties: chunk.properties });
+    }
+    layout[index] = { ...layout[index], text: expectedParagraphs[index], chunks };
+  }
+  return { edit, paragraphs: expectedParagraphs, text, ...(layout && { layout }) };
+}
+
+function sameDocumentDeletionState(actual, expected) {
+  return actual.text === expected.text
+    && JSON.stringify(actual.layout ?? actual.paragraphs) === JSON.stringify(expected.layout ?? expected.paragraphs);
+}
+
+async function applyDocumentDeletion(editor, before, expected) {
+  const text = await applyDocumentReplacement(editor, expected.edit, before.text, expected.text, { scope: 'current' });
   try {
     editor.stage = 'readback';
-    const verified = exportedPlainDocumentParagraphs(await officeExport(editor, 'docx'));
-    if (!verified || verified.length !== expectedParagraphs.length
-      || verified.some((paragraph, index) => paragraph !== expectedParagraphs[index])) {
+    const layout = exportedPlainDocumentLayout(await officeExport(editor, 'docx'));
+    if (!layout) throw new EditorFailure('EDITORS_READBACK_MISMATCH');
+    const actual = { paragraphs: layout.map(paragraph => paragraph.text), text, ...(expected.layout && { layout }) };
+    if (!sameDocumentDeletionState(actual, expected)) {
       throw new EditorFailure('EDITORS_READBACK_MISMATCH');
     }
+    return actual;
   } catch {
     // The replacement already ran. A missing or different file can only
     // leave the result unknown. It cannot authorize another deletion.
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'readback', 'unknown');
   }
+}
+
+async function deleteDocumentRange(editor, { range, expectedText }) {
+  editor.stage = 'baseline_export';
+  const before = await documentDeletionBaseline(editor, false);
+  editor.stage = 'range_preflight';
+  const expected = planDocumentDeletion(before, range, editor.stage, expectedText);
+  await applyDocumentDeletion(editor, before, expected);
   return { outcome: 'verified', ...documentTabEvidence(editor), range,
-    deletedCodeUnits: end - start, verification: 'fresh_text_and_docx_export' };
+    deletedCodeUnits: range.endIndex - range.startIndex, verification: 'fresh_text_and_docx_export' };
+}
+
+async function deleteDocumentBatch(editor, ranges) {
+  const report = { requested: ranges.length, verified: 0, deletedCodeUnits: 0 };
+  const stopped = (error, index) => stoppedDocumentBatch(error, index, report, report.verified, editor.stage);
+  editor.stage = 'baseline_export';
+  let before;
+  try { before = await documentDeletionBaseline(editor, true); }
+  catch (error) { throw stopped(error, 0); }
+
+  // The range of each native operation is relative to the document after
+  // its predecessors. Simulate all deletions before any Find dialog input.
+  editor.stage = 'batch_preflight';
+  let simulated = before;
+  for (const [index, range] of ranges.entries()) {
+    try { simulated = planDocumentDeletion(simulated, range, editor.stage); }
+    catch (error) { throw stopped(error, index); }
+  }
+  for (const [index, range] of ranges.entries()) {
+    editor.stage = 'batch_step_baseline';
+    try {
+      if (index) {
+        // A collaborator can move a unique literal after the last verified
+        // deletion. Check the whole tab before authorizing another edit at
+        // computed indices; the Find counter alone cannot prove its offset.
+        const fresh = await documentDeletionBaseline(editor, true);
+        if (!sameDocumentDeletionState(fresh, before)) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+        before = fresh;
+      }
+      const expected = planDocumentDeletion(before, range, editor.stage);
+      before = await applyDocumentDeletion(editor, before, expected);
+      report.deletedCodeUnits += range.endIndex - range.startIndex;
+      report.verified++;
+    } catch (error) { throw stopped(error, index); }
+  }
+  return { outcome: 'verified', ...documentTabEvidence(editor), batch: report, verification: 'fresh_text_and_docx_layout' };
 }
 
 async function openDownloadControl(editor, format) {

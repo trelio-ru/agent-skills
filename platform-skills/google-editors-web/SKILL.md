@@ -132,7 +132,8 @@ metadata:
   `appendCells`, `updateCells`, `repeatCell` (`bold`), `insertDimension` (обычная сетка). Сверка по XLSX.
   Литеральный `updateCells.range` очищает непокрытые ячейки.
 - `search-sheet-rows` — поля коннектора.
-- `replace-document-text-batch` — `replacements` или `requests` с `replaceAllText`.
+- `replace-document-text-batch` — `replacements` или однотипные `requests` с
+  `replaceAllText` либо `deleteContentRange` (один явный `range.tabId`).
 - `delete-document-range` — `{url, tabId?, range:{startIndex,endIndex}, expectedText}`.
   Один простой абзац, UTF-16 с 1.
   `tabId` или `?tab=` обязателен. При `unknown` перечитай вкладку.

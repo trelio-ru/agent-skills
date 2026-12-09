@@ -965,7 +965,7 @@ function plainWordFixture(text, prefix = '', renderRuns = paragraph => wordRunFi
 }
 
 // Exercise the real provider entry point with process-local synthetic IO.
-async function documentInputCli(t) {
+async function documentInputCli(t, command = 'insert-document-text') {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-stdin-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const modulePath = join(directory, 'protected-host.mjs');
@@ -981,7 +981,7 @@ async function documentInputCli(t) {
   const adapter = await import(moduleUrl);
   return (fixture, spec) => {
     adapter.bind(fixture.perform);
-    return runEditors(['insert-document-text', '--input-stdin'], {
+    return runEditors([command, '--input-stdin'], {
       TRELIO_SKILL_ID: 'google-editors-web',
       TRELIO_VISUAL_SESSION_MODULE_URL: moduleUrl,
       TRELIO_BROWSER_SESSION_MODULE_URL: moduleUrl,
@@ -1050,6 +1050,88 @@ test('insert-document-text leaves a changed DOCX layout unknown after exactly on
   const result = await (await documentInputCli(t))(fake, { url, index: 7, anchor: 'ANCHOR', text: ' added' });
   assert.deepEqual(result, { schemaVersion: 1, state: 'error', outcome: 'unknown', stage: 'readback', code: 'EDITORS_ACTION_UNKNOWN' });
   assert.deepEqual(fake.state(), { document: 'ANCHOR added tail\nkeep neighboring paragraph', writes: 1, navigations: 0, exports: 4 });
+});
+
+test('connector deleteContentRange validates ordered UTF-16 positions before the first edit and verifies both exports', async t => {
+  const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const id = new URL(docUrl).pathname.split('/')[3];
+  const deletion = (startIndex, endIndex, target = tabId) => ({ deleteContentRange: {
+    range: { startIndex, endIndex, tabId: target },
+  } });
+  const steps = [deletion(9, 11), deletion(23, 27), deletion(30, 32)];
+  const input = { document_id: id, requests: steps };
+  assert.equal(parseWorkflow(command, JSON.stringify(input)).url, url);
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), /EDITORS_COMMAND_INVALID/u);
+  const parse = options => parseWorkflow(command, JSON.stringify({ ...input, ...options }));
+  for (const [options, code] of [
+    [{ document_url: docUrl + '?tab=t.other' }, 'EDITORS_TARGET_INVALID'],
+    [{ requests: [steps[0], deletion(23, 27, 't.other')] }, 'EDITORS_TARGET_INVALID'],
+    [{ requests: [steps[0], { deleteContentRange: { range: { startIndex: 23, endIndex: 27 } } }] }, 'EDITORS_TARGET_INVALID'],
+    [{ requests: [steps[0], { deleteContentRange: { range: { ...steps[1].deleteContentRange.range, segmentId: 'header' } } }] },
+      'EDITORS_SPEC_INVALID'],
+    [{ requests: [steps[0], { replaceAllText: { containsText: { text: 'CUTB', matchCase: true }, replaceText: '' } }] },
+      'EDITORS_SPEC_INVALID'],
+    [{ requests: [steps[0], deletion(0, 3)] }, 'EDITORS_SPEC_INVALID'],
+    [{ requests: [steps[0], deletion(1, 514)] }, 'EDITORS_SPEC_INVALID'],
+    [{ write_control: { targetRevisionId: 'known-revision' } }, 'EDITORS_SPEC_INVALID'],
+  ]) assert.throws(() => parse(options), { code });
+
+  const initial = '𝄞 head A1 tail\n\nbefore CUTB after\nC3 stay';
+  const styledDocx = (text, after = '') => plainWordFixture(text, '', (paragraph, index) => {
+    if (index === 0 && paragraph.includes('A1')) {
+      return wordRunFixture('𝄞 head ') + wordRunFixture('A1', '<w:b/>') + wordRunFixture(' tail');
+    }
+    return wordRunFixture(paragraph, index === 3 && after ? after : '<w:rFonts w:ascii="Arial"/>');
+  });
+  const cli = await documentInputCli(t, command);
+  const fixture = options => docsFixture(t, { initial, openedReference: url, targetReference: url, internalText: true,
+    searchScope: 'All Tabs', namedSearchScope: true, neighbor: 'A1 CUTB C3 in another tab',
+    exportDocx: text => styledDocx(text), ...options });
+
+  const verified = await fixture({ errorAfterClick: 1 });
+  assert.deepEqual(await cli(verified, input), {
+    schemaVersion: 1, state: 'ready', outcome: 'verified', tabId, url,
+    batch: { requested: 3, verified: 3, deletedCodeUnits: 8 }, verification: 'fresh_text_and_docx_layout',
+  });
+  assert.deepEqual(verified.state(), { document: '𝄞 head  tail\n\nbefore  after\n stay', writes: 3, navigations: 0, exports: 12 });
+  assert.equal(verified.neighbor(), 'A1 CUTB C3 in another tab');
+
+  for (const [request, code, stop] of [
+    // At this point 14 is the first paragraph's terminator after A1 is gone.
+    [deletion(14, 15), 'EDITORS_RANGE_INVALID', 2],
+    [deletion(26, 35), 'EDITORS_RANGE_INVALID', 2],
+    [deletion(2, 3), 'EDITORS_RANGE_INVALID', 2],
+    [deletion(3, 4), 'EDITORS_TARGET_AMBIGUOUS', 2],
+  ]) {
+    const invalid = await fixture();
+    const result = await cli(invalid, { ...input, requests: [steps[0], request] });
+    assert.equal(result.code, code);
+    assert.equal(result.stage, 'batch_preflight');
+    assert.deepEqual(result.batch, { requested: 2, verified: 0, deletedCodeUnits: 0, stoppedAt: stop, stepOutcome: 'not_dispatched' });
+    assert.equal(invalid.state().writes, 0);
+  }
+  const grapheme = await fixture({ initial: 'CUT\nx a\u0301 tail' });
+  const split = await cli(grapheme, { ...input, requests: [deletion(1, 4), deletion(4, 5)] });
+  assert.equal(split.code, 'EDITORS_RANGE_INVALID');
+  assert.equal(split.batch.stoppedAt, 2);
+  assert.equal(grapheme.state().writes, 0);
+
+  let docxReads = 0;
+  const editedBeforeSecond = await fixture({ exportDocx: text => styledDocx(text, ++docxReads >= 3 ? '<w:i/>' : '') });
+  const refused = await cli(editedBeforeSecond, input);
+  assert.equal(refused.code, 'EDITORS_EXPORT_UNVERIFIED');
+  assert.equal(refused.outcome, 'partial');
+  assert.deepEqual(refused.batch, { requested: 3, verified: 1, deletedCodeUnits: 2, stoppedAt: 2, stepOutcome: 'not_dispatched' });
+  assert.equal(editedBeforeSecond.state().writes, 1);
+  assert.equal(editedBeforeSecond.state().document, '𝄞 head  tail\n\nbefore CUTB after\nC3 stay');
+
+  const editedAfterSecond = await fixture({ exportDocx: (text, writes) => styledDocx(text, writes >= 2 ? '<w:i/>' : '') });
+  const uncertain = await cli(editedAfterSecond, input);
+  assert.equal(uncertain.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(uncertain.outcome, 'unknown');
+  assert.deepEqual(uncertain.batch, { requested: 3, verified: 1, deletedCodeUnits: 2, stoppedAt: 2, stepOutcome: 'unknown' });
+  assert.equal(editedAfterSecond.state().writes, 2);
+  assert.equal(editedAfterSecond.state().document, '𝄞 head  tail\n\nbefore  after\nC3 stay');
 });
 
 test('delete-document-range uses UTF-16 in one exact tab and verifies both native exports', async t => {
