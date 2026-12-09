@@ -75,7 +75,7 @@ test('the materialized get-document CLI projects exact metadata and corroborated
     'tabs(tabProperties(tabId,index))', 'title,,documentId', 'title,revisionId']) {
     assert.equal((await run({ document_url: first, fields })).code, 'EDITORS_SPEC_INVALID');
   }
-  assert.equal((await run({ document_id: id, fields: 'tabs/tabProperties/tabId' })).code, 'EDITORS_TARGET_INVALID');
+  assert.equal((await run({ document_id: id, fields: 'tabs/tabProperties/tabId' })).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.equal((await run({ document_url: first, document_id: 'other_synthetic_id_1234', fields: 'title' })).code,
     'EDITORS_TARGET_INVALID');
   assert.equal((await run({ document_url: sheetUrl, fields: 'documentId' })).code, 'EDITORS_TARGET_INVALID');
@@ -151,6 +151,119 @@ test('the materialized get-document CLI projects exact metadata and corroborated
   const oversized = await run({ document_url: first, fields: mask });
   assert.equal(oversized.code, 'EDITORS_RESULT_TOO_LARGE');
   assert.ok(!Object.hasOwn(oversized, 'body'));
+});
+
+test('packed document readers bind whole-document fields and UTF-16 results to verified tab IDs', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-document-tab-tree-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD', 'ORDERED_DOCUMENT_TREE'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const first = docUrl + '?tab=t.0', nested = docUrl + '?tab=t.nested';
+  const makeBrowser = async ({ collapsed = false, reorder = false, foreign = false, notice = false } = {}) => {
+    const fixtures = new Map(await Promise.all([[first, 'A😀\nOne'], [nested, '😀\nOther']].map(async ([url, initial]) => [
+      url, await docsFixture(t, { initial, targetReference: url, openedReference: url, internalText: true,
+        exportDocx: value => plainWordFixture(value) }),
+    ])));
+    let active = first, reads = 0, dismissals = 0;
+    const nav = [];
+    host.useFixture(async ({ operation, args, referenceRoutes }) => {
+      const rule = referenceRoutes.find(route => route.prefix === '/document/d/').orderedItems;
+      assert.equal(rule.idPrefix, 'chapter-container-t.');
+      assert.equal(rule.selectionPath.at(-1).role, 'treeitem');
+      assert.equal(rule.requireExpanded.className, 'chapterItemArrowContainer');
+      if (operation === 'navigate') {
+        nav.push(args.url);
+        active = args.url === docUrl ? first : args.url;
+        return fixtures.get(active).perform(operation, { ...args, url: active });
+      }
+      const fixture = fixtures.get(active);
+      if (args.readOrderedItems) {
+        assert.equal(operation, 'read-text');
+        assert.deepEqual(args, { readOrderedItems: true, offset: 0 });
+        assert.equal(notice, false);
+        const ids = ++reads > 1 && reorder ? ['nested', '0'] : ['0', 'nested'];
+        return { ...(await fixture.perform(operation, {})), title: '', text: '', controls: [], scanLimited: collapsed,
+          orderedItems: collapsed ? null : { offset: 0, total: ids.length, ids,
+            selectedId: new URL(active).searchParams.get('tab').slice(2),
+            orderSha256: createHash('sha256').update(JSON.stringify(ids)).digest('hex') } };
+      }
+      if (args.controlMatch) {
+        assert.equal(operation, 'read-text');
+        assert.equal(notice, true);
+        assert.equal(args.controlMatch.className, 'appsElementsCalloutCloseButtonIcon');
+        return { ...(await fixture.perform(operation, {})), frameId: 'native-notice',
+          controls: [{ role: 'button', label: 'Close', x: 42, y: 1 }] };
+      }
+      if (operation === 'click' && args.frameId === 'native-notice') {
+        assert.equal(args.x, 42);
+        dismissals++;
+        notice = false;
+        return fixture.perform('read-text', {});
+      }
+      const frame = await fixture.perform(operation, args);
+      if (foreign && active === nested) {
+        return { ...frame, documentReference: nested.replace('synthetic_document_1234', 'synthetic_foreign_doc') };
+      }
+      if (operation === 'read-text') {
+        if (notice) frame.text = 'This document has content in multiple tabs';
+        frame.controls.push({ role: 'button', label: 'Hide tabs and outlines' });
+      }
+      return frame;
+    });
+    return { nav, reads: () => reads, dismissals: () => dismissals, states: () => [...fixtures.values()].map(item => item.state()) };
+  };
+  const run = (command, patch = {}) => packaged.runEditors([command, '--spec',
+    JSON.stringify({ document_url: docUrl, ...patch })], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1',
+  });
+  let browser = await makeBrowser({ notice: true });
+  const fields = 'tabs(tabProperties/tabId)';
+  const ids = ['t.0', 't.nested'].map(tabId => ({ tabProperties: { tabId } }));
+  assert.deepEqual(await run('get-document', { fields }), {
+    schemaVersion: 1, state: 'ready', tabs: ids, documentTabScope: 'all',
+  });
+  assert.deepEqual(browser.nav, [docUrl]);
+  assert.equal(browser.reads(), 1);
+  assert.equal(browser.dismissals(), 1);
+  assert.deepEqual(browser.states().map(state => state.exports), [0, 0]);
+
+  browser = await makeBrowser();
+  const scopedBody = 'tabs(tabProperties/tabId,documentTab/body/content/endIndex)';
+  const body = await run('get-document', { fields: scopedBody });
+  assert.equal(body.documentTabScope, 'all');
+  assert.deepEqual(body.tabs, ids.map((tab, index) => ({ ...tab,
+    documentTab: { body: { content: (index === 0 ? [1, 5, 9] : [1, 4, 10]).map(endIndex => ({ endIndex })) } } })));
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+  assert.deepEqual(browser.states().map(state => [state.exports, state.writes]), [[2, 0], [2, 0]]);
+  assert.equal(browser.reads(), 2);
+
+  browser = await makeBrowser();
+  const paragraphs = await run('read-document-structure', { index_within: 4 });
+  assert.equal(paragraphs.documentTabScope, 'all');
+  assert.deepEqual(paragraphs.items.map(({ tabId, text, startIndex, endIndex }) => [tabId, text, startIndex, endIndex]), [
+    ['t.0', 'A😀', 1, 5], ['t.nested', 'Other', 4, 10],
+  ]);
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+  browser = await makeBrowser();
+  const match = await run('find-exported-document-range', { text_to_find: '😀', instance: 2 });
+  assert.deepEqual(match.items, [{ tabId: 't.nested', url: nested, startIndex: 1, endIndex: 3 }]);
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+  browser = await makeBrowser({ collapsed: true });
+  assert.equal((await run('read-document-structure', { index_within: 4 })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.deepEqual(browser.states().map(state => state.exports), [0, 0]);
+  await makeBrowser({ reorder: true });
+  assert.equal((await run('get-document', { fields: scopedBody })).code, 'EDITORS_TARGET_UNVERIFIED');
+  await makeBrowser({ foreign: true });
+  assert.equal((await run('get-document', { fields: scopedBody })).code, 'EDITORS_TARGET_UNVERIFIED');
 });
 
 test('packed get-document projects named and direct paragraph styles from the same native tab', async t => {

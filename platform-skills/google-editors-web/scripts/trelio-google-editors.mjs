@@ -36,6 +36,14 @@ const presentationOrderedItems = {
   idPrefix: 'filmstrip-slide-',
   indexSeparator: '-',
 };
+const documentOrderedItems = {
+  root: [{ tag: 'div', role: 'tree', className: 'topLevelChapterContainerChaptered' }],
+  item: { tag: 'div', className: 'chapter-container' },
+  idPrefix: 'chapter-container-t.',
+  selectionPath: [{ tag: 'div', className: 'chapter-item' },
+    { tag: 'div', role: 'treeitem', className: 'chapter-item-label-and-buttons-container' }],
+  requireExpanded: { role: 'button', className: 'chapterItemArrowContainer' },
+};
 // The signed provider alone names the rendered picker fields. The host
 // compares their opaque identity without exposing the row or reading a list.
 const driveMoveItemAction = {
@@ -215,6 +223,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const slideReference = host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
     const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
     const orderedItemsEnabled = slideReference && host.VISUAL_ORDERED_ITEMS_API === 'trelio.visual-ordered-items/v1';
+    const documentTree = host.VISUAL_ORDERED_DOCUMENT_TREE_API === 'trelio.visual-ordered-document-tree/v1';
+    if (parsed.spec?.allDocumentTabs && !documentTree) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     const legacySlideMap = host.VISUAL_GOOGLE_SLIDE_MAP_API === 'trelio.visual-google-slide-map/v1';
     if (operation === 'export-slide-thumbnail' && (!slideReference || parsed.spec.pngThumbnail !== undefined
       && host.VISUAL_PNG_THUMBNAIL_API !== 'trelio.visual-png-thumbnail/v1' || parsed.spec.svgThumbnail !== undefined
@@ -289,6 +299,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       }
       if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: 'slide',
         ...(orderedItemsEnabled ? { orderedItems: presentationOrderedItems } : {}) };
+      if (documentTree && route.prefix === '/document/d/') return { ...route, orderedItems: documentOrderedItems };
       if (embeddedText && route.origin === 'https://drive.google.com' && (route.suffix === '/view' || route.prefix.endsWith('/folders/'))) {
         return { ...route, readPanelPaths: [drivePropertiesPath],
           ...(driveMovePicker && route.suffix === '/view' ? { controlPanelPaths: [driveMovePickerPath], inputPanelPaths: [driveMovePickerPath],

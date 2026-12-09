@@ -1328,12 +1328,14 @@ function parseConnectorDocumentMetadata({ document_id: id, document_url: url, fi
     .map(field => field.slice(documentParagraphStylePath.length + 1));
   const { source, link } = connectorDocumentAddress(id, url);
   const target = link ?? editorLink(`${EDITORS}/document/d/${source}/edit`, 'document');
-  if ((includeTab || bodyFields.length) && !new URL(target.url).searchParams.has('tab')) {
-    // A selector-free open may show the last active tab, which is not an
-    // inventory of the document's tabs. Require an explicit selection.
+  const selectedTab = new URL(target.url).searchParams.has('tab');
+  if (bodyFields.length && !nestedBody && !selectedTab) {
+    // A top-level body does not identify a tab in the response. Require
+    // the caller to choose it or request the nested bodies with their IDs.
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
   return { ...target, metadataFields: fields, ...(bodyFields.length && { bodyFields, nestedBody }),
+    ...(includeTab && !selectedTab && { allDocumentTabs: true }),
     ...(paragraphStyleFields.length && { paragraphStyleFields }) };
 }
 
@@ -1350,19 +1352,18 @@ function bindDocumentTab(link, tabId) {
 function parseConnectorDocumentRead(name, { document_id: id, document_url: url, tab_id: tabId, ...options }) {
   const { source, link } = connectorDocumentAddress(id, url);
   const target = { url: source, ...(tabId == null ? {} : { tabId }) };
+  // An explicit selector in either form scopes the connector request.
+  const scoped = tabId != null || link && new URL(link.url).searchParams.has('tab');
+  const scope = { documentTabScope: scoped ? 'current' : 'all' };
   if (name === 'find-exported-document-range') {
     const { text_to_find: search, instance, ...extra } = options;
     if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    return { ...target, search, nativeIndices: true, ...(instance === undefined ? {} : { instance }) };
+    return { ...target, ...scope, search, nativeIndices: true, ...(instance === undefined ? {} : { instance }) };
   }
   if (Object.hasOwn(options, 'index_within')) {
     if (name !== 'read-document-structure' || Object.keys(options).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    return { ...target, index_within: options.index_within };
+    return { ...target, ...scope, index_within: options.index_within };
   }
-  // The URL and the separate tab selector are validated together below.
-  // Without either selector the connector asks for the whole document.
-  const scoped = tabId != null || link && new URL(link.url).searchParams.has('tab');
-  const scope = { documentTabScope: scoped ? 'current' : 'all' };
   if (name === 'read-document' || name === 'read-document-section') {
     const pagination = name === 'read-document-section' ? ['offset', 'limit'] : [];
     if (Object.keys(options).some(key => !pagination.includes(key))) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -1959,9 +1960,12 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-document' || name === 'read-document-section' && !visiblePage) optional.push('documentTabScope');
   if (name === 'read-document-structure') {
     optional.push('exportedIndexWithin', 'index_within');
-    if (spec.view === 'tables') optional.push('documentTabScope');
+    if (spec.view === 'tables' || spec.index_within !== undefined) optional.push('documentTabScope');
   }
-  if (name === 'find-exported-document-range') optional.push('instance', 'nativeIndices');
+  if (name === 'find-exported-document-range') {
+    optional.push('instance', 'nativeIndices');
+    if (spec.nativeIndices) optional.push('documentTabScope');
+  }
   if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
@@ -2161,9 +2165,11 @@ export function parseWorkflow(name, raw) {
     if (!new URL(link.url).searchParams.has('tab')) throw new EditorFailure('EDITORS_TARGET_INVALID');
     return { ...spec, ...link };
   }
-  if ((spec.index_within !== undefined || spec.nativeIndices) && !new URL(link.url).searchParams.has('tab')) {
-    // Each tab has its own body coordinates. The native index cannot select
-    // a paragraph in an unspecified tab of a multi-tab document.
+  const nativeDocumentIndex = spec.index_within !== undefined || spec.nativeIndices === true;
+  const allDocumentTabs = nativeDocumentIndex && spec.documentTabScope === 'all';
+  if (nativeDocumentIndex && new URL(link.url).searchParams.has('tab') === allDocumentTabs) {
+    // A native index belongs to one tab. Whole-document results preserve
+    // that namespace by returning the tab identity alongside each match.
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
   if (name === 'read-drive-metadata') return driveMetadataSpec(link, spec.title);
@@ -2365,6 +2371,7 @@ export function parseWorkflow(name, raw) {
     }
   }
   return { ...spec, ...link, ...(destinationFolder ? { destinationFolder } : {}),
+    ...(allDocumentTabs && { allDocumentTabs: true }),
     ...(connectorDocumentText ? { connectorDocumentText: true } : {}) };
 }
 
@@ -2443,7 +2450,7 @@ class Editor {
   }
 
   async readFrame(args = {}) {
-    const params = { ...(args.controlMatch ? {} : { includeControls: true }), ...args,
+    const params = { ...(args.controlMatch || args.readOrderedItems ? {} : { includeControls: true }), ...args,
       ...(this.spec.collection ? { expectedPageUrl: this.collectionPageUrl ?? this.url } : {}) };
     const first = await this.perform('read-text', params);
     if (first?.state !== 'error' || first.reason !== 'stale_frame') return first;
@@ -9699,6 +9706,63 @@ function documentTabEvidence(editor, scope) {
   return tabId === null ? {} : { tabId, url: editor.url };
 }
 
+async function documentTabOrder(editor) {
+  editor.stage = 'document_tab_inventory';
+  const initial = await editor.observe();
+  const notice = initial.text?.split('\n').some(line => [
+    'This document has content in multiple tabs', 'В этом документе есть содержимое на нескольких вкладках.',
+  ].includes(line));
+  if (notice) {
+    // The first-open notice makes the tree aria-hidden even when the sidebar
+    // is painted. Dismiss its marked native button once before surveying it.
+    const frame = await editor.observe({ controlMatch: { role: 'button', className: 'appsElementsCalloutCloseButtonIcon',
+      labels: ['Close', 'Закрыть'] } });
+    if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length !== 1) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    }
+    await editor.click({ frame, item: frame.controls[0] });
+  }
+  const openedSidebar = notice || !initial.controls.some(item => item.role === 'button' && UI.hideDocumentTabs.includes(item.label));
+  if (openedSidebar) {
+    await showDocumentTabs(editor);
+  }
+  const { orderedItems: order, scanLimited, nextOffset } = await editor.observe({ readOrderedItems: true, offset: 0 });
+  const { tabId } = documentTabEvidence(editor);
+  // Google Docs allows at most 100 tabs, which fit in one signed ordered
+  // frame. A collapsed subtree or a different selection cannot prove scope.
+  if (!tabId || !order || scanLimited || nextOffset !== null || order.offset !== 0 || !order.total
+    || order.total !== order.ids.length || `t.${order.selectedId}` !== tabId) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  return order;
+}
+
+async function visitDocumentTabs(editor, order, visit) {
+  const original = editor.url;
+  const { url } = documentTabEvidence(editor, 'all');
+  const navigation = new URL(editor.navigationUrl ?? original);
+  const select = async tabId => {
+    if (documentTabEvidence(editor).tabId === tabId) return;
+    // The target ID came from the visible native tree. Reuse Google's
+    // ordinary tab link and keep any sharing key in navigation only.
+    const target = bindDocumentTab({ url, navigationUrl: navigation.href }, tabId);
+    editor.stage = 'document_tab_navigation';
+    editor.url = target.url;
+    editor.navigationUrl = target.navigationUrl;
+    await editor.reopen();
+  };
+  for (const id of order.ids) {
+    await select(`t.${id}`);
+    editor.stage = 'document_read';
+    if (await visit(documentTabEvidence(editor)) === false) break;
+  }
+  await select(`t.${order.selectedId}`);
+  const after = await documentTabOrder(editor);
+  if (after.orderSha256 !== order.orderSha256 || after.selectedId !== order.selectedId || !isDeepStrictEqual(after.ids, order.ids)) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+}
+
 function plainDocumentBody(editor, paragraphs, exportedText) {
   const text = exportedText.replaceAll('\r\n', '\n');
   const docxText = paragraphs.join('\n');
@@ -9771,8 +9835,7 @@ async function projectDocumentBody(editor, fields, paragraphStyleFields) {
   return { content };
 }
 
-async function nativeDocumentParagraph(editor, archive, indexWithin) {
-  const { paragraphs } = await verifiedDocumentIndexBody(editor, archive);
+function documentParagraphAt(paragraphs, indexWithin) {
   // The initial section occupies index 0. A paragraph's newline belongs
   // to that paragraph, even when it contains no characters before it.
   let startIndex = 1;
@@ -9783,7 +9846,6 @@ async function nativeDocumentParagraph(editor, archive, indexWithin) {
     }
     startIndex = endIndex;
   }
-  throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
 }
 
 function* nativeDocumentMatches(body, search, instance) {
@@ -9798,6 +9860,35 @@ function* nativeDocumentMatches(body, search, instance) {
     }
     index = body.indexOf(search, index + search.length);
   }
+}
+
+async function readAllNativeDocumentIndices(editor, spec) {
+  const order = await documentTabOrder(editor);
+  const items = [];
+  let bytes = 2, occurrences = 0;
+  const record = value => {
+    bytes += Buffer.byteLength(JSON.stringify(value)) + 1;
+    if (bytes > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+    items.push(value);
+  };
+  await visitDocumentTabs(editor, order, async evidence => {
+    const archive = await officeExport(editor, 'docx');
+    const { paragraphs, body } = await verifiedDocumentIndexBody(editor, archive);
+    if (!spec.nativeIndices) {
+      const paragraph = documentParagraphAt(paragraphs, spec.index_within);
+      if (paragraph) record({ ...evidence, ...paragraph });
+      return;
+    }
+    for (const match of nativeDocumentMatches(body, spec.search)) {
+      if (spec.instance === undefined || ++occurrences === spec.instance) {
+        record({ ...evidence, ...match });
+        if (spec.instance !== undefined) return false;
+      }
+    }
+  });
+  if (!spec.nativeIndices && !items.length) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+  return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor, 'all'),
+    ...pageExport(items, spec.offset) };
 }
 
 async function workbookTextFromExport(editor, { gid }, archive) {
@@ -9928,6 +10019,7 @@ async function readOfficeStructure(name, editor, spec, opened) {
     return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),
       ...pageExport(items, spec.offset) };
   }
+  if (spec.allDocumentTabs) return readAllNativeDocumentIndices(editor, spec);
   const archive = await officeExport(editor, 'docx', spec.documentTabScope);
   if (spec.documentTabScope === 'all') {
     // The combined Word export establishes table order. Its content has no
@@ -9941,7 +10033,9 @@ async function readOfficeStructure(name, editor, spec, opened) {
       ...pageExport(nativeDocumentMatches(body, spec.search, spec.instance), spec.offset) };
   }
   if (spec.index_within !== undefined) {
-    const item = await nativeDocumentParagraph(editor, archive, spec.index_within);
+    const { paragraphs } = await verifiedDocumentIndexBody(editor, archive);
+    const item = documentParagraphAt(paragraphs, spec.index_within);
+    if (!item) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
     return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor),
       ...pageExport([item], spec.offset) };
   }
@@ -10023,23 +10117,46 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
       editor.stage = 'document_native_type';
       await verifyNativeDocsForParagraphStyles(editor);
     }
-    let body;
-    if (spec.bodyFields) {
-      try { body = await projectDocumentBody(editor, spec.bodyFields, spec.paragraphStyleFields); }
+    const projectBody = async () => {
+      try { return await projectDocumentBody(editor, spec.bodyFields, spec.paragraphStyleFields); }
       catch (error) {
         if (error instanceof EditorFailure) throw error;
         throw new EditorFailure(error.message === 'EDITORS_UI_UNSUPPORTED' ? error.message : 'EDITORS_OFFICE_EXPORT_INVALID', editor.stage);
       }
+    };
+    const tabRecord = (id, body) => ({ tabProperties: { tabId: id }, ...(body && { documentTab: { body } }) });
+    let body, tabs;
+    if (spec.allDocumentTabs) {
+      const order = await documentTabOrder(editor);
+      if (spec.nestedBody) {
+        tabs = [];
+        let bytes = 2;
+        await visitDocumentTabs(editor, order, async evidence => {
+          const entry = tabRecord(evidence.tabId, await projectBody());
+          bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+          if (bytes > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+          tabs.push(entry);
+        });
+      } else {
+        // IDs alone are already attested by the ordered observation. They
+        // need no per-tab navigation or downloads.
+        tabs = order.ids.map(id => tabRecord(`t.${id}`));
+      }
+    } else {
+      if (spec.bodyFields) body = await projectBody();
+      if (includeTab) tabs = [tabRecord(tabId, spec.nestedBody ? body : undefined)];
     }
     const result = {
       ...(fields.includes('documentId') ? { documentId: spec.id } : {}),
       ...(title === undefined ? {} : { title }),
-      ...(includeTab && { tabs: [{ tabProperties: { tabId }, ...(spec.nestedBody && { documentTab: { body } }) }] }),
+      ...(tabs && { tabs }),
       ...(body && !spec.nestedBody && { body }),
-      ...((includeTab || body) && { documentTabScope: 'current' }),
+      ...((tabs || body) && { documentTabScope: spec.allDocumentTabs ? 'all' : 'current' }),
       ...(spec.paragraphStyleFields && { paragraphStyleSource: 'docx_export' }),
     };
-    if (body && Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+    if ((body || tabs) && Buffer.byteLength(JSON.stringify(result)) > 14_000) {
+      throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+    }
     return result;
   }
   if (name === 'read-presentation-structure') return spec.presentationFields

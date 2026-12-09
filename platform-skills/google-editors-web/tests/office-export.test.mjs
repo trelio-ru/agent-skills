@@ -6136,7 +6136,7 @@ test('an exact document tab supplies export ranges and verified native paragraph
     ...nativeEnvelope, items: [{ startIndex: 2, endIndex: 4 }],
   });
   assert.throws(() => parseAlias({ ...aliased, document_id: 'different_doc_id' }), { code: 'EDITORS_TARGET_INVALID' });
-  assert.throws(() => parseAlias({ ...aliased, document_url: base, tab_id: null }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.equal(parseAlias({ ...aliased, document_url: base, tab_id: null }).allDocumentTabs, true);
   assert.throws(() => parseAlias({ ...aliased, tab_id: 't.other' }), { code: 'EDITORS_TARGET_INVALID' });
   assert.throws(() => parseAlias({ ...aliased, search: 'other' }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => nativeSearch(''), { code: 'EDITORS_SPEC_INVALID' });
@@ -6156,7 +6156,7 @@ test('an exact document tab supplies export ranges and verified native paragraph
   assert.equal(structureAlias({ document_url: base, tab_id: tabId }).url, url);
   assert.throws(() => structureAlias({ document_id: 'different_doc_id', document_url: url }), { code: 'EDITORS_TARGET_INVALID' });
   assert.throws(() => structureAlias({ document_url: url, tab_id: 't.other' }), { code: 'EDITORS_TARGET_INVALID' });
-  assert.throws(() => structureAlias({ document_url: base, index_within: 5 }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.equal(structureAlias({ document_url: base, index_within: 5 }).allDocumentTabs, true);
   assert.throws(() => structureAlias({ document_url: base, documentTabScope: 'current' }), { code: 'EDITORS_SPEC_INVALID' });
   await assert.rejects(run(parse({ index_within: 11 }), command, plain), { code: 'EDITORS_RANGE_INVALID' });
   await assert.rejects(run(parse({ index_within: 5 }), command), { code: 'EDITORS_UI_UNSUPPORTED' });
