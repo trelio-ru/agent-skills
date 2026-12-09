@@ -9481,8 +9481,12 @@ async function hydrateDriveSearch(editor, opened, spec, internalDriveText) {
         row.textFetch = 'too_large';
         continue;
       }
+      const textScope = result.scope ?? (result.documentTabScope === 'all' ? 'all_tabs' : result.tabId ? 'tab' : undefined);
       page.items[index] = { ...row, textFetch: 'verified', text: result.text, textRepresentation: result.representation,
-        ...(result.scope === 'visible_workbook' && { textScope: result.scope, omittedHiddenSheets: result.omittedHiddenSheets,
+        ...(textScope && { textScope }),
+        ...(result.tabId && { textTabId: result.tabId }),
+        ...(result.scope === 'sheet' && { textSheet: result.sheet, textGid: result.gid }),
+        ...(result.scope === 'visible_workbook' && { omittedHiddenSheets: result.omittedHiddenSheets,
           omittedChartTabs: result.omittedChartTabs }) };
       if (!driveSearchTextFits(page)) {
         // Keep the exact row and continue: a later short result can fit

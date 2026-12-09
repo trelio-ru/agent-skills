@@ -3691,6 +3691,8 @@ test('Drive legacy search hydrates verified text in the same owner without chang
     ['verified', 'unavailable', 'verified', 'verified', 'verified', 'unsupported_type', 'unsupported_type']);
   assert.deepEqual(result.items.map(item => item.text),
     ['Verified doc 🎯', undefined, '["Budget"]\nC4\t99', 'Verified slide', 'Verified TXT', undefined, undefined]);
+  assert.equal(result.items[0].textScope, 'tab');
+  assert.equal(result.items[0].textTabId, 't.fixture');
   assert.equal(result.items[2].textScope, 'visible_workbook');
   assert.equal(result.items[2].omittedHiddenSheets, 1);
   assert.deepEqual(complete.opened, [protectedDoc, denied, book, deck, txt]);
