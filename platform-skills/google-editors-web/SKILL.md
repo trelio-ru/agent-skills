@@ -55,12 +55,12 @@ metadata:
 - `read-workbook-structure` — `spreadsheet_id`/`spreadsheet_url`, `charts_only`, `include_conditional_format_rules`.
   `includeSheetIds` — ссылки видимых листов, `limit` — размер страницы,
   `view: "named-ranges"` — имена из XLSX.
-- `read-workbook-format-rules` читает условное форматирование.
-- `read-workbook-charts` читает встроенные диаграммы и отдельные вкладки XLSX.
-  `exportId` локален для выгрузки. В обеих командах `sheet` фильтрует лист.
-- `read-sheet-cells` — `sheet` + `range` или `ranges` с листами.
-  `cell_fields`: `userEnteredValue,userEnteredFormat` по умолчанию коннектора;
-  отдельно доступна `note`. Старые флаги: `includeAnnotations`, `includeValidation`, `includeFormatting`.
+- `read-workbook-format-rules`: условные форматы.
+- `read-workbook-charts`: диаграммы и их вкладки. `exportId` локален.
+  В обеих командах `sheet` фильтрует лист.
+- `read-sheet-cells`: `sheet` + `range` или `ranges` с листами.
+  `cell_fields`: `userEnteredValue,userEnteredFormat` по умолчанию, также `note`.
+  Флаги: `includeAnnotations`, `includeValidation`, `includeFormatting`.
 - `read-document-structure` читает DOCX по ссылке или ID и `tabId`.
   Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
   Для `tables` с `document_id` или `document_url` читай все вкладки, если
@@ -82,7 +82,8 @@ metadata:
   `list-shared-drives`: ID и ссылки.
   `nextCursor` передавай как `cursor` в той же сессии и области.
 - `download-drive-original`: квитанция оригинала по `/file/d/…/view`.
-- `fetch-drive-file {url}`: текст Docs/Slides/TXT или до 100 потомков папки.
+- `fetch-drive-file {url}`: текст Docs/Sheets/Slides/TXT или до 100 потомков.
+  Sheets: указанный gid или все видимые листы, значения XLSX с адресами.
   `download_raw_file: true`: Base64 до 28 КиБ, `include_base64: false` — квитанция.
   `raw_export_mime_type`: явный формат редактора.
 - `read-drive-metadata` — `{url}` или `{fileId,fields?}` для ID/ссылки.

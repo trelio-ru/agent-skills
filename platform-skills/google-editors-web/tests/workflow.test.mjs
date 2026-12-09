@@ -1646,7 +1646,6 @@ test('materialized fetch routes only verified editor text and returns untampered
   let browserCalls = 0;
   host.useFixture(() => { browserCalls++; throw new Error('invalid fetch reached browser'); });
   for (const [input, code] of [
-    [{ url: sheetUrl }, 'UI_UNSUPPORTED'],
     [{ url: docUrl, ...raw }, 'UI_UNSUPPORTED'], [{ url: folderUrl, ...raw }, 'UI_UNSUPPORTED'],
     [{ url: docUrl, download_raw_file: true }, 'UI_UNSUPPORTED'],
     [{ url: docUrl, raw_export_mime_type: 'text/plain' }, 'SPEC_INVALID'],
@@ -1876,6 +1875,109 @@ test('materialized raw fetch releases a whole verified inline download within th
     assert.equal((await old.run(requested)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   }
   assert.equal(reads, 0);
+});
+
+test('materialized Sheets fetch binds an exact native gid or returns the visible workbook as A1 text', async t => {
+  const { directory, host, run } = await materializeFetchFixture(t);
+  const id = 'synthetic_sheet_1234', book = sheetUrl.split('#')[0];
+  const tabs = [
+    { name: 'Sales', gid: '77', cells: '<row r="2"><c r="B2" t="inlineStr"><is><t>North&#10;West</t></is></c>'
+      + '<c r="D2"><v>0</v></c></row><row r="7"><c r="C7" t="inlineStr"><is><t/></is></c></row>' },
+    { name: 'Private tab', state: 'hidden', gid: '51', cells: '<row r="1"><c r="A1"><v>111</v></c></row>' },
+    { name: 'Notes', gid: '31', cells: '<row r="5"><c r="A5" t="b"><v>0</v></c>'
+      + '<c r="F5" t="str"><f>CONCAT(A1,B1)</f><v>cached</v></c></row>' },
+    { name: 'Very private tab', state: 'veryHidden', gid: '907', cells: '<row r="1"><c r="A1"><v>222</v></c></row>' },
+    { name: 'Empty', gid: '0', cells: '' },
+    { name: 'Chart', gid: '9', chart: true, cells: '' },
+  ];
+  const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const filePath = join(directory, 'fixture.xlsx');
+  const xlsx = () => fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets>' + tabs.map(({ name, state }, i) =>
+      `<sheet name="${name}" sheetId="${i + 1}" r:id="r${i}"${state ? ` state="${state}"` : ''}/>`).join('')
+      + '</sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships>' + tabs.map(({ chart }, i) => {
+      const part = chart ? 'chartsheet' : 'worksheet';
+      return `<Relationship Id="r${i}" Type="ooxml/${part}" Target="${part}s/sheet${i + 1}.xml"/>`;
+    }).join('') + '</Relationships>',
+    ...Object.fromEntries(tabs.map(({ cells, chart }, i) => chart
+      ? [`xl/chartsheets/sheet${i + 1}.xml`, '<chartsheet/>']
+      : [`xl/worksheets/sheet${i + 1}.xml`, `<worksheet><sheetData>${cells}</sheetData></worksheet>`])),
+  });
+  let downloads = 0, active, clicks, forceGid, afterExport, raw = false, navigated;
+  host.useFixture(async ({ operation, args, externalNavigation }) => {
+    assert.notEqual(externalNavigation, true);
+    if (operation === 'navigate') {
+      navigated = args.url;
+      active = forceGid ?? new URLSearchParams(new URL(args.url).hash.slice(1)).get('gid') ?? '31';
+      clicks = 0;
+    }
+    if (operation === 'click') {
+      assert.equal(args.x, clicks + 1, 'only the File and Download menu are clicked');
+      clicks++;
+    }
+    if (operation === 'download-attachment') {
+      assert.equal(clicks, 2);
+      assert.equal(args.temporaryMimeType, raw ? undefined : mimeType);
+      const bytes = xlsx();
+      await writeFile(filePath, bytes, { mode: 0o600 });
+      if (afterExport) active = afterExport;
+      clicks = 0;
+      downloads++;
+      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'native', filePath, mimeType,
+        sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
+    }
+    const label = ['File', 'Download', 'Microsoft Excel (.xlsx)'][clicks];
+    const controls = label.toLowerCase().includes(args.controlQuery?.toLowerCase() ?? '')
+      ? [{ label, role: 'menuitem', x: clicks + 1, y: 1 }] : [];
+    if (!args.controlQuery) {
+      const current = tabs.find(tab => tab.gid === active && !tab.state);
+      if (current) controls.push({ label: current.name, role: 'option', selected: true, x: 10, y: 1 });
+    }
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'native', title: 'Book – Google Sheets',
+      documentReference: book + '#gid=' + active, frameId: 'frame', controls, nextControlsOffset: null, scanLimited: false };
+  });
+  const exact = book + '?gid=77&resourcekey=0-qa#range=B2:D7';
+  const read = url => run({ url }, true);
+  const expected = { schemaVersion: 1, state: 'ready', id, representation: 'xlsx_cell_values', textFormat: 'a1_json_value_lines' };
+  assert.deepEqual(await read(exact), { ...expected, scope: 'sheet', url: book + '#gid=77', gid: '77', sheet: 'Sales',
+    text: '["Sales"]\nB2\t"North\\nWest"\nD2\t0\nC7\t""' });
+  assert.equal(navigated, book + '?resourcekey=0-qa#gid=77');
+  assert.deepEqual(await read(book + '#gid=0'), { ...expected, scope: 'sheet', url: book + '#gid=0', gid: '0', sheet: 'Empty',
+    text: '["Empty"]' });
+  const workbook = await read(book);
+  assert.deepEqual(workbook, { ...expected, scope: 'visible_workbook', url: book, omittedHiddenSheets: 2, omittedChartTabs: 1,
+    text: '["Sales"]\nB2\t"North\\nWest"\nD2\t0\nC7\t""\n["Notes"]\nA5\tfalse\nF5\t"cached"\n["Empty"]' });
+  assert.equal(downloads, 3, 'each successful read uses one native workbook download');
+
+  forceGid = '31';
+  assert.equal((await read(exact)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(downloads, 3);
+  forceGid = undefined;
+  afterExport = '31';
+  assert.equal((await read(exact)).code, 'EDITORS_TARGET_UNVERIFIED');
+  afterExport = undefined;
+  assert.equal((await read(book + '#gid=9')).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await read(book + '#gid=51')).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await read(book + '?gid=77#gid=31')).code, 'EDITORS_TARGET_INVALID');
+  assert.equal(downloads, 6);
+
+  for (const tab of tabs.slice(2)) tab.state = 'hidden';
+  assert.equal((await read(book + '#gid=77')).gid, '77');
+  assert.equal((await read(book + '#gid=51')).code, 'EDITORS_TARGET_UNVERIFIED');
+
+  tabs[0].cells = '<row r="1"><c r="A1"><f>TEST()</f></c></row>';
+  assert.equal((await read(book)).code, 'EDITORS_EXPORT_UNVERIFIED');
+  tabs[0].cells = '<row r="1"><c r="A1" t="inlineStr"><is><t>' + '"'.repeat(7_000) + '</t></is></c></row>';
+  const oversized = await read(book);
+  assert.equal(oversized.code, 'EDITORS_RESULT_TOO_LARGE');
+  assert.ok(!Object.hasOwn(oversized, 'text'));
+
+  raw = true;
+  const receipt = await run({ url: book, download_raw_file: true, include_base64: false, raw_export_mime_type: mimeType });
+  assert.equal(receipt.kind, 'trelio.browser-file/v1');
+  assert.equal(receipt.mimeType, mimeType);
+  assert.equal(receipt.sha256, createHash('sha256').update(await readFile(filePath)).digest('hex'));
 });
 
 test('a stale baseline export is read again in the same editor without replacing twice', async t => {

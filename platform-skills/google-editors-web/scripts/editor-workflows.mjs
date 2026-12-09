@@ -1420,6 +1420,11 @@ export function parseDriveFetch(raw) {
       const read = route('download-drive-original', { url: source });
       return { ...read, spec: { ...read.spec, readOriginalText: true } };
     }
+    if (link.kind === 'spreadsheets') {
+      const read = route('read-workbook-structure', { url: source });
+      const gid = new URLSearchParams(new URL(link.url).hash.slice(1)).get('gid');
+      return { ...read, spec: { ...read.spec, workbookText: { gid } } };
+    }
     const read = link.kind === 'document' ? route('read-document', { document_url: source })
       : link.kind === 'presentation' ? route('read-presentation', { url: source }) : undefined;
     if (read) return { ...read, spec: { ...read.spec, requireExportedText: true } };
@@ -5173,13 +5178,16 @@ async function selectSheetForRead(editor, sheet, readTabs = async () => exported
   return sheet;
 }
 
-async function activeExportedSheet(editor, tabs) {
+async function activeExportedSheet(editor, tabs, { verifySoleVisible = false } = {}) {
   const visible = tabs.filter(tab => tab.state === 'visible');
-  if (visible.length === 1) return visible[0];
+  if (visible.length === 1 && !verifySoleVisible) return visible[0];
   const frame = await editor.observe();
   const selected = visible.filter(tab => frame.controls.some(item => item.role === 'option'
     && item.selected === true && item.label === displayText(tab.name)));
   if (selected.length === 1 && !frame.scanLimited && frame.nextControlsOffset === null) return selected[0];
+  // With hidden alternatives, an empty switcher can't prove which gid a
+  // still-loading browser actually opened when only one label is visible.
+  if (visible.length === 1) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   // Some Sheets layouts place only the other tabs in All sheets. Subtract
   // its complete list from the exported visible tabs to verify the active gid.
   const offered = await listSheetMenuNames(editor);
@@ -8246,6 +8254,54 @@ function* nativeDocumentMatches(body, search, instance) {
   }
 }
 
+async function workbookTextFromExport(editor, { gid }, archive) {
+  editor.stage = 'workbook_text';
+  const tabs = exportedWorkbookTabOrder(archive);
+  if (tabs.some(tab => !['visible', 'hidden', 'veryHidden'].includes(tab.state))) {
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
+  const visible = tabs.filter(tab => tab.state === 'visible');
+  let gridTabs = visible.filter(tab => !tab.chartSheet);
+  const url = gid === null ? editor.spec.url : editor.url;
+  const result = { id: editor.spec.id, url, scope: gid === null ? 'visible_workbook' : 'sheet',
+    representation: 'xlsx_cell_values', textFormat: 'a1_json_value_lines', text: '' };
+  if (gid !== null) {
+    // The pinned browser address verifies the gid before and after the
+    // download. Resolve its active tab from browser controls and the export's
+    // visible names. XLSX sheetId cannot establish a Google gid.
+    const active = await activeExportedSheet(editor, tabs, { verifySoleVisible: visible.length !== tabs.length });
+    if (active.chartSheet) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    gridTabs = [active];
+    Object.assign(result, { gid, sheet: active.name });
+  } else {
+    // No browser input to reveal a hidden sheet. Do not return its name or
+    // cells, even when Google included it in the export of a shared workbook.
+    Object.assign(result, { omittedHiddenSheets: tabs.length - visible.length,
+      omittedChartTabs: visible.length - gridTabs.length });
+  }
+  const ranges = gridTabs.map(tab => ({ sheet: tab.name, range: 'A1:ZZZ10000000' }));
+  const lines = [];
+  let lastRange, bytes = Buffer.byteLength(JSON.stringify(result));
+  const append = line => {
+    bytes += Buffer.byteLength(JSON.stringify(line)) - 2 + (lines.length ? 2 : 0);
+    if (bytes > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+    lines.push(line);
+  };
+  for (const item of exportedSheetCellRanges(archive, ranges, { maximumCells: Infinity })) {
+    if (item.rangeIndex !== lastRange) {
+      lastRange = item.rangeIndex;
+      append(`[${JSON.stringify(item.sheet)}]`);
+    }
+    // Sparse lines keep the physical coordinate and distinguish a stored
+    // empty string from an absent cell. A formula with no cache is unknown.
+    if (item.value === undefined && item.formula !== undefined) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
+    if (item.value !== undefined) append(`${item.cell}\t${JSON.stringify(item.value)}`);
+  }
+  return { ...result, text: lines.join('\n') };
+}
+
 async function readOfficeStructure(name, editor, spec, opened) {
   if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') {
     const archive = await officeExport(editor, 'xlsx');
@@ -8254,6 +8310,7 @@ async function readOfficeStructure(name, editor, spec, opened) {
   }
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
     const archive = await officeExport(editor, 'xlsx');
+    if (spec.workbookText) return workbookTextFromExport(editor, spec.workbookText, archive);
     if (spec.view === 'named-ranges') {
       return { representation: 'xlsx_export', ...pageExport(exportedWorkbookNamedRanges(archive), spec.offset) };
     }
