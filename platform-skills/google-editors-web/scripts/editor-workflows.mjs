@@ -847,6 +847,11 @@ function parseSheetBatchInsertion(link, params) {
 
 const validSheetTitle = title => literalText(title, 100) && displayText(title) === title && Boolean(title);
 
+const sheetFreezeAxes = {
+  frozenRowCount: { pane: 'frozenRows', maximum: MAX_XLSX_ROW, starts: 'startRow', ends: 'endRow' },
+  frozenColumnCount: { pane: 'frozenColumns', maximum: MAX_XLSX_COLUMN, starts: 'startColumn', ends: 'endColumn' },
+};
+
 function parseSheetBatchAddition(link, params) {
   if (!batchRecord(params, ['properties'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const { properties = {} } = params;
@@ -869,6 +874,19 @@ function parseSheetBatchProperties(link, params) {
     if (!batchIndex(sheetId) || typeof hidden !== 'boolean') throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { action: 'updateSheetProperties', sheetId, command: 'sheet-visibility',
       spec: { ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), sheetId, hidden } };
+  }
+  if (typeof params.fields === 'string' && params.fields.trim().startsWith('gridProperties.')) {
+    const fields = params.fields.split(',').map(path => /^gridProperties\.(frozenRowCount|frozenColumnCount)$/u.exec(path.trim())?.[1]);
+    if (fields.some(field => field === undefined) || new Set(fields).size !== fields.length
+      || !batchRecord(params.properties, ['sheetId', 'gridProperties'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const { sheetId, gridProperties } = params.properties;
+    if (!batchIndex(sheetId) || !batchRecord(gridProperties, fields)
+      || fields.some(field => !batchIndex(gridProperties[field]) || gridProperties[field] > sheetFreezeAxes[field].maximum)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    return { action: 'updateSheetProperties', sheetId, command: 'freeze-sheet',
+      spec: { ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), sheetId,
+        freeze: Object.fromEntries(fields.map(field => [field, gridProperties[field]])) } };
   }
   if (params.fields !== 'title'
     || !batchRecord(params.properties, ['sheetId', 'title'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -5283,7 +5301,7 @@ function verifySheetRenamePlan(tabs, from, to, stage) {
   return target;
 }
 
-function sheetPropertySnapshot(archive, stage, { rename, hide } = {}) {
+function sheetPropertySnapshot(archive, stage, { rename, hide, freeze } = {}) {
   const hash = createHash('sha256');
   const record = value => hash.update(JSON.stringify(value) + '\n');
   const sheetName = name => rename && name === rename.from ? rename.to : name;
@@ -5296,7 +5314,8 @@ function sheetPropertySnapshot(archive, stage, { rename, hide } = {}) {
   // on cached formula values or the location of the editor's viewport.
   const sheets = [...exportedWorkbookMetadata(archive, { deriveUsedRange: false })];
   for (const { usedRange, ...sheet } of sheets) {
-    record({ ...sheet, name: sheetName(sheet.name), state: sheet.name === hide ? 'hidden' : sheet.state });
+    record({ ...sheet, name: sheetName(sheet.name), state: sheet.name === hide ? 'hidden' : sheet.state,
+      ...(sheet.name === freeze?.sheet && freeze.panes) });
   }
   const ranges = sheets.filter(sheet => !sheet.chartSheet).map(({ name }) => ({ sheet: name, range: 'A1:ZZZ10000000' }));
   for (const item of exportedSheetCellRanges(archive, ranges, {
@@ -5441,6 +5460,106 @@ async function setSheetVisibilityInBatch(editor, spec) {
       reference: { kind: 'spreadsheets', ...result, sheetId: spec.sheetId, readbackUrl: anchor },
     });
   }
+}
+
+function checkSheetFreezeBoundaries(merges, freeze, stage) {
+  if (!merges) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+  const boundaries = Object.entries(freeze).filter(([, count]) => count > 0);
+  for (const address of merges) {
+    const bounds = parseRange(address, { maximumCells: Infinity });
+    for (const [field, count] of boundaries) {
+      const { starts, ends } = sheetFreezeAxes[field];
+      // Sheets refuses a pane that divides a merged range, including one
+      // created by an earlier request in the same batch.
+      if (bounds[starts] <= count && bounds[ends] > count) throw new EditorFailure('EDITORS_RANGE_MERGED', stage);
+    }
+  }
+}
+
+function sheetFreezeLabels(field, count) {
+  const row = field === 'frozenRowCount';
+  const fixed = row
+    ? [['No rows', 'Не закреплять строки'], ['1 row', '1 строку'], ['2 rows', 'Несколько строк (2)', '2 строки']]
+    : [['No columns', 'Не закреплять столбцы'], ['1 column', '1 столбец'], ['2 columns', 'Несколько столбцов (2)', '2 столбца']];
+  if (count < fixed.length) return fixed[count];
+  if (!row) {
+    const column = lettersForColumn(count);
+    return ['Up to column ' + column, 'Up to current column (' + column + ')', 'До столбца ' + column];
+  }
+  return ['Up to row ' + count, 'Up to current row (' + count + ')', 'До строки ' + count];
+}
+
+async function sheetFreezeAction(editor, field, count) {
+  editor.stage = 'sheet_freeze_input';
+  const row = field === 'frozenRowCount';
+  const check = count > 2
+    ? (await selectSheetWriteAddress(editor, row ? 'A' + count : lettersForColumn(count) + '1', 'sheet_freeze')).check : null;
+  await editor.click(await editor.localized(['View', 'Вид'], 'menuitem'));
+  await editor.click(await editor.control(label =>
+    ['Freeze', 'Закрепить'].includes(label.replace(/\s*[►▸›]$/u, '')), 'menuitem'));
+  const labels = sheetFreezeLabels(field, count);
+  for (const query of labels) {
+    const frame = await editor.observe({ controlQuery: query, ...(check ? { checks: [check] } : {}) });
+    if ((check && !matchedField(frame, check)) || frame.scanLimited || frame.nextControlsOffset !== null) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    // The dynamic label must name the exact selected boundary. A prefix
+    // such as "Up to row 3" must never dispatch the option for row 30.
+    const options = frame.controls.filter(item => ['menuitem', 'menuitemradio', 'menuitemcheckbox'].includes(item.role)
+      && labels.includes(item.label) && item.disabled !== true);
+    if (options.length > 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    if (options.length === 1) return { frame, item: options[0] };
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function freezeSheetInBatch(editor, spec) {
+  editor.stage = 'sheet_freeze_baseline';
+  let archive = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(archive, spec, editor.stage);
+  const target = [...exportedWorkbookMetadata(archive, { deriveUsedRange: false })]
+    .find(tab => tab.name === spec.sheet && !tab.chartSheet && tab.state === 'visible');
+  if (!target || (await activeExportedSheet(editor, exportedWorkbookTabOrder(archive))).name !== spec.sheet) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const gridProperties = { frozenRowCount: target.frozenRows, frozenColumnCount: target.frozenColumns };
+  const changes = Object.entries(spec.freeze).filter(([field, count]) => gridProperties[field] !== count);
+  checkSheetFreezeBoundaries(target.mergedRanges, Object.fromEntries(changes), editor.stage);
+  const reference = { kind: 'spreadsheets', url: editor.url, sheetId: spec.sheetId, sheet: spec.sheet };
+  const confirmed = {};
+  for (const [field, count] of changes) {
+    let expected, action;
+    try {
+      expected = sheetPropertySnapshot(archive, editor.stage, { freeze: { sheet: spec.sheet, panes: {
+        [sheetFreezeAxes[field].pane]: count,
+      } } });
+      action = await sheetFreezeAction(editor, field, count);
+    } catch (error) {
+      if (Object.keys(confirmed).length && error instanceof EditorFailure) {
+        if (error.outcome === 'not_dispatched') error.outcome = 'partial';
+        error.reference = { ...reference, appliedGridProperties: confirmed };
+      }
+      throw error;
+    }
+    editor.stage = 'sheet_freeze_readback';
+    try {
+      try { await editor.click(action); } catch { /* Reconcile after one possible click. */ }
+      const after = await sheetReadbackAfterWrite(editor);
+      if (sheetPropertySnapshot(after, editor.stage) !== expected) {
+        throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+      }
+      // A second axis uses the fresh snapshot, including the first
+      // verified pane and the same workbook identity. No input is replayed.
+      archive = after;
+      confirmed[field] = gridProperties[field] = count;
+    } catch (error) {
+      throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), {
+        reference: { ...reference, appliedGridProperties: confirmed, pendingGridProperty: field },
+      });
+    }
+  }
+  rememberSheetBatchState(archive, spec, editor.stage);
+  return { sheet: spec.sheet, url: editor.url, gridProperties, outcome: changes.length ? 'verified' : 'unchanged' };
 }
 
 function sheetMergeGeometry(existing, spec, stage) {
@@ -5599,12 +5718,13 @@ async function renameSpreadsheetInBatch(editor, spec) {
 async function updateSheetBatch(editor, plan) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
   const trackTitle = plan.steps.some(step => step.command === 'rename-spreadsheet');
-  const batch = { trackMerges: trackTitle || plan.steps.some(step => ['merge-sheet-cells', 'sheet-visibility'].includes(step.command)) };
+  const batch = { trackMerges: trackTitle || plan.steps.some(step => ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet'].includes(step.command)) };
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
     'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column'), 'rename-sheet': renameSheetInBatch,
-    'merge-sheet-cells': mergeCellsInBatch, 'rename-spreadsheet': renameSpreadsheetInBatch, 'sheet-visibility': setSheetVisibilityInBatch };
+    'merge-sheet-cells': mergeCellsInBatch, 'rename-spreadsheet': renameSpreadsheetInBatch, 'sheet-visibility': setSheetVisibilityInBatch,
+    'freeze-sheet': freezeSheetInBatch };
   const stopped = (error, index, preflight) => {
     const cause = error instanceof EditorFailure ? error
       : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, preflight ? 'not_dispatched' : 'unknown');
@@ -5629,6 +5749,7 @@ async function updateSheetBatch(editor, plan) {
   };
   const names = new Map();
   const plannedNames = new Map();
+  const plannedFreezes = new Map();
   let baseline, tabs, plannedTabs, plannedMerges;
   for (const [index, step] of plan.steps.entries()) {
     try {
@@ -5667,6 +5788,13 @@ async function updateSheetBatch(editor, plan) {
       if (plannedTabs.some(tab => tab.name === plannedName && tab.state !== 'visible')) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'sheet_batch_preflight');
       }
+      if (step.command === 'freeze-sheet') {
+        plannedMerges ??= new Map([...exportedWorkbookMetadata(baseline, { deriveUsedRange: false })]
+          .map(tab => [tab.name, tab.mergedRanges]));
+        checkSheetFreezeBoundaries(plannedMerges.get(sheet), step.spec.freeze, 'sheet_batch_preflight');
+        plannedFreezes.set(sheet, { ...plannedFreezes.get(sheet), ...step.spec.freeze });
+        continue;
+      }
       if (step.action === 'updateSheetProperties') {
         const from = plannedName;
         const to = step.spec.newSheetName;
@@ -5675,7 +5803,9 @@ async function updateSheetBatch(editor, plan) {
         plannedNames.set(step.sheetId, to);
       }
       if (step.action === 'insertDimension') {
-        if (plannedMerges?.get(sheet)?.length) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'sheet_batch_preflight');
+        if (plannedMerges?.get(sheet)?.length || Object.values(plannedFreezes.get(sheet) ?? {}).some(Boolean)) {
+          throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'sheet_batch_preflight');
+        }
         sheetInsertionLayout(baseline, sheet, 'sheet_batch_preflight');
       }
       if (step.spec.bounds) {

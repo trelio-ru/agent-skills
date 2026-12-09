@@ -1073,6 +1073,189 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
   assert.deepEqual(unverified.applied, ['italic', 'underline']);
 });
 
+test('the packaged Sheets freeze step verifies each selected pane and preserves both worksheets', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-freeze-batch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
+  const output = join(directory, 'package');
+  for (const item of JSON.parse(packageBytes).files) {
+    const file = join(output, item.path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
+  const hostFile = join(directory, 'protected-host.mjs');
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
+  await writeFile(hostFile, features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      export let runVisualSession;
+      export function useBrowser(perform) { runVisualSession = perform; }
+      export async function readSkillInput(stdin) {
+        let body = '';
+        for await (const chunk of stdin) body += chunk;
+        return JSON.parse(body);
+      }
+    `);
+  const hostUrl = pathToFileURL(hostFile).href, host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  const id = 'synthetic_sheet_freeze_book_01';
+  const url = `https://docs.google.com/spreadsheets/d/${id}/edit#gid=99`;
+  const rows = 'frozenRowCount', cols = 'frozenColumnCount';
+  const request = (gridProperties, fields = Object.keys(gridProperties).map(field => 'gridProperties.' + field).join(',')) =>
+    ({ updateSheetProperties: { fields, properties: { sheetId: 99, gridProperties } } });
+  const run = (...requests) => runPackaged(['batch-update-spreadsheet', '--input-stdin'], env, Readable.from([JSON.stringify({
+    spreadsheet_id: id, requests,
+  })]));
+  host.useBrowser(() => assert.fail('invalid field masks must stop before Chromium'));
+  for (const invalid of [request({ [rows]: -1 }), request({ [rows]: '2' }), request({ [rows]: 0.5 }),
+    request({ [rows]: 1_048_577 }), request({ [cols]: 16_385 }), request({}, 'gridProperties.' + rows),
+    request({ [rows]: 1, [cols]: 2 }, 'gridProperties.' + rows), request({ [rows]: 1 }, '*'),
+    request({ [rows]: 1 }, 'gridProperties.' + rows + ',' + rows),
+    request({ [rows]: 2 }, 'gridProperties.' + rows + ',gridProperties.' + rows)]) {
+    assert.equal((await run(invalid)).code, 'EDITORS_SPEC_INVALID');
+  }
+
+  function fixture({ start = [1, 1], russian, lost, wrongNumber, wrongSelection, wrongBook,
+    changedNeighbor, changedOtherAxis, unchanged, missingColumns, initialMerge } = {}) {
+    const writes = [], selections = [];
+    let [frozenRows, frozenColumns] = start;
+    let address = 'A1', selected = 'A1', menu = 'editor', serial = 0, downloads = 0;
+    const foreign = url.replace(id, 'synthetic_foreign_freeze_book');
+    const state = () => ({ state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'native-owner',
+      title: 'Workbook - Google Sheets', scanLimited: false, nextControlsOffset: null,
+      documentReference: wrongBook && writes.length ? foreign : url });
+    const actions = new Map();
+    const apply = (axis, count) => {
+      writes.push([axis, count]);
+      if (!unchanged) {
+        if (axis === rows) frozenRows = count;
+        else frozenColumns = count;
+        if (changedOtherAxis && axis === rows) frozenColumns = 0;
+      }
+      menu = 'editor';
+      return lost ? { ...state(), state: 'error', reason: 'response_lost' } : undefined;
+    };
+    const pane = (x, y) => x || y ? `<sheetViews><sheetView><pane state="frozen" xSplit="${x}.0" ySplit="${y}.0"/></sheetView></sheetViews>` : '';
+    host.useBrowser(async ({ operation, args }) => {
+      if (operation === 'navigate') { assert.equal(args.url, url); return state(); }
+      if (operation === 'read-text') {
+        actions.clear();
+        const controls = [];
+        const item = (role, label, action, attrs = {}) => {
+          const x = controls.length + 10;
+          if (action) actions.set(x, action);
+          controls.push({ role, label, x, y: 1, ...attrs });
+        };
+        if (menu === 'file') item('menuitem', 'Download', () => { menu = 'download'; });
+        else if (menu === 'download') item('menuitem', 'Microsoft Excel (.xlsx)');
+        else if (menu === 'view') item('menuitem', russian ? 'Закрепить ►' : 'Freeze ►', () => {
+          if (wrongSelection) address = 'B1';
+          menu = 'freeze';
+        });
+        else if (menu === 'freeze') {
+          const row = Number(/\d+$/u.exec(selected)[0]);
+          const column = /^[A-Z]+/u.exec(selected)[0];
+          for (const [count, label] of (russian ? ['Не закреплять строки', '1 строку', 'Несколько строк (2)']
+            : ['No rows', '1 row', '2 rows']).entries()) {
+            item('menuitemradio', label, () => apply(rows, count));
+          }
+          item('menuitem', (russian ? 'До строки ' : 'Up to row ') + (wrongNumber ? row * 10 : row),
+            () => apply(rows, wrongNumber ? row * 10 : row));
+          if (!(missingColumns && writes.length)) {
+            for (const [count, label] of (russian ? ['Не закреплять столбцы', '1 столбец', 'Несколько столбцов (2)']
+              : ['No columns', '1 column', '2 columns']).entries()) {
+              item('menuitemradio', label, () => apply(cols, count));
+            }
+            item('menuitem', russian ? 'До столбца ' + column : 'Up to current column (' + column + ')',
+              () => apply(cols, [...column].reduce((count, char) => count * 26 + char.charCodeAt(0) - 64, 0)));
+          }
+        } else {
+          item('menuitem', 'File', () => { menu = 'file'; });
+          item('menuitem', russian ? 'Вид' : 'View', () => { menu = 'view'; });
+          item('option', 'Rows', undefined, { selected: true });
+          item('textbox', 'Sheet address', () => {});
+        }
+        return { ...state(), frameId: String(++serial),
+          controls: controls.filter(control => !args.controlQuery || control.label.includes(args.controlQuery)),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.label === 'Sheet address' && check.values.includes(address) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (operation === 'click') return actions.get(args.x)() ?? state();
+      if (operation === 'key') {
+        if (args.key === 'Enter') { selected = address; selections.push(selected); }
+        else assert.ok(['Control+A', 'Meta+A'].includes(args.key));
+        return state();
+      }
+      if (operation === 'type-text') { address = args.text; return state(); }
+      assert.equal(operation, 'download-attachment', 'no other protected input is needed');
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      downloads++;
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Neighbor" r:id="other"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/worksheets/sheet1.xml': '<worksheet>' + pane(frozenColumns, frozenRows)
+          + '<sheetData><row r="1"><c r="A1"><v>7</v></c></row><row r="2"><c r="A2"><f>INDIRECT("A1")</f><v>7</v></c></row></sheetData>'
+          + (initialMerge ? '<mergeCells><mergeCell ref="A2:A4"/></mergeCells>' : '') + '</worksheet>',
+        'xl/worksheets/sheet2.xml': '<worksheet>' + pane(0, 2) + '<sheetData><row r="1"><c r="A1"><v>'
+          + (writes.length && changedNeighbor ? '65' : '64') + '</v></c></row></sheetData></worksheet>',
+      });
+      const filePath = join(directory, 'book.xlsx');
+      await writeFile(filePath, bytes);
+      return { ...state(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    });
+    return { writes, selections, downloads: () => downloads };
+  }
+
+  const fixed = fixture({ russian: true });
+  const result = await run(request({ [rows]: 0 }), request({ [cols]: 2 }), request({ [cols]: 2 }), request({ [cols]: 0 }));
+  assert.equal(result.state, 'ready', JSON.stringify(result));
+  assert.deepEqual(result.batch.steps.map(({ gridProperties, outcome }) => [gridProperties, outcome]), [
+    [{ [rows]: 0, [cols]: 1 }, 'verified'], [{ [rows]: 0, [cols]: 2 }, 'verified'],
+    [{ [rows]: 0, [cols]: 2 }, 'unchanged'], [{ [rows]: 0, [cols]: 0 }, 'verified'],
+  ]);
+  assert.deepEqual(fixed.writes, [[rows, 0], [cols, 2], [cols, 0]]);
+  assert.deepEqual(fixed.selections, [], 'fixed native options need no name-box selection');
+
+  const dynamic = fixture({ lost: true });
+  const combined = await run(request({ [cols]: 28, [rows]: 12 }));
+  assert.equal(combined.state, 'ready', JSON.stringify(combined));
+  assert.deepEqual(combined.batch.steps[0].gridProperties, { [rows]: 12, [cols]: 28 });
+  assert.deepEqual(dynamic.selections, ['AB1', 'A12']);
+  assert.deepEqual(dynamic.writes, [[cols, 28], [rows, 12]], 'each lost reply allows read-back, never a repeated click');
+  assert.equal(dynamic.downloads(), 4, 'each axis has its own XLSX read-back');
+
+  for (const options of [{ wrongNumber: true }, { wrongSelection: true }, { initialMerge: true }]) {
+    const browser = fixture(options);
+    const stopped = await run(request({ [rows]: 3 }));
+    assert.equal(stopped.outcome, 'not_dispatched');
+    assert.deepEqual(browser.writes, []);
+  }
+  const partial = fixture({ missingColumns: true });
+  const partialResult = await run(request({ [rows]: 2, [cols]: 3 }));
+  assert.equal(partialResult.outcome, 'partial');
+  assert.deepEqual(partialResult.reference.appliedGridProperties, { [rows]: 2 });
+  assert.deepEqual(partial.writes, [[rows, 2]]);
+  for (const options of [{ lost: true, unchanged: true }, { changedNeighbor: true }, { changedOtherAxis: true }, { wrongBook: true }]) {
+    const browser = fixture(options);
+    const stopped = await run(request({ [rows]: 2, [cols]: 3 }));
+    assert.equal(stopped.code, 'EDITORS_ACTION_UNKNOWN');
+    assert.equal(stopped.stage, 'sheet_freeze_readback');
+    assert.equal(stopped.reference.pendingGridProperty, rows);
+    assert.deepEqual(browser.writes, [[rows, 2]]);
+  }
+  const geometry = fixture({ start: [0, 0] });
+  const insert = { insertDimension: { range: { sheetId: 99, dimension: 'ROWS', startIndex: 1, endIndex: 2 } } };
+  const refusesInsert = await run(request({ [rows]: 1 }), insert);
+  assert.equal(refusesInsert.batch.stoppedAt, 2);
+  assert.equal(refusesInsert.outcome, 'not_dispatched');
+  assert.deepEqual(geometry.writes, []);
+});
+
 test('the packaged Sheets visibility step verifies the native gid change and every XLSX tab', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-visibility-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
