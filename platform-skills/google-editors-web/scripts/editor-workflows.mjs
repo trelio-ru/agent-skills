@@ -1,7 +1,8 @@
 import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, projectOpenRange, readExportBytes, readTextExport, sliceCsv,
   wholeSheetValueRange } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
-import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
+import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentParagraphStyleReader, exportedDocumentSections,
+  exportedDocumentStructure, exportedDocumentTextRuns,
   exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
   exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideCopyEvidenceInOrder, exportedSlidePage,
   exportedSlidePropertiesInOrder, exportedSlideSkipStates,
@@ -1288,8 +1289,13 @@ function connectorDocumentAddress(id, url) {
   return { source, link };
 }
 
+const documentParagraphStylePath = 'content.paragraph.paragraphStyle';
+const documentParagraphStyleFields = ['namedStyleType', 'alignment', 'direction', 'lineSpacing', 'keepLinesTogether', 'keepWithNext',
+  'avoidWidowAndOrphan', 'pageBreakBefore', 'spaceAbove', 'spaceAbove.magnitude', 'spaceAbove.unit',
+  'spaceBelow', 'spaceBelow.magnitude', 'spaceBelow.unit'];
 const documentBodyFields = ['content.startIndex', 'content.endIndex', 'content.paragraph.elements.startIndex',
-  'content.paragraph.elements.endIndex', 'content.paragraph.elements.textRun.content'];
+  'content.paragraph.elements.endIndex', 'content.paragraph.elements.textRun.content',
+  ...documentParagraphStyleFields.map(field => documentParagraphStylePath + '.' + field)];
 const documentTabIdField = 'tabs.tabProperties.tabId';
 const visibleDocumentFields = ['documentId', 'title', documentTabIdField,
   ...documentBodyFields.flatMap(field => ['body.' + field, 'tabs.documentTab.body.' + field])];
@@ -1304,6 +1310,8 @@ function parseConnectorDocumentMetadata({ document_id: id, document_url: url, fi
   }
   const prefix = nestedBody ? 'tabs.documentTab.body.' : 'body.';
   const bodyFields = fields.filter(field => field.startsWith(prefix)).map(field => field.slice(prefix.length));
+  const paragraphStyleFields = bodyFields.filter(field => field.startsWith(documentParagraphStylePath + '.'))
+    .map(field => field.slice(documentParagraphStylePath.length + 1));
   const { source, link } = connectorDocumentAddress(id, url);
   const target = link ?? editorLink(`${EDITORS}/document/d/${source}/edit`, 'document');
   if ((includeTab || bodyFields.length) && !new URL(target.url).searchParams.has('tab')) {
@@ -1311,7 +1319,8 @@ function parseConnectorDocumentMetadata({ document_id: id, document_url: url, fi
     // inventory of the document's tabs. Require an explicit selection.
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
-  return { ...target, metadataFields: fields, ...(bodyFields.length && { bodyFields, nestedBody }) };
+  return { ...target, metadataFields: fields, ...(bodyFields.length && { bodyFields, nestedBody }),
+    ...(paragraphStyleFields.length && { paragraphStyleFields }) };
 }
 
 function bindDocumentTab(link, tabId) {
@@ -9518,10 +9527,24 @@ async function verifiedDocumentIndexBody(editor, archive) {
   return { layout, paragraphs, body: plainDocumentBody(editor, paragraphs, await exportDocumentText(editor)) };
 }
 
-async function projectDocumentBody(editor, fields) {
+async function verifyNativeDocsForParagraphStyles(editor) {
+  const spec = driveMetadataSpec(editorLink(editor.navigationUrl ?? editor.url, 'document'));
+  const viewer = new Editor(editor.perform, spec, editor.platform);
+  viewer.sessionId = editor.sessionId;
+  const { properties } = await openDriveMetadata(viewer);
+  // A Word original can open in the same editor. Its built-in definitions
+  // cannot establish a named style from a native Google document.
+  if (nativeDriveMimeByType.get(properties.typeDisplay) !== 'application/vnd.google-apps.document') {
+    throw new EditorFailure('EDITORS_TARGET_INVALID', 'document_native_type');
+  }
+  await editor.reopen();
+}
+
+async function projectDocumentBody(editor, fields, paragraphStyleFields) {
   editor.stage = 'document_body';
   const archive = await officeExport(editor, 'docx');
   const { layout } = await verifiedDocumentIndexBody(editor, archive);
+  const paragraphStyle = paragraphStyleFields && exportedDocumentParagraphStyleReader(archive, paragraphStyleFields);
   const selected = new Set(fields);
   const bounds = (prefix, startIndex, endIndex) => ({
     ...(startIndex !== undefined && selected.has(prefix + '.startIndex') && { startIndex }),
@@ -9536,6 +9559,7 @@ async function projectDocumentBody(editor, fields) {
     const text = paragraph.text + '\n';
     const endIndex = startIndex + text.length;
     const element = bounds('content', startIndex, endIndex);
+    if (paragraphStyle) element.paragraph = { paragraphStyle: paragraphStyle(paragraph.properties) };
     if (wantsElements) {
       const [run] = paragraph.chunks;
       // DOCX can place run boundaries differently from Google. Only one
@@ -9544,7 +9568,7 @@ async function projectDocumentBody(editor, fields) {
       if (paragraph.chunks.length > 1 || run && run.properties !== exportedParagraphMarkStyle(paragraph.properties).properties) {
         throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
       }
-      element.paragraph = { elements: [{
+      element.paragraph = { ...element.paragraph, elements: [{
         ...bounds(elementsPath, startIndex, endIndex),
         ...(selected.has(elementsPath + '.textRun.content') && { textRun: { content: text } }),
       }] };
@@ -9751,13 +9775,25 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
     }
     const { tabId } = documentTabEvidence(editor);
     const includeTab = fields.includes(documentTabIdField);
-    const body = spec.bodyFields && await projectDocumentBody(editor, spec.bodyFields);
+    if (spec.paragraphStyleFields) {
+      editor.stage = 'document_native_type';
+      await verifyNativeDocsForParagraphStyles(editor);
+    }
+    let body;
+    if (spec.bodyFields) {
+      try { body = await projectDocumentBody(editor, spec.bodyFields, spec.paragraphStyleFields); }
+      catch (error) {
+        if (error instanceof EditorFailure) throw error;
+        throw new EditorFailure(error.message === 'EDITORS_UI_UNSUPPORTED' ? error.message : 'EDITORS_OFFICE_EXPORT_INVALID', editor.stage);
+      }
+    }
     const result = {
       ...(fields.includes('documentId') ? { documentId: spec.id } : {}),
       ...(title === undefined ? {} : { title }),
       ...(includeTab && { tabs: [{ tabProperties: { tabId }, ...(spec.nestedBody && { documentTab: { body } }) }] }),
       ...(body && !spec.nestedBody && { body }),
       ...((includeTab || body) && { documentTabScope: 'current' }),
+      ...(spec.paragraphStyleFields && { paragraphStyleSource: 'docx_export' }),
     };
     if (body && Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
     return result;

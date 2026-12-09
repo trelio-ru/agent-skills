@@ -20,6 +20,7 @@ metadata:
 читает все вкладки. `tab_id` выбирает одну. TXT и DOCX сверяют индексы простой вкладки.
 `read-document-section`: те же селекторы, `offset: nextOffset` и `limit`.
 `get-document`: `document_id`/`document_url`, `fields: "title,documentId"`.
+Маска `paragraphStyle` читает стили абзацев выбранной нативной вкладки.
 `tabs(tabProperties(tabId))` требует точной ссылки и возвращает текущую вкладку.
 Без TXT листай видимые кадры через `view: "next"` или `"previous"`.
 После чтения или перед проверкой аккаунтов вызови `close --local-guest`.

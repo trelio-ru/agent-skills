@@ -1051,6 +1051,103 @@ function wordBoolean(value) {
 
 const wordSwitch = element => element && wordBoolean(element.attributes['w:val'] ?? 'true');
 
+function exportedNamedParagraphStyle(archive) {
+  const read = openOfficeParts(archive);
+  const relationshipPart = 'word/_rels/document.xml.rels';
+  const records = read.has(relationshipPart) ? relationshipRecords(read, relationshipPart) : [];
+  const parts = records.filter(({ attributes }) => attributes.Type?.endsWith('/styles'));
+  if (parts.length !== 1) throw Error('EDITORS_UI_UNSUPPORTED');
+  const styles = nodes(wordLinkedPart(read, parts[0].attributes, /^\/?(?:word\/)?(styles\.xml)$/u, 'w:styles'), 'w:style')
+    .filter(({ attributes }) => attributes['w:type'] === 'paragraph');
+  return styleId => {
+    const matches = styles.filter(({ attributes }) => styleId === undefined
+      ? wordBoolean(attributes['w:default']) === true : attributes['w:styleId'] === styleId);
+    if (matches.length !== 1) throw Error('EDITORS_UI_UNSUPPORTED');
+    const [{ attributes, inner }] = matches;
+    const custom = attributes['w:customStyle'];
+    const id = attributes['w:styleId'];
+    const name = first(inner, 'w:name')?.attributes['w:val']?.toLowerCase();
+    // XML style IDs are package-local. A reference qualifies only when its
+    // own linked definition matches a built-in ID and name, without a
+    // custom-style marker. Default text needs the same evidence.
+    if (custom !== undefined && wordBoolean(custom) !== false) throw Error('EDITORS_UI_UNSUPPORTED');
+    if (id === 'Normal' && name === 'normal') return 'NORMAL_TEXT';
+    if (styleId !== undefined) {
+      if (id === 'Title' && name === 'title') return 'TITLE';
+      if (id === 'Subtitle' && name === 'subtitle') return 'SUBTITLE';
+      const heading = /^Heading([1-6])$/u.exec(id ?? '')?.[1];
+      if (heading && name === 'heading ' + heading) return 'HEADING_' + heading;
+    }
+    throw Error('EDITORS_UI_UNSUPPORTED');
+  };
+}
+
+const paragraphFlags = new Map([
+  ['keepLinesTogether', 'keepLines'], ['keepWithNext', 'keepNext'],
+  ['avoidWidowAndOrphan', 'widowControl'], ['pageBreakBefore', 'pageBreakBefore'],
+]);
+
+export function exportedDocumentParagraphStyleReader(archive, fields) {
+  const named = fields.includes('namedStyleType') && exportedNamedParagraphStyle(archive);
+  const gaps = ['spaceAbove', 'spaceBelow'];
+  return properties => {
+    const tags = children(properties);
+    const field = name => {
+      const items = tags.filter(node => node.name === 'w:' + name);
+      if (items.length > 1) invalid();
+      return items[0];
+    };
+    const value = name => field(name)?.attributes['w:val'];
+    const flag = name => {
+      const node = field(name);
+      const result = wordSwitch(node);
+      if (node && result === undefined) invalid();
+      return result;
+    };
+    const style = {};
+    for (const key of fields) {
+      let projected;
+      if (key === 'namedStyleType') {
+        projected = named(value('pStyle'));
+      } else if (key === 'alignment') {
+        const alignment = value('jc');
+        const rtl = flag('bidi') === true;
+        const alignments = new Map([['start', 'START'], ['end', 'END'], ['center', 'CENTER'], ['both', 'JUSTIFIED'],
+          ['left', rtl ? 'END' : 'START'], ['right', rtl ? 'START' : 'END']]);
+        projected = alignments.get(alignment);
+        if (alignment !== undefined && !projected) throw Error('EDITORS_UI_UNSUPPORTED');
+      } else if (key === 'direction') {
+        const rtl = flag('bidi');
+        if (rtl !== undefined) projected = rtl ? 'RIGHT_TO_LEFT' : 'LEFT_TO_RIGHT';
+      } else if (key === 'lineSpacing') {
+        const spacing = field('spacing')?.attributes;
+        if (spacing?.['w:line'] !== undefined) {
+          // OOXML auto line spacing is in 240ths of a line. Exact and
+          // minimum spacing measure points and have no percentage equivalent.
+          if (spacing['w:lineRule'] && spacing['w:lineRule'] !== 'auto') throw Error('EDITORS_UI_UNSUPPORTED');
+          projected = integer(spacing['w:line']) * 100 / 240;
+        }
+      } else if (paragraphFlags.has(key)) {
+        projected = flag(paragraphFlags.get(key));
+      }
+      if (projected !== undefined) style[key] = projected;
+    }
+    for (const gap of gaps) {
+      const whole = fields.includes(gap);
+      const magnitude = whole || fields.includes(gap + '.magnitude');
+      const unit = whole || fields.includes(gap + '.unit');
+      if (!magnitude && !unit) continue;
+      const spacing = field('spacing')?.attributes;
+      const side = gap === 'spaceAbove' ? 'before' : 'after';
+      if (spacing?.['w:' + side + 'Lines'] !== undefined
+        || wordBoolean(spacing?.['w:' + side + 'Autospacing']) === true) throw Error('EDITORS_UI_UNSUPPORTED');
+      const twips = spacing?.['w:' + side];
+      if (twips !== undefined) style[gap] = { ...(magnitude && { magnitude: integer(twips) / 20 }), ...(unit && { unit: 'PT' }) };
+    }
+    return style;
+  };
+}
+
 function wordRunStyle(properties) {
   if (!properties) return undefined;
   const fields = new Map(children(properties.inner).map(node => [node.name, node]));

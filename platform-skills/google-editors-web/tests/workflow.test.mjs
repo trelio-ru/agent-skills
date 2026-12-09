@@ -153,6 +153,106 @@ test('the materialized get-document CLI projects exact metadata and corroborated
   assert.ok(!Object.hasOwn(oversized, 'body'));
 });
 
+test('packed get-document projects named and direct paragraph styles from the same native tab', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-paragraph-style-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD', 'EMBEDDED_TEXT'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const id = 'synthetic_document_1234';
+  const tab = docUrl + '?tab=t.selected';
+  const viewer = `https://drive.google.com/file/d/${id}/view`;
+  const header = 'Overview 📄';
+  const text = header + '\nAB\nTitle';
+  const end = header.length + 2;
+  const definition = (id, name, extra = '') => `<w:style w:type="paragraph" w:styleId="${id}" ${extra}><w:name w:val="${name}"/></w:style>`;
+  const formattedWord = ({ custom, duplicateStyle, foreignDefault, exactSpacing, externalStyles, otherText } = {}) => fixtureArchive({
+    'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+      + '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/><w:keepNext/>'
+      + `<w:spacing w:before="240" w:after="80" w:line="360" w:lineRule="${exactSpacing ? 'exact' : 'auto'}"/></w:pPr>`
+      + wordRunFixture(otherText ? 'Not the same heading' : header) + '</w:p>'
+      + '<w:p><w:pPr><w:bidi/><w:jc w:val="left"/><w:pageBreakBefore w:val="0"/></w:pPr>'
+      + wordRunFixture('A', '<w:b/>') + wordRunFixture('B', '') + '</w:p>'
+      + '<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr>' + wordRunFixture('Title') + '</w:p><w:sectPr/></w:body></w:document>',
+    'word/_rels/document.xml.rels': '<Relationships><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"'
+      + (externalStyles ? ' TargetMode="External" Target="https://unused.invalid/styles.xml"' : ' Target="styles.xml"') + '/></Relationships>',
+    'word/styles.xml': '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+      + definition('Normal', 'normal', foreignDefault ? '' : 'w:default="1"')
+      + definition('Heading1', 'heading 1', custom ? 'w:customStyle="1"' : '')
+      + (duplicateStyle ? definition('Heading1', 'other name') : '')
+      + definition('Title', 'Title')
+      + (foreignDefault ? definition('CustomNormal', 'normal', 'w:default="1" w:customStyle="1"') : '') + '</w:styles>',
+  });
+  let visits;
+  const useFixture = async (options = {}) => {
+    const docs = await docsFixture(t, { initial: text, openedReference: tab, targetReference: tab,
+      exportDocx: () => formattedWord(options), internalText: true });
+    visits = [];
+    let viewing = false;
+    host.useFixture(async ({ operation, args, referenceRoutes }) => {
+      if (operation === 'navigate') {
+        visits.push(args.url);
+        viewing = args.url === viewer;
+      }
+      if (viewing) {
+        assert.ok(['navigate', 'read-text'].includes(operation), 'file type proof does not edit the file');
+        if (args.embeddedTextPath) {
+          assert.equal(args.embeddedTextPath, '/odp/embed');
+          assert.ok(referenceRoutes.some(route => route.origin === 'https://drive.google.com'
+            && route.prefix === '/file/d/' && route.readPanelPaths.includes('/odp/embed')));
+        }
+        return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'fixture-session',
+          documentReference: options.foreignFile ? viewer.replace(id, 'synthetic_different_id') : viewer, frameId: 'viewer',
+          title: 'Fixture', text: `File details\nType\n${options.office ? 'Microsoft Word' : 'Google Docs'}`,
+          controls: [], nextOffset: null, scanLimited: false, ...(args.embeddedTextPath && { embeddedTextPath: args.embeddedTextPath }) };
+      }
+      const observed = await docs.perform(operation, args);
+      return options.foreignTab && visits.length > 2
+        ? { ...observed, documentReference: tab.replace('t.selected', 't.other') } : observed;
+    });
+    return docs;
+  };
+  const run = (fields, url = tab) => packaged.runEditors(['get-document', '--spec', JSON.stringify({ document_url: url, fields })],
+    { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl });
+  const styles = 'paragraph(paragraphStyle(namedStyleType,alignment,direction,lineSpacing,spaceAbove(unit),spaceBelow,keepWithNext,pageBreakBefore))';
+  const mask = `body(content(startIndex,endIndex,${styles}))`;
+  const ready = { schemaVersion: 1, state: 'ready', documentTabScope: 'current', paragraphStyleSource: 'docx_export' };
+  const content = [{ endIndex: 1 }, { startIndex: 1, endIndex: end, paragraph: { paragraphStyle: {
+    namedStyleType: 'HEADING_1', alignment: 'CENTER', lineSpacing: 150, keepWithNext: true,
+    spaceAbove: { unit: 'PT' }, spaceBelow: { magnitude: 4, unit: 'PT' },
+  } } }, { startIndex: end, endIndex: end + 3, paragraph: { paragraphStyle: {
+    namedStyleType: 'NORMAL_TEXT', alignment: 'END', direction: 'RIGHT_TO_LEFT', pageBreakBefore: false,
+  } } }, { startIndex: end + 3, endIndex: end + 9, paragraph: { paragraphStyle: { namedStyleType: 'TITLE' } } }];
+  const exact = await useFixture();
+  assert.deepEqual(await run(mask), { ...ready, body: { content } });
+  assert.deepEqual(visits, [tab, viewer, tab]);
+  assert.equal(exact.state().writes, 0);
+  assert.equal(exact.state().exports, 2);
+  assert.deepEqual(await run(`tabs(tabProperties(tabId),documentTab(${mask}))`),
+    { ...ready, tabs: [{ tabProperties: { tabId: 't.selected' }, documentTab: { body: { content } } }] });
+  assert.equal((await run(mask, docUrl)).code, 'EDITORS_TARGET_INVALID');
+  for (const [options, code] of [[{ custom: true }, 'EDITORS_UI_UNSUPPORTED'], [{ duplicateStyle: true }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ foreignDefault: true }, 'EDITORS_UI_UNSUPPORTED'], [{ exactSpacing: true }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ externalStyles: true }, 'EDITORS_OFFICE_EXPORT_INVALID'], [{ otherText: true }, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ office: true }, 'EDITORS_TARGET_INVALID'], [{ foreignFile: true }, 'EDITORS_TARGET_UNVERIFIED'],
+    [{ foreignTab: true }, 'EDITORS_TARGET_UNVERIFIED']]) {
+    const incompatible = await useFixture(options);
+    const rejected = await run(mask);
+    assert.equal(rejected.code, code, JSON.stringify(rejected));
+    assert.equal(Object.hasOwn(rejected, 'body'), false);
+    if (options.office || options.foreignFile || options.foreignTab) assert.equal(incompatible.state().exports, 0);
+    assert.equal(incompatible.state().writes, 0);
+  }
+});
+
 test('editor exports resolve Drive IDs and MIME types without losing the source selector', async () => {
   const command = 'export-file';
   const id = 'synthetic_document_1234';
