@@ -3,7 +3,7 @@ import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, p
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
-  exportedBlankSlideLayouts, exportedDefaultInsertionLayout,
+  exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideSkipStates,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -257,7 +257,7 @@ function exactPresentationDeck(source, view, offset) {
 }
 
 const visiblePresentationFields = ['presentationId', 'title', 'pageSize.width.magnitude', 'pageSize.width.unit',
-  'pageSize.height.magnitude', 'pageSize.height.unit', 'slides.objectId', 'slides.pageType'];
+  'pageSize.height.magnitude', 'pageSize.height.unit', 'slides.objectId', 'slides.pageType', 'slides.slideProperties.isSkipped'];
 
 function parsePresentationFields(fields) {
   // Google partial responses accept both path separators and grouped
@@ -286,8 +286,9 @@ function parsePresentationFields(fields) {
         select(path + '.');
         if (tokens[index++] !== ')') invalidMask();
       } else if (visiblePresentationFields.includes(path)) selected.add(path);
-      else if (descendants.length && path !== 'slides') descendants.forEach(leaf => selected.add(leaf));
-      else throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+      else if (descendants.length && (path === 'pageSize' || path.startsWith('pageSize.'))) {
+        descendants.forEach(leaf => selected.add(leaf));
+      } else throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
       if (tokens[index] !== ',') break;
       index++;
     } while (true);
@@ -7147,21 +7148,31 @@ async function readConnectorPresentation(editor, spec, opened, orderedItems) {
     result.title = title;
   }
   const order = spec.includeSlideIds ? await readVerifiedSlideOrder(editor, orderedItems) : null;
-  if (spec.presentationFields.some(field => field.startsWith('pageSize.'))) {
+  const includePageSize = spec.presentationFields.some(field => field.startsWith('pageSize.'));
+  const includeSkipStates = selected.has('slides.slideProperties.isSkipped');
+  let skipStates;
+  if (includePageSize || includeSkipStates) {
     editor.stage = 'document_read';
     const archive = order ? await exportVerifiedSlides(editor, order, orderedItems) : await officeExport(editor, 'pptx');
-    const size = exportedPresentationPageSize(archive);
-    if (!size) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
-    const projected = {};
-    for (const [dimension, value] of Object.entries(size)) {
-      const units = Object.entries(value).filter(([field]) => selected.has(`pageSize.${dimension}.${field}`));
-      if (units.length) projected[dimension] = Object.fromEntries(units);
+    if (includePageSize) {
+      const size = exportedPresentationPageSize(archive);
+      if (!size) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+      const projected = {};
+      for (const [dimension, value] of Object.entries(size)) {
+        const units = Object.entries(value).filter(([field]) => selected.has(`pageSize.${dimension}.${field}`));
+        if (units.length) projected[dimension] = Object.fromEntries(units);
+      }
+      result.pageSize = projected;
     }
-    result.pageSize = projected;
+    if (includeSkipStates) {
+      skipStates = exportedSlideSkipStates(archive, order.total);
+      if (skipStates.includes(null)) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
   }
   if (order) {
-    const { items, nextOffset } = pageExport(order.slideIds.map(objectId => ({
+    const { items, nextOffset } = pageExport(order.slideIds.map((objectId, index) => ({
       ...(selected.has('slides.objectId') && { objectId }), ...(selected.has('slides.pageType') && { pageType: 'SLIDE' }),
+      ...(skipStates && { slideProperties: { isSkipped: skipStates[index] } }),
     })), spec.offset);
     result.slides = items;
     if (nextOffset !== null) result.nextOffset = nextOffset;

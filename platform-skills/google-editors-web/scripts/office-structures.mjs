@@ -1505,13 +1505,17 @@ function exportedSlideBackground(read, slidePart, slide) {
   return masterBackground ? { source: 'master', ...masterBackground } : null;
 }
 
-function exportedSlideProperties(read, slidePart, xml) {
-  const slide = first(xml, 'p:sld');
-  if (!slide) invalid();
+function slideSkipState(slide) {
   // PresentationML defaults show to true. A present attribute that the
   // parser cannot interpret gives no evidence that the slide is visible.
   const show = slide.attributes.show === undefined ? true : drawingBoolean(slide.attributes.show);
-  return { isSkipped: show === undefined ? null : !show, background: exportedSlideBackground(read, slidePart, slide) };
+  return show === undefined ? null : !show;
+}
+
+function exportedSlideProperties(read, slidePart, xml) {
+  const slide = first(xml, 'p:sld');
+  if (!slide) invalid();
+  return { isSkipped: slideSkipState(slide), background: exportedSlideBackground(read, slidePart, slide) };
 }
 
 function slideTransform(node) {
@@ -1612,6 +1616,25 @@ function* presentationSlideParts(read, slide, expectedCount) {
   }
 }
 
+function completePresentationParts(read, expectedCount) {
+  const slides = [...presentationSlideParts(read, undefined, expectedCount)];
+  // Each position in the physical sequence must describe its own slide
+  // before the caller can pair exported properties with native IDs.
+  if (new Set(slides.map(({ file }) => file)).size !== slides.length) invalid();
+  return slides;
+}
+
+export function exportedSlideSkipStates(archive, expectedCount) {
+  const read = openOfficeParts(archive);
+  return completePresentationParts(read, expectedCount).map(({ file }) => {
+    const slide = first(read(file), 'p:sld');
+    if (!slide) invalid();
+    // Visibility is stored on the slide root. Backgrounds and related
+    // master parts do not determine whether Google skips this position.
+    return slideSkipState(slide);
+  });
+}
+
 export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {
   const read = openOfficeParts(archive);
   for (const { slide: position, file } of presentationSlideParts(read, slide, expectedCount)) {
@@ -1673,9 +1696,7 @@ export function exportedBlankSlideLayouts(archive, expectedCount) {
     }
     return blankInMaster.get(master);
   }
-  const slides = [...presentationSlideParts(read, undefined, expectedCount)];
-  if (new Set(slides.map(({ file }) => file)).size !== slides.length) invalid();
-  return slides.map(({ file }) => {
+  return completePresentationParts(read, expectedCount).map(({ file }) => {
     const layout = slideLayoutPart(read, file);
     const master = layout && presentationRelatedPart(read, layout, 'slideMaster', masterPath);
     return master && soleBlank(master) === layout

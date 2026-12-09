@@ -2597,7 +2597,8 @@ test('connector presentation fields return only projected evidence from the exac
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: url,
   });
   host.useBrowser(() => assert.fail('unsupported selectors must fail before Chromium'));
-  for (const fields of ['revisionId', 'locale', 'slides', 'slides(title)', 'slides(pageElements(objectId))']) {
+  for (const fields of ['revisionId', 'locale', 'slides', 'slides(title)', 'slides(pageElements(objectId))',
+    'slides.slideProperties', 'slides(slideProperties(layoutObjectId))']) {
     assert.equal((await run({ presentation_id: presentationId, fields })).code, 'EDITORS_UI_UNSUPPORTED');
   }
   assert.equal((await run({ presentation_id: presentationId })).code, 'EDITORS_UI_UNSUPPORTED');
@@ -2605,7 +2606,8 @@ test('connector presentation fields return only projected evidence from the exac
   assert.equal((await run({ presentation_id: 'unrelated_deck_123', presentation_url: shared, fields: 'title' })).code,
     'EDITORS_TARGET_INVALID');
 
-  function fixture({ title = 'Roadmap – Google Slides', changedOrder = false, foreignFile = false, foreignSelection = false } = {}) {
+  function fixture({ title = 'Roadmap – Google Slides', changedOrder = false, foreignFile = false, foreignSelection = false,
+    showFirst = '0', duplicatePart = false, missingPosition = false } = {}) {
     const calls = [], orderedOffsets = [];
     let page = 'editor', serial = 0, downloads = 0;
     const identity = { state: 'ready', sessionId: 'native-presentation-fields', kind: 'trelio.browser-text/v1',
@@ -2641,7 +2643,18 @@ test('connector presentation fields return only projected evidence from the exac
       assert.equal(page, 'download');
       page = 'editor';
       const filePath = join(directory, 'fields-' + ++downloads + '.pptx');
-      const bytes = fixtureArchive({ 'ppt/presentation.xml': '<p:presentation><p:sldSz cx="10160001" cy="5555555"/></p:presentation>' });
+      const bytes = fixtureArchive({
+        'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="first"/>'
+          + (missingPosition ? '' : '<p:sldId r:id="second"/>')
+          + '</p:sldIdLst><p:sldSz cx="10160001" cy="5555555"/></p:presentation>',
+        'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="first" Type="ooxml/slide" Target="slides/slide2.xml"/>'
+          + `<Relationship Id="second" Type="ooxml/slide" Target="slides/slide${duplicatePart ? 2 : 1}.xml"/></Relationships>`,
+        'ppt/slides/slide2.xml': `<p:sld show="${showFirst}"/>`,
+        'ppt/slides/slide1.xml': '<p:sld/>',
+        // A visibility projection must not follow an unrelated background link.
+        'ppt/slides/_rels/slide2.xml.rels': '<Relationships><Relationship Id="layout" Type="ooxml/slideLayout"'
+          + ' Target="https://example.invalid/blocked.xml" TargetMode="External"/></Relationships>',
+      });
       await writeFile(filePath, bytes);
       return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
         expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex'),
@@ -2661,11 +2674,26 @@ test('connector presentation fields return only projected evidence from the exac
     { schemaVersion: 1, state: 'ready', slides: [{ objectId: 'native-first' }, { objectId: 'second' }] });
   assert.deepEqual(ids.orderedOffsets, [0, 1]);
   assert.equal(ids.downloads, 0);
+  const skipInput = { presentation_url: shared, fields: 'slides(objectId,slideProperties/isSkipped)' };
+  const skip = fixture();
+  assert.deepEqual(await run(skipInput), { schemaVersion: 1, state: 'ready', slides: [
+    { objectId: 'native-first', slideProperties: { isSkipped: true } },
+    { objectId: 'second', slideProperties: { isSkipped: false } },
+  ] });
+  assert.deepEqual(skip.orderedOffsets, [0, 1, 0]);
+  assert.equal(skip.downloads, 1);
+  fixture({ showFirst: 'unrecognized' });
+  assert.equal((await run(skipInput)).code, 'EDITORS_EXPORT_UNVERIFIED');
+  fixture({ duplicatePart: true });
+  assert.equal((await run(skipInput)).code, 'EDITORS_OFFICE_EXPORT_INVALID');
+  fixture({ missingPosition: true });
+  assert.equal((await run(skipInput)).code, 'EDITORS_EXPORT_UNVERIFIED');
   const exact = { presentation_id: presentationId, presentation_url: shared, offset: 1,
-    fields: 'pageSize(width(unit),height/magnitude),slides(objectId,pageType),slides/objectId' };
+    fields: 'pageSize(width(unit),height/magnitude),slides(objectId,pageType,slideProperties(isSkipped)),slides/objectId' };
   const combined = fixture();
   assert.deepEqual(await run(exact), { schemaVersion: 1, state: 'ready',
-    pageSize: { width: { unit: 'EMU' }, height: { magnitude: 5555555 } }, slides: [{ objectId: 'second', pageType: 'SLIDE' }] });
+    pageSize: { width: { unit: 'EMU' }, height: { magnitude: 5555555 } },
+    slides: [{ objectId: 'second', pageType: 'SLIDE', slideProperties: { isSkipped: false } }] });
   assert.deepEqual(combined.orderedOffsets, [0, 1, 0]);
   assert.equal(combined.downloads, 1);
   fixture({ changedOrder: true });
