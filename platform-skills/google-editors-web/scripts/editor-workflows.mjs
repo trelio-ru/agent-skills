@@ -787,20 +787,36 @@ function parseSheetSearchSpec(spec) {
     columns: projection.map(index => lettersForColumn(startColumn + index)) };
 }
 
+function parseConnectorDocumentRead(name, { document_id: id, document_url: url, tab_id: tabId, ...options }) {
+  if (id != null && (typeof id !== 'string' || !nativeFileId.test(id))
+    || url != null && typeof url !== 'string' || id == null && url == null) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const source = url ?? id;
+  const link = nativeFileId.test(source) ? null : editorLink(source, 'document');
+  if (id != null && (link?.id ?? source) !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const target = { url: source, ...(tabId == null ? {} : { tabId }) };
+  if (name === 'find-exported-document-range') {
+    const { text_to_find: search, instance, ...extra } = options;
+    if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return { ...target, search, nativeIndices: true, ...(instance === undefined ? {} : { instance }) };
+  }
+  if (Object.hasOwn(options, 'index_within')) {
+    if (Object.keys(options).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return { ...target, index_within: options.index_within };
+  }
+  const { view = 'tables', offset, ...extra } = options;
+  if (view !== 'tables' || Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  // With no explicit tab, ask Google to export the whole document.
+  const scoped = tabId != null || link && new URL(link.url).searchParams.has('tab');
+  return { ...target, view, documentTabScope: scoped ? 'current' : 'all', ...(offset === undefined ? {} : { offset }) };
+}
+
 export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  if (name === 'find-exported-document-range' && Object.hasOwn(spec, 'text_to_find')) {
-    const { document_id: id, document_url: url, tab_id: tabId, text_to_find: search, instance, ...extra } = spec;
-    if (Object.keys(extra).length || id != null && (typeof id !== 'string' || !nativeFileId.test(id))
-      || url != null && typeof url !== 'string' || id == null && url == null) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    const source = url ?? id;
-    if (id != null && (nativeFileId.test(source) ? source : editorLink(source, 'document').id) !== id) {
-      throw new EditorFailure('EDITORS_TARGET_INVALID');
-    }
-    spec = { url: source, search, nativeIndices: true, ...(tabId == null ? {} : { tabId }),
-      ...(instance === undefined ? {} : { instance }) };
+  if (name === 'find-exported-document-range' && Object.hasOwn(spec, 'text_to_find')
+    || name === 'read-document-structure' && ['document_url', 'document_id', 'tab_id'].some(key => Object.hasOwn(spec, key))) {
+    spec = parseConnectorDocumentRead(name, spec);
   }
   if (name === 'list-file-revisions' && ['fileId', 'pageSize', 'pageToken'].some(key => Object.hasOwn(spec, key))) {
     const { fileId: url, pageSize: limit, pageToken: cursor, ...extra } = spec;
@@ -974,7 +990,10 @@ export function parseWorkflow(name, raw) {
   const optional = ['title'];
   if (documentTabScoped) optional.push('tabId');
   if (name === 'read-document' || name === 'read-document-section' && !visiblePage) optional.push('documentTabScope');
-  if (name === 'read-document-structure') optional.push('exportedIndexWithin', 'index_within');
+  if (name === 'read-document-structure') {
+    optional.push('exportedIndexWithin', 'index_within');
+    if (spec.view === 'tables') optional.push('documentTabScope');
+  }
   if (name === 'find-exported-document-range') optional.push('instance', 'nativeIndices');
   if (name === 'trash-drive-file') optional.push('folderUrl');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
@@ -4179,8 +4198,8 @@ async function exportDocumentText(editor, documentTabScope = 'current') {
   return readTextExport(receipt, 'text/plain', editor.sessionId);
 }
 
-async function officeExport(editor, format) {
-  const receipt = await download(editor, format, { consumeInternally: true });
+async function officeExport(editor, format, documentTabScope) {
+  const receipt = await download(editor, format, { consumeInternally: true, documentTabScope });
   return readExportBytes(receipt, downloadFormats[format].mime, editor.sessionId, 20 * 1024 * 1024);
 }
 
@@ -6111,8 +6130,11 @@ async function readWorkbookSheetReferences(editor, spec, archive) {
   return { representation: 'xlsx_export', items: page.items, nextOffset: next < sheets.length ? next : null };
 }
 
-function documentTabEvidence(editor) {
-  const tabId = new URL(editor.url).searchParams.get('tab');
+function documentTabEvidence(editor, scope) {
+  const address = new URL(editor.url);
+  // The active tab anchors a full export. Its ID would mislabel the result.
+  if (scope === 'all') return { documentTabScope: scope, url: address.origin + address.pathname };
+  const tabId = address.searchParams.get('tab');
   // editor.url comes from the live document verification, including
   // read-back after the download. Bare URLs do not imply a tab ID.
   return tabId === null ? {} : { tabId, url: editor.url };
@@ -6184,7 +6206,13 @@ async function readOfficeStructure(name, editor, spec) {
     return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),
       ...pageExport(items, spec.offset) };
   }
-  const archive = await officeExport(editor, 'docx');
+  const archive = await officeExport(editor, 'docx', spec.documentTabScope);
+  if (spec.documentTabScope === 'all') {
+    // The combined Word export establishes table order. Its content has no
+    // attested native tab boundaries, so do not stamp it with the active tab.
+    return { representation: 'docx_export', ...documentTabEvidence(editor, 'all'),
+      ...pageExport(exportedDocumentStructure(archive).filter(block => block.kind === 'table'), spec.offset) };
+  }
   if (spec.nativeIndices) {
     const { body } = await verifiedPlainDocument(editor, archive);
     return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor),
@@ -6244,11 +6272,7 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled) {
     const document = presentation ? selectExportedSlideText(await officeExport(editor, 'pptx'))
       : await exportDocumentText(editor, spec.documentTabScope);
     const representation = presentation ? 'pptx_slide_text' : 'plain_text_export';
-    // The active tab anchors the download, but its ID would mislabel the
-    // complete export. Return the canonical link for the whole document.
-    const visibleAddress = new URL(editor.url);
-    const target = allTabs ? { documentTabScope: 'all', url: visibleAddress.origin + visibleAddress.pathname }
-      : presentation ? {} : documentTabEvidence(editor);
+    const target = presentation ? {} : documentTabEvidence(editor, spec.documentTabScope);
     if ((name === 'read-document' || presentation && spec.offset === undefined && spec.limit === undefined)
         && Buffer.byteLength(JSON.stringify(document)) <= 14_000) {
       return { text: document, representation, ...target };

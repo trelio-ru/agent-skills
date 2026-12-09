@@ -93,8 +93,9 @@ test('Google Docs advances the native tab export dialog only with verified scope
   t.after(() => rm(temporary, { recursive: true, force: true }));
   const filePath = join(temporary, 'receipt.txt');
   const bytes = Buffer.from('📄 First tab\n📑 Second tab');
+  const table = value => '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>' + value + '</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
   const run = async ({ all = false, russian = false, mixedLanguage = false, scopeVisible = true, conflictingScope = false,
-    changeWorks = true, switchesTab = false, direct = false, readText = false } = {}) => {
+    changeWorks = true, switchesTab = false, direct = false, readText = false, readTables = false, offset } = {}) => {
     const mimeType = readText ? 'text/plain' : officeMimeType;
     const labels = russian
       ? { file: 'Файл', download: 'Скачать', format: 'Microsoft Word (.docx)', tab: 'Вкладка',
@@ -114,16 +115,21 @@ test('Google Docs advances the native tab export dialog only with verified scope
       nextControlsOffset: null, scanLimited: false, frameId: String(++serial) });
     const receipt = async () => {
       const file = { ...read(), kind: 'trelio.browser-file/v1', mimeType };
-      if (!readText) return file;
-      await writeFile(filePath, bytes, { mode: 0o600 });
-      return { ...file, filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
-        sha256: createHash('sha256').update(bytes).digest('hex') };
+      if (!readText && !readTables) return file;
+      const content = readText ? bytes : fixtureArchive({
+        'word/document.xml': '<w:document><w:body>' + (scope === 'all' ? table('Other tab') : '')
+          + '<w:p/><w:sectPr/>' + table('Selected tab') + '</w:body></w:document>',
+      });
+      await writeFile(filePath, content, { mode: 0o600 });
+      return { ...file, filePath, sizeBytes: content.length, expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(content).digest('hex') };
     };
-    const operation = readText ? 'read-document-section' : command;
-    const spec = parseWorkflow(operation, JSON.stringify({ url, ...(readText ? { offset: 1, limit: 8 } : { mime_type: mimeType }),
-      ...(all && { documentTabScope: 'all' }) }));
+    const operation = readTables ? 'read-document-structure' : readText ? 'read-document-section' : command;
+    const spec = parseWorkflow(operation, JSON.stringify(readTables
+      ? { document_url: all ? docUrl : url, offset }
+      : { url, ...(readText ? { offset: 1, limit: 8 } : { mime_type: mimeType }), ...(all && { documentTabScope: 'all' }) }));
     const result = executeWorkflow(operation, spec, async (op, args) => {
-      if (op === 'navigate') { assert.equal(args.url, url); return read(); }
+      if (op === 'navigate') { assert.equal(args.url, readTables && all ? docUrl : url); return read(); }
       if (op === 'read-text') {
         const controls = {
           editor: [control(labels.file, 1)],
@@ -148,7 +154,7 @@ test('Google Docs advances the native tab export dialog only with verified scope
         return read();
       }
       assert.equal(op, 'download-attachment');
-      assert.equal(args.temporaryMimeType, readText ? 'text/plain' : undefined);
+      assert.equal(args.temporaryMimeType, readText || readTables ? mimeType : undefined);
       actions.push(args.x);
       if (args.x === 3) {
         assert.equal(view, 'formats');
@@ -162,7 +168,7 @@ test('Google Docs advances the native tab export dialog only with verified scope
       assert.equal(scope, all ? 'all' : 'current');
       view = 'editor';
       return receipt();
-    }, { temporaryDownloads: readText });
+    }, { temporaryDownloads: readText || readTables });
     return { result, actions };
   };
 
@@ -188,6 +194,20 @@ test('Google Docs advances the native tab export dialog only with verified scope
   const unverifiedText = await run({ all: true, readText: true, direct: true });
   await assert.rejects(unverifiedText.result, { code: 'EDITORS_EXPORT_UNVERIFIED' });
   assert.deepEqual(unverifiedText.actions, [1, 2, 3]);
+  const tableItem = text => ({ kind: 'table', rows: [[{ column: 1, columnSpan: 1, text }]] });
+  const allTablesEnvelope = { representation: 'docx_export', documentTabScope: 'all', url: docUrl, nextOffset: null };
+  const allTables = await run({ all: true, readTables: true, russian: true });
+  assert.deepEqual(await allTables.result, { ...allTablesEnvelope, items: [tableItem('Other tab'), tableItem('Selected tab')] });
+  assert.deepEqual(allTables.actions, [1, 2, 3, 4, 5, 6]);
+  const continuedTables = await run({ all: true, readTables: true, offset: 1 });
+  assert.deepEqual(await continuedTables.result, { ...allTablesEnvelope, items: [tableItem('Selected tab')] });
+  const selectedTables = await run({ readTables: true });
+  assert.deepEqual(await selectedTables.result, { representation: 'docx_export', offsetUnit: 'utf16_paragraph_text',
+    tabId: 't.selected', url, nextOffset: null, items: [tableItem('Selected tab')] });
+  assert.deepEqual(selectedTables.actions, [1, 2, 3, 6]);
+  const unverifiedTables = await run({ all: true, readTables: true, direct: true });
+  await assert.rejects(unverifiedTables.result, { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  assert.deepEqual(unverifiedTables.actions, [1, 2, 3]);
   assert.throws(() => parseWorkflow(command, JSON.stringify({ url: sheetUrl, format: 'xlsx', documentTabScope: 'all' })),
     { code: 'EDITORS_SPEC_INVALID' });
 });

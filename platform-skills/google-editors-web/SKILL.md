@@ -62,6 +62,8 @@ metadata:
   отдельно доступна `note`. Старые флаги: `includeAnnotations`, `includeValidation`, `includeFormatting`.
 - `read-document-structure` читает DOCX по ссылке или ID и `tabId`.
   Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
+  Для `tables` с `document_id` или `document_url` читай все вкладки, если
+  `tab_id` и селектор в ссылке опущены.
   Абзац задаёт `paragraph` либо `exportedIndexWithin`. Для точной вкладки
   простого документа `index_within` использует индексы Google Docs.
   `find-exported-document-range` — `search`, `instance`, `nativeIndices`.

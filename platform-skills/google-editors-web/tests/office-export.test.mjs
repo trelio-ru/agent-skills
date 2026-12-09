@@ -3001,6 +3001,15 @@ test('an exact document tab supplies export ranges and verified native paragraph
       ...nativeEnvelope, items: [nativeParagraphs[paragraph]],
     });
   }
+  const structureAlias = options => parseWorkflow(command, JSON.stringify(options));
+  assert.deepEqual(await run(structureAlias({ document_id: id, document_url: base, tab_id: tabId, index_within: 6 }), command, plain),
+    { ...nativeEnvelope, items: [nativeParagraphs[2]] });
+  assert.equal(structureAlias({ document_id: id, document_url: null, tab_id: null }).documentTabScope, 'all');
+  assert.equal(structureAlias({ document_url: base, tab_id: tabId }).url, url);
+  assert.throws(() => structureAlias({ document_id: 'different_doc_id', document_url: url }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => structureAlias({ document_url: url, tab_id: 't.other' }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => structureAlias({ document_url: base, index_within: 5 }), { code: 'EDITORS_TARGET_INVALID' });
+  assert.throws(() => structureAlias({ document_url: base, documentTabScope: 'current' }), { code: 'EDITORS_SPEC_INVALID' });
   await assert.rejects(run(parse({ index_within: 11 }), command, plain), { code: 'EDITORS_RANGE_INVALID' });
   await assert.rejects(run(parse({ index_within: 5 }), command), { code: 'EDITORS_UI_UNSUPPORTED' });
   await assert.rejects(run(parse({ index_within: 5 }), command, { plainText: 'stale TXT' }),
