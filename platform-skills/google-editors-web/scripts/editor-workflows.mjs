@@ -446,7 +446,7 @@ const fields = {
   'write-sheet-range': ['sheet', 'range', 'rows'],
   'write-sheet-formula': ['sheet', 'cell', 'formula'],
   'write-sheet-formulas': ['sheet', 'range', 'formulas'],
-  'format-sheet-range': ['sheet', 'range', 'bold'],
+  'format-sheet-range': ['sheet', 'range'],
   'insert-sheet-rows': ['sheet', 'beforeRow', 'rowCount'],
   'insert-sheet-columns': ['sheet', 'beforeColumn', 'columnCount'],
   'show-document-tabs': [],
@@ -552,6 +552,32 @@ function parseConnectorWorkbookMetadata({
 const batchRecord = (value, fields) => value !== null && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).every(key => fields.includes(key));
 const batchIndex = value => Number.isSafeInteger(value) && value >= 0;
+const sheetFontControls = {
+  bold: { field: 'bold', labels: ['Полужирный', 'Жирный', 'Bold'], toolbar: true },
+  italic: { field: 'italic', labels: ['Курсив', 'Italic'], toolbar: true },
+  underline: { field: 'underline', labels: ['Подчеркнутый', 'Подчёркнутый', 'Underline'] },
+  strikethrough: { field: 'strike', labels: ['Зачеркнутый', 'Зачёркнутый', 'Strikethrough'] },
+};
+const sheetFontFields = Object.keys(sheetFontControls);
+
+function repeatSheetTextFormat({ cell, fields }) {
+  const prefix = 'userEnteredFormat.textFormat';
+  const textFormat = cell?.userEnteredFormat?.textFormat;
+  if (typeof fields !== 'string' || !batchRecord(cell, ['userEnteredFormat'])
+    || !batchRecord(cell.userEnteredFormat, ['textFormat']) || !batchRecord(textFormat, sheetFontFields)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  // Both the dotted mask and its equivalent grouped spelling target
+  // explicit booleans. A parent mask could reset unmentioned font fields.
+  const grouped = /^(?:userEnteredFormat\.textFormat\(([^()]*)\)|userEnteredFormat\(textFormat\(([^()]*)\)\))$/u.exec(fields.trim());
+  const names = grouped ? (grouped[1] ?? grouped[2]).split(',').map(name => name.trim())
+    : fields.split(',').map(name => name.trim()).map(name => name.startsWith(prefix + '.') ? name.slice(prefix.length + 1) : '');
+  if (names.length !== Object.keys(textFormat).length || new Set(names).size !== names.length
+    || names.some(name => !sheetFontFields.includes(name) || typeof textFormat[name] !== 'boolean')) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  return Object.fromEntries(names.map(name => [name, textFormat[name]]));
+}
 // The signed paste-table v1 host accepts up to 1 MiB of serialized arguments.
 const tablePasteMaxBytes = 1024 * 1024;
 
@@ -675,12 +701,10 @@ function parseSheetBatch(spec) {
     if (action === 'addSheet') return parseSheetBatchAddition(link, params);
     let target, command, input, clearMissing;
     if (action === 'repeatCell') {
-      if (!batchRecord(params, ['range', 'cell', 'fields']) || params.fields !== 'userEnteredFormat.textFormat.bold'
-        || !batchRecord(params.cell, ['userEnteredFormat']) || !batchRecord(params.cell.userEnteredFormat, ['textFormat'])
-        || !batchRecord(params.cell.userEnteredFormat.textFormat, ['bold'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+      if (!batchRecord(params, ['range', 'cell', 'fields'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
       target = batchGridRange(params.range);
       command = 'format-sheet-range';
-      input = { bold: params.cell.userEnteredFormat.textFormat.bold };
+      input = repeatSheetTextFormat(params);
     } else {
       const appending = action === 'appendCells';
       if (!batchRecord(params, appending ? ['sheetId', 'rows', 'fields'] : ['start', 'range', 'rows', 'fields'])
@@ -1264,6 +1288,7 @@ export function parseWorkflow(name, raw) {
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const documentTabScoped = documentTabCommands.includes(name);
   const optional = ['title'];
+  if (name === 'format-sheet-range') optional.push(...sheetFontFields);
   if (documentTabScoped) optional.push('tabId');
   if (name === 'read-document' || name === 'read-document-section' && !visiblePage) optional.push('documentTabScope');
   if (name === 'read-document-structure') {
@@ -1623,11 +1648,14 @@ export function parseWorkflow(name, raw) {
     return { ...spec, ...link, bounds, address: start === end ? start : `${start}:${end}` };
   }
   if (name === 'format-sheet-range') {
-    if (link.kind !== 'spreadsheets' || typeof spec.bold !== 'boolean') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const font = Object.fromEntries(Object.entries(spec).filter(([field]) => sheetFontFields.includes(field)));
+    if (link.kind !== 'spreadsheets' || !Object.keys(font).length || Object.values(font).some(value => typeof value !== 'boolean')) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
     const bounds = parseRange(spec.range);
     const first = lettersForColumn(bounds.startColumn) + bounds.startRow;
     const last = lettersForColumn(bounds.endColumn) + bounds.endRow;
-    return { ...spec, ...link, bounds, address: first === last ? first : `${first}:${last}` };
+    return { ...spec, ...link, bounds, font, address: first === last ? first : `${first}:${last}` };
   }
   if (name === 'append-sheet-rows' || name === 'write-sheet-range') {
     const overwrite = name === 'write-sheet-range';
@@ -3286,12 +3314,12 @@ async function writeSheetFormulas(editor, spec) {
   }
 }
 
-function sheetBoldSnapshot(archive, spec, stage) {
+function sheetFontSnapshot(archive, spec, stage, field) {
   const { tabs, cells } = sheetWorkbookGrid(archive);
   const signature = createHash('sha256').update(JSON.stringify(tabs) + '\n');
   const { startRow, endRow, startColumn, endColumn } = spec.bounds;
   const expectedCells = (endRow - startRow + 1) * (endColumn - startColumn + 1);
-  let selected = 0, bold = 0;
+  let selected = 0, enabled = 0;
   for (const { sheet, cell, formula, error, value, numberFormatId, numberFormat, format, empty } of cells) {
     // The tab order already records worksheets without cell records.
     if (empty) continue;
@@ -3303,67 +3331,99 @@ function sheetBoldSnapshot(archive, spec, stage) {
       // The toolbar is a toggle. A missing font record cannot establish
       // the original state of a cell, so do not treat it as unformatted.
       if (!format?.font) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
-      const { bold: fontBold, ...font } = format.font;
+      const { [field]: flag, ...font } = format.font;
       style = { ...format, font };
       selected++;
-      if (fontBold === true) bold++;
+      if (field === 'underline' ? flag !== undefined && flag !== 'none' : flag === true) enabled++;
     }
     // Formula caches can recalculate during export. Compare literal values,
     // formula expressions, and all observed formatting except the requested
-    // bold flag within the selected rectangle.
+    // font flag within the selected rectangle.
+    if (formula === null) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
     const content = formula === undefined ? ['value', value, error] : ['formula', formula];
     signature.update(JSON.stringify([sheet, cell, content, numberFormat ?? numberFormatId, style]) + '\n');
   }
   if (selected !== expectedCells) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
-  return { signature: signature.digest('hex'), selected, bold };
+  return { signature: signature.digest('hex'), selected, enabled };
+}
+
+async function sheetFontAction(editor, control, spec) {
+  const { check } = await selectSheetWriteAddress(editor, spec.address, 'format_range');
+  if (!control.toolbar) {
+    await editor.click(await editor.localized(['Format', 'Формат'], 'menuitem'));
+    await editor.click(await editor.control(label => ['Text', 'Текст'].includes(label.replace(/\s*[►▸›]$/u, '')), 'menuitem'));
+  }
+  const roles = control.toolbar ? ['button'] : ['menuitem', 'menuitemcheckbox'];
+  for (const query of control.labels) {
+    const frame = await editor.observe({ controlQuery: query, checks: [check] });
+    if (!matchedField(frame, check) || frame.scanLimited || frame.nextControlsOffset !== null) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    const actions = frame.controls.filter(item => {
+      if (!roles.includes(item.role)) return false;
+      const name = displayText(item.label).replace(/\s*\([^()]+\)$/u, '').toLowerCase();
+      return control.labels.some(label => label.toLowerCase() === name);
+    });
+    if (!actions.length) continue;
+    if (actions.length !== 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    return { frame, item: actions[0] };
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function toggleSheetFont(editor, control, spec, before, expected) {
+  const { frame, item } = await sheetFontAction(editor, control, spec);
+  editor.stage = 'format_range_readback';
+  let dispatchFailure;
+  try {
+    // A lost response can follow a persisted toggle. Inspect the result of
+    // that dispatch using the same workbook and tab, without replaying it.
+    try { await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y,
+      ...(control.toolbar && { expectedButtonLabel: item.label }) }); }
+    catch (error) { dispatchFailure = error; }
+    const archive = await sheetReadbackAfterWrite(editor);
+    const after = sheetFontSnapshot(archive, spec, editor.stage, control.field);
+    if (after.enabled === expected && after.signature === before.signature) return archive;
+  } catch (error) { dispatchFailure ??= error; }
+  throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', dispatchFailure?.browser),
+    { range: spec.address });
 }
 
 async function formatSheetRange(editor, spec) {
   editor.stage = 'format_range_target';
   await selectExactSheet(editor, spec);
   editor.stage = 'format_range_baseline';
-  const archive = await officeExport(editor, 'xlsx');
+  let archive = await officeExport(editor, 'xlsx');
   checkSheetBatchState(archive, spec, editor.stage);
   checkUnmergedSheetRange(archive, spec, editor.stage);
-  const before = sheetBoldSnapshot(archive, spec, editor.stage);
-  const result = { sheet: spec.sheet, url: editor.url, range: spec.address, bold: spec.bold, verification: 'xlsx_workbook_formatting' };
-  const expectedBold = spec.bold ? before.selected : 0;
-  if (before.bold === expectedBold) {
-    rememberSheetBatchState(archive, spec, editor.stage);
-    return { ...result, outcome: 'unchanged' };
+  const result = { sheet: spec.sheet, url: editor.url, range: spec.address, ...spec.font, verification: 'xlsx_workbook_formatting' };
+  const changes = [];
+  for (const [field, enabled] of Object.entries(spec.font)) {
+    const control = sheetFontControls[field];
+    const before = sheetFontSnapshot(archive, spec, editor.stage, control.field);
+    const expected = enabled ? before.selected : 0;
+    if (before.enabled === expected) continue;
+    if (before.enabled !== 0 && before.enabled !== before.selected) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    changes.push({ field, control, before, expected, enabled });
   }
-  if (before.bold !== 0 && before.bold !== before.selected) {
-    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-  }
-
-  const { check } = await selectSheetWriteAddress(editor, spec.address, 'format_range');
-  const label = /^(?:Bold|Жирный|Полужирный)(?:\s*\([^)]+\))?$/iu;
-  for (const query of ['Полужирный', 'Жирный', 'Bold']) {
-    const frame = await editor.observe({ controlQuery: query, checks: [check] });
-    if (!matchedField(frame, check) || frame.scanLimited || frame.nextControlsOffset !== null) {
-      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-    }
-    const actions = frame.controls.filter(item => item.role === 'button' && label.test(item.label));
-    if (!actions.length) continue;
-    if (actions.length !== 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
-    const [item] = actions;
-    editor.stage = 'format_range_readback';
-    let dispatchFailure;
+  const applied = {};
+  for (const [index, { field, control, before, expected, enabled }] of changes.entries()) {
     try {
-      try { await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label }); }
-      catch (error) { dispatchFailure = error; }
-      const readback = await officeExport(editor, 'xlsx');
-      const after = sheetBoldSnapshot(readback, spec, editor.stage);
-      if (after.bold === expectedBold && after.signature === before.signature) {
-        rememberSheetBatchState(readback, spec, editor.stage);
-        return { ...result, outcome: 'verified' };
+      // The last confirmed export incorporates the preceding flag. Include
+      // that flag in the preserved properties when verifying this toggle.
+      const baseline = index ? sheetFontSnapshot(archive, spec, editor.stage, control.field) : before;
+      archive = await toggleSheetFont(editor, control, spec, baseline, expected);
+      applied[field] = enabled;
+    } catch (error) {
+      if (error instanceof EditorFailure && index) {
+        if (error.outcome === 'not_dispatched') error.outcome = 'partial';
+        error.reference = { kind: 'spreadsheets', url: editor.url, sheet: spec.sheet, range: spec.address, appliedFormatting: applied };
       }
-    } catch (error) { dispatchFailure ??= error; }
-    // A lost response can follow a persisted toggle. Never click it again.
-    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', dispatchFailure?.browser),
-      { range: spec.address });
+      throw error;
+    }
   }
-  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  rememberSheetBatchState(archive, spec, editor.stage);
+  return { ...result, outcome: changes.length ? 'verified' : 'unchanged' };
 }
 
 async function showDocumentTabs(editor) {

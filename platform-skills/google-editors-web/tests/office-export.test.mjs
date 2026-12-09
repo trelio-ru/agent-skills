@@ -769,7 +769,7 @@ test('Sheets updateCells clears uncovered literal positions with one bounded nat
   });
 });
 
-test('a Sheets bold toggle reconciles a lost click response without touching other cells', async t => {
+test('Sheets text formatting verifies each requested toggle and preserves every other observed property', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-bold-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'bold.xlsx');
@@ -779,18 +779,37 @@ test('a Sheets bold toggle reconciles a lost click response without touching oth
   const nameBox = 'Sheet address';
   const operation = 'format-sheet-range';
   const input = { url, sheet: 'Rows', range: '$B$2', bold: true };
+  const batchCommand = 'batch-update-spreadsheet';
+  const mask = 'userEnteredFormat.textFormat';
+  const parseBatch = (textFormat, fields, endRowIndex = 2) => parseWorkflow(batchCommand, JSON.stringify({
+    spreadsheet_url: url, requests: [{ repeatCell: { range: {
+      sheetId: 99, startRowIndex: 1, endRowIndex, startColumnIndex: 1, endColumnIndex: 2,
+    }, fields, cell: { userEnteredFormat: { textFormat } } } }],
+  }));
+  assert.throws(() => parseBatch({ bold: true }, mask), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseBatch({ italic: true }, mask + '.bold'), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseBatch({ italic: true, fontSize: 14 }, mask + '(italic,fontSize)'), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseBatch({ italic: true, bold: true }, mask + '(italic,italic)'), { code: 'EDITORS_SPEC_INVALID' });
+  assert.deepEqual(parseBatch({ italic: true, bold: false }, 'userEnteredFormat(textFormat(italic,bold))').steps[0].spec.font,
+    { italic: true, bold: false });
   assert.throws(() => parseCommand([operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
   assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
   assert.throws(() => parseWorkflow(operation, JSON.stringify({ ...input, bold: 'true' })), { code: 'EDITORS_SPEC_INVALID' });
 
-  function fixture({ alreadyBold = false, changeNeighbor = false } = {}) {
-    let bold = alreadyBold, clicks = 0, downloads = 0, serial = 0, address = 'A1', selected, menu = 'editor';
+  function fixture({ alreadyBold = false, initial = {}, changeNeighbor = false, missingItalic = false, mixedItalic = false,
+    wrongUnderline = false } = {}) {
+    const format = { bold: alreadyBold, italic: false, underline: false, strikethrough: false, ...initial };
+    const fields = Object.keys(format), applied = [];
+    let clicks = 0, downloads = 0, serial = 0, address = 'A1', selected, menu = 'editor';
     const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
     const views = {
       editor: [control('File', 'menuitem', 0), control('Rows', 'option', 1, { selected: true }),
-        control(nameBox, 'textbox', 2), control(button, 'button', 3)],
+        control(nameBox, 'textbox', 2), control(button, 'button', 3), control('Format', 'menuitem', 7),
+        ...(!missingItalic ? [control('Italic (Ctrl+I)', 'button', 6)] : [])],
       file: [control('Download ►', 'menuitem', 4)],
       download: [control('Microsoft Excel (.xlsx)', 'menuitem', 5)],
+      format: [control('Text ►', 'menuitem', 8)],
+      text: [control('Underline (Ctrl+U)', 'menuitemcheckbox', 9), control('Strikethrough', 'menuitem', 10)],
     };
     const perform = async (op, args) => {
       if (op === 'navigate') return identity;
@@ -803,14 +822,18 @@ test('a Sheets bold toggle reconciles a lost click response without touching oth
       }
       assert.equal(args.frameId, String(serial));
       if (op === 'click') {
-        if (args.x === 3) {
-          assert.equal(args.expectedButtonLabel, button);
+        const field = { 3: 'bold', 6: 'italic', 9: 'underline', 10: 'strikethrough' }[args.x];
+        if (field) {
+          assert.equal(args.expectedButtonLabel, { bold: button, italic: 'Italic (Ctrl+I)' }[field]);
           assert.equal(selected, 'B2');
           clicks++;
-          bold = !bold;
+          applied.push(field);
+          format[field] = !format[field];
+          if (wrongUnderline && field === 'underline') format.italic = false;
+          menu = 'editor';
           return { ...identity, state: 'error', reason: 'response_lost' };
         }
-        menu = { 0: 'file', 2: 'editor', 4: 'download' }[args.x];
+        menu = { 0: 'file', 2: 'editor', 4: 'download', 7: 'format', 8: 'text' }[args.x];
         assert.ok(menu);
         return identity;
       }
@@ -828,12 +851,19 @@ test('a Sheets bold toggle reconciles a lost click response without touching oth
       menu = 'editor';
       downloads++;
       const neighbor = changeNeighbor && clicks ? 43 : 42;
+      const fontIds = Object.fromEntries(fields.map((name, bit) => [name, 2 ** bit]));
+      const style = fields.reduce((id, name) => format[name] ? id + fontIds[name] : id, 0);
+      const styles = Array.from({ length: 16 }, (_, id) => id);
+      const fonts = styles.map(id => '<font><name val="Arial"/>'
+        + fields.map((name, bit) => id & 2 ** bit ? '<' + ['b', 'i', 'u', 'strike'][bit] + '/>' : '').join('')
+        + '</font>').join('');
       const bytes = fixtureArchive({
         'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Neighbor" r:id="neighbor"/><sheet name="Empty" r:id="empty"/></sheets></workbook>',
         'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="neighbor" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="empty" Type="ooxml/worksheet" Target="worksheets/sheet3.xml"/></Relationships>',
-        'xl/styles.xml': '<styleSheet><fonts><font><name val="Arial"/></font><font><name val="Arial"/><b/></font></fonts>'
-          + '<cellXfs><xf numFmtId="0" fontId="0"/><xf numFmtId="0" fontId="1"/></cellXfs></styleSheet>',
-        'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row><c r="A2"><v>7</v></c><c r="B2" s="${bold ? 1 : 0}"><f>A2+3</f><v>10</v></c></row></sheetData></worksheet>`,
+        'xl/styles.xml': '<styleSheet><fonts>' + fonts + '</fonts><cellXfs>'
+          + styles.map(id => `<xf numFmtId="0" fontId="${id}"/>`).join('') + '</cellXfs></styleSheet>',
+        'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row><c r="A2"><v>7</v></c><c r="B2" s="${style}"><f>A2+3</f><v>10</v></c></row>`
+          + (mixedItalic ? '<row r="3"><c r="B3" s="2"><v>9</v></c></row>' : '') + '</sheetData></worksheet>',
         'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row><c r="A1"><v>${neighbor}</v></c></row></sheetData></worksheet>`,
         'xl/worksheets/sheet3.xml': '<worksheet><sheetData/></worksheet>',
       });
@@ -842,8 +872,9 @@ test('a Sheets bold toggle reconciles a lost click response without touching oth
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
         sha256: createHash('sha256').update(bytes).digest('hex') };
     };
-    return { counts: () => ({ clicks, downloads }),
-      run: () => executeWorkflow(operation, parseWorkflow(operation, JSON.stringify(input)), perform, { platform: 'linux' }) };
+    return { counts: () => ({ clicks, downloads }), applied,
+      run: (command = operation, spec = parseWorkflow(operation, JSON.stringify(input))) =>
+        executeWorkflow(command, spec, perform, { platform: 'linux' }) };
   }
 
   const changed = fixture();
@@ -856,6 +887,28 @@ test('a Sheets bold toggle reconciles a lost click response without touching oth
   const otherSheet = fixture({ changeNeighbor: true });
   await assert.rejects(otherSheet.run(), { code: 'EDITORS_ACTION_UNKNOWN', range: 'B2', outcome: 'unknown' });
   assert.deepEqual(otherSheet.counts(), { clicks: 1, downloads: 2 });
+  const combined = fixture({ initial: { strikethrough: true } });
+  const change = parseBatch({ bold: true, italic: true, underline: true, strikethrough: false },
+    [`${mask}.bold`, `${mask}.italic`, `${mask}.underline`, `${mask}.strikethrough`].join(', '));
+  assert.equal((await combined.run(batchCommand, change)).batch.verified, 1);
+  assert.deepEqual(combined.applied, ['bold', 'italic', 'underline', 'strikethrough']);
+  const unsupported = fixture({ missingItalic: true });
+  await assert.rejects(unsupported.run(batchCommand, parseBatch({ bold: true, italic: true }, mask + '(bold,italic)')), {
+    code: 'EDITORS_UI_UNSUPPORTED', outcome: 'partial',
+    reference: { kind: 'spreadsheets', url, sheet: 'Rows', range: 'B2', appliedFormatting: { bold: true } },
+  });
+  assert.deepEqual(unsupported.applied, ['bold']);
+  const mixed = fixture({ mixedItalic: true });
+  await assert.rejects(mixed.run(batchCommand, parseBatch({ bold: true, italic: true }, mask + '(bold,italic)', 3)), {
+    code: 'EDITORS_UI_UNSUPPORTED', stage: 'format_range_baseline', outcome: 'not_dispatched',
+  });
+  assert.deepEqual(mixed.applied, []);
+  const unverified = fixture({ wrongUnderline: true });
+  await assert.rejects(unverified.run(batchCommand, parseBatch({ italic: true, underline: true }, mask + '(italic,underline)')), {
+    code: 'EDITORS_ACTION_UNKNOWN', outcome: 'unknown',
+    reference: { kind: 'spreadsheets', url, sheet: 'Rows', range: 'B2', appliedFormatting: { italic: true } },
+  });
+  assert.deepEqual(unverified.applied, ['italic', 'underline']);
 });
 
 test('a Sheets row insertion preserves literals and projects all workbook formula references', async t => {
