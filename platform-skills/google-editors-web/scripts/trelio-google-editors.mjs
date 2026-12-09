@@ -334,7 +334,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && (!exactDriveRows || !selectedControlMatch)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'trash-drive-file' && (!exactDriveRows || !selectedControlMatch && !legacyDriveTrash)) {
+    if (operation === 'trash-drive-file' && (!exactDriveRows
+      || !selectedControlMatch && (parsed.spec.kind === 'drive-folder' || !legacyDriveTrash))) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'read-drive-profile'
@@ -381,7 +382,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (parsed.spec?.includeDetails && host.VISUAL_ROW_DETAILS_API !== 'trelio.visual-row-details/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (parsed.spec?.folder && (!rowControls || !captureCopyLink
+    // Trash locates its row with the selected-ID control (or the legacy
+    // equivalent). Other folder flows still need copied links for identity.
+    if (operation !== 'trash-drive-file' && parsed.spec?.folder && (!rowControls || !captureCopyLink
       || host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }

@@ -1625,10 +1625,7 @@ export function parseWorkflow(name, raw) {
     if (Object.keys(spec).some(key => !['url', 'view', 'title'].includes(key)) || typeof spec.url !== 'string'
       || (Object.hasOwn(spec, 'title') && typeof spec.title !== 'string')) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const link = editorLink(spec.url);
-    if (spec.view === 'trash') {
-      if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
-      return { ...driveMetadataSpec(link, spec.title), view: spec.view };
-    }
+    if (spec.view === 'trash') return { ...driveMetadataSpec(link, spec.title), view: spec.view };
     if (!['document', 'spreadsheets', 'presentation'].includes(link.kind)) throw new EditorFailure('EDITORS_TARGET_INVALID');
     return { ...spec, ...link };
   }
@@ -2015,9 +2012,9 @@ export function parseWorkflow(name, raw) {
   }
   if (name === 'read-drive-metadata') return driveMetadataSpec(link, spec.title);
   if (name === 'trash-drive-file') {
-    if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
-    return { ...driveMetadataSpec(link, spec.title),
-      ...(Object.hasOwn(spec, 'folderUrl') ? { folder: editorLink(spec.folderUrl, 'drive-folder') } : {}) };
+    const folder = Object.hasOwn(spec, 'folderUrl') ? copyFolderAddress(spec.folderUrl) : undefined;
+    if (folder?.id === link.id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return { ...driveMetadataSpec(link, spec.title), ...(folder && { folder }) };
   }
   if (name === 'move-drive-file') {
     if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -7298,60 +7295,101 @@ async function readDriveViewerTrashState(viewer) {
   return { title, trashed: driveViewerShowsTrash(opened, title) };
 }
 
-async function readDriveTrashTarget(viewer, spec, selectedControlMatch, prepare) {
-  viewer.stage = 'drive_trash_viewer';
-  if (!selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', viewer.stage);
-  const { title, trashed } = await readDriveViewerTrashState(viewer);
-  if (!trashed) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', viewer.stage);
+function selectedDriveControl(id, role, labels) {
+  return { controlMatch: { role, labels, requiredSelection: { role: 'row', attribute: 'data-id', value: id } } };
+}
 
+async function matchSelectedDriveControl(list, id, role, labels) {
+  const frame = await list.observe(selectedDriveControl(id, role, labels));
+  const [item] = frame.controls;
+  if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length > 1) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
+  }
+  return item?.role === role && labels.includes(item.label) ? { frame, item } : null;
+}
+
+const driveTrashRestoreLabels = ['Restore', 'Restore from trash', 'Restore from bin',
+  'Восстановить', 'Восстановить из корзины'];
+
+async function findDriveTrashEntry(viewer, title, labels) {
   const collection = { kind: 'drive-trash', url: driveTrash, collection: true };
   const list = new Editor(viewer.perform, collection, viewer.platform);
   list.sessionId = viewer.sessionId;
   const start = await list.reopen();
-  const requiredSelection = { role: 'row', attribute: 'data-id', value: spec.id };
-  const permanentLabels = ['Delete forever', 'Удалить навсегда'];
-  const action = async (role, labels) => {
-    const frame = await list.observe({ controlMatch: { role, labels, requiredSelection } });
-    const item = frame.controls[0];
-    if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length > 1) {
-      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
-    }
-    return item?.role === role && labels.includes(item.label) ? { frame, item } : null;
-  };
+  const id = viewer.spec.id;
   let cursor;
   do {
     const page = await driveOrderedPage(list, start, { ...collection, cursor }, { includeLinks: false });
     for (const { name, rowIndex } of page.items) {
-      if (name !== title) continue;
+      if (title !== undefined && name !== title) continue;
       list.stage = 'drive_trash_selection';
       await selectDriveRow(list, name, rowIndex, page.rowCount);
-      // The title only finds candidates. A protected exact observation must
-      // prove the one selected ID and its individual action. Never click it
-      // from a read, and never describe the whole-trash command as that action.
-      if (!await action('button', permanentLabels)) {
-        const more = await action('button', ['More actions', 'Другие действия']);
-        if (!more) continue;
-        await list.click(more);
-        if (!await action('menuitem', permanentLabels)) {
-          throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
-        }
+      // A name only finds candidates. The protected control must attest the
+      // exact selected ID in the Trash and the individual action for that row.
+      if (await matchSelectedDriveControl(list, id, 'button', labels)) return { title: name };
+      const more = await matchSelectedDriveControl(list, id, 'button', ['More actions', 'Другие действия']);
+      if (!more) continue;
+      await list.click(more);
+      if (!await matchSelectedDriveControl(list, id, 'menuitem', labels)) {
+        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
       }
-      return { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title,
-        trashed: true, permanentDeleteControl: prepare ? 'enabled' : 'visible',
-        // The host excludes disabled native controls from this observation.
-        // An enabled action proves only availability at this step.
-        // Do not return its frame or coordinates as a token for deletion.
-        ...(prepare ? { outcome: 'preflight_verified', confirmationRequired: true } : {}) };
+      return { title: name };
     }
     cursor = page.nextCursor;
   } while (cursor);
-  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_trash_selection');
+  return null;
+}
+
+async function readDriveTrashTarget(viewer, spec, selectedControlMatch, prepare) {
+  viewer.stage = 'drive_trash_viewer';
+  if (!selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', viewer.stage);
+  if (spec.kind === 'drive-folder') {
+    // A folder's normal page can lose access after the move. The selected
+    // Restore control in the actual Trash proves that very ID independently.
+    const entry = await findDriveTrashEntry(viewer, spec.title, driveTrashRestoreLabels);
+    if (!entry) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_trash_selection');
+    return { kind: spec.kind, url: spec.url, id: spec.id, title: entry.title, trashed: true,
+      verification: 'native_trash_restore_control' };
+  }
+
+  const { title, trashed } = await readDriveViewerTrashState(viewer);
+  if (!trashed) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', viewer.stage);
+  const entry = await findDriveTrashEntry(viewer, title, ['Delete forever', 'Удалить навсегда']);
+  if (!entry) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_trash_selection');
+  return { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title,
+    trashed: true, permanentDeleteControl: prepare ? 'enabled' : 'visible',
+    // The host excludes disabled native controls from this observation.
+    // The read never exposes this frame or coordinates as a deletion token.
+    ...(prepare ? { outcome: 'preflight_verified', confirmationRequired: true } : {}) };
+}
+
+async function readDriveFolderTrashState(folder) {
+  let opened;
+  try { opened = await folder.reopen(); }
+  catch (error) {
+    // When the exact route is no longer available, the same owner's Trash
+    // can still positively identify this folder. A browser/authentication
+    // refusal must keep its original outcome.
+    if (error.code !== 'EDITORS_TARGET_UNVERIFIED' || !folder.sessionId) throw error;
+    const entry = await findDriveTrashEntry(folder, folder.spec.title, driveTrashRestoreLabels);
+    if (!entry) throw error;
+    return { ...entry, trashed: true };
+  }
+  const ready = await waitForDriveObservation(folder, opened, view => {
+    const title = visibleEditorTitle(view.title, 'drive-folder');
+    return Boolean(title && title !== view.title);
+  });
+  return { title: visibleEditorTitle(folder.verifyTitle(ready).title, 'drive-folder'), trashed: false };
 }
 
 async function trashDriveFile(viewer, spec, selectedControlMatch) {
   viewer.stage = 'drive_trash_viewer';
-  const { title, trashed } = await readDriveViewerTrashState(viewer);
-  const reference = { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title, trashed: true };
+  const folderTarget = spec.kind === 'drive-folder';
+  if (folderTarget && !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', viewer.stage);
+  const { title, trashed } = folderTarget ? await readDriveFolderTrashState(viewer)
+    : await readDriveViewerTrashState(viewer);
+  const reference = { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title, trashed: true,
+    ...(folderTarget && { verification: 'native_trash_restore_control' }) };
   if (trashed) return { ...reference, outcome: 'unchanged' };
 
   // The viewer names the exact file, but the Trash action lives in Drive's
@@ -7365,10 +7403,6 @@ async function trashDriveFile(viewer, spec, selectedControlMatch) {
   const initial = await list.reopen();
   // The skill supplies Drive's public row key and button names. The host
   // repeats the exact selection check after hover before sending mouse input.
-  const actionQuery = selectedControlMatch
-    ? { controlMatch: { role: 'button', labels: driveTrashButtonLabels,
-      requiredSelection: { role: 'row', attribute: 'data-id', value: spec.id } } }
-    : { driveTrashFileId: spec.id };
   let cursor, action;
   do {
     const page = await driveOrderedPage(list, initial, { ...collection, cursor }, { includeLinks: false });
@@ -7376,26 +7410,45 @@ async function trashDriveFile(viewer, spec, selectedControlMatch) {
       if (name !== title) continue;
       list.stage = 'drive_trash_selection';
       await selectDriveRow(list, name, rowIndex, page.rowCount);
-      const observed = await list.observe(actionQuery);
-      if (observed.controls.length === 1 && !observed.scanLimited && observed.nextControlsOffset === null) {
-        action = { frame: observed, item: observed.controls[0] };
-        break;
+      if (selectedControlMatch) {
+        action = await matchSelectedDriveControl(list, spec.id, 'button', driveTrashButtonLabels);
+      } else {
+        const observed = await list.observe({ driveTrashFileId: spec.id });
+        if (observed.controls.length === 1 && !observed.scanLimited && observed.nextControlsOffset === null) {
+          action = { frame: observed, item: observed.controls[0] };
+        }
       }
+      if (action) break;
     }
     cursor = page.nextCursor;
   } while (!action && cursor);
-  if (!action) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_trash_selection');
+  if (!action) {
+    // Search and the source folder can omit an already trashed folder.
+    // Only its own Restore action establishes a verified no-op.
+    if (folderTarget && await findDriveTrashEntry(viewer, title, driveTrashRestoreLabels)) {
+      return { ...reference, outcome: 'unchanged' };
+    }
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_trash_selection');
+  }
 
   list.stage = viewer.stage = 'drive_trash_readback';
   let browser;
   try { await list.click(action); } catch (error) { browser = error?.browser; }
   try {
+    if (folderTarget) {
+      if (!await findDriveTrashEntry(viewer, title, driveTrashRestoreLabels)) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', viewer.stage);
+      }
+      return { ...reference, outcome: 'verified' };
+    }
     await waitForDriveObservation(viewer, await viewer.reopen(), frame => driveViewerShowsTrash(frame, title));
     return { ...reference, outcome: 'verified' };
   } catch (error) {
-    // Neither a clicked button nor an absent search result determines what
-    // happened. The exact viewer must show the persisted Trash state.
-    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', viewer.stage, 'unknown', browser ?? error?.browser);
+    // Neither a click nor absence from the original list proves the move.
+    // The exact ID must appear with affirmative evidence of its Trash state.
+    const failure = new EditorFailure('EDITORS_ACTION_UNKNOWN', viewer.stage, 'unknown', browser ?? error?.browser);
+    if (folderTarget) failure.reference = spec.url;
+    throw failure;
   }
 }
 

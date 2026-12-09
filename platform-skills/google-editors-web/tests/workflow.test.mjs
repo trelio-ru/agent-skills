@@ -699,6 +699,141 @@ test('Trash workflow uses the exact file viewer and leaves an already trashed fi
     trashed: true, outcome: 'unchanged' });
 });
 
+test('folder trash confirms the exact folder in the native Trash even when opening it stops working', async t => {
+  const title = 'Same display folder name', id = 'synthetic_folder_1234';
+  const trash = 'https://drive.google.com/drive/trash', root = 'https://drive.google.com/drive/my-drive';
+  const search = 'https://drive.google.com/drive/search?q=' + title.replaceAll(' ', '+');
+  const command = 'trash-drive-file', read = 'read-drive-metadata';
+  const input = { url: folderUrl };
+  assert.deepEqual(parser(command, { ...input, folderUrl: 'root' }).folder, { kind: 'drive-folder', url: root, collection: true });
+  assert.throws(() => parser(command, { ...input, folderUrl }), /EDITORS_TARGET_INVALID/u);
+  const directory = await mkdtemp(join(tmpdir(), 'editor-trash-folder-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const legacyHostUrl = pathToFileURL(join(directory, 'legacy-host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS'];
+  const markers = list => list.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
+  await writeFile(new URL(hostUrl), markers([...features, 'SELECTED_CONTROL_MATCH']) + `
+    let perform;
+    export function useFixture(value) { perform = value; }
+    export function runVisualSession({ operation, args }) { return perform(operation, args); }
+  `);
+  await writeFile(new URL(legacyHostUrl), markers([...features, 'DRIVE_TRASH_FILE']) +
+    '\nexport function runVisualSession() { throw Error("old host should receive no operation"); }');
+  const host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl };
+
+  function fixture({ already = false, missing = false, wrongSource = false, wrongRestore = false,
+    menuRestore = false, reopenWorks = false, loseClick = false, differentTrash = false } = {}) {
+    let url = folderUrl, selected, menu = false, trashed = already, nonce = 0;
+    const writes = [], selections = [], navigated = [];
+    async function perform(op, args) {
+      if (op === 'navigate') {
+        assert.ok([folderUrl, search, root, trash].includes(args.url));
+        navigated.push(args.url);
+        url = args.url;
+        selected = undefined;
+        menu = false;
+      }
+      const frame = {
+        kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'native-trash-owner',
+        frameId: String(++nonce), controls: [], text: '', scanLimited: false, nextControlsOffset: null, nextOffset: null,
+      };
+      if (url === folderUrl) {
+        assert.ok(op === 'navigate' || op === 'read-text');
+        return { ...frame, title: title + ' - Google Drive',
+          ...(!trashed || reopenWorks ? { documentReference: folderUrl } : {}) };
+      }
+      const inTrash = url === trash;
+      const isAttested = args.expectedPageUrl === url && !(differentTrash && inTrash);
+      const view = { ...frame, pageVerified: isAttested, pageUrl: url };
+      if (op === 'navigate') return view;
+      if (op === 'click') {
+        assert.equal(args.frameId, String(nonce - 1));
+        if (args.x === 95) {
+          assert.ok(!inTrash && selected === 2 && !wrongSource);
+          writes.push(id);
+          trashed = true;
+          if (loseClick) return { state: 'error', sessionId: frame.sessionId, reason: 'response_lost' };
+        } else if (args.x === 96) {
+          assert.ok(inTrash && selected === 2 && menuRestore);
+          menu = true;
+        } else {
+          assert.ok(args.x === 1 || args.x === 2, 'Never click Restore or Delete forever');
+          selected = args.x;
+          selections.push([url, selected]);
+        }
+        return view;
+      }
+      assert.equal(op, 'read-text');
+      assert.equal(args.expectedPageUrl, url);
+      if (args.controlView === 'rows') {
+        const ids = ['other_same_name_folder'];
+        if (!missing && (inTrash ? trashed : !trashed)) ids.push(id);
+        return { ...view, rowViewport: { rowCount: ids.length, top: 0, remaining: 0, height: 100 },
+          controls: ids.map((_, index) => ({ role: 'row', label: title, rowIndex: index + 1,
+            selected: selected === index + 1, x: index + 1, y: 1 })) };
+      }
+      if (!args.controlMatch) return view;
+      const { role, labels, requiredSelection } = args.controlMatch;
+      assert.deepEqual(requiredSelection, { role: 'row', attribute: 'data-id', value: id });
+      if (selected !== 2) return view;
+      const item = (label, x) => ({ ...view, controls: [{ role, label, x, y: 30 }] });
+      if (!inTrash) {
+        assert.ok(labels.includes('Move to trash'));
+        return item(wrongSource ? 'Delete for everyone' : 'Move to trash', 95);
+      }
+      if (wrongRestore) return view;
+      if (menuRestore && role === 'button' && labels.includes('More actions')) return item('More actions', 96);
+      if (labels.includes('Restore') && (menuRestore ? menu && role === 'menuitem' : role === 'button')) {
+        return item('Restore', 99);
+      }
+      return view;
+    }
+    return { writes, selections, navigated, perform };
+  }
+  const run = (f, request = input, name = command, runEnv = env) => {
+    host.useFixture(f.perform);
+    return packaged.runEditors([name, '--spec', JSON.stringify(request)], runEnv);
+  };
+  const expected = { schemaVersion: 1, state: 'ready', kind: 'drive-folder', url: folderUrl, id, title,
+    trashed: true, verification: 'native_trash_restore_control' };
+
+  const moved = fixture({ loseClick: true, menuRestore: true });
+  assert.deepEqual(await run(moved, { ...input, folderUrl: 'root' }), { ...expected, outcome: 'verified' });
+  assert.deepEqual(moved.writes, [id]);
+  assert.deepEqual(moved.selections, [[root, 1], [root, 2], [trash, 1], [trash, 2]]);
+  assert.deepEqual(moved.navigated, [folderUrl, root, trash]);
+  assert.deepEqual(await run(moved, { ...input, view: 'trash' }, read), expected);
+  assert.deepEqual(await run(moved), { ...expected, outcome: 'unchanged' });
+  assert.deepEqual(moved.writes, [id]);
+
+  const openAfterMove = fixture({ reopenWorks: true });
+  assert.deepEqual(await run(openAfterMove), { ...expected, outcome: 'verified' });
+  assert.deepEqual(await run(openAfterMove), { ...expected, outcome: 'unchanged' });
+  assert.deepEqual(openAfterMove.writes, [id]);
+
+  for (const options of [{ wrongRestore: true }, { differentTrash: true }]) {
+    const f = fixture(options);
+    const result = await run(f);
+    assert.deepEqual([result.code, result.outcome, result.reference], ['EDITORS_ACTION_UNKNOWN', 'unknown', folderUrl]);
+    assert.deepEqual(f.writes, [id]);
+  }
+  for (const options of [{ missing: true }, { wrongSource: true }]) {
+    const f = fixture(options);
+    const result = await run(f);
+    assert.deepEqual([result.code, result.outcome], ['EDITORS_TARGET_UNVERIFIED', 'not_dispatched']);
+    assert.deepEqual(f.writes, []);
+  }
+  const old = fixture();
+  assert.equal((await run(old, input, command, { ...env, TRELIO_VISUAL_SESSION_MODULE_URL: legacyHostUrl })).code,
+    'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(old.navigated, []);
+});
+
 test('Trash preflight reads the individual action for an exact ID among duplicate names', async t => {
   const command = 'read-drive-metadata';
   const id = 'synthetic_document_1234';
@@ -707,8 +842,7 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
   const activeTrash = 'https://drive.google.com/drive/u/0/trash';
   const spec = parser(command, { url: docUrl, view: 'trash' });
   assert.equal(spec.url, viewer);
-  assert.throws(() => parser(command, { url: 'https://drive.google.com/drive/folders/synthetic_folder_1234', view: 'trash' }),
-    /EDITORS_TARGET_INVALID/u);
+  assert.equal(parser(command, { url: folderUrl, view: 'trash' }).kind, 'drive-folder');
   const fixture = ({ menuOnly = false, foreign = false, noAction = false, liveFile = false, disabled = false,
     emptyTrashOnly = false, wrongId = false, resourceKey } = {}) => {
     let stage = 'viewer', selected, menuOpen = false, nonce = 0;
