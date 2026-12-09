@@ -33,17 +33,27 @@ const linkedItemPolicy = {
   paths: searchPaths,
   root: '#search-result',
   item: ':scope > li.serp-item:has(.Organic,.OrganicTitle,.OrganicTitle-Link,.organic__title-wrapper)',
-  link: 'a.OrganicTitle-Link[href], .OrganicTitle a.Link[href], .organic__title-wrapper > a[href]',
+  // The generic and legacy patterns are fallbacks within the same card.
+  // If a primary title is present, a secondary link from the same heading
+  // must not make that card ambiguous.
+  link: [
+    'a.OrganicTitle-Link[href]',
+    ':scope:not(:has(a.OrganicTitle-Link[href])) .OrganicTitle a.Link[href]',
+    ':scope:not(:has(a.OrganicTitle-Link[href],.OrganicTitle a.Link[href])) .organic__title-wrapper > a[href]',
+  ].join(','),
   // Ads can use the organic layout. Keep the existing destination and label
   // checks, and exclude Yandex's explicitly typed widgets even when they have
   // an organic-looking title link.
   exclude: [
-    '[data-fast-name="neuro_answer"]',
-    '[data-fast-name="related_discovery"]',
-    '[data-fast-name^="adv_"]',
-    '[data-fast-name="direct"]',
-    '[data-fast-name="serp-adv"]',
-    ':has(a[href^="https://yabs.yandex.ru/"],a[href^="https://yandex.ru/an/count/"],[aria-label="Промо"],[aria-label="Реклама"],[class*="AdvRsyaOrganic"])',
+    '[data-fast-name=neuro_answer]',
+    '[data-fast-name=related_discovery]',
+    '[data-fast-name^=adv_]',
+    '[data-fast-name=direct]',
+    '[data-fast-name=serp-adv]',
+    '[data-fast-name=PromoOffer]',
+    // Promo captions can be plain visible text in a typed ad component, with
+    // neither an ARIA label nor a click-through redirect on the card.
+    ':has(a[href^="https://yabs.yandex.ru/"],a[href^="https://yandex.ru/an/count/"],[aria-label="Промо"],[aria-label="Реклама"],[class*="AdvRsyaOrganic"],.PromoOffer,.AdvLabel,.AdvCaption,[data-baobab-name=adv])',
   ].join(','),
   nextLink: 'a[aria-label="Следующая страница"], a[rel="next"]',
 };

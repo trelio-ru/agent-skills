@@ -163,10 +163,12 @@ test('signed Yandex policy selects web cards and their primary links, excluding 
   assert.match(policy.item, /li\.serp-item:has\(\.Organic,/u);
   assert.match(policy.link, /a\.OrganicTitle-Link\[href\]/u);
   assert.match(policy.link, /\.organic__title-wrapper > a\[href\]/u);
+  assert.match(policy.link, /:scope:not\(:has\(a\.OrganicTitle-Link\[href\]\)\) \.OrganicTitle a\.Link\[href\]/u);
   assert.doesNotMatch(policy.link, /\bh[23]\b/u);
   for (const selector of [
-    '[data-fast-name="neuro_answer"]', '[data-fast-name="related_discovery"]',
-    '[data-fast-name^="adv_"]', '[aria-label="Промо"]', 'https://yabs.yandex.ru/',
+    '[data-fast-name=neuro_answer]', '[data-fast-name=related_discovery]',
+    '[data-fast-name^=adv_]', '[aria-label="Промо"]', 'https://yabs.yandex.ru/',
+    '[data-fast-name=PromoOffer]', '.PromoOffer', '.AdvLabel', '.AdvCaption', '[data-baobab-name=adv]',
   ]) assert.ok(policy.exclude.includes(selector), selector);
   // The host validates every signed CSS selector against this bound.
   for (const key of ['root', 'item', 'link', 'exclude', 'nextLink']) {
