@@ -22,7 +22,7 @@
 `search-drive` принимает `query`, `topn` (до 20), `page_token`. Продолжай
 `next_page_token` в той же сессии и запросе, даже если страница пуста.
 `item_type`: `folder`, `document`, `image`. API q: `starred=true`,
-`'me' in owners`, тип папки через `and`. Другие q недоступны.
+`'me' in owners`, тип папки через `and`. Отдельное `'ID' in parents` без слов и фильтров открывает папку.
 
 `read-drive-folder` со `spec.url` проверяет адрес папки и возвращает заголовок
 и видимый текст списка. В гостевом режиме команда может закрыть только

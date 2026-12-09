@@ -1684,6 +1684,18 @@ export function parseWorkflow(name, raw) {
       || fetchText !== undefined && typeof fetchText !== 'boolean'
       || fetchTtl !== undefined && !Number.isFinite(fetchTtl)
       || apiFilter != null && typeof apiFilter !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const limit = topn === undefined ? undefined : Math.min(topn, driveCollectionPageMaximum);
+    const parent = typeof apiFilter === 'string' && /^'([^']+)'\s+in\s+parents$/u.exec(apiFilter.trim())?.[1];
+    if (parent && (parent === 'root' || nativeFileId.test(parent))) {
+      // A folder's native list constrains membership to its direct children.
+      // The list does not apply the search box's text or other restrictions.
+      if (query?.trim() || itemType != null || viewed || fetchText) {
+        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
+      }
+      return parseWorkflow('list-drive-folder-page', JSON.stringify({
+        url: copyFolderAddress(parent).url, page_size: limit, page_token: cursor ?? null,
+      }));
+    }
     const filters = apiFilter == null ? { terms: [] } : nativeDriveSearchFilters(apiFilter);
     if (!filters || viewed || fetchText && itemType == null
       || filters.folder && itemType != null && itemType !== 'folder') {
@@ -1703,8 +1715,7 @@ export function parseWorkflow(name, raw) {
       }
     }
     const targetQuery = operators.length ? [...operators, query?.trim()].filter(Boolean).join(' ') : query;
-    return { ...parseWorkflow(name, JSON.stringify({ query: targetQuery,
-      limit: topn === undefined ? undefined : Math.min(topn, driveCollectionPageMaximum), cursor: cursor ?? undefined })),
+    return { ...parseWorkflow(name, JSON.stringify({ query: targetQuery, limit, cursor: cursor ?? undefined })),
       connectorPage: true, ...(searchItemType ? { searchItemType } : {}) };
   }
   const sharedDrives = name === 'list-shared-drives';
@@ -8506,7 +8517,9 @@ export async function executeWorkflow(name, spec, perform, {
     return uploadDriveFile(editor, opened, spec);
   }
   if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
-  if (name === 'list-drive-folder-page' || spec.collection) return driveOrderedPage(editor, opened, spec);
+  if (name === 'list-drive-folder-page' || driveCollectionCommands.includes(name) || spec.collection) {
+    return driveOrderedPage(editor, opened, spec);
+  }
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
   if (name === 'import-office-file') return importOfficeFile(editor, opened, spec);
   if (name === 'convert-office-file') return convertOfficeFile(editor, spec);

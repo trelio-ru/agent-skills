@@ -2876,27 +2876,32 @@ test('the materialized Drive connector search translates supported filters and p
   const host = await import(hostUrl);
   const requestedQueries = [], copied = [];
   const refs = [docUrl, folderUrl, 'https://drive.google.com/file/d/synthetic_search_binary/view'];
-  let url, selected, sessionId = 'private', verified = true;
+  const childFolderUrl = 'https://drive.google.com/drive/folders/synthetic_child_folder';
+  let url, selected, sessionId = 'private', verified = true, requestedFolder;
   host.useFixture(async ({ operation, args }) => {
     if (operation === 'navigate') {
       url = args.url;
       requestedQueries.push(new URL(url).searchParams.get('q'));
+      if (new URL(url).pathname.startsWith('/drive/folders/')) requestedFolder = url;
       selected = 0;
     } else if (operation === 'click') {
       selected = args.x;
     } else if (operation === 'capture-copy-link') {
       assert.equal(args.x, 90);
       assert.ok(selected);
-      copied.push(refs[selected - 1]);
+      const folderPage = new URL(url).pathname.startsWith('/drive/folders/');
+      copied.push(folderPage && selected === 2 ? childFolderUrl : refs[selected - 1]);
       return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: copied.at(-1) };
     } else assert.equal(operation, 'read-text', 'a metadata page never downloads or hydrates result contents');
     const rows = args.controlView === 'rows';
     const controls = rows ? refs.map((_, index) => ({
       role: 'row', label: 'Same display name', rowIndex: index + 1,
       selected: selected === index + 1, x: index + 1, y: 30,
-    })) : [{ role: 'button', label: 'Copy link', x: 90, y: 10 }];
+    })) : [{ role: 'radio', label: 'List', checked: true, x: 85, y: 10 },
+      { role: 'button', label: 'Copy link', x: 90, y: 10 }];
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, frameId: 'native',
-      pageVerified: verified && args.expectedPageUrl === url, text: '', controls, nextControlsOffset: null,
+      pageVerified: verified && args.expectedPageUrl === url,
+      ...(verified && { documentReference: url }), text: '', controls, nextControlsOffset: null,
       scanLimited: false, ...(rows ? { rowViewport: { top: 0, remaining: 0, rowCount: refs.length, height: 100 } } : {}) };
   });
   const run = spec => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
@@ -2940,12 +2945,34 @@ test('the materialized Drive connector search translates supported filters and p
   assert.equal((await run({ ...owned, special_filter_query_str: "'me' in owners", page_token: eligible.next_page_token })).code,
     'EDITORS_TARGET_UNVERIFIED');
 
+  const parentSearch = { topn: 1, special_filter_query_str: "'synthetic_folder_1234' in parents" };
+  const inFolder = await run(parentSearch);
+  assert.equal(inFolder.state, 'ready');
+  assert.equal(requestedFolder, folderUrl);
+  assert.equal(inFolder.url, folderUrl);
+  assert.equal(inFolder.representation, 'drive_folder_page');
+  assert.deepEqual(inFolder.items.map(item => item.url), [docUrl]);
+  assert.ok(inFolder.next_page_token);
+  const inFolderNext = await run({ ...parentSearch, page_token: inFolder.next_page_token });
+  assert.deepEqual(inFolderNext.items.map(item => item.url), [childFolderUrl]);
+  assert.equal((await run({ ...parentSearch, special_filter_query_str: "'other_synthetic_folder' in parents",
+    page_token: inFolder.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  const rootParent = await run({ ...parentSearch, special_filter_query_str: "'root' in parents" });
+  assert.equal(rootParent.url, 'https://drive.google.com/drive/my-drive');
+  const beforeBadParent = requestedQueries.length;
+  for (const extra of [{ query }, { item_type: 'folder' }, { best_effort_fetch: true },
+    { special_filter_query_str: "'synthetic_folder_1234' in parents and starred = true" }]) {
+    assert.equal((await run({ ...parentSearch, ...extra })).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  assert.equal(requestedQueries.length, beforeBadParent);
+
   const beforeBadCursor = copied.length;
   assert.equal((await run({ ...typed, query: 'A different query', page_token: first.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
   sessionId = 'unrelated-owner-session';
   assert.equal((await run({ ...typed, page_token: first.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
   verified = false;
   assert.equal((await run(typed)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal((await run(parentSearch)).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal(copied.length, beforeBadCursor);
 
   const beforeUnsupported = requestedQueries.length;
