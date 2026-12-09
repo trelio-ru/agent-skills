@@ -407,7 +407,9 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       || host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'download-drive-original' && !originalAttachment) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'download-drive-original' && !parsed.spec.readOriginalText && !originalAttachment) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (operation === 'fetch-drive-file-version' && (!originalAttachment
       || host.VISUAL_DRIVE_VERSION_ATTACHMENT_API !== 'trelio.visual-drive-version-attachment/v1'
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {

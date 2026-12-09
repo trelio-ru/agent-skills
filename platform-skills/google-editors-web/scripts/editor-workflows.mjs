@@ -10649,6 +10649,41 @@ async function readDriveSearchText(source, url, ordinaryFile) {
   return readDirectDocument(operation, file, spec, false, opened);
 }
 
+async function readDriveViewerText(editor, current, internalDriveText) {
+  // The viewer URL alone cannot tell an ordinary original from an editor
+  // file. Let Drive open that ID normally. Its committed reference, not its
+  // label or extension, decides which reader can use the current frame.
+  const target = new Editor(editor.perform, driveOpenTarget(editor.spec.id, editor.spec), editor.platform, true);
+  if (current?.state === 'ready') target.pinSession(current);
+  target.stage = 'document_navigation';
+  const opened = await target.reopen();
+  const link = editorLink(opened.documentReference);
+  if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID', target.stage);
+  // Drive chose the active Docs tab or Sheets gid. The caller supplied only
+  // a file link, so use the whole-file mode and bind the actual selector
+  // from that frame before touching any native download controls.
+  const source = new URL(link.url);
+  source.search = '';
+  source.hash = '';
+  const key = new URL(target.url).searchParams.get('resourcekey');
+  if (key) source.searchParams.set('resourcekey', key);
+  const { operation, spec } = parseDriveFetch(JSON.stringify({ url: source.href }));
+  const file = new Editor(editor.perform, spec, editor.platform, true);
+  file.pinSession(opened);
+  file.stage = 'document_read';
+  file.temporaryDownloads = editor.temporaryDownloads;
+  file.internalOfficeExports = editor.internalOfficeExports;
+  file.controlMatchEnabled = editor.controlMatchEnabled;
+  const verified = file.verifyTitle(file.verifyTarget(opened));
+  if (link.kind === 'drive-file') {
+    // Text fetch consumes a temporary original. Never leave a retained
+    // attachment when the host cannot supply an owner-bound receipt.
+    if (!internalDriveText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'drive_original_text');
+    return readDriveOriginalText(file, await downloadDriveOriginal(file, true));
+  }
+  return readDirectDocument(operation, file, spec, false, verified);
+}
+
 function driveSearchTextFits(page) {
   // The host carries the structured result and its text serialization in a
   // 40 kB envelope. Reserve 4 kB for the surrounding skill response.
@@ -10804,17 +10839,17 @@ export async function executeWorkflow(name, spec, perform, {
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {
     const current = await editor.readFrame();
+    if (current?.state !== 'ready' && current?.state !== 'preparing' && current?.reason !== 'session_closed') {
+      editor.acceptReady('read-text', current);
+    }
+    if (spec.readOriginalText) return readDriveViewerText(editor, current, internalDriveText);
     if (current?.state === 'ready' && current.documentReference === editor.url) {
       editor.verifyTitle(editor.verifyTarget(editor.acceptReady('read-text', current)));
     } else {
-      if (current?.state !== 'ready' && current?.state !== 'preparing' && current?.reason !== 'session_closed') {
-        editor.acceptReady('read-text', current);
-      }
       editor.verifyTitle(await editor.reopen());
     }
-    const receipt = await downloadDriveOriginal(editor, spec.readOriginalText || spec.inlineBase64);
-    if (spec.inlineBase64) return inlineDriveFile(editor, receipt);
-    return spec.readOriginalText ? readDriveOriginalText(editor, receipt) : receipt;
+    const receipt = await downloadDriveOriginal(editor, spec.inlineBase64);
+    return spec.inlineBase64 ? inlineDriveFile(editor, receipt) : receipt;
   }
   if (name === 'read-drive-metadata') {
     if (spec.view === 'access') return readVisibleDriveAccess(editor);

@@ -2347,13 +2347,20 @@ test('materialized fetch routes only verified editor text and returns untampered
   });
   assert.equal((await run({ url: docUrl, include_base64: null }, true)).text, 'first marker\nOther tab');
   const resolvedViewer = 'https://drive.google.com/file/d/synthetic_document_1234/view?resourcekey=0-qa';
+  const resolvedOpen = 'https://drive.google.com/open?id=synthetic_document_1234&resourcekey=0-qa';
+  let redirectToDifferentDoc = false, foreignOwner = false;
   let receipt;
   host.useFixture(async ({ operation, args }) => {
     if (operation === 'navigate') {
-      assert.equal(args.url, 'https://drive.google.com/open?id=synthetic_document_1234&resourcekey=0-qa');
+      assert.equal(args.url, resolvedOpen);
       args = { ...args, url: docUrl };
     }
-    const result = await doc.perform(operation, args);
+    let result = await doc.perform(operation, args);
+    if (foreignOwner && operation === 'navigate') return { ...result, sessionId: 'foreign-owner' };
+    if (redirectToDifferentDoc && operation === 'read-text') {
+      return { ...result, documentReference: docUrl.replace('1234', '9999') };
+    }
+    if (result.documentReference === docUrl) result = { ...result, documentReference: docUrl + '?tab=t.active' };
     if (result.kind === 'trelio.browser-file/v1') receipt = result;
     return result;
   });
@@ -2361,6 +2368,18 @@ test('materialized fetch routes only verified editor text and returns untampered
   assert.ok(receipt);
   assert.deepEqual(exported, receipt);
   assert.equal(await readFile(exported.filePath, 'utf8'), 'first marker\nOther tab');
+  for (const url of [resolvedViewer, resolvedOpen]) {
+    const text = await run({ url });
+    assert.equal(text.text, 'first marker\nOther tab');
+    assert.equal(text.documentTabScope, 'all');
+  }
+  const exportsBeforeRefusal = doc.state().exports;
+  redirectToDifferentDoc = true;
+  assert.equal((await run({ url: resolvedViewer })).code, 'EDITORS_TARGET_UNVERIFIED');
+  redirectToDifferentDoc = false;
+  foreignOwner = true;
+  assert.equal((await run({ url: resolvedViewer })).code, 'EDITORS_SESSION_CHANGED');
+  assert.equal(doc.state().exports, exportsBeforeRefusal);
 
   const original = { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'original',
     mimeType: 'application/octet-stream', filePath: join(directory, 'original.bin'), sizeBytes: 2,
@@ -2402,7 +2421,8 @@ test('materialized fetch routes only verified editor text and returns untampered
       downloads++;
       return textReceipt;
     }
-    assert.equal(operation, 'read-text');
+    assert.ok(['read-text', 'navigate'].includes(operation));
+    if (operation === 'navigate') assert.equal(args.url, 'https://drive.google.com/open?id=synthetic_original_1234');
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: original.sessionId, frameId: 'text-frame',
       title: visibleName, documentReference: changeReference && afterDownload ? viewer.replace('1234', '9999') : viewer,
       controls: [{ role: 'button', label: 'Download', x: 4, y: 2 }], nextControlsOffset: null, scanLimited: false };
@@ -2449,9 +2469,9 @@ test('materialized fetch routes only verified editor text and returns untampered
     mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     sizeBytes: slideExport.length, sha256: createHash('sha256').update(slideExport).digest('hex'), expiresAt: Date.now() + 60_000 };
   await writeFile(pptx.filePath, slideExport, { mode: 0o600 });
-  let stage = 0, unavailable = false;
+  let stage = 0, unavailable = false, slideNavigation;
   host.useFixture(({ operation, args }) => {
-    if (operation === 'navigate') { assert.equal(args.url, slides); stage = 0; }
+    if (operation === 'navigate') { slideNavigation = args.url; stage = 0; }
     if (operation === 'click') stage++;
     if (operation === 'download-attachment') return unavailable
       ? { state: 'error', sessionId: 'slides', reason: 'attachment_unsupported' } : pptx;
@@ -2462,6 +2482,9 @@ test('materialized fetch routes only verified editor text and returns untampered
         ? [{ label, role: 'menuitem', x: stage + 1, y: 1 }] : [] };
   });
   assert.equal((await run({ url: slides })).text, 'First slide');
+  assert.equal(slideNavigation, slides);
+  assert.equal((await run({ url: 'https://drive.google.com/file/d/synthetic_deck_1234/view' })).text, 'First slide');
+  assert.equal(slideNavigation, 'https://drive.google.com/open?id=synthetic_deck_1234');
   unavailable = true;
   assert.equal((await run({ url: slides })).code, 'EDITORS_EXPORT_UNAVAILABLE');
   assert.equal((await run({ url: slides }, false, 'read-presentation')).representation, 'visible_presentation_page');
@@ -2554,6 +2577,13 @@ test('materialized raw fetch releases a whole verified inline download within th
     assert.equal((await old.run(requested)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   }
   assert.equal(reads, 0);
+  old.host.useFixture(({ operation, args }) => {
+    assert.ok(['navigate', 'read-text'].includes(operation), 'a TXT read without a temporary host receipt must stop before downloading');
+    if (operation === 'navigate') assert.equal(args.url, 'https://drive.google.com/open?id=' + id);
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'native', documentReference: viewer,
+      title: 'Source.txt – Google Drive' };
+  });
+  assert.equal((await old.run({ url: viewer })).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
 });
 
 test('materialized Sheets fetch binds an exact native gid or returns the visible workbook as A1 text', async t => {
@@ -2640,6 +2670,13 @@ test('materialized Sheets fetch binds an exact native gid or returns the visible
   assert.equal((await read(book + '#gid=51')).code, 'EDITORS_UI_UNSUPPORTED');
   assert.equal((await read(book + '?gid=77#gid=31')).code, 'EDITORS_TARGET_INVALID');
   assert.equal(downloads, 6);
+
+  // The redirect selected gid 31. The generic Drive link still requests
+  // every visible grid tab, just as a bare editor link does.
+  assert.deepEqual(await run({ url: `https://drive.google.com/file/d/${id}/view?resourcekey=0-qa` }), workbook);
+  assert.equal(navigated, `https://drive.google.com/open?id=${id}&resourcekey=0-qa`);
+  assert.equal(active, '31');
+  assert.equal(downloads, 7);
 
   for (const tab of tabs.slice(2)) tab.state = 'hidden';
   assert.equal((await read(book + '#gid=77')).gid, '77');
