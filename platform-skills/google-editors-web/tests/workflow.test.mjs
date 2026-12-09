@@ -3175,6 +3175,85 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
   assert.equal(selected, 0);
 });
 
+test('the materialized Drive folder CLI accepts connector paging and keeps the token in the same folder and session', async t => {
+  const command = 'list-drive-folder-page';
+  const directory = await mkdtemp(join(tmpdir(), 'folder-connector-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const root = 'https://drive.google.com/drive/my-drive';
+  const otherFolder = 'https://drive.google.com/drive/folders/synthetic_neighbor_folder';
+  const refs = ['https://drive.google.com/file/d/synthetic_binary_file/view', docUrl];
+  const copied = [];
+  let url, selected, sessionId = 'private', count = 2;
+  host.useFixture(async ({ operation, args }) => {
+    if (operation === 'navigate') {
+      url = args.url;
+      selected = 0;
+    } else if (operation === 'click') {
+      assert.equal(args.x, 10, 'the only clicked controls are read-only row selections');
+      selected = args.y / 10;
+    } else if (operation === 'capture-copy-link') {
+      assert.equal(args.x, 90);
+      assert.ok(selected);
+      copied.push(refs[selected - 1]);
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: copied.at(-1) };
+    } else {
+      assert.equal(operation, 'read-text');
+      if (url === root) assert.equal(args.expectedPageUrl, root);
+    }
+    const rows = args.controlView === 'rows';
+    const controls = rows ? refs.slice(0, count).map((_, index) => ({
+      role: 'row', label: 'Same display name', rowIndex: index + 1, x: 10, y: (index + 1) * 10,
+      selected: selected === index + 1,
+    })) : [{ role: 'radio', label: 'List', checked: true, x: 2, y: 1 },
+      { role: 'button', label: 'Copy link', x: 90, y: 9 }];
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, documentReference: url,
+      ...(url === root ? { pageVerified: true } : {}), title: 'Folder – Google Drive',
+      text: count ? '' : 'Drop files here', frameId: 'folder-frame', controls, nextControlsOffset: null,
+      scanLimited: false, ...(rows ? { rowViewport: { top: 0, remaining: 0, rowCount: count, height: 100 } } : {}) };
+  });
+  const run = spec => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+  });
+  const spec = { url: folderUrl, page_size: 1, page_token: null };
+  const first = await run(spec);
+  assert.equal(first.state, 'ready');
+  assert.equal(first.items[0].id, 'synthetic_binary_file');
+  assert.equal(first.items[0].kind, 'drive-file');
+  assert.ok(first.next_page_token);
+  assert.equal(first.next_page_token, first.nextCursor);
+  const continuation = { ...spec, page_token: first.next_page_token };
+  const second = await run(continuation);
+  assert.equal(second.state, 'ready');
+  assert.equal(second.items[0].url, docUrl);
+  assert.equal(second.next_page_token, null);
+  const legacy = await run({ url: folderUrl, limit: 1, cursor: first.nextCursor });
+  assert.deepEqual(legacy.items, [{ name: 'Same display name', rowIndex: 2 }]);
+  assert.equal(Object.hasOwn(legacy, 'next_page_token'), false);
+  assert.equal((await run({ ...continuation, url: otherFolder })).code, 'EDITORS_TARGET_UNVERIFIED');
+  sessionId = 'unrelated-owner-session';
+  assert.equal((await run(continuation)).code, 'EDITORS_TARGET_UNVERIFIED');
+  for (const extra of [{ cursor: first.nextCursor }, { page_size: 101 }, { page_token: 'arbitrary_token' }]) {
+    assert.equal((await run({ ...spec, ...extra })).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.deepEqual(copied, refs, 'bad continuation and legacy names-only reads never acquire any native link');
+  count = 0;
+  const empty = await run({ url: 'root', page_token: null });
+  assert.equal(empty.state, 'ready');
+  assert.deepEqual(empty.items, []);
+  assert.equal(empty.next_page_token, null);
+});
+
 test('a Drive empty state needs the exact folder page and expires an old cursor', async () => {
   const command = 'list-drive-folder-page';
   const root = 'https://drive.google.com/drive/my-drive';

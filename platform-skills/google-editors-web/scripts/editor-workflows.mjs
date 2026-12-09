@@ -966,6 +966,14 @@ export function parseWorkflow(name, raw) {
     // the Drive API cannot bypass the later file, session and history check.
     spec = { url, ...(limit === undefined ? {} : { limit }), ...(cursor == null ? {} : { cursor }) };
   }
+  if (name === 'list-drive-folder-page' && ['page_size', 'page_token'].some(key => Object.hasOwn(spec, key))) {
+    const { url, page_size: limit, page_token: cursor, ...extra } = spec;
+    if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    // Both entry shapes use the browser's own folder and session cursor.
+    // The connector shape returns native links even for equal-name rows.
+    return { ...parseWorkflow(name, JSON.stringify({ url, includeLinks: true,
+      ...(limit === undefined ? {} : { limit }), ...(cursor == null ? {} : { cursor }) })), connectorPage: true };
+  }
   if (name === 'move-drive-file' && ['fileId', 'addParents', 'removeParents'].some(key => Object.hasOwn(spec, key))) {
     // Drive's picker moves to one parent. Require the exact source as well
     // and refuse mixed changes before any browser input.
@@ -5188,6 +5196,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = 
   editor.stage = 'drive_rows';
   const folder = spec.kind === 'drive-folder';
   const page = (items, rowCount, nextCursor) => ({ kind: spec.kind, items, rowCount, nextCursor,
+    ...(spec.connectorPage ? { next_page_token: nextCursor } : {}),
     ...(folder ? { url: editor.url, representation: 'drive_folder_page' } : {}) });
   if (folder) await openDriveList(editor, opened, true);
   const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;

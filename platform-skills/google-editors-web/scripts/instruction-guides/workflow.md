@@ -28,13 +28,14 @@
 приветственный баннер Диска в этой папке. `nextOffset` продолжает текущий
 видимый список через `read-text --offset` в той же сессии. Прокрутка может открыть новые строки.
 
-В личной сессии `list-drive-folder-page` принимает
-`{url, limit?, cursor?, includeLinks?, includeDetails?}`. Для «Мой диск» передай `url: "root"`.
-`includeLinks: true` добавляет тип, ID и ссылку к имени и позиции каждой
-строки. `includeDetails: true` добавляет `properties` из видимых колонок
-Google в папке, поиске или «Недавних». Опущенные свойства неизвестны.
-Размер страницы 20, максимум 100. Передавай `nextCursor` как `cursor`
-в той же папке и сессии до `null`. Пустая папка возвращает `rowCount: 0`.
+В личной сессии `list-drive-folder-page {url,limit?,cursor?,includeLinks?,includeDetails?}`
+читает папку или `root`. `includeLinks` добавляет тип, ID и ссылки.
+`includeDetails` даёт видимые `properties` папки, поиска и «Недавних».
+`page_size` или `page_token` включает выдачу ссылок и `next_page_token`.
+Для первой страницы допустим `page_token: null`. Размер 20, максимум 100.
+Продолжай `nextCursor` как
+`cursor` или `next_page_token` как `page_token` в той же папке и сессии
+до `null`. Для пустой папки `rowCount: 0`.
 `list-drive-folder-items` с `{url, offset?}` читает видимые строки.
 `resolve-drive-folder-item` с `{url, name, rowIndex}` копирует ссылку одной
 строки. Перед изменениями используй полученный ID и URL файла.
