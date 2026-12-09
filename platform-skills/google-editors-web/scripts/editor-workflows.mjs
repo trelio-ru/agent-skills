@@ -1339,6 +1339,10 @@ export function parseDriveFetch(raw) {
       return { operation: 'list-drive-folder-page',
         spec: parseWorkflow('list-drive-folder', JSON.stringify({ url: source, top_k: driveFolderPageMaximum })) };
     }
+    if (link.kind === 'drive-file') {
+      const read = route('download-drive-original', { url: source });
+      return { ...read, spec: { ...read.spec, readOriginalText: true } };
+    }
     const read = link.kind === 'document' ? route('read-document', { document_url: source })
       : link.kind === 'presentation' ? route('read-presentation', { url: source }) : undefined;
     if (read) return { ...read, spec: { ...read.spec, requireExportedText: true } };
@@ -6719,6 +6723,15 @@ async function trashDriveFile(viewer, spec, selectedControlMatch) {
 
 async function downloadDriveOriginal(editor, internalDriveRead = false) {
   editor.stage = 'drive_original_download';
+  const visibleTxt = frame => {
+    if (!editor.spec.readOriginalText) return;
+    const name = visibleEditorTitle(frame.title, 'drive-file');
+    // The verified viewer's full title is the name evidence. Do not select
+    // the text reader from a suggested filename on the attachment response.
+    if (name === frame.title || !/\.txt$/iu.test(name)) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_original_text');
+    }
+  };
   const downloadFromCurrentFrame = async () => {
     const until = performance.now() + 6_000;
     do {
@@ -6730,9 +6743,12 @@ async function downloadDriveOriginal(editor, internalDriveRead = false) {
         if (frame.nextControlsOffset !== null || frame.scanLimited || buttons[0]?.y === buttons[1]?.y && buttons.length > 1) {
           throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
         }
-        if (buttons.length) return editor.perform('download-attachment', {
-          frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y, ...(internalDriveRead ? { internalDriveRead: true } : {}),
-        });
+        if (buttons.length) {
+          visibleTxt(frame);
+          return editor.perform('download-attachment', {
+            frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y, ...(internalDriveRead ? { internalDriveRead: true } : {}),
+          });
+        }
       }
       // On a cold viewer the file title precedes the Download control.
       // Keep observing the same document. No download has been dispatched.
@@ -6752,8 +6768,25 @@ async function downloadDriveOriginal(editor, internalDriveRead = false) {
   if (result.kind !== 'trelio.browser-file/v1') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   // A file receipt contains bytes from the same browser session. Its source
   // page must still identify the exact Drive file after the native transfer.
-  await editor.observe();
+  visibleTxt(await editor.observe());
   return result;
+}
+
+async function readDriveOriginalText(editor, receipt) {
+  const stage = 'drive_original_text';
+  // Drive can label a verified .txt download as opaque. Bound and verify the
+  // whole receipt before strict UTF-8 decoding, then return only text.
+  if (!['text/plain', 'application/octet-stream'].includes(receipt.mimeType)) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  }
+  let text;
+  try { text = await readTextExport(receipt, receipt.mimeType, editor.sessionId); }
+  catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage); }
+  if (text.includes('\0')) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+  // The fetch input has no character cursor. A partial text response would
+  // look complete to a caller that has no way to request the remaining bytes.
+  if (Buffer.byteLength(JSON.stringify(text)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
+  return { text, representation: 'drive_original_text', id: editor.spec.id, url: editor.url };
 }
 
 async function selectDriveFileForAction(editor, initial) {
@@ -8031,7 +8064,8 @@ export async function executeWorkflow(name, spec, perform, {
       }
       editor.verifyTitle(await editor.reopen());
     }
-    return downloadDriveOriginal(editor);
+    const receipt = await downloadDriveOriginal(editor, spec.readOriginalText);
+    return spec.readOriginalText ? readDriveOriginalText(editor, receipt) : receipt;
   }
   if (name === 'read-drive-metadata') {
     if (spec.view === 'access') return readVisibleDriveAccess(editor);

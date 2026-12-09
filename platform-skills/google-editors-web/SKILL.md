@@ -81,7 +81,7 @@ metadata:
 - `search-drive`, `recent-drive-files`, `list-shared-drives`: ID и ссылки.
   `nextCursor` передавай как `cursor` в той же сессии и области.
 - `download-drive-original`: квитанция оригинала по `/file/d/…/view`.
-- `fetch-drive-file {url}`: текст Docs/Slides или до 100 потомков папки.
+- `fetch-drive-file {url}`: текст Docs/Slides/TXT или до 100 потомков папки.
   `download_raw_file: true, include_base64: false`: квитанция.
   `raw_export_mime_type`: явный формат редактора.
 - `read-drive-metadata` — `{url}` или `{fileId,fields?}` для ID/ссылки.

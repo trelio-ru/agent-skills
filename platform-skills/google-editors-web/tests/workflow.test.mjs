@@ -1581,7 +1581,7 @@ test('materialized fetch routes only verified editor text and returns untampered
   const packaged = await materializeEditors(directory);
   const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ATTACHMENT_FILE'];
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ATTACHMENT_FILE', 'INTERNAL_DRIVE_READ'];
   await writeFile(new URL(hostUrl), features.map(name =>
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
       let perform;
@@ -1599,7 +1599,7 @@ test('materialized fetch routes only verified editor text and returns untampered
   let browserCalls = 0;
   host.useFixture(() => { browserCalls++; throw new Error('invalid fetch reached browser'); });
   for (const [input, code] of [
-    [{ url: viewer }, 'UI_UNSUPPORTED'], [{ url: sheetUrl }, 'UI_UNSUPPORTED'],
+    [{ url: sheetUrl }, 'UI_UNSUPPORTED'],
     [{ url: docUrl, ...raw }, 'UI_UNSUPPORTED'], [{ url: folderUrl, ...raw }, 'UI_UNSUPPORTED'],
     [{ url: viewer, download_raw_file: true }, 'UI_UNSUPPORTED'],
     [{ url: viewer, ...raw, include_base64: true }, 'UI_UNSUPPORTED'],
@@ -1659,6 +1659,61 @@ test('materialized fetch routes only verified editor text and returns untampered
   wrongTarget = true;
   assert.equal((await run({ url: viewer, ...raw })).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal(originalDownloads, 1);
+
+  const cache = join(directory, 'attachments-by-extension');
+  await mkdir(cache);
+  const filePath = join(cache, '0f23015e-5372-4746-a2a8-88d5a0946215.txt');
+  const text = 'Привет 🌍\r\n\tExact';
+  const txt = Buffer.from(text);
+  const newReceipt = bytes => ({ ...original, filePath, sizeBytes: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'), expiresAt: Date.now() + 60_000 });
+  let visibleName = 'source.TXT – Google Диск', afterDownload = false, changeReference = false, downloads = 0;
+  let textReceipt = newReceipt(txt);
+  host.useFixture(async ({ operation, args, externalNavigation }) => {
+    assert.notEqual(externalNavigation, true);
+    if (operation === 'download-attachment') {
+      assert.equal(args.internalDriveRead, true);
+      assert.equal(args.frameId, 'text-frame');
+      afterDownload = true;
+      downloads++;
+      return textReceipt;
+    }
+    assert.equal(operation, 'read-text');
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: original.sessionId, frameId: 'text-frame',
+      title: visibleName, documentReference: changeReference && afterDownload ? viewer.replace('1234', '9999') : viewer,
+      controls: [{ role: 'button', label: 'Download', x: 4, y: 2 }], nextControlsOffset: null, scanLimited: false };
+  });
+  for (const invalidName of ['source.txt.png – Google Drive', 'Interruption.txt']) {
+    visibleName = invalidName;
+    assert.equal((await run({ url: viewer })).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  assert.equal(downloads, 0, 'a visible TXT title is needed before download');
+  visibleName = 'source.TXT – Google Диск';
+  for (const mimeType of ['application/octet-stream', 'text/plain']) {
+    textReceipt = { ...newReceipt(txt), mimeType };
+    await writeFile(filePath, txt, { mode: 0o600 });
+    assert.deepEqual(await run({ url: viewer }, true), {
+      schemaVersion: 1, state: 'ready', representation: 'drive_original_text', text,
+      id: 'synthetic_original_1234', url: viewer,
+    });
+    await assert.rejects(readFile(filePath), { code: 'ENOENT' });
+  }
+  for (const [bytes, options, code] of [
+    [Buffer.from([0xf0]), {}, 'EXPORT_UNVERIFIED'],
+    [Buffer.from('a\0b'), {}, 'EXPORT_UNVERIFIED'],
+    [txt, { mimeType: 'image/png' }, 'UI_UNSUPPORTED'],
+    [txt, { sha256: '0'.repeat(64) }, 'EXPORT_UNVERIFIED'],
+    [Buffer.from('\n'.repeat(7_000)), {}, 'RESULT_TOO_LARGE'],
+  ]) {
+    textReceipt = { ...newReceipt(bytes), ...options };
+    await writeFile(filePath, bytes, { mode: 0o600 });
+    assert.equal((await run({ url: viewer })).code, 'EDITORS_' + code);
+  }
+  changeReference = true;
+  afterDownload = false;
+  const stale = await run({ url: viewer });
+  assert.equal(stale.code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(downloads, 8, 'each eligible fetch used one download');
 
   const slides = 'https://docs.google.com/presentation/d/synthetic_deck_1234/edit';
   const slideExport = fixtureArchive({
