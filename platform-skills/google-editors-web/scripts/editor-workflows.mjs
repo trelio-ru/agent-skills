@@ -1393,10 +1393,8 @@ export function parseDriveFetch(raw) {
   const route = (operation, spec) => ({ operation, spec: parseWorkflow(operation, JSON.stringify(spec)) });
   const source = link.navigationUrl ?? link.url;
   if (rawFile) {
-    // The protected native download hands back a file receipt. An inline
-    // request or an unspecified Google Workspace format cannot be fulfilled
-    // with an arbitrary native export.
-    if (base64 !== false || link.kind === 'drive-folder') throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+    if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+    const inline = read => base64 === false ? read : { ...read, spec: { ...read.spec, inlineBase64: true } };
     if (mimeType != null) {
       const documentTabScope = link.kind === 'document'
         ? new URL(link.url).searchParams.has('tab') ? 'current' : 'all' : undefined;
@@ -1404,9 +1402,11 @@ export function parseDriveFetch(raw) {
       // A Drive viewer link has no Docs tab selector. Only its resolved
       // editor can tell us whether the download needs all document tabs.
       if (read.spec.openByDriveId) read.spec.requireWholeDocument = true;
-      return read;
+      return inline(read);
     }
-    if (link.kind === 'drive-file') return route('download-drive-original', { url: source });
+    // The Drive viewer may download its original. A Google Workspace file
+    // with no requested MIME has no equivalent, stable native format.
+    if (link.kind === 'drive-file') return inline(route('download-drive-original', { url: source }));
   } else {
     if (link.kind === 'drive-folder') {
       return { operation: 'list-drive-folder-page',
@@ -5764,6 +5764,7 @@ async function exportFile(editor, sheetPdfExport) {
     assertExportKind(link.kind, format, layout, editor.spec.documentTabScope);
     const resolved = new Editor(editor.perform, { ...editor.spec, ...link, openByDriveId: false }, editor.platform);
     resolved.internalOfficeExports = editor.internalOfficeExports;
+    resolved.temporaryDownloads = editor.temporaryDownloads;
     resolved.controlMatchEnabled = editor.controlMatchEnabled;
     editor = resolved;
     editor.stage = 'export_target';
@@ -5772,6 +5773,9 @@ async function exportFile(editor, sheetPdfExport) {
   }
   editor.verifyTitle(opened);
   if (editor.spec.kind === 'spreadsheets' && format === 'pdf') {
+    // The worksheet print flow uses a separate host download mode. The
+    // temporary-file operation cannot be combined with that signed input.
+    if (editor.spec.inlineBase64) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
     if (!sheetPdfExport) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
     return exportSheetPdf(editor, layout);
   }
@@ -5782,7 +5786,7 @@ async function exportFile(editor, sheetPdfExport) {
   editor.stage = 'export_menu';
   const documentTabScope = editor.spec.requireWholeDocument && editor.spec.kind === 'document'
     ? 'all' : editor.spec.documentTabScope;
-  return download(editor, format, { documentTabScope });
+  return download(editor, format, { documentTabScope, consumeInternally: editor.spec.inlineBase64 === true });
 }
 
 async function exportDocumentText(editor, documentTabScope = 'current') {
@@ -6927,6 +6931,20 @@ async function readDriveOriginalText(editor, receipt) {
   // look complete to a caller that has no way to request the remaining bytes.
   if (Buffer.byteLength(JSON.stringify(text)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
   return { text, representation: 'drive_original_text', id: editor.spec.id, url: editor.url };
+}
+
+// 28 KiB encodes as 38,232 ASCII bytes and leaves room for the result fields
+// and JSON wrapping under the interactive skill_run limit of 40,000 bytes.
+const maxInlineFetchBytes = 28 * 1024;
+async function inlineDriveFile(editor, receipt) {
+  const stage = 'drive_inline_file';
+  if (receipt.sizeBytes > maxInlineFetchBytes) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
+  if (typeof receipt.mimeType !== 'string') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+  let bytes;
+  try { bytes = await readExportBytes(receipt, receipt.mimeType, editor.sessionId, maxInlineFetchBytes, { allowEmpty: true }); }
+  catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage); }
+  return { representation: 'raw_file_base64', id: editor.spec.id, mimeType: receipt.mimeType,
+    sizeBytes: bytes.length, sha256: receipt.sha256, dataBase64: bytes.toString('base64') };
 }
 
 async function selectDriveFileForAction(editor, initial) {
@@ -8307,7 +8325,8 @@ export async function executeWorkflow(name, spec, perform, {
       }
       editor.verifyTitle(await editor.reopen());
     }
-    const receipt = await downloadDriveOriginal(editor, spec.readOriginalText);
+    const receipt = await downloadDriveOriginal(editor, spec.readOriginalText || spec.inlineBase64);
+    if (spec.inlineBase64) return inlineDriveFile(editor, receipt);
     return spec.readOriginalText ? readDriveOriginalText(editor, receipt) : receipt;
   }
   if (name === 'read-drive-metadata') {
@@ -8316,7 +8335,10 @@ export async function executeWorkflow(name, spec, perform, {
     return readDriveFileMetadata(editor, driveFolderDetails);
   }
   if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
-  if (name === 'export-file') return exportFile(editor, sheetPdfExport);
+  if (name === 'export-file') {
+    const receipt = await exportFile(editor, sheetPdfExport);
+    return spec.inlineBase64 ? inlineDriveFile(editor, receipt) : receipt;
+  }
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);

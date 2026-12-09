@@ -399,6 +399,12 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const autoDriveRead = host.VISUAL_INTERNAL_DRIVE_READ_API === 'trelio.visual-internal-drive-read/v1';
+    const temporaryDownloads = host.VISUAL_TEMPORARY_DOWNLOAD_API === 'trelio.visual-temporary-download/v1';
+    if (parsed.spec?.inlineBase64 && (operation === 'download-drive-original' ? !autoDriveRead : !temporaryDownloads)) {
+      // Inline fetch consumes a private temporary download. Never fall back
+      // to creating a retained attachment just to produce encoded text.
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (operation === 'copy-file' && parsed.spec.kind === 'drive-file' && (!driveCollectionControls || !selectedControlMatch
       || !autoDriveRead || !originalAttachment || parsed.spec.newTitle != null
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
@@ -417,7 +423,6 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       const labelledButton = host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';
       const driveFolderDetails = rowControls && labelledButton;
       const internalOfficeExports = host.VISUAL_INTERNAL_OFFICE_EXPORT_API === 'trelio.visual-internal-office-export/v1';
-      const temporaryDownloads = host.VISUAL_TEMPORARY_DOWNLOAD_API === 'trelio.visual-temporary-download/v1';
       const controlMatchEnabled = host.VISUAL_CONTROL_MATCH_API === 'trelio.visual-control-match/v1';
       const result = await executeWorkflow(operation, parsed.spec, perform, {
         driveCollectionControls, driveFolderDetails, labelledButton, internalOfficeExports, temporaryDownloads, sheetPdfExport,

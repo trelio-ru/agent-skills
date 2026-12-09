@@ -1574,14 +1574,16 @@ test('a Drive resource key survives navigation without becoming part of the edit
   assert.equal(result.text, 'first marker');
 });
 
-test('materialized fetch routes only verified editor text and returns untampered file receipts', async t => {
+async function materializeFetchFixture(t, { driveScratch = true, nativeScratch = true } = {}) {
   const command = 'fetch-drive-file';
   const directory = await mkdtemp(join(tmpdir(), 'editor-fetch-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const packaged = await materializeEditors(directory);
   const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ATTACHMENT_FILE', 'INTERNAL_DRIVE_READ'];
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ATTACHMENT_FILE'];
+  if (driveScratch) features.push('INTERNAL_DRIVE_READ');
+  if (nativeScratch) features.push('TEMPORARY_DOWNLOAD');
   await writeFile(new URL(hostUrl), features.map(name =>
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
       let perform;
@@ -1593,6 +1595,11 @@ test('materialized fetch routes only verified editor text and returns untampered
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
     ...(guest ? { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' } : {}),
   });
+  return { directory, host, run };
+}
+
+test('materialized fetch routes only verified editor text and returns untampered file receipts', async t => {
+  const { directory, host, run } = await materializeFetchFixture(t, { nativeScratch: false });
   const native = { download_raw_file: true, include_base64: false, raw_export_mime_type: 'text/plain' };
   const raw = { download_raw_file: true, include_base64: false };
   const viewer = 'https://drive.google.com/file/d/synthetic_original_1234/view';
@@ -1601,8 +1608,7 @@ test('materialized fetch routes only verified editor text and returns untampered
   for (const [input, code] of [
     [{ url: sheetUrl }, 'UI_UNSUPPORTED'],
     [{ url: docUrl, ...raw }, 'UI_UNSUPPORTED'], [{ url: folderUrl, ...raw }, 'UI_UNSUPPORTED'],
-    [{ url: viewer, download_raw_file: true }, 'UI_UNSUPPORTED'],
-    [{ url: viewer, ...raw, include_base64: true }, 'UI_UNSUPPORTED'],
+    [{ url: docUrl, download_raw_file: true }, 'UI_UNSUPPORTED'],
     [{ url: docUrl, raw_export_mime_type: 'text/plain' }, 'SPEC_INVALID'],
     [{ url: docUrl, download_raw_file: null }, 'SPEC_INVALID'],
     [{ url: docUrl, include_base64: 'false' }, 'SPEC_INVALID'],
@@ -1741,6 +1747,95 @@ test('materialized fetch routes only verified editor text and returns untampered
   unavailable = true;
   assert.equal((await run({ url: slides })).code, 'EDITORS_EXPORT_UNAVAILABLE');
   assert.equal((await run({ url: slides }, false, 'read-presentation')).representation, 'visible_presentation_page');
+});
+
+test('materialized raw fetch releases a whole verified inline download within the tool envelope', async t => {
+  const { directory, host, run } = await materializeFetchFixture(t);
+  const id = 'a'.repeat(180);
+  const viewer = `https://drive.google.com/file/d/${id}/view`;
+  const cache = join(directory, 'opaque-attachments');
+  await mkdir(cache);
+  const filePath = join(cache, '0f23015e-5372-4746-a2a8-88d5a0946215.bin');
+  const inline = { url: viewer, download_raw_file: true };
+  const mimeType = 'application/octet-stream';
+  let downloads = 0, wrongTarget = false, receipt;
+  const setBytes = async (size, overrides = {}) => {
+    const bytes = Buffer.alloc(size, 0xab);
+    await writeFile(filePath, bytes, { mode: 0o600 });
+    receipt = { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'original', filePath, mimeType,
+      sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex'),
+      ...overrides };
+    return bytes;
+  };
+  host.useFixture(({ operation, args }) => {
+    if (operation === 'download-attachment') {
+      assert.equal(args.internalDriveRead, true);
+      assert.equal(args.frameId, 'native-source');
+      downloads++;
+      return receipt;
+    }
+    assert.ok(['read-text', 'navigate'].includes(operation));
+    if (operation === 'navigate') assert.equal(args.url, viewer);
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'original', frameId: 'native-source',
+      title: 'source.bin – Google Drive', documentReference: wrongTarget ? viewer.replace(id, 'synthetic_other_file') : viewer,
+      controls: [{ role: 'button', label: 'Download', x: 4, y: 2 }], nextControlsOffset: null, scanLimited: false };
+  });
+  for (const [options, size] of [[{}, 28 * 1024], [{ include_base64: true }, 17], [{ include_base64: null }, 0]]) {
+    const bytes = await setBytes(size);
+    const result = await run({ ...inline, ...options }, true);
+    assert.deepEqual(result, { schemaVersion: 1, state: 'ready', representation: 'raw_file_base64',
+      id, mimeType, sizeBytes: size, sha256: receipt.sha256, dataBase64: bytes.toString('base64') });
+    const stdout = JSON.stringify(result) + '\n';
+    const envelope = { content: [{ type: 'text', text: JSON.stringify({ operation: 'skill_run', stdout }) }] };
+    assert.ok(Buffer.byteLength(JSON.stringify(envelope)) < 40_000);
+    await assert.rejects(readFile(filePath), { code: 'ENOENT' });
+  }
+  for (const [size, overrides, code] of [
+    [28 * 1024 + 1, {}, 'RESULT_TOO_LARGE'],
+    [4, { sha256: '0'.repeat(64) }, 'EXPORT_UNVERIFIED'],
+    [4, { sizeBytes: 3 }, 'EXPORT_UNVERIFIED'],
+    [4, { sessionId: 'another' }, 'SESSION_CHANGED'],
+    [4, { expiresAt: Date.now() - 60_000 }, 'EXPORT_UNVERIFIED'],
+  ]) {
+    await setBytes(size, overrides);
+    const result = await run(inline);
+    assert.equal(result.code, 'EDITORS_' + code);
+    assert.ok(!JSON.stringify(result).includes(filePath));
+    assert.ok(!Object.hasOwn(result, 'dataBase64'));
+  }
+  wrongTarget = true;
+  assert.equal((await run(inline)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(downloads, 8, 'an unverified browser frame never starts a download');
+
+  const native = { download_raw_file: true, raw_export_mime_type: 'text/plain' };
+  const nativeViewer = 'https://drive.google.com/file/d/synthetic_document_1234/view';
+  const doc = await docsFixture(t, { tabbedTextExport: true, neighbor: 'Other tab', internalText: true });
+  host.useFixture(({ operation, args }) => {
+    if (operation !== 'navigate') return doc.perform(operation, args);
+    assert.equal(args.url, 'https://drive.google.com/open?id=synthetic_document_1234');
+    return doc.perform(operation, { ...args, url: docUrl });
+  });
+  const exported = await run({ url: nativeViewer, ...native });
+  assert.equal(exported.id, 'synthetic_document_1234');
+  assert.equal(exported.mimeType, 'text/plain');
+  assert.deepEqual(Buffer.from(exported.dataBase64, 'base64'), Buffer.from('first marker\nOther tab'));
+  assert.equal((await run({ url: nativeViewer, ...native }, true)).code, 'EDITORS_GUEST_READ_ONLY');
+
+  host.useFixture(({ operation, args }) => {
+    assert.ok(['navigate', 'read-text'].includes(operation), 'no print settings or download may be opened');
+    if (operation === 'navigate') assert.equal(args.url, sheetUrl);
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'sheets', documentReference: sheetUrl,
+      title: 'Example – Google Sheets', controls: [], text: '' };
+  });
+  assert.equal((await run({ url: sheetUrl, ...native, raw_export_mime_type: 'application/pdf' })).code, 'EDITORS_UI_UNSUPPORTED');
+
+  const old = await materializeFetchFixture(t, { driveScratch: false, nativeScratch: false });
+  let reads = 0;
+  old.host.useFixture(() => { reads++; throw new Error('an old host may not create an inline attachment'); });
+  for (const requested of [inline, { url: docUrl, ...native }]) {
+    assert.equal((await old.run(requested)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  }
+  assert.equal(reads, 0);
 });
 
 test('a stale baseline export is read again in the same editor without replacing twice', async t => {
