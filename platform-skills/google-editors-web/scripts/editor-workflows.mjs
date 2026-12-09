@@ -2126,8 +2126,8 @@ export function parseWorkflow(name, raw) {
   const ordinaryCopy = name === 'copy-file' && link.kind === 'drive-file';
   if (ordinaryCopy) {
     // The connector has no source-folder field. The personal root is the
-    // only candidate available without a folder ID; the workflow still has
-    // to prove membership there and bind the selected row to the file ID.
+    // first place to check; a nested folder must come from native navigation
+    // on the exact selected file in the same browser session.
     const { sourceFolderUrl = 'root' } = spec;
     if (typeof sourceFolderUrl !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
     const sourceFolder = copyFolderAddress(sourceFolderUrl);
@@ -7888,6 +7888,32 @@ async function selectDriveFileForAction(editor, initial) {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
+async function locateOrdinaryDriveCopyParent(viewer, opened) {
+  const { list } = await selectDriveFileForAction(viewer, opened);
+  list.stage = 'drive_copy_source_location';
+  for (const [role, labels] of [
+    ['button', driveFileVersionControls.more],
+    ['menuitem', driveFileVersionControls.info],
+    ['menuitem', ['Show file location']],
+  ]) {
+    const action = await matchSelectedDriveControl(list, viewer.spec.id, role, labels);
+    if (!action) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
+    await list.click(action);
+  }
+  // The chosen command changes the page. Observe the native folder reference
+  // without the old search URL, but still pin the same browser session.
+  const until = performance.now() + 2_000;
+  do {
+    const frame = await list.call('read-text', { includeControls: false });
+    if (frame.documentReference) {
+      try { return editorLink(frame.documentReference, 'drive-folder'); }
+      catch { throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage); }
+    }
+    await delay(100);
+  } while (performance.now() < until);
+  throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
+}
+
 async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, selectedControlMatch, embeddedItemActions) {
   if (!driveCollectionControls || !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
   viewer.stage = 'drive_copy_original';
@@ -7901,12 +7927,38 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
 
   // Verify a different destination before creating anything. Then return to
   // the source folder and obtain the exact selection for the one copy click.
-  const preparedDestination = spec.destinationFolder && await prepareDriveMoveDestination(viewer, spec.destinationFolder);
-  const folder = new Editor(viewer.perform, spec.sourceFolder, viewer.platform);
-  folder.sessionId = viewer.sessionId;
+  let destinationFolder = spec.destinationFolder;
+  let preparedDestination = destinationFolder && spec.sourceFolderUrl !== undefined
+    ? await prepareDriveMoveDestination(viewer, destinationFolder) : undefined;
   const candidateNames = new Set([`Copy of ${title}`, `Копия ${title}`]);
-  const before = new Set((await driveCopiesInFolder(folder, name => candidateNames.has(name), spec.kind)).map(file => file.id));
-  if (!await findDriveChild(folder, spec, title)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_copy_selection');
+  const readSource = async sourceFolder => {
+    const folder = new Editor(viewer.perform, sourceFolder, viewer.platform);
+    folder.sessionId = viewer.sessionId;
+    const before = new Set((await driveCopiesInFolder(folder, name => candidateNames.has(name), spec.kind)).map(file => file.id));
+    return { folder, before, selected: await findDriveChild(folder, spec, title) };
+  };
+  let source = await readSource(spec.sourceFolder);
+  if (!source.selected && spec.sourceFolderUrl === undefined) {
+    // The root picker cannot move an ordinary file from a named folder.
+    // Reject that destination before finding or copying a nested source.
+    if (spec.destination === 'my_drive' || ['root', myDrive].includes(spec.destinationFolderUrl)) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_copy_selection');
+    }
+    const sourceFolder = await locateOrdinaryDriveCopyParent(viewer, opened);
+    if (destinationFolder?.url === sourceFolder.url) destinationFolder = undefined;
+    // A folder link returned after the menu is a candidate until it contains
+    // the same native file. Copy still requires that row's selected data-id.
+    source = await readSource(sourceFolder);
+  }
+  if (source.selected && destinationFolder && !preparedDestination) {
+    // The discovered parent may already be the requested destination. A
+    // different folder must be verified before taking the final baseline
+    // and selecting the source row for the copy.
+    preparedDestination = await prepareDriveMoveDestination(viewer, destinationFolder);
+    source = await readSource(source.folder.spec);
+  }
+  const { folder, before } = source;
+  if (!source.selected) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_copy_selection');
 
   folder.stage = 'drive_copy_selection';
   const requiredSelection = { role: 'row', attribute: 'data-id', value: spec.id };
@@ -7958,12 +8010,12 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
         stage = 'copy_destination_readback';
         // Move only the byte-verified new ID. The shared move path checks
         // both parents and leaves any separate access question to the user.
-        await moveDriveFileFromVerifiedSource(copy, { ...copy.spec, sourceFolder: spec.sourceFolder,
-          destinationFolder: spec.destinationFolder }, reference, preparedDestination, embeddedItemActions);
+        await moveDriveFileFromVerifiedSource(copy, { ...copy.spec, sourceFolder: folder.spec,
+          destinationFolder }, reference, preparedDestination, embeddedItemActions);
         if (!await findDriveChild(folder, spec, title)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
       }
       return { outcome: 'verified', kind: reference.kind, id: reference.id, url: reference.url,
-        name: reference.name, parentUrl: spec.destinationFolder?.url ?? folder.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256 };
+        name: reference.name, parentUrl: destinationFolder?.url ?? folder.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256 };
     }
   } catch (error) { diagnostic = error?.browser ?? diagnostic; }
   // When placement is uncertain, the known copy is the reconciliation target.
@@ -7971,7 +8023,7 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
   throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', stage, 'unknown', diagnostic), {
     reference: reference?.url,
     ...(stage === 'copy_destination_readback' ? {
-      copy: { targetTitle: reference.name, destinationFolderUrl: spec.destinationFolder.url },
+      copy: { targetTitle: reference.name, destinationFolderUrl: destinationFolder.url },
     } : {}),
   });
 }

@@ -30,6 +30,8 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   const across = 'https://drive.google.com/drive/folders/' + acrossId;
   const acrossNeighbor = 'preexisting_target_file_01';
   const newTitle = 'Custom copy.txt';
+  const search = new URL('/drive/search', root);
+  search.searchParams.set('q', `title:"${sourceTitle}"`);
   const bytes = Buffer.from('exact source bytes'), checksum = createHash('sha256').update(bytes).digest('hex');
   const directory = await mkdtemp(join(tmpdir(), 'ordinary-drive-copy-'));
   t.after(() => rm(directory, { force: true, recursive: true }));
@@ -44,24 +46,30 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   function fixture({ cross = false, named = false, wrongFolder = false, wrongPlacement = false, lostMoveReply = false,
     loseOriginal = false, changeAccess = false, lostReply = false, wrongBytes = false, shiftSelection = false,
     emptyClipboard = 0, copyLabel = 'Make a copy', existing = false, generic = false,
-    sourceParent = folder, missingSource = false, misleadingLink = false, otherSession = false } = {}) {
-    let url = original, selected, menu = false, copyClicks = 0, downloads = 0;
+    sourceParent = folder, missingSource = false, misleadingLink = false, otherSession = false,
+    nested = false, wrongLocation = false, locationHidden = false, locationSession = false, searchShortcut = false } = {}) {
+    let url = original, selected, menu = false, copyClicks = 0, downloads = 0, info = false, locationOpened = false;
     let panel, details, rename, renamed = copyTitle;
-    const trace = { moves: [], names: [], clipboardMisses: 0, destinationVerified: false };
+    const trace = { moves: [], names: [], locations: 0, clipboardMisses: 0, destinationVerified: false };
     const identifiers = [], locationReads = [], rows = [[otherId, sourceTitle], ['old_drive_copy_01', copyTitle]];
     if (!missingSource) rows.splice(1, 0, [sourceId, sourceTitle]);
     if (existing) rows.push([copyId, copyTitle]);
+    const rootRows = [[otherId, sourceTitle]];
+    const searchRows = [...rootRows];
+    if (nested && !searchShortcut) searchRows.push([sourceId, sourceTitle]);
     const destinationRows = [[acrossNeighbor, named ? newTitle : copyTitle]];
     const ready = () => ({ state: 'ready', sessionId: 'native-copy-test' });
     const control = (role, label, x, y = 30) => ({ role, label, x, y });
-    const rowsHere = () => url === across ? destinationRows : rows;
+    const rowsHere = () => url === across ? destinationRows : url === search.href ? searchRows
+      : nested && url === root ? rootRows : rows;
     const readbackTitle = () => url === original ? sourceTitle : url === copied ? renamed : 'Destination';
     async function perform(op, args) {
       if (op === 'navigate') {
-        assert.ok([original, copied, sourceParent, across].includes(args.url));
+        assert.ok([original, copied, root, sourceParent, across, search.href].includes(args.url));
         url = args.url;
         locationReads.push(url);
         menu = false;
+        info = false;
         selected = undefined;
         return ready();
       }
@@ -84,6 +92,19 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           rows.push([copyId, copyTitle]);
           menu = false;
           if (lostReply) return { ...ready(), state: 'error', reason: 'stale_frame' };
+        } else if ([91, 92, 93].includes(args.x)) {
+          assert.equal(url, search.href);
+          assert.equal(selected, sourceId);
+          if (args.x === 91) menu = true;
+          else if (args.x === 92) {
+            assert.ok(menu);
+            info = true;
+          } else {
+            assert.ok(info);
+            assert.equal(++trace.locations, 1);
+            locationOpened = true;
+            url = wrongLocation ? across : sourceParent;
+          }
         } else {
           assert.equal(url, copied, 'only the newly byte-verified file can be renamed or moved');
           if (args.x === 70) rename = true;
@@ -131,7 +152,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         // Simulate a shortcut whose link resolves to the requested file.
         // That still cannot prove the identity of the selected Drive row.
         return { ...ready(), kind: 'trelio.browser-copied-reference/v1',
-          url: viewer(misleadingLink && selected === otherId ? sourceId : selected) };
+          url: viewer((misleadingLink || searchShortcut && url === search.href) && selected === otherId ? sourceId : selected) };
       }
       if (op === 'download-attachment') {
         assert.equal(args.internalDriveRead, true);
@@ -148,10 +169,15 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       let controls;
       let text = '';
       if (args.controlMatch) {
-        assert.equal(args.expectedPageUrl, sourceParent);
+        assert.equal(args.expectedPageUrl, url === search.href ? search.href : sourceParent);
         const { role, labels, requiredSelection } = args.controlMatch;
         assert.deepEqual(requiredSelection, { role: 'row', attribute: 'data-id', value: sourceId });
-        if (role === 'button') {
+        if (url === search.href) {
+          const label = info ? 'Show file location' : menu ? 'File information' : 'More actions';
+          assert.ok(labels.includes(label));
+          controls = selected !== requiredSelection.value || info && locationHidden ? []
+            : [control(role, label, info ? 93 : menu ? 92 : 91)];
+        } else if (role === 'button') {
           assert.ok(labels.includes('More actions'));
           controls = selected === requiredSelection.value ? [control(role, 'More actions', 50)] : [];
         } else {
@@ -188,7 +214,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         }
         controls = rowsHere().map(([id, name], index) => ({ ...control('row', name, index + 1, 100),
           rowIndex: index + 1, selected: selected === id }));
-      } else if (url === across || url === sourceParent) {
+      } else if ([across, sourceParent, root, search.href].includes(url)) {
         controls = selected ? [control('button', 'Copy link', 20)] : [];
         if (url === across) controls.push(control('button', details ? 'Hide details' : 'View details', 40));
       } else if (rename) {
@@ -199,12 +225,13 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         if (url === copied) controls.push(control('button', `Rename file ${renamed}`, 70), control('button', 'Move', 80));
         if (panel === 'access') controls.push(control('button', 'Change access', 85));
       }
-      return { ...ready(), kind: 'trelio.browser-text/v1', documentReference: wrongFolder && url === across ? folder : url,
+      return { ...ready(), kind: 'trelio.browser-text/v1',
+        ...(url === search.href ? {} : { documentReference: wrongFolder && url === across ? folder : url }),
         frameId: 'frame', title: readbackTitle() + ' - Google Drive', text,
         controls: controls.filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())),
         scanLimited: false, nextOffset: null, nextControlsOffset: null,
-        ...(url === root ? { pageVerified: args.expectedPageUrl === root,
-          ...(otherSession ? { sessionId: 'another-private-session' } : {}) } : {}),
+        ...([root, search.href].includes(url) ? { pageVerified: args.expectedPageUrl === url } : {}),
+        ...(otherSession && url === root || locationSession && locationOpened ? { sessionId: 'another-private-session' } : {}),
         ...(args.embeddedControlPath ? { embeddedControlPath: args.embeddedControlPath } : {}),
         ...(args.embeddedTextPath ? { embeddedTextPath: args.embeddedTextPath } : {}),
         ...(args.controlView === 'rows' ? { rowViewport: { rowCount: rowsHere().length, top: 0, remaining: 0, height: 100 } } : {}),
@@ -272,6 +299,15 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     { options: { missingSource: true }, error: 'EDITORS_TARGET_UNVERIFIED' },
     { options: { missingSource: true, misleadingLink: true }, error: 'EDITORS_UI_UNSUPPORTED' },
     { options: { otherSession: true }, error: 'EDITORS_SESSION_CHANGED' },
+    { options: { nested: true, sourceParent: folder } },
+    { input: { new_title: newTitle, parent_folder: folderId }, options: { named: true, nested: true, sourceParent: folder } },
+    { input: { new_title: newTitle, parent_folder: acrossId }, options: { named: true, nested: true, cross: true, sourceParent: folder } },
+    { input: { parent_folder: 'root' }, options: { nested: true, sourceParent: folder }, error: 'EDITORS_TARGET_UNVERIFIED' },
+    { input: { sourceFolderUrl: 'root' }, options: { nested: true, sourceParent: folder }, error: 'EDITORS_TARGET_UNVERIFIED' },
+    { options: { nested: true, sourceParent: folder, wrongLocation: true }, error: 'EDITORS_TARGET_UNVERIFIED' },
+    { options: { nested: true, sourceParent: folder, searchShortcut: true }, error: 'EDITORS_UI_UNSUPPORTED' },
+    { options: { nested: true, sourceParent: folder, locationHidden: true }, error: 'EDITORS_UI_UNSUPPORTED' },
+    { options: { nested: true, sourceParent: folder, locationSession: true }, error: 'EDITORS_SESSION_CHANGED' },
   ]) {
     const scenario = fixture({ sourceParent: root, ...options });
     host.useFixture(scenario.perform);
@@ -284,11 +320,14 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       assert.equal(result.outcome, 'not_dispatched');
       assert.equal(scenario.clickCount(), 0);
       assert.deepEqual(scenario.trace.moves, []);
+      assert.equal(scenario.trace.locations, options.wrongLocation || options.locationSession ? 1 : 0);
+      if (input.sourceFolderUrl) assert.ok(!scenario.locationReads.includes(search.href));
       continue;
     }
     assert.deepEqual(result, { schemaVersion: 1, state: 'ready', ...expected,
-      name: options.named ? newTitle : copyTitle, parentUrl: options.cross ? across : root });
+      name: options.named ? newTitle : copyTitle, parentUrl: options.cross ? across : options.nested ? folder : root });
     assert.equal(scenario.clickCount(), 1);
+    assert.equal(scenario.trace.locations, options.nested ? 1 : 0);
     assert.ok(scenario.rows.some(([id]) => id === sourceId));
     const copyRows = options.cross ? scenario.destinationRows : scenario.rows;
     assert.ok(copyRows.some(([id]) => id === copyId));
