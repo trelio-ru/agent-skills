@@ -229,6 +229,40 @@ function nativeSlideAnchor(source) {
   return id;
 }
 
+function exactNativeSlide(source, presentationId, objectId) {
+  const link = editorLink(source, 'presentation');
+  const linkedSlide = nativeSlideAnchor(source);
+  // Pin both native IDs. Keep any resource key in navigation only.
+  if (presentationId != null && presentationId !== link.id || objectId !== undefined && linkedSlide && objectId !== linkedSlide) {
+    throw new EditorFailure('EDITORS_TARGET_INVALID');
+  }
+  const slideId = objectId ?? linkedSlide;
+  if (slideId === undefined) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const navigation = new URL(link.navigationUrl ?? link.url);
+  navigation.hash = `slide=id.${slideId}`;
+  return { ...link, navigationUrl: navigation.href, slideReference: `${link.url}#slide=id.${slideId}` };
+}
+
+function connectorSlideTarget(presentationId, presentationUrl, slideId) {
+  if (typeof slideId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(slideId)
+    || presentationId != null && (typeof presentationId !== 'string' || !nativeFileId.test(presentationId))
+    || presentationUrl != null && typeof presentationUrl !== 'string') {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const reference = presentationUrl ?? presentationId;
+  if (reference == null) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const source = nativeFileId.test(reference) ? `${EDITORS}/presentation/d/${reference}/edit` : reference;
+  return exactNativeSlide(source, presentationId, slideId);
+}
+
+function parseConnectorSlide(spec) {
+  const { presentation_id: presentationId, presentation_url: presentationUrl, slide_object_id: slideId, ...extra } = spec;
+  if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  // The direct PPTX reader verifies the active slide, not a local slide
+  // position or an identifier assigned to an object inside the archive.
+  return { ...connectorSlideTarget(presentationId, presentationUrl, slideId), slideId, view: 'slides' };
+}
+
 const slideThumbnailPixels = { SMALL: 200, MEDIUM: 800, LARGE: 1600 };
 
 function parseSlideThumbnail(spec) {
@@ -238,23 +272,8 @@ function parseSlideThumbnail(spec) {
     slide_object_id: objectId, thumbnail_size: size } = spec;
   if (Object.keys(spec).some(key => !fields.includes(key))
     || legacy && (typeof url !== 'string' || title !== undefined && typeof title !== 'string')
-    || !legacy && (typeof objectId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(objectId)
-      || presentationId != null && (typeof presentationId !== 'string' || !nativeFileId.test(presentationId))
-      || presentationUrl != null && typeof presentationUrl !== 'string')
     || size !== undefined && !['SMALL', 'MEDIUM', 'LARGE'].includes(size)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  const reference = legacy ? url : presentationUrl ?? presentationId;
-  if (reference == null) throw new EditorFailure('EDITORS_TARGET_INVALID');
-  const source = !legacy && nativeFileId.test(reference) ? `${EDITORS}/presentation/d/${reference}/edit` : reference;
-  const link = editorLink(source, 'presentation');
-  const linkedSlide = nativeSlideAnchor(source);
-  // The URL and each explicitly supplied ID must identify the same objects.
-  // Preserve resource keys for navigation but pin the file and slide at the
-  // native observation boundary before and after the original PNG click.
-  if (presentationId != null && presentationId !== link.id || objectId !== undefined && linkedSlide && objectId !== linkedSlide) {
-    throw new EditorFailure('EDITORS_TARGET_INVALID');
-  }
-  const slideId = objectId ?? linkedSlide;
-  if (slideId === undefined) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const target = legacy ? exactNativeSlide(url) : connectorSlideTarget(presentationId, presentationUrl, objectId);
   // The legacy URL with no preset still returns Google's original PNG. The
   // connector shape defaults to MEDIUM. Render LARGE from the native vector
   // export so a lower-resolution PNG never substitutes for the detail.
@@ -262,10 +281,7 @@ function parseSlideThumbnail(spec) {
   const thumbnail = preset === undefined ? {} : {
     [preset === 'LARGE' ? 'svgThumbnail' : 'pngThumbnail']: slideThumbnailPixels[preset],
   };
-  const slideReference = `${link.url}#slide=id.${slideId}`;
-  const navigation = new URL(link.navigationUrl ?? link.url);
-  navigation.hash = `slide=id.${slideId}`;
-  return { ...link, ...(title !== undefined && { title }), navigationUrl: navigation.href, slideReference, ...thumbnail };
+  return { ...target, ...(title !== undefined && { title }), ...thumbnail };
 }
 
 function copyFolderAddress(value) {
@@ -1114,6 +1130,7 @@ export function parseWorkflow(name, raw) {
     spec = { url: source.navigationUrl ?? source.url, sheet, newTitle, ...(newSheetName == null ? {} : { newSheetName }) };
   }
   if (name === 'export-slide-thumbnail') return parseSlideThumbnail(spec);
+  if (name === 'read-presentation-structure' && Object.hasOwn(spec, 'slide_object_id')) return parseConnectorSlide(spec);
   if (name === 'read-presentation-structure' && Object.hasOwn(spec, 'presentation_url')) {
     const { presentation_url: url, view = 'tables', offset, ...extra } = spec;
     if (typeof url !== 'string' || view !== 'tables' || Object.keys(extra).length

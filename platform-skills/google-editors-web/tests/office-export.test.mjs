@@ -1721,6 +1721,23 @@ test('native slide links map to PPTX positions only while the browser order is u
   assert.equal(parse({ url: 'synthetic_deck_1234', slideId: 'second' }).slideReference, url);
   assert.throws(() => parse({ url, slideId: 'first' }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse({ url, includePageSize: 'true' }), /EDITORS_SPEC_INVALID/u);
+  const connector = { presentation_id: 'synthetic_deck_1234', slide_object_id: 'second' };
+  assert.deepEqual(parse(connector), { kind: 'presentation', id: connector.presentation_id, url: presentationUrl,
+    navigationUrl: url, slideReference: url, slideId: 'second', view: 'slides' });
+  assert.deepEqual(parse({ presentation_url: connector.presentation_id, slide_object_id: 'second' }), parse(connector));
+  const sharedLink = `${presentationUrl}?resourcekey=0-shared#slide=id.second`;
+  assert.deepEqual(parse({ ...connector, presentation_url: sharedLink }), { ...parse(connector), navigationUrl: sharedLink });
+  assert.deepEqual(parse({ presentation_id: null, presentation_url: url, slide_object_id: 'second' }), parse(connector));
+  for (const invalid of [{ ...connector, presentation_url: `${presentationUrl}#slide=id.p` },
+    { ...connector, presentation_url: `${presentationUrl.replace(connector.presentation_id, 'different_deck_1234')}` },
+    { ...connector, presentation_url: `${url}&slide=id.second` }, { slide_object_id: 'second' }]) {
+    assert.throws(() => parse(invalid), { code: 'EDITORS_TARGET_INVALID' });
+  }
+  for (const invalid of [{ ...connector, slide_object_id: 2 }, { ...connector, slide_object_id: 'id.second' },
+    { ...connector, url }, { ...connector, slide: 2 }, { ...connector, view: 'tables' }]) {
+    assert.throws(() => parse(invalid), { code: 'EDITORS_SPEC_INVALID' });
+  }
+
   let page = 'editor', mapReads = 0, downloads = 0, orderChanges = false, miscount = false;
   let useOrderedItems = false, orderedFault;
   const orderedOffsets = [];
@@ -1842,6 +1859,35 @@ test('native slide links map to PPTX positions only while the browser order is u
   // The default result keeps its former table schema, including the grid
   // locations represented by continuation cells.
   assert.deepEqual([...exportedPresentationStructure(bytes, 2)][0].tables, [{ rows: tableRows }, { rows: tableRows }]);
+
+  const adapter = pathToFileURL(join(directory, 'stock-slides-fixture.mjs'));
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
+    'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS'];
+  await writeFile(adapter, markers.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    let run;
+    export function useFixture(value) { run = value; }
+    export function runVisualSession({ operation, args }) { return run(operation, args); }
+  `);
+  (await import(adapter)).useFixture(perform);
+  const connectorCall = input => runEditors([command, '--spec', JSON.stringify(input)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: adapter.href,
+  });
+  await rewriteFixture();
+  assert.deepEqual(await connectorCall(connector), {
+    schemaVersion: 1, state: 'ready', representation: 'pptx_export', nextOffset: null,
+    items: [{ slide: 2, slideId: 'second', url, title: 'Second', text: 'Body comes first\nSecond\nMerged\nMerged',
+      tables: [{ rows: tableRows }, { rows: tableRows }] }],
+  });
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+  await rewriteFixture();
+  orderedFault = 'export-order';
+  const changing = await connectorCall({ presentation_url: url, slide_object_id: 'second' });
+  assert.equal(changing.code, 'EDITORS_EXPORT_UNVERIFIED');
+  assert.equal(changing.stage, 'document_read');
+  assert.equal(changing.items, undefined);
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+
 
   const readsWithoutExport = downloads;
   orderedFault = 'page-link';
@@ -2013,6 +2059,12 @@ test('the CLI selects signed ordered Slides only for exact structure and keeps l
 
   const orderedOnly = await run('ordered-only', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], exact);
   assert.deepEqual(orderedOnly.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
+  const singleSlide = { presentation_id: 'synthetic_deck_1234', slide_object_id: 'second' };
+  const singleSlideLegacy = await run('connector-single-legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], singleSlide);
+  assert.deepEqual(singleSlideLegacy.calls.at(-1).args, { readGoogleSlideMap: true, offset: 0 });
+  const singleSlideWithoutNativeIds = await run('connector-single-no-map', ['SLIDE_REFERENCE'], singleSlide);
+  assert.equal(singleSlideWithoutNativeIds.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(singleSlideWithoutNativeIds.calls, []);
   const connectorTables = await run('connector-tables', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], { presentation_url: presentationUrl });
   assert.deepEqual(connectorTables.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
   const connectorWithoutNativeIds = await run('connector-tables-no-map', ['SLIDE_REFERENCE'], { presentation_url: presentationUrl });
