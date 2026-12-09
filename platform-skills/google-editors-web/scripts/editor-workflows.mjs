@@ -9618,11 +9618,92 @@ async function readPresentationStructure(editor, spec, orderedItems) {
   return resultPage(archive, withGoogleIds());
 }
 
+const sheetGridMenus = [
+  { data: 'Data', range: 'Sort range', advanced: 'Advanced range sorting options', search: 'range', cancel: 'Cancel',
+    heading: /^Sort range from A1 to ([A-Z]{1,3}[1-9]\d{0,7})$/u },
+  { data: 'Данные', range: 'Сортировать диапазон', advanced: 'Расширенные настройки сортировки диапазонов', search: 'диапазон',
+    cancel: 'Отмена', heading: /^Сортировка диапазона A1 [–-] ([A-Z]{1,3}[1-9]\d{0,7})$/u },
+];
+
+function gridMenuLabel(label) {
+  // Chromium exposes an extra space around each underlined accelerator.
+  // Compare the entire normalized menu label so actual sort actions never
+  // qualify as the submenu or its read-only dialog opener.
+  return label.replace(/\s*[►▸›]$/u, '').replace(/\s*\([A-ZА-Я]\)$/u, '').replace(/\s+/gu, '');
+}
+
+async function waitForGridFrame(editor, args, match) {
+  const until = performance.now() + 2_500;
+  do {
+    const frame = await editor.observe(args);
+    if (frame.scanLimited || frame.nextControlsOffset !== null) return null;
+    const value = match(frame);
+    if (value) return { frame, value };
+    // The menu and dialog animate from zero opacity. Reobserve the same tab
+    // rather than repeating the previous click while it is still appearing.
+    await delay(120);
+  } while (performance.now() < until);
+  return null;
+}
+
+async function readSheetGridDimensions(editor, address, usedRange) {
+  editor.stage = 'workbook_grid_dimensions';
+  await editor.click(address);
+  await editor.call('key', { frameId: (await editor.observe()).frameId, key: 'Escape' });
+
+  // The first select-all may cover only the current data region. The whole
+  // row selection from the second press is checked against the dialog below.
+  const key = editor.platform === 'darwin' ? 'Meta+A' : 'Control+A';
+  for (let count = 0; count < 2; count++) {
+    await editor.call('key', { frameId: (await editor.observe()).frameId, key });
+  }
+  const data = await editor.localized(sheetGridMenus.map(menu => menu.data), 'menuitem', true);
+  if (!data.item) return null;
+  const ui = sheetGridMenus.find(menu => menu.data === data.item.label);
+  await editor.click(data);
+  const menuItem = label => waitForGridFrame(editor, { controlQuery: ui.search }, frame => {
+    const expected = gridMenuLabel(label);
+    const matching = frame.controls.filter(item => item.role === 'menuitem' && gridMenuLabel(item.label) === expected);
+    if (matching.length > 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    return matching[0];
+  });
+  const dismiss = async () => editor.call('key', { frameId: (await editor.observe()).frameId, key: 'Escape' });
+  const range = await menuItem(ui.range);
+  if (!range) { await dismiss(); return null; }
+  await editor.click({ frame: range.frame, item: range.value });
+  const advanced = await menuItem(ui.advanced);
+  if (!advanced) { await dismiss(); return null; }
+  await editor.click({ frame: advanced.frame, item: advanced.value });
+
+  const caption = frame => (frame.text ?? '').split('\n').flatMap(line => ui.heading.exec(line)?.slice(1) ?? []);
+  const cancel = frame => frame.controls.filter(item => item.role === 'button' && item.label === ui.cancel);
+  const dialog = await waitForGridFrame(editor, { controlQuery: ui.cancel }, frame => {
+    const limits = caption(frame);
+    const buttons = cancel(frame);
+    return frame.nextOffset === null && limits.length === 1 && buttons.length === 1
+      ? { cell: limits[0], button: buttons[0] } : null;
+  });
+  if (!dialog) { await dismiss(); return null; }
+  await editor.click({ frame: dialog.frame, item: dialog.value.button });
+  const { endRow: rowCount, endColumn: columnCount } = parseRange(dialog.value.cell);
+  const check = { id: 'sheet_full_row_selection', label: UI.sheetNameBox[0], match: 'equals', values: [`1:${rowCount}`] };
+  const closed = await waitForGridFrame(editor, { controlQuery: ui.cancel, checks: [check] }, frame => {
+    if (caption(frame).length || cancel(frame).length) return null;
+    return frame.fieldChecks?.find(result => result.id === check.id && ['matches', 'different'].includes(result.state));
+  });
+  if (closed?.value.state !== 'matches') return null;
+  if (usedRange) {
+    const used = parseRange(usedRange, { maximumCells: Infinity });
+    if (used.endRow > rowCount || used.endColumn > columnCount) return null;
+  }
+  return { rowCount, columnCount };
+}
+
 function connectorWorkbookSheet(archive, sheet, { chartsOnly, includeRules }) {
-  const { name: title, index, state, chartSheet, frozenRows, frozenColumns, usedRange, mergedRanges, gid, url } = sheet;
+  const { name: title, index, state, chartSheet, frozenRows, frozenColumns, usedRange, mergedRanges, gid, url, nativeGrid } = sheet;
   const properties = {
     title, index, hidden: state !== 'visible', ...(gid !== undefined && { sheetId: Number(gid) }),
-    ...(!chartSheet && { gridProperties: { frozenRowCount: frozenRows, frozenColumnCount: frozenColumns } }),
+    ...(!chartSheet && { gridProperties: { frozenRowCount: frozenRows, frozenColumnCount: frozenColumns, ...nativeGrid } }),
   };
   // Drawing IDs belong to this XLSX. Native sheet IDs come exclusively
   // from the selected tab's verified browser reference.
@@ -9651,7 +9732,9 @@ async function readWorkbookSheetReferences(editor, spec, archive, opened) {
   const originalNavigation = editor.navigationUrl;
   const gids = new Set();
   const items = [];
+  const connector = spec.connectorWorkbookMetadata;
   let changedTab = false;
+  let changedSelection = false;
   editor.stage = 'workbook_sheet_references';
   for (const sheet of targets) {
     // Hidden sheets still appear in the export. Unhiding to discover a gid
@@ -9666,7 +9749,11 @@ async function readWorkbookSheetReferences(editor, spec, archive, opened) {
     if (gid === null) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     if (gids.has(gid)) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
     gids.add(gid);
-    items.push({ ...sheet, gid, url });
+    const address = connector && !connector.chartsOnly && !sheet.chartSheet
+      ? await editor.control(UI.sheetNameBox, 'textbox', UI.sheetNameBox[0], undefined, true) : null;
+    if (address?.item) changedSelection = true;
+    const nativeGrid = address?.item ? await readSheetGridDimensions(editor, address, sheet.usedRange) : null;
+    items.push({ ...sheet, gid, url, ...(nativeGrid && { nativeGrid }) });
   }
   if (changedTab) {
     // Renames, reorder or visibility changes during navigation can otherwise
@@ -9677,7 +9764,7 @@ async function readWorkbookSheetReferences(editor, spec, archive, opened) {
       throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
     }
   }
-  if (editor.url !== originalUrl) {
+  if (editor.url !== originalUrl || changedSelection) {
     // Reopen the original gid and retain any resource key in the navigation
     // route. For a bare link the first observation established its active gid.
     const original = new URL(originalNavigation ?? originalUrl);
@@ -9688,7 +9775,6 @@ async function readWorkbookSheetReferences(editor, spec, archive, opened) {
     editor.navigationUrl = original.href;
     await editor.reopen();
   }
-  const connector = spec.connectorWorkbookMetadata;
   const page = pageExport(connector ? items.map(sheet => connectorWorkbookSheet(archive, sheet, connector)) : items);
   const next = offset + (page.nextOffset ?? items.length);
   const nextOffset = next < sheets.length ? next : null;

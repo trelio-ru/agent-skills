@@ -5751,9 +5751,16 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   assert.throws(() => parse({ view: 'tables' }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse({ view: 'named-ranges', includeSheetIds: true }), /EDITORS_SPEC_INVALID/u);
 
-  function browser({ reorder = false, wrongTarget = false } = {}) {
+  function browser({ reorder = false, wrongTarget = false, grid = undefined, selectedRows = 1000 } = {}) {
     let active = 'Morning', mode = 'editor', frame = 0, downloads = 0;
+    let gridSelection = 0;
     const navigations = [], selections = [];
+    const dialogs = [];
+    const gridUi = grid === 'ru'
+      ? { data: 'Данные', range: 'Сортировать диапазон', advanced: 'Расширенные настройки сортировки диапазонов',
+        cancel: 'Отмена', sort: 'Сортировать', heading: 'Сортировка диапазона A1 – AA1000' }
+      : { data: 'Data', range: 'So r t range ►', advanced: 'Advanced range s orting options',
+        cancel: 'Cancel', sort: 'Sort', heading: 'Sort range from A1 to AA1000' };
     const state = () => ({ state: 'ready', reason: 'none', sessionId: 'gid-fixture', documentReference: tabUrl(active),
       title: 'Book - Google Sheets', kind: 'trelio.browser-text/v1', scanLimited: false, nextControlsOffset: null });
     const perform = async (op, args) => {
@@ -5761,39 +5768,73 @@ test('workbook structure verifies native gids for visible tabs and restores the 
         navigations.push(args.url);
         assert.equal(args.url, navigations.length === 1 ? start : start + '#gid=77');
         active = 'Morning';
+        gridSelection = 0;
         return state();
       }
       if (op === 'read-text') {
         const controls = [];
         if (mode === 'file') controls.push({ role: 'menuitem', label: 'Download', x: 2, y: 1 });
         else if (mode === 'export') controls.push({ role: 'menuitem', label: 'Microsoft Excel (.xlsx)', x: 3, y: 1 });
+        else if (mode === 'grid_data') controls.push({ role: 'menuitem', label: gridUi.range, x: 24, y: 1 });
+        else if (mode === 'grid_range') controls.push(
+          { role: 'menuitem', label: gridUi.range + ' by column A', x: 25, y: 1 },
+          { role: 'menuitem', label: gridUi.advanced, x: 26, y: 1 });
+        else if (mode === 'grid_dialog') controls.push(
+          { role: 'button', label: gridUi.sort, x: 27, y: 1 },
+          { role: 'button', label: gridUi.cancel, x: 28, y: 1 });
         else {
           controls.push({ role: 'menuitem', label: 'File', x: 1, y: 1 }, { role: 'button', label: 'All sheets', x: 4, y: 2 },
             // Some layouts omit the actual active sheet from the All sheets
             // menu and report its visible tab without a selected flag.
             { role: 'button', label: active, x: 9, y: 2 });
+          if (grid && mode === 'editor') controls.push(
+            { role: 'textbox', label: 'Sheet address', x: 22, y: 1 },
+            { role: 'menuitem', label: gridUi.data, x: 23, y: 1 });
           if (mode === 'sheets') controls.push(...Object.keys(gids).flatMap((name, index) => name === active ? []
             : [{ role: 'menuitem', label: name, x: index + 10, y: 2 }]));
         }
-        return { ...state(), frameId: String(++frame), controls };
+        const fieldChecks = args.checks?.map(check => ({ id: check.id,
+          state: gridSelection === 2 && check.values[0] === `1:${selectedRows}` ? 'matches' : 'different' }));
+        return { ...state(), frameId: String(++frame), controls, nextOffset: null,
+          text: mode === 'grid_dialog' ? gridUi.heading : '', ...(fieldChecks && { fieldChecks }) };
       }
       assert.equal(args.frameId, String(frame));
       if (op === 'key') {
-        assert.equal(args.key, 'Escape');
-        assert.equal(mode, 'sheets');
-        mode = 'editor';
+        if (args.key === 'Meta+A' || args.key === 'Control+A') {
+          assert.equal(mode, 'editor');
+          gridSelection++;
+        } else {
+          assert.equal(args.key, 'Escape');
+          assert.ok(mode === 'sheets' || mode === 'grid_address');
+          mode = 'editor';
+        }
         return state();
       }
       if (op === 'click') {
         if (args.x === 1 && mode === 'editor') mode = 'file';
         else if (args.x === 2 && mode === 'file') mode = 'export';
         else if (args.x === 4 && mode === 'editor') mode = 'sheets';
+        else if (args.x === 22 && mode === 'editor') mode = 'grid_address';
+        else if (args.x === 23 && mode === 'editor') {
+          assert.equal(gridSelection, 2);
+          mode = 'grid_data';
+        }
+        else if (args.x === 24 && mode === 'grid_data') mode = 'grid_range';
+        else if (args.x === 26 && mode === 'grid_range') {
+          dialogs.push(['open', active]);
+          mode = 'grid_dialog';
+        }
+        else if (args.x === 28 && mode === 'grid_dialog') {
+          dialogs.push(['cancel', active]);
+          mode = 'editor';
+        }
         else {
           assert.equal(mode, 'sheets');
           const name = Object.keys(gids)[args.x - 10];
           assert.ok(name && name !== active);
           selections.push(name);
           if (!wrongTarget) active = name;
+          gridSelection = 0;
           mode = 'editor';
         }
         return state();
@@ -5806,7 +5847,7 @@ test('workbook structure verifies native gids for visible tabs and restores the 
       return { ...state(), kind: 'trelio.browser-file/v1', expiresAt: Date.now() + 10_000, filePath, sizeBytes: bytes.length,
         sha256: createHash('sha256').update(bytes).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
     };
-    return { perform, navigations, selections, active: () => active, downloads: () => downloads };
+    return { perform, navigations, selections, dialogs, active: () => active, downloads: () => downloads };
   }
   const known = browser();
   const run = (fixture, input) => executeWorkflow(command, parse(input), fixture.perform);
@@ -5884,6 +5925,20 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   assert.equal(connectorTail.sheets[0].properties.sheetId, 0);
   assert.equal(connectorTail.nextOffset, null);
   await assert.rejects(readConnector(browser({ reorder: true }), { charts_only: true }), /EDITORS_EXPORT_UNVERIFIED/u);
+  for (const language of ['en', 'ru']) {
+    const fixture = browser({ grid: language });
+    const gridPage = await readConnector(fixture, { limit: 3 });
+    assert.deepEqual(gridPage.sheets.map(sheet => sheet.properties.gridProperties?.rowCount), [1000, undefined, 1000]);
+    assert.deepEqual(gridPage.sheets.map(sheet => sheet.properties.gridProperties?.columnCount), [27, undefined, 27]);
+    assert.deepEqual(fixture.dialogs, [['open', 'Morning'], ['cancel', 'Morning'], ['open', 'Budget'], ['cancel', 'Budget']]);
+    assert.equal(fixture.active(), 'Morning');
+    assert.deepEqual(fixture.navigations, [start, start + '#gid=77']);
+  }
+  const mismatched = browser({ grid: 'en', selectedRows: 1001 });
+  const incomplete = await readConnector(mismatched, { limit: 1 });
+  assert.equal(incomplete.sheets[0].properties.gridProperties?.rowCount, undefined);
+  assert.deepEqual(mismatched.dialogs, [['open', 'Morning'], ['cancel', 'Morning']]);
+  assert.deepEqual(mismatched.navigations, [start, start + '#gid=77']);
 });
 
 test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {

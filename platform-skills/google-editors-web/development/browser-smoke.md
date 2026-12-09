@@ -504,6 +504,13 @@ B и C опустели, прежние значения сместились н
 подписью — `matches` для того же поля. На русскоязычном листе прежняя
 подпись по-прежнему даёт `matches`.
 
+Кандидат `read-workbook-structure` с входом `spreadsheet_url` подтвердил
+в гостевом Chromium `1000 × 27` и `101 × 22` для этих двух точных gid.
+Он использовал штатное скачивание XLSX и тот же изолированный читатель
+интерфейса. После «Отмена» команда сверила выделение целых строк и снова
+открыла исходный gid. Живая проверка в защищённом профиле, пустая сетка и
+скрытые строки и столбцы на краю остаются отдельными случаями.
+
 [Учебный лист ODU](https://docs.google.com/spreadsheets/d/1fPhvuQarEpXYUaCzMC-J0kZa6uzlUpYdTOo_mJJ4RcA/edit#gid=0) ·
 [Лист из примера Google](https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0)
 
