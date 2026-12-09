@@ -2552,6 +2552,164 @@ test('protected connector createSlide verifies blank layout and native identity 
   assert.deepEqual(reordered.writes, ['second']);
 });
 
+test('protected slide visibility batches use one exact marked toggle and reconcile every native slide', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'skip-native-slide-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const command = 'batch-update-presentation';
+  const presentationId = 'synthetic_deck_1234';
+  const link = id => `${presentationUrl}#slide=id.${id}`;
+  const step = (objectId, isSkipped) => ({ updateSlideProperties: { objectId, fields: 'isSkipped',
+    ...(isSkipped !== undefined && { slideProperties: { isSkipped } }) } });
+  const input = { presentation_id: presentationId, presentation_url: link('second'),
+    requests: [step('second', true), step('second', true), step('first')] };
+  const fakeHost = join(directory, 'protected-host.mjs');
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS', 'CONTROL_MATCH'];
+  await writeFile(fakeHost, markers.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      export let runVisualSession;
+      export function useBrowser(perform) { runVisualSession = perform; }
+      export async function readSkillInput(stdin) {
+        let body = '';
+        for await (const chunk of stdin) body += chunk;
+        return JSON.parse(body);
+      }
+    `);
+  const url = pathToFileURL(fakeHost).href;
+  const host = await import(url);
+  const environment = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: url,
+    TRELIO_BROWSER_SESSION_MODULE_URL: url };
+  const run = (spec = input, env = environment) => runEditors([command, '--input-stdin'], env, Readable.from([JSON.stringify(spec)]));
+  host.useBrowser(() => assert.fail('invalid private input must fail before Chromium'));
+  assert.equal((await run(input, { ...environment, TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal((await run({ ...input, write_control: { requiredRevisionId: 'native-revision' } })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await run({ ...input, presentation_id: 'other_synthetic_deck_1' })).code, 'EDITORS_TARGET_INVALID');
+  assert.equal((await run({ ...input, requests: [step('first', true), { createSlide: {} }] })).code, 'EDITORS_SPEC_INVALID');
+  assert.equal((await run({ ...input, requests: [{ updateSlideProperties: { ...step('first').updateSlideProperties, fields: '*' } }] })).code,
+    'EDITORS_UI_UNSUPPORTED');
+
+  function fixture({ locale = 'ru', lostReply = false, delayedPublication = false, neighborAt, badOrder = false,
+    ambiguousItem = false, wrongMenuTarget = false, invalidExport = false } = {}) {
+    const stack = ['first', 'second'], states = new Map([['first', true], ['second', false]]);
+    const toggles = [], counts = { downloads: 0, menus: 0 };
+    let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, oldStates;
+    const english = locale === 'en';
+    const slideMenu = english ? 'Slide' : 'Слайд';
+    const identity = () => ({ state: 'ready', sessionId: 'slide-visibility-session', documentReference: link(selected) });
+    async function perform({ operation, args, referenceRoutes }) {
+      if (operation === 'navigate') {
+        selected = new URL(args.url).hash.slice('#slide=id.'.length);
+        assert.ok(stack.includes(selected));
+        page = 'editor';
+        return identity();
+      }
+      if (operation === 'read-text') {
+        frameId = 'visibility-' + ++serial;
+        assert.equal(args.readGoogleSlideMap, undefined);
+        if (args.readOrderedItems) {
+          assert.ok(referenceRoutes.some(route => route.selector === 'slide' && route.orderedItems));
+          const { offset } = args;
+          return { ...identity(), frameId, nextOffset: offset === 0 ? 1 : null,
+            orderedItems: { ids: [stack[offset]], offset, total: stack.length, selectedId: selected,
+              orderSha256: createHash('sha256').update(JSON.stringify(stack)).digest('hex') } };
+        }
+        seenLabel = {
+          editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : slideMenu,
+          slide: states.get(selected) ? english ? 'Unskip slide' : 'Отменить пропуск слайда' : english ? 'Skip slide' : 'Пропускать слайд',
+          file: english ? 'Download ►' : 'Скачать ►',
+          download: 'Microsoft PowerPoint (.ppt x )',
+        }[page];
+        const found = !args.controlMatch?.labels || args.controlMatch.labels.includes(seenLabel);
+        const hit = { role: 'menuitem', label: seenLabel, x: 10, y: 20 };
+        const controls = !found ? [] : page === 'slide' && ambiguousItem ? [hit, { ...hit, y: 30 }] : [hit];
+        return { ...identity(), kind: 'trelio.browser-text/v1', title: 'Deck - Google Slides', frameId, controls,
+          ...(page === 'slide' && wrongMenuTarget ? { documentReference: link('first') } : {}),
+          scanLimited: false, nextControlsOffset: null };
+      }
+      assert.equal(args.frameId, frameId);
+      if (operation === 'click') {
+        assert.deepEqual(Object.keys(args).sort(), ['frameId', 'x', 'y']);
+        if (page === 'slide') {
+          toggles.push(selected);
+          if (delayedPublication && toggles.length === 1) oldStates = new Map(states);
+          states.set(selected, !states.get(selected));
+          const other = stack.find(id => id !== selected);
+          if (neighborAt === toggles.length) states.set(other, !states.get(other));
+          if (badOrder) stack.reverse();
+          page = 'editor';
+          if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
+        } else if (page === 'editor' && seenLabel === slideMenu) {
+          counts.menus++;
+          page = 'slide';
+        } else page = { editor: 'file', file: 'download' }[page];
+        return identity();
+      }
+      assert.equal(operation, 'download-attachment');
+      assert.equal(page, 'download');
+      page = 'editor';
+      const pptxStates = oldStates ?? states;
+      oldStates = undefined;
+      const bytes = fixtureArchive({
+        'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="older"/><p:sldId r:id="later"/></p:sldIdLst></p:presentation>',
+        'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="older" Type="ooxml/slide" Target="slides/slide2.xml"/>'
+          + '<Relationship Id="later" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
+        'ppt/slides/slide2.xml': `<p:sld show="${invalidExport ? 'unknown' : Number(!pptxStates.get(stack[0]))}"/>`,
+        'ppt/slides/slide1.xml': `<p:sld show="${Number(!pptxStates.get(stack[1]))}"/>`,
+      });
+      const filePath = join(directory, 'skip-' + ++counts.downloads + '.pptx');
+      await writeFile(filePath, bytes);
+      return { ...identity(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex'),
+        mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+    }
+    host.useBrowser(perform);
+    return { toggles, counts, states };
+  }
+  for (const locale of ['ru', 'en']) {
+    const browser = fixture({ locale, lostReply: true, delayedPublication: locale === 'ru' });
+    assert.deepEqual(await run(), { schemaVersion: 1, state: 'ready', url: presentationUrl, outcome: 'verified',
+      verification: 'native_slide_order_and_pptx_skip_states', batch: { requested: 3, verified: 3, updated: [
+        { objectId: 'second', url: link('second'), isSkipped: true, changed: true },
+        { objectId: 'second', url: link('second'), isSkipped: true, changed: false },
+        { objectId: 'first', url: link('first'), isSkipped: false, changed: true },
+      ] } });
+    assert.deepEqual(browser.toggles, ['second', 'first']);
+    assert.deepEqual(browser.counts, { downloads: locale === 'ru' ? 4 : 3, menus: 2 });
+  }
+  const noop = fixture();
+  assert.equal((await run({ ...input, requests: [step('first', true)] })).batch.updated[0].changed, false);
+  assert.deepEqual(noop.counts, { downloads: 1, menus: 0 });
+  const wrongPlan = fixture();
+  assert.equal((await run({ ...input, requests: [step('second', true), step('wrong-slide', true)] })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.deepEqual(wrongPlan.counts, { downloads: 0, menus: 0 });
+  for (const [options, code] of [[{ ambiguousItem: true }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ wrongMenuTarget: true }, 'EDITORS_TARGET_UNVERIFIED'], [{ invalidExport: true }, 'EDITORS_EXPORT_UNVERIFIED']]) {
+    const denied = fixture(options);
+    const result = await run();
+    assert.equal(result.code, code);
+    assert.deepEqual(denied.toggles, []);
+  }
+  for (const options of [{ neighborAt: 1 }, { badOrder: true }]) {
+    const conflict = fixture(options);
+    const result = await run();
+    assert.equal(result.code, 'EDITORS_ACTION_UNKNOWN');
+    assert.equal(result.reference, link('second'));
+    assert.equal(result.batch.verified, 0);
+    assert.deepEqual(conflict.toggles, ['second']);
+  }
+  const partial = fixture({ neighborAt: 2 });
+  const stopped = await run({ ...input, requests: [...input.requests, step('first', true)] });
+  assert.equal(stopped.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(stopped.reference, link('first'));
+  assert.deepEqual(stopped.batch, { requested: 4, verified: 2, stoppedAt: 3, stepOutcome: 'unknown', updated: [
+    { objectId: 'second', url: link('second'), isSkipped: true, changed: true },
+    { objectId: 'second', url: link('second'), isSkipped: true, changed: false },
+  ] });
+  assert.deepEqual(partial.toggles, ['second', 'first']);
+
+});
+
 test('native slide links map to PPTX positions only while the browser order is unchanged', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editors-slide-identity-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

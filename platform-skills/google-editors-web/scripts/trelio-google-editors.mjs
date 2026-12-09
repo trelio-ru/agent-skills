@@ -56,7 +56,7 @@ const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
 const sheetAddressCommands = ['write-sheet-formula', 'write-sheet-formulas', 'insert-sheet-rows', 'insert-sheet-columns',
   'format-sheet-range', 'bulk-update-file-comments', 'batch-update-spreadsheet'];
 const privateInputCommands = [...clipboardCommands, ...sheetAddressCommands, 'replace-document-text-batch', 'delete-document-range', 'insert-document-text', 'search-sheet-rows',
-  'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides'];
+  'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides', 'batch-update-presentation'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-manual': { url: 'string' },
@@ -219,7 +219,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && (!originalAttachment || host.VISUAL_SVG_THUMBNAIL_API !== 'trelio.visual-svg-thumbnail/v1'))) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'insert-presentation-slides' && !slideReference
+    if (operation === 'batch-update-presentation' && (!slideReference || !orderedItemsEnabled && !legacySlideMap)
+      || operation === 'insert-presentation-slides' && !slideReference
       || operation === 'read-presentation-structure' && (parsed.spec.slideId !== undefined || parsed.spec.includeSlideIds)
         && (!slideReference || !orderedItemsEnabled && !legacySlideMap)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
