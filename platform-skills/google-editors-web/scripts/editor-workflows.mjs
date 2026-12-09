@@ -3,7 +3,7 @@ import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, p
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
   exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize, exportedPresentationStructure,
-  exportedDefaultInsertionLayout,
+  exportedBlankSlideLayouts, exportedDefaultInsertionLayout,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1039,6 +1039,43 @@ function parseConnectorDocumentBatch({ document_id: id, document_url: url, reque
   return { ...target, replaceAll: true, documentTabScope: tabId ? 'current' : 'all' };
 }
 
+function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, requests,
+  image_uris: imageUris, write_control: writeControl, ...extra }) {
+  if (Object.keys(extra).length || !Array.isArray(requests) || !requests.length || requests.length > 20
+    || id != null && (typeof id !== 'string' || !nativeFileId.test(id)) || url != null && typeof url !== 'string'
+    || imageUris != null && !Array.isArray(imageUris)
+    || writeControl != null && !batchRecord(writeControl, ['requiredRevisionId'])) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  if (imageUris?.length || writeControl?.requiredRevisionId != null) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_plan');
+  }
+  const reference = url ?? id;
+  if (reference == null) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const link = editorLink(connectorPresentationSource(reference), 'presentation');
+  if (id != null && id !== link.id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  const insertions = requests.map(request => {
+    if (!batchRecord(request, ['createSlide'])
+      || !batchRecord(request.createSlide, ['insertionIndex', 'objectId', 'slideLayoutReference', 'placeholderIdMappings'])) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const { insertionIndex, objectId, slideLayoutReference: layout, placeholderIdMappings: placeholders } = request.createSlide;
+    if (insertionIndex != null && !batchIndex(insertionIndex) || objectId != null && typeof objectId !== 'string'
+      || placeholders != null && !Array.isArray(placeholders)
+      || layout != null && (!batchRecord(layout, ['predefinedLayout', 'layoutId'])
+        || Object.keys(layout).length !== 1 || typeof Object.values(layout)[0] !== 'string')) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    // Google assigns IDs in the toolbar flow. Only the API's default
+    // BLANK, or explicit BLANK, can be proven using the preceding layout.
+    if (insertionIndex === 0 || objectId || placeholders?.length || layout != null && layout.predefinedLayout !== 'BLANK') {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_plan');
+    }
+    return { insertionIndex: insertionIndex ?? undefined };
+  });
+  return { ...link, insertions, requireBlankLayout: true };
+}
+
 export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
@@ -1047,6 +1084,8 @@ export function parseWorkflow(name, raw) {
     'include_conditional_format_rules'].some(key => Object.hasOwn(spec, key))) {
     return parseConnectorWorkbookMetadata(spec);
   }
+  if (name === 'insert-presentation-slides' && ['requests', 'presentation_id', 'presentation_url', 'image_uris', 'write_control']
+    .some(field => Object.hasOwn(spec, field))) return parseConnectorSlideBatch(spec);
   if (name === 'replace-document-text-batch' && Object.hasOwn(spec, 'requests')) return parseConnectorDocumentBatch(spec);
   const connectorDocument = ['document_url', 'document_id', 'tab_id'].some(key => Object.hasOwn(spec, key));
   const connectorDocumentText = connectorDocument && (name === 'read-document' || name === 'read-document-section');
@@ -6584,7 +6623,7 @@ async function findNewSlideButton(editor) {
   throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
-async function insertOneSlide(editor, before, position) {
+async function insertOneSlide(editor, before, position, orderedItems) {
   editor.stage = 'slide_insert_anchor';
   const anchor = before.slideIds[position - 1];
   const target = `${editor.url}#slide=id.${anchor}`;
@@ -6593,7 +6632,7 @@ async function insertOneSlide(editor, before, position) {
     navigation.hash = `slide=id.${anchor}`;
     await editor.navigate(navigation.href, { knownEditor: true });
   }
-  const anchored = (await observeSlideOrder(editor)).googleSlideMap;
+  const anchored = (await observeSlideOrder(editor, 0, orderedItems)).googleSlideMap;
   if (!sameSlideStack(anchored, before) || anchored.selectedId !== anchor) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
@@ -6617,9 +6656,9 @@ async function insertOneSlide(editor, before, position) {
   try {
     for (const wait of [0, 250, 750, 1500]) {
       if (wait) await delay(wait);
-      const first = await observeSlideOrder(editor);
+      const first = await observeSlideOrder(editor, 0, orderedItems);
       if (sameSlideStack(first.googleSlideMap, before) && first.googleSlideMap.selectedId === anchor) continue;
-      const after = await readSlideOrder(editor, first);
+      const after = await readSlideOrder(editor, first, { orderedItems });
       const created = insertedId(after);
       // Google can draw the updated filmstrip before moving the selection
       // off the anchor. Allow that transition to settle using reads alone.
@@ -6637,7 +6676,7 @@ async function insertOneSlide(editor, before, position) {
         const deck = new URL(editor.navigationUrl ?? editor.url);
         deck.hash = '';
         await editor.navigate(deck.href, { knownEditor: true });
-        const after = await readSlideOrder(editor);
+        const after = await readSlideOrder(editor, undefined, { orderedItems });
         if (insertedId(after) === selectedByClick) return { order: after, slideId: selectedByClick };
       } catch (readError) { browser ??= readError?.browser; }
     }
@@ -6647,31 +6686,85 @@ async function insertOneSlide(editor, before, position) {
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', browser);
 }
 
-async function insertPresentationSlides(editor, spec) {
+async function exportVerifiedSlides(editor, order, orderedItems) {
+  const archive = await officeExport(editor, 'pptx');
+  // Check that the selected slide and the hash of the whole native filmstrip
+  // still describe this export before using its positional relationships.
+  const after = await observeSlideOrder(editor, 0, orderedItems);
+  if (after.documentReference !== `${editor.url}#slide=id.${order.selectedId}` || !sameSlideStack(after.googleSlideMap, order)
+    || after.googleSlideMap.selectedId !== order.selectedId) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  return archive;
+}
+
+async function observeBlankSlideLayouts(editor, order, orderedItems) {
+  try {
+    const archive = await exportVerifiedSlides(editor, order, orderedItems);
+    return exportedBlankSlideLayouts(archive, order.total);
+  } catch (error) {
+    if (error instanceof EditorFailure) throw error;
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
+}
+
+async function insertPresentationSlides(editor, spec, orderedItemsEnabled) {
   editor.stage = 'slide_order';
-  let order = await readSlideOrder(editor);
+  const orderedItems = spec.requireBlankLayout && orderedItemsEnabled;
+  let order = await readSlideOrder(editor, undefined, { orderedItems });
   const report = { requested: spec.insertions.length, verified: 0, inserted: [] };
   const failStep = (cause, index) => Object.assign(new EditorFailure(cause.code, cause.stage,
     report.verified && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome, cause.browser),
-  { batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
+  { batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome }, reference: cause.reference });
   const positions = spec.insertions.map(({ insertionIndex }, index) => {
     const size = order.total + index;
     const position = insertionIndex ?? size;
     if (position > size) throw failStep(new EditorFailure('EDITORS_RANGE_INVALID', 'slide_insert_plan'), index);
+    if (position === 0) throw failStep(new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_plan'), index);
     return position;
   });
+  let layouts;
+  if (spec.requireBlankLayout) {
+    editor.stage = 'slide_insert_layout';
+    try { layouts = await observeBlankSlideLayouts(editor, order, orderedItems); }
+    catch (error) { throw failStep(error, 0); }
+    // Model the sequence before the first write. A prior insertion can
+    // become the anchor of a later insertion in the same request.
+    const planned = [...layouts];
+    for (const [index, position] of positions.entries()) {
+      const predecessor = planned[position - 1];
+      if (!predecessor) throw failStep(new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage), index);
+      planned.splice(position, 0, predecessor);
+    }
+  }
   for (const [index, position] of positions.entries()) {
     try {
-      const step = await insertOneSlide(editor, order, position);
+      // Each post-write export also supplies the evidence for the next step.
+      if (layouts && !layouts[position - 1]) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_layout');
+      const step = await insertOneSlide(editor, order, position, orderedItems);
       order = step.order;
-      report.inserted.push({ slideId: step.slideId, insertionIndex: position, url: `${spec.url}#slide=id.${step.slideId}` });
+      const url = `${spec.url}#slide=id.${step.slideId}`;
+      if (spec.requireBlankLayout) {
+        editor.stage = 'slide_insert_layout';
+        try {
+          layouts = await observeBlankSlideLayouts(editor, order, orderedItems);
+          const inserted = layouts[position];
+          if (!inserted?.empty || inserted.layout !== layouts[position - 1]?.layout) {
+            throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+          }
+        } catch (error) {
+          // The slide exists at a verified native address, but the result
+          // cannot certify BLANK. Never send another New Slide click.
+          throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), { reference: url });
+        }
+      }
+      report.inserted.push({ slideId: step.slideId, insertionIndex: position, url });
       report.verified++;
     } catch (error) {
       const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
       throw failStep(cause, index);
     }
   }
-  return { url: spec.url, outcome: 'verified', verification: 'native_slide_order', batch: report };
+  return { url: spec.url, outcome: 'verified',
+    verification: spec.requireBlankLayout ? 'native_slide_order_and_pptx_blank_layout' : 'native_slide_order', batch: report };
 }
 
 async function readPresentationStructure(editor, spec, orderedItems) {
@@ -6699,14 +6792,7 @@ async function readPresentationStructure(editor, spec, orderedItems) {
   }
   const position = spec.slideId === undefined ? spec.slide : activePosition;
   editor.stage = 'document_read';
-  const archive = await officeExport(editor, 'pptx');
-  // The host hashes the entire visible order before paging. The same
-  // selection and native link must still identify the export's slide.
-  const after = await observeSlideOrder(editor, 0, orderedItems);
-  if (after.documentReference !== documentReference || !sameSlideStack(after.googleSlideMap, order)
-    || after.googleSlideMap.selectedId !== order.selectedId) {
-    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
-  }
+  const archive = await exportVerifiedSlides(editor, order, orderedItems);
   const items = exportedPresentationStructure(archive, position, spec.view, order.total);
   function* withGoogleIds() {
     for (const item of items) {
@@ -7043,7 +7129,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'insert-presentation-slides') {
     await editor.openExactEditor(true);
-    return insertPresentationSlides(editor, spec);
+    return insertPresentationSlides(editor, spec, orderedItemsEnabled);
   }
   if (name === 'bulk-update-file-comments') {
     await editor.openExactEditor();

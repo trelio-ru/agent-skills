@@ -1872,6 +1872,159 @@ test('ordered Slides insertions use one button click per verified anchor and ret
   assert.deepEqual(changed.anchorHistory, ['second']);
 });
 
+test('protected connector createSlide verifies blank layout and native identity without repeating edits', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'blank-slide-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const command = 'insert-presentation-slides';
+  const id = 'synthetic_slide_batch_123';
+  const deck = `https://docs.google.com/presentation/d/${id}/edit`;
+  const reference = slide => `${deck}#slide=id.${slide}`;
+  const makeSlide = (spec = {}) => ({ createSlide: spec });
+  const input = { presentation_id: id, requests: [makeSlide(), makeSlide({ insertionIndex: 2,
+    slideLayoutReference: { predefinedLayout: 'BLANK' } })] };
+  const fakeHost = join(directory, 'protected-host.mjs');
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'LABELLED_BUTTON', 'ORDERED_ITEMS'];
+  await writeFile(fakeHost, markers.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      export let runVisualSession;
+      export function useBrowser(perform) { runVisualSession = perform; }
+      export async function readSkillInput(stdin) {
+        let body = '';
+        for await (const chunk of stdin) body += chunk;
+        return JSON.parse(body);
+      }
+    `);
+  const hostUrl = pathToFileURL(fakeHost).href;
+  const host = await import(hostUrl);
+  const run = spec => runEditors([command, '--input-stdin'], { TRELIO_SKILL_ID: 'google-editors-web',
+    TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl,
+  }, Readable.from([JSON.stringify(spec)]));
+  host.useBrowser(() => assert.fail('unsupported requests must fail before Chromium'));
+  const parse = spec => parseWorkflow(command, JSON.stringify(spec));
+  const sharedLink = `${deck}?resourcekey=0-shared#slide=id.second`;
+  assert.equal(parse({ ...input, presentation_url: sharedLink }).navigationUrl, sharedLink);
+  assert.deepEqual(parse({ presentation_url: id, requests: input.requests }), parse(input));
+  assert.equal((await run({ ...input, presentation_url: deck.replace(id, 'synthetic_other_deck_1') })).code, 'EDITORS_TARGET_INVALID');
+  for (const spec of [makeSlide({ insertionIndex: 0 }), makeSlide({ objectId: 'provided_id' }),
+    makeSlide({ slideLayoutReference: { predefinedLayout: 'TITLE' } }),
+    makeSlide({ slideLayoutReference: { layoutId: 'native_layout' } }),
+    makeSlide({ placeholderIdMappings: [{ objectId: 'provided_placeholder' }] })]) {
+    assert.equal((await run({ ...input, requests: [input.requests[0], spec] })).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  assert.equal((await run({ ...input, write_control: { requiredRevisionId: 'now' } })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await run({ ...input, requests: [makeSlide(), { deleteObject: { objectId: 'existing' } }] })).code, 'EDITORS_SPEC_INVALID');
+
+  function fixture({ nonblank = false, secondBlank = false, newShape = false, lostReply = false, reordered = false } = {}) {
+    const stack = [{ id: 'first', layout: nonblank ? 2 : 1, shape: true }, { id: 'second', layout: 1, shape: true }];
+    const writes = [], counters = { downloads: 0, browserCalls: 0 };
+    let target = stack[1], page = 'editor', serial = 0, frameId;
+    const identity = () => ({ state: 'ready', sessionId: 'blank-slide-browser', documentReference: reference(target.id) });
+    const relation = (kind, position, path) => `<Relationship Id="r${position}" Type="ooxml/${kind}" Target="${path}"/>`;
+    const relationships = (...parts) => '<Relationships>' + parts.join('') + '</Relationships>';
+    const tree = shape => '<p:cSld><p:spTree><p:nvGrpSpPr/><p:grpSpPr/>' + (shape ? '<p:sp/>' : '') + '</p:spTree></p:cSld>';
+    function pptx() {
+      const files = {
+        'ppt/presentation.xml': '<p:presentation><p:sldIdLst>' + stack.map((_, n) => `<p:sldId r:id="r${n + 1}"/>`).join('')
+          + '</p:sldIdLst></p:presentation>',
+        'ppt/_rels/presentation.xml.rels': relationships(...stack.map((_, n) => relation('slide', n + 1, `slides/slide${n + 1}.xml`))),
+        'ppt/slideMasters/slideMaster1.xml': '<p:sldMaster><p:sldLayoutIdLst><p:sldLayoutId r:id="r1"/>'
+          + '<p:sldLayoutId r:id="r2"/></p:sldLayoutIdLst></p:sldMaster>',
+        'ppt/slideMasters/_rels/slideMaster1.xml.rels': relationships(relation('slideLayout', 1, '../slideLayouts/slideLayout1.xml'),
+          relation('slideLayout', 2, '../slideLayouts/slideLayout2.xml')),
+      };
+      for (const layout of [1, 2]) {
+        files[`ppt/slideLayouts/slideLayout${layout}.xml`] = `<p:sldLayout type="${layout === 1 || secondBlank ? 'blank' : 'title'}">`
+          + tree(false) + '</p:sldLayout>';
+        files[`ppt/slideLayouts/_rels/slideLayout${layout}.xml.rels`] = relationships(relation('slideMaster', 1, '../slideMasters/slideMaster1.xml'));
+      }
+      for (const [n, slide] of stack.entries()) {
+        files[`ppt/slides/slide${n + 1}.xml`] = '<p:sld>' + tree(slide.shape) + '</p:sld>';
+        files[`ppt/slides/_rels/slide${n + 1}.xml.rels`] = relationships(relation('slideLayout', 1, `../slideLayouts/slideLayout${slide.layout}.xml`));
+      }
+      return fixtureArchive(files);
+    }
+    async function perform({ operation, args, referenceRoutes }) {
+      counters.browserCalls++;
+      if (operation === 'navigate') {
+        const slide = new URL(args.url).hash.slice('#slide=id.'.length);
+        target = slide ? stack.find(entry => entry.id === slide) : stack[1];
+        return identity();
+      }
+      if (operation === 'read-text') {
+        assert.ok(!args.readGoogleSlideMap, 'New connector flow uses generic signed order when available');
+        frameId = 'layout-frame-' + ++serial;
+        if (args.readOrderedItems) {
+          assert.ok(referenceRoutes.some(route => route.selector === 'slide' && route.orderedItems));
+          const ids = stack.map(slide => slide.id);
+          return { ...identity(), frameId, nextOffset: null, orderedItems: { ids, offset: args.offset, total: ids.length,
+            selectedId: target.id, orderSha256: createHash('sha256').update(JSON.stringify(ids)).digest('hex') } };
+        }
+        const controls = {
+          editor: [{ role: 'menuitem', label: 'Файл', x: 1, y: 1 }, { role: 'button', label: 'Nueva diapositiva (Ctrl+M)', x: 7, y: 8 }],
+          file: [{ role: 'menuitem', label: 'Скачать ►', x: 1, y: 1 }],
+          download: [{ role: 'menuitem', label: 'Microsoft PowerPoint (.ppt x )', x: 1, y: 1 }],
+        }[page];
+        return { ...identity(), kind: 'trelio.browser-text/v1', title: 'Deck - Google Slides', frameId, controls,
+          scanLimited: false, nextControlsOffset: null, nextOffset: null };
+      }
+      assert.equal(args.frameId, frameId);
+      if (operation === 'click') {
+        if (args.expectedButtonLabel) {
+          assert.equal(args.expectedButtonLabel, 'Nueva diapositiva (Ctrl+M)');
+          assert.equal(page, 'editor');
+          writes.push(target.id);
+          const created = { id: 'new-' + writes.length, layout: target.layout, shape: newShape };
+          stack.splice(stack.indexOf(target) + 1, 0, created);
+          if (reordered) stack.reverse();
+          target = created;
+          if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
+        } else page = { editor: 'file', file: 'download' }[page];
+        return identity();
+      }
+      assert.equal(operation, 'download-attachment');
+      assert.equal(page, 'download');
+      page = 'editor';
+      const filePath = join(directory, 'blank-' + ++counters.downloads + '.pptx');
+      const bytes = pptx();
+      await writeFile(filePath, bytes);
+      return { ...identity(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex'),
+        mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+    }
+    host.useBrowser(perform);
+    return { writes, counters };
+  }
+  const ok = fixture({ lostReply: true });
+  const result = await run(input);
+  assert.equal(result.state, 'ready');
+  assert.equal(result.verification, 'native_slide_order_and_pptx_blank_layout');
+  assert.deepEqual(result.batch, { requested: 2, verified: 2, inserted: [
+    { slideId: 'new-1', insertionIndex: 2, url: reference('new-1') },
+    { slideId: 'new-2', insertionIndex: 2, url: reference('new-2') },
+  ] });
+  assert.deepEqual(ok.writes, ['second', 'second']);
+  assert.equal(ok.counters.downloads, 3);
+
+  const nonblank = fixture({ nonblank: true });
+  const denied = await run({ ...input, requests: [makeSlide(), makeSlide({ insertionIndex: 1 })] });
+  assert.equal(denied.code, 'EDITORS_UI_UNSUPPORTED');
+  assert.deepEqual(denied.batch, { requested: 2, verified: 0, inserted: [], stoppedAt: 2, stepOutcome: 'not_dispatched' });
+  assert.deepEqual(nonblank.writes, []);
+  const ambiguous = fixture({ secondBlank: true });
+  assert.equal((await run(input)).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.deepEqual(ambiguous.writes, []);
+  const wrongResult = fixture({ newShape: true });
+  const unknown = await run(input);
+  assert.equal(unknown.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(unknown.reference, reference('new-1'));
+  assert.equal(unknown.batch.verified, 0);
+  assert.deepEqual(wrongResult.writes, ['second']);
+  const reordered = fixture({ reordered: true });
+  assert.equal((await run(input)).code, 'EDITORS_ACTION_UNKNOWN');
+  assert.deepEqual(reordered.writes, ['second']);
+});
+
 test('native slide links map to PPTX positions only while the browser order is unchanged', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editors-slide-identity-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -217,7 +217,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && (!originalAttachment || host.VISUAL_SVG_THUMBNAIL_API !== 'trelio.visual-svg-thumbnail/v1'))) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'insert-presentation-slides' && (!slideReference || !legacySlideMap)
+    if (operation === 'insert-presentation-slides' && !slideReference
       || operation === 'read-presentation-structure' && (parsed.spec.slideId !== undefined || parsed.spec.includeSlideIds)
         && (!slideReference || !orderedItemsEnabled && !legacySlideMap)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
@@ -246,6 +246,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         throw new EditorFailure('EDITORS_SPEC_INVALID');
       }
       parsed.spec = parseWorkflow(operation, JSON.stringify(input));
+    }
+    if (operation === 'insert-presentation-slides'
+      && !legacySlideMap && !(parsed.spec.requireBlankLayout && orderedItemsEnabled)) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const embeddedText = !guest && host.VISUAL_EMBEDDED_TEXT_API === 'trelio.visual-embedded-text/v1';
     const embeddedInput = !guest && host.VISUAL_EMBEDDED_CONTROL_INPUT_API === 'trelio.visual-embedded-control-input/v1';

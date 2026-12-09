@@ -68,11 +68,11 @@
 `export-file` — `pptx`, `odp`, `pdf` через меню Google.
 `export-slide-thumbnail` — PNG по `#slide=id.<objectId>` со сверкой ID.
 
-`insert-presentation-slides --input-stdin` получает `{url, insertions}` в
-`parameters.skillInput`. Шаг — `{insertionIndex?}`. Индекс с нуля задаёт позицию
-после хотя бы одного слайда, без индекса вставка идёт в конец. До 20 шагов
-по порядку, с макетом Google. Сверяются все прежние ID и новый ID каждого
-шага. При сбое используй `batch`. После `unknown` сначала перечитай файл.
+`insert-presentation-slides --input-stdin` принимает `{url,insertions}` либо
+`{presentation_id|presentation_url,requests:[{createSlide:{insertionIndex?}}]}`.
+До 20. Без индекса — в конец, индекс с 1 — позиция после слайда. `createSlide`
+поддерживает `BLANK` при совпадении макета по PPTX. Сверяй новые ID из `batch`.
+После `unknown` перечитай файл.
 
 ## Готовые команды
 

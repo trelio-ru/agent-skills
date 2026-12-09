@@ -1596,8 +1596,7 @@ export function exportedPresentationPageSize(archive) {
   return { width: { magnitude: width, unit: 'EMU' }, height: { magnitude: height, unit: 'EMU' } };
 }
 
-export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {
-  const read = openOfficeParts(archive);
+function* presentationSlideParts(read, slide, expectedCount) {
   const links = byRelationship(relationshipRecords(read, 'ppt/_rels/presentation.xml.rels'), 'slide', 'ppt',
     /^\/?(?:ppt\/)?slides\/slide[1-9]\d*\.xml$/u);
   const main = first(read('ppt/presentation.xml'), 'p:presentation');
@@ -1609,22 +1608,29 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
     if (slide !== undefined && slide !== index + 1) continue;
     const file = links.get(id['r:id']);
     if (!file) invalid();
+    yield { slide: index + 1, file };
+  }
+}
+
+export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {
+  const read = openOfficeParts(archive);
+  for (const { slide: position, file } of presentationSlideParts(read, slide, expectedCount)) {
     const xml = read(file);
     if (view === 'elements') {
-      yield* exportedSlideElements(slideShapeTree(xml, 'p:sld'), index + 1);
+      yield* exportedSlideElements(slideShapeTree(xml, 'p:sld'), position);
       continue;
     }
     if (view === 'properties') {
-      yield { slide: index + 1, ...exportedSlideProperties(read, file, xml) };
+      yield { slide: position, ...exportedSlideProperties(read, file, xml) };
       continue;
     }
     if (view === 'layout') {
-      yield { slide: index + 1, layout: exportedSlideLayout(read, file) };
+      yield { slide: position, layout: exportedSlideLayout(read, file) };
       continue;
     }
     const paragraphs = [...xml.matchAll(/<a:p(?=[\s>])[^<>]*>([\s\S]*?)<\/a:p>/gu)].map(match => slideText(match[1]));
     const title = exportedSlideTitle(read, file, xml) ?? paragraphs.find(line => line.trim()) ?? '';
-    const header = { slide: index + 1, title };
+    const header = { slide: position, title };
     if (view === 'outline') yield header;
     else if (view === 'notes') yield { ...header, notesText: exportedSpeakerNotes(read, file) };
     else if (view === 'tables') {
@@ -1632,4 +1638,47 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
       yield { ...header, tables: drawingTables(xml, new Map(slideTableFrames(tree, tree?.contentOffset))) };
     } else yield { ...header, text: paragraphs.join('\n'), tables: drawingTables(xml) };
   }
+}
+
+// The toolbar clones the anchor's layout. Only a sole explicit blank
+// layout in that slide's master can witness the predefined BLANK request.
+// Part identities are compared within one archive and never published.
+export function exportedBlankSlideLayouts(archive, expectedCount) {
+  const read = openOfficeParts(archive), blankInMaster = new Map();
+  const masterPath = /^(?:\.\.\/|\/ppt\/)(slideMasters\/slideMaster[1-9]\d*\.xml)$/u;
+  const layoutPath = /^(?:\.\.\/|\/ppt\/)(slideLayouts\/slideLayout[1-9]\d*\.xml)$/u;
+  const noElements = tree => Boolean(tree) && children(tree.inner)
+    .every(node => ['p:nvGrpSpPr', 'p:grpSpPr', 'p:extLst'].includes(node.name));
+  function soleBlank(master) {
+    if (!blankInMaster.has(master)) {
+      const xml = first(read(master), 'p:sldMaster');
+      const list = nodes(first(xml?.inner ?? '', 'p:sldLayoutIdLst')?.inner ?? '', 'p:sldLayoutId');
+      const records = relationshipRecords(read, posix.join(posix.dirname(master), '_rels', posix.basename(master) + '.rels'));
+      const layouts = new Map(), seen = new Set(), candidates = [];
+      for (const { attributes: { Id, Type, Target, TargetMode } } of records) {
+        if (!Type?.endsWith('/slideLayout')) continue;
+        const match = layoutPath.exec(Target ?? '');
+        if (!Id || layouts.has(Id) || TargetMode && TargetMode !== 'Internal' || !match) invalid();
+        layouts.set(Id, 'ppt/' + match[1]);
+      }
+      for (const { attributes } of list) {
+        const part = layouts.get(attributes['r:id']);
+        if (!part || seen.has(part)) invalid();
+        seen.add(part);
+        const layout = read(part), root = first(layout, 'p:sldLayout');
+        if (!root || presentationRelatedPart(read, part, 'slideMaster', masterPath) !== master) invalid();
+        if (root.attributes.type === 'blank') candidates.push({ part, empty: noElements(slideShapeTree(layout, 'p:sldLayout')) });
+      }
+      blankInMaster.set(master, candidates.length === 1 && candidates[0].empty ? candidates[0].part : null);
+    }
+    return blankInMaster.get(master);
+  }
+  const slides = [...presentationSlideParts(read, undefined, expectedCount)];
+  if (new Set(slides.map(({ file }) => file)).size !== slides.length) invalid();
+  return slides.map(({ file }) => {
+    const layout = slideLayoutPart(read, file);
+    const master = layout && presentationRelatedPart(read, layout, 'slideMaster', masterPath);
+    return master && soleBlank(master) === layout
+      ? { layout, empty: noElements(slideShapeTree(read(file), 'p:sld')) } : null;
+  });
 }
