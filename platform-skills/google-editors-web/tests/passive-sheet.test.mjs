@@ -197,7 +197,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.ok(!descriptor.readOnlyCommands.some(args => args[0] === 'fetch-drive-file'));
   assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
     ['commands','guides','doctor','export-slide-thumbnail','inspect-file','get-document','select-sheet','read-sheet-range','find-sheet-rows','search-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
-      'read-drive-profile','list-shared-drives',
+      'read-drive-profile','list-shared-drives','prepare-delete-file',
       'read-presentation-structure','read-presentation-outline','read-workbook-structure','read-workbook-format-rules','read-workbook-charts','read-sheet-cells','list-drive-folder','list-drive-folder-items','list-drive-folder-page','resolve-drive-folder-item','download-drive-original','read-file-comments','list-file-revisions','select-file-revision','read-drive-metadata','search-drive','recent-drive-files','list-drive-file-versions','fetch-drive-file-version'].sort());
 
   // Feed the same materialized entrypoint an old and a new host. The old

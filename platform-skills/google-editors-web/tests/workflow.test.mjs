@@ -557,7 +557,7 @@ test('Trash workflow uses the exact file viewer and leaves an already trashed fi
     trashed: true, outcome: 'unchanged' });
 });
 
-test('Trash preflight reads the individual action for an exact ID among duplicate names', async () => {
+test('Trash preflight reads the individual action for an exact ID among duplicate names', async t => {
   const command = 'read-drive-metadata';
   const id = 'synthetic_document_1234';
   const viewer = `https://drive.google.com/file/d/${id}/view`;
@@ -567,13 +567,15 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
   assert.equal(spec.url, viewer);
   assert.throws(() => parser(command, { url: 'https://drive.google.com/drive/folders/synthetic_folder_1234', view: 'trash' }),
     /EDITORS_TARGET_INVALID/u);
-  const fixture = ({ menuOnly = false, foreign = false, noAction = false, liveFile = false } = {}) => {
+  const fixture = ({ menuOnly = false, foreign = false, noAction = false, liveFile = false, disabled = false,
+    emptyTrashOnly = false, wrongId = false, resourceKey } = {}) => {
     let stage = 'viewer', selected, menuOpen = false, nonce = 0;
     const calls = [];
     async function perform(op, args) {
       if (op === 'navigate') {
-        assert.equal(args.url, stage === 'viewer' && !calls.length ? viewer : trash);
-        stage = args.url === viewer ? 'viewer' : 'trash';
+        assert.equal(args.url, stage === 'viewer' && !calls.length
+          ? viewer + (resourceKey ? '?resourcekey=' + resourceKey : '') : trash);
+        stage = args.url === trash ? 'trash' : 'viewer';
       }
       const state = { state: 'ready', sessionId: 'native-trash', frameId: String(++nonce), scanLimited: false,
         nextControlsOffset: null, controls: [], text: '' };
@@ -606,13 +608,15 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
       }
       if (!args.controlMatch) return list;
       assert.deepEqual(args.controlMatch.requiredSelection, { role: 'row', attribute: 'data-id', value: id });
-      if (selected !== 2 || noAction) return list;
+      if (selected !== 2 || noAction || wrongId) return list;
       const { role, labels } = args.controlMatch;
       assert.ok(!labels.some(label => /empty|очистить/iu.test(label)));
       const choice = (label, x) => ({ ...list, controls: [{ role, label, x, y: 50 }] });
-      if (!menuOnly && role === 'button' && labels.includes('Delete forever')) return choice('Delete forever', 900);
+      if (emptyTrashOnly) return choice('Empty trash', 900);
       if (menuOnly && role === 'button' && labels.includes('More actions')) return choice('More actions', 95);
-      if (menuOpen && role === 'menuitem' && labels.includes('Delete forever')) return choice('Delete forever', 900);
+      // Real controlMatch omits disabled controls from the projected frame.
+      if (!disabled && (menuOnly ? menuOpen && role === 'menuitem' : role === 'button')
+        && labels.includes('Delete forever')) return choice('Delete forever', 900);
       return list;
     }
     return { calls, perform };
@@ -633,6 +637,75 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
   const old = run({ capability: false });
   await assert.rejects(old.result, /EDITORS_HOST_UPGRADE_REQUIRED/u);
   assert.deepEqual(old.calls, []);
+
+  const preparation = 'prepare-delete-file';
+  const directory = await mkdtemp(join(tmpdir(), 'editor-drive-delete-preflight-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const policy = JSON.parse(await readFile(join(directory, 'trelio-assistant-execution.json'), 'utf8'));
+  for (const list of [policy.taskCommands, policy.readOnlyCommands]) {
+    assert.ok(list.some(entry => entry.length === 1 && entry[0] === preparation));
+    assert.ok(!list.some(entry => entry[0] === 'delete-file'));
+  }
+  const protectedInput = JSON.parse(await readFile(join(directory, 'trelio-skill-input.json'), 'utf8'));
+  assert.ok(protectedInput.commands.some(rule => rule.prefix[0] === preparation && rule.kind === 'json'));
+  const commonFeatures = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS'];
+  const declarations = features => features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
+  const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
+  const oldUrl = pathToFileURL(join(directory, 'old.mjs')).href;
+  const stdinUrl = pathToFileURL(join(directory, 'stdin.mjs')).href;
+  await writeFile(new URL(hostUrl), declarations([...commonFeatures, 'SELECTED_CONTROL_MATCH']) + `
+    let perform;
+    export function useFixture(value) { perform = value; }
+    export function runVisualSession({ operation, args }) { return perform(operation, args); }
+  `);
+  await writeFile(new URL(oldUrl), declarations(commonFeatures) +
+    '\nexport function runVisualSession() { throw new Error("old host should receive no operation"); }');
+  await writeFile(new URL(stdinUrl), `
+    export async function readSkillInput(stdin) { let text = ''; for await (const chunk of stdin) text += chunk; return JSON.parse(text); }
+  `);
+  const host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+    TRELIO_BROWSER_SESSION_MODULE_URL: stdinUrl };
+  const prepare = (spec, extra = {}) => packaged.runEditors([preparation, '--input-stdin'], { ...env, ...extra },
+    Readable.from([JSON.stringify(spec)]));
+  assert.equal((await packaged.runEditors([preparation, '--spec', JSON.stringify({ url: docUrl })], env)).code,
+    'EDITORS_COMMAND_INVALID');
+  assert.equal((await packaged.runEditors(['delete-file', '--input-stdin'], env)).code, 'EDITORS_COMMAND_INVALID');
+  assert.equal((await prepare({ url: docUrl }, { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.equal((await prepare({ url: docUrl }, { TRELIO_VISUAL_SESSION_MODULE_URL: oldUrl })).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  for (const [input, code] of [
+    [{ url: docUrl, confirmed: true }, 'EDITORS_SPEC_INVALID'], [{ url: 123 }, 'EDITORS_SPEC_INVALID'],
+    [{ url: id }, 'EDITORS_TARGET_INVALID'], [{ url: 'https://example.test/' }, 'EDITORS_TARGET_INVALID'],
+    [{ url: `https://drive.google.com/open?id=${id}&id=synthetic_other_1234` }, 'EDITORS_TARGET_INVALID'],
+    [{ url: 'https://drive.google.com/drive/folders/synthetic_folder_1234' }, 'EDITORS_TARGET_INVALID'],
+  ]) {
+    host.useFixture(() => assert.fail('invalid input reached Chromium'));
+    assert.equal((await prepare(input)).code, code);
+  }
+  const prepared = { schemaVersion: 1, state: 'ready', kind: 'document', url: docUrl, id, title: 'Fixture',
+    trashed: true, permanentDeleteControl: 'enabled', outcome: 'preflight_verified', confirmationRequired: true };
+  for (const menuOnly of [false, true]) {
+    const f = fixture({ menuOnly });
+    host.useFixture(f.perform);
+    assert.deepEqual(await prepare({ url: docUrl }), prepared);
+    assert.deepEqual(f.calls, ['navigate', 'read-text', 'select:1', 'select:2', ...(menuOnly ? ['more'] : [])]);
+  }
+  const resourceKey = 'synthetic_private_link_key';
+  const direct = fixture({ resourceKey });
+  host.useFixture(direct.perform);
+  assert.deepEqual(await prepare({ url: `https://drive.google.com/open?id=${id}&resourcekey=${resourceKey}` }),
+    { ...prepared, kind: 'drive-file', url: viewer });
+  for (const scenario of [{ foreign: true }, { wrongId: true }, { emptyTrashOnly: true },
+    { disabled: true }, { menuOnly: true, disabled: true }, { liveFile: true }]) {
+    const f = fixture(scenario);
+    host.useFixture(f.perform);
+    const receipt = await prepare({ url: docUrl });
+    assert.equal(receipt.code, scenario.menuOnly ? 'EDITORS_UI_UNSUPPORTED' : 'EDITORS_TARGET_UNVERIFIED');
+    assert.equal(receipt.outcome, 'not_dispatched');
+  }
 });
 
 test('Drive profile reads the current account link in the exact private page without input', async () => {

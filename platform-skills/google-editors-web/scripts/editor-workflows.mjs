@@ -496,7 +496,7 @@ export const workflowCommands = Object.freeze([
   'format-sheet-range',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'import-office-file', 'convert-office-file', 'move-drive-file',
-  'trash-drive-file',
+  'trash-drive-file', 'prepare-delete-file',
   'share-drive-file', 'verify-drive-share',
   'read-file-comments', 'bulk-update-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
@@ -1590,6 +1590,13 @@ export function parseWorkflow(name, raw) {
     }
     spec = { url: source, ...(title == null ? {} : { newTitle: title }),
       ...(parent == null ? {} : { destinationFolderUrl: parent }) };
+  }
+  if (name === 'prepare-delete-file') {
+    const { url, ...extra } = spec;
+    if (typeof url !== 'string' || Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const link = driveOrEditorLink(url);
+    if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return driveMetadataSpec(link);
   }
   if (name === 'read-drive-metadata' && Object.hasOwn(spec, 'fileId')) {
     const { fileId: url, fields, acknowledgeAbuse, ...extra } = spec;
@@ -7252,7 +7259,7 @@ async function readDriveViewerTrashState(viewer) {
   return { title, trashed: driveViewerShowsTrash(opened, title) };
 }
 
-async function readDriveTrashTarget(viewer, spec, selectedControlMatch) {
+async function readDriveTrashTarget(viewer, spec, selectedControlMatch, prepare) {
   viewer.stage = 'drive_trash_viewer';
   if (!selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', viewer.stage);
   const { title, trashed } = await readDriveViewerTrashState(viewer);
@@ -7291,7 +7298,11 @@ async function readDriveTrashTarget(viewer, spec, selectedControlMatch) {
         }
       }
       return { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title,
-        trashed: true, permanentDeleteControl: 'visible' };
+        trashed: true, permanentDeleteControl: prepare ? 'enabled' : 'visible',
+        // The host excludes disabled native controls from this observation.
+        // An enabled action proves only availability at this step.
+        // Do not return its frame or coordinates as a token for deletion.
+        ...(prepare ? { outcome: 'preflight_verified', confirmationRequired: true } : {}) };
     }
     cursor = page.nextCursor;
   } while (cursor);
@@ -8999,7 +9010,9 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'move-drive-file') return moveDriveFile(editor, spec, embeddedItemActions);
   if (name === 'trash-drive-file') return trashDriveFile(editor, spec, selectedControlMatch);
   if (name === 'remove-public-link-access') return removeDrivePublicLinkAccess(editor, labelledButton);
-  if (name === 'read-drive-metadata' && spec.view === 'trash') return readDriveTrashTarget(editor, spec, selectedControlMatch);
+  if (name === 'prepare-delete-file' || name === 'read-drive-metadata' && spec.view === 'trash') {
+    return readDriveTrashTarget(editor, spec, selectedControlMatch, name === 'prepare-delete-file');
+  }
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);
   if (name === 'download-drive-original') {

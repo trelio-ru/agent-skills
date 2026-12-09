@@ -57,7 +57,7 @@ const sheetAddressCommands = ['write-sheet-formula', 'write-sheet-formulas', 'in
   'format-sheet-range', 'bulk-update-file-comments', 'batch-update-spreadsheet'];
 const privateInputCommands = [...clipboardCommands, ...sheetAddressCommands, 'replace-document-text-batch', 'delete-document-range', 'insert-document-text', 'search-sheet-rows',
   'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides', 'batch-update-presentation',
-  'share-drive-file', 'verify-drive-share'];
+  'share-drive-file', 'verify-drive-share', 'prepare-delete-file'];
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   'open-manual': { url: 'string' },
@@ -79,7 +79,7 @@ const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'open-man
   'open-home', 'navigate', 'screenshot', 'read-text', 'scroll', 'inspect-file', 'find-document-text', 'read-sheet-range', 'find-sheet-rows', 'search-sheet-rows',
   'get-document', 'read-document', 'export-file', 'verify-drive-share', 'download-attachment', 'select-sheet', 'read-document-outline', 'read-document-section', 'read-sheet-formulas',
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
-  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata', 'remove-public-link-access',
+  'download-drive-original', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata', 'remove-public-link-access', 'prepare-delete-file',
   'list-drive-file-versions', 'fetch-drive-file-version',
   'read-drive-profile', 'list-shared-drives', 'read-sheet-cells', 'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts',
   ...driveRowCommands, ...driveCollectionCommands]);
@@ -330,7 +330,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const driveCollectionControls = exactDriveRows && captureCopyLink;
     const selectedControlMatch = host.VISUAL_SELECTED_CONTROL_MATCH_API === 'trelio.visual-selected-control-match/v1';
     const legacyDriveTrash = host.VISUAL_DRIVE_TRASH_FILE_API === 'trelio.visual-drive-trash-file/v1';
-    if (operation === 'read-drive-metadata' && parsed.spec.view === 'trash' && (!exactDriveRows || !selectedControlMatch)) {
+    if ((operation === 'prepare-delete-file' || operation === 'read-drive-metadata' && parsed.spec.view === 'trash')
+      && (!exactDriveRows || !selectedControlMatch)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'trash-drive-file' && (!exactDriveRows || !selectedControlMatch && !legacyDriveTrash)) {
