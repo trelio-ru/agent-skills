@@ -526,7 +526,7 @@ test('Sheets connector batches bind the native gid and stop after verified write
       rows: [{ values: [value({ formulaValue: '=A2+1' }), value({ stringValue: 'literal' })] }] } }] },
     { ...input, requests: [requests[0], { repeatCell: { ...requests[2].repeatCell, fields: 'userEnteredFormat' } }] },
     { ...input, requests: [requests[0], { updateCells: { fields,
-      range: { sheetId: 0, endRowIndex: 2, endColumnIndex: 2 }, rows: [{ values: [value({ numberValue: 1 })] }] } }] },
+      range: { sheetId: 0, endRowIndex: 2, endColumnIndex: 2 }, rows: [{ values: [value({ formulaValue: '=A1+1' })] }] } }] },
   ]) assert.throws(() => parse(invalid), { code: 'EDITORS_SPEC_INVALID' });
 
   const legacyRows = Array.from({ length: 680 }, (_, row) => ({ values: Array.from({ length: 11 }, (_, column) =>
@@ -632,6 +632,140 @@ test('Sheets connector batches bind the native gid and stop after verified write
       assert.deepEqual([pastes, clicks], [changed ? 2 : applied ? 1 : 0, 0]);
       assert.equal(external, mode === 'concurrent_before');
     }
+  });
+});
+
+test('Sheets updateCells clears uncovered literal positions with one bounded native paste', async t => {
+  const command = 'batch-update-spreadsheet';
+  const id = 'synthetic_ordered_clear_02';
+  const url = `https://docs.google.com/spreadsheets/d/${id}/edit#gid=8`;
+  const range = { sheetId: 8, startRowIndex: 1, startColumnIndex: 1, endRowIndex: 4, endColumnIndex: 4 };
+  const fields = 'userEnteredValue';
+  const write = userEnteredValue => ({ userEnteredValue });
+  const rows = [{ values: [write({ numberValue: 17 })] },
+    { values: [write({ boolValue: false }), {}, write({ stringValue: '=literal' })] }];
+  const update = { range, fields, rows };
+  const input = (...edits) => ({ spreadsheet_id: id, requests: edits.map(updateCells => ({ updateCells })) });
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-ordered-clear-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const fakeHost = join(directory, 'protected-host.mjs');
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
+  await writeFile(fakeHost, markers.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    export let runVisualSession;
+    export function useBrowser(perform) { runVisualSession = perform; }
+    export async function readSkillInput(stdin) { let body = ''; for await (const chunk of stdin) body += chunk; return JSON.parse(body); }
+  `);
+  const hostUrl = pathToFileURL(fakeHost);
+  const host = await import(hostUrl.href);
+  const run = (...edits) => runEditors([command, '--input-stdin'], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl.href,
+    TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl.href,
+  }, Readable.from([JSON.stringify(input(...edits))]));
+  host.useBrowser(() => assert.fail('invalid later updateCells must fail before Chromium'));
+  for (const invalid of [
+    { ...update, range: { ...range, endColumnIndex: undefined } },
+    { ...update, range: { ...range, endColumnIndex: 2 } },
+    { ...update, range: { ...range, endRowIndex: 100_000 }, rows: [] },
+    { ...update, rows: [{ values: [write({ stringValue: '&'.repeat(120_000) })] }] },
+    { ...update, rows: [{ values: [write({ formulaValue: '=A1+1' })] }] },
+    { ...update, rows: [{ values: [write({ stringValue: '' })] }] },
+  ]) assert.equal((await run(update, invalid)).code, 'EDITORS_SPEC_INVALID');
+  for (const tooFar of [{ startRowIndex: 1_048_576, endRowIndex: 1_048_577 }, { startColumnIndex: 16_384, endColumnIndex: 16_385 }]) {
+    assert.equal((await run(update, { fields, range: { ...range, ...tooFar } })).code, 'EDITORS_RANGE_INVALID');
+  }
+
+  for (const mode of ['padded_lost_ack', 'padded_first_export_refused', 'all_blank', 'empty_string', 'formula_left',
+    'note_lost', 'validation_lost', 'other_tab', 'unreadable_baseline']) await t.test(mode, async () => {
+    const identity = { state: 'ready', sessionId: 'native-clear-owner', documentReference: url };
+    const filePath = join(directory, mode + '.xlsx');
+    let serial = 0, frameId, menu = 'editor', address = 'A1', selected, pastes = 0, readbacks = 0, verifiedClipboard = false;
+    const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
+    const controls = {
+      editor: [control('File', 'menuitem', 0), control('Rows', 'option', 1, { selected: true }),
+        control('Sheet address', 'textbox', 2)],
+      file: [control('Download ►', 'menuitem', 4)], download: [control('Microsoft Excel (.xlsx)', 'menuitem', 5)],
+    };
+    host.useBrowser(async ({ operation, args, tablePaste }) => {
+      if (operation === 'navigate') { assert.equal(args.url, url); return identity; }
+      if (operation === 'read-text') {
+        frameId = 'range-clear-' + ++serial;
+        return { ...identity, frameId, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
+          scanLimited: false, nextControlsOffset: null,
+          controls: controls[menu].filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.label === 'Sheet address' && check.values.includes(address) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, frameId);
+      if (operation === 'click') {
+        if (args.x === 0) menu = 'file';
+        if (args.x === 4) menu = 'download';
+        return identity;
+      }
+      if (operation === 'type-text') { address = args.text; return identity; }
+      if (operation === 'key') { if (args.key === 'Enter') selected = address; return identity; }
+      if (operation === 'paste-table') {
+        assert.equal(++pastes, 1, 'a lost or conflicting read-back never replays paste or starts the next step');
+        assert.equal(tablePaste, true);
+        assert.equal(selected, 'B2:D4');
+        const cells = [...args.html.matchAll(/<td data-sheets-value='([^']+)'/gu)].map(match => JSON.parse(match[1]));
+        assert.equal(cells.length, 9);
+        const blank = { 1: 2, 2: '' };
+        assert.deepEqual(cells, mode === 'all_blank' ? Array(9).fill(blank)
+          : [{ 1: 3, 3: 17 }, blank, blank, { 1: 4, 4: 0 }, blank, { 1: 2, 2: '=literal' }, blank, blank, blank]);
+        verifiedClipboard = true;
+        if (mode === 'padded_lost_ack') return { ...identity, state: 'error', reason: 'operation_failed' };
+        return identity;
+      }
+      assert.equal(operation, 'download-attachment');
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      if (pastes && ++readbacks === 1 && mode === 'padded_first_export_refused') {
+        return { ...identity, state: 'error', reason: 'attachment_unsupported' };
+      }
+      const output = !pastes ? '<row r="2"><c r="B2"><v>5</v></c><c r="C2" s="1"><v>6</v></c><c r="D2"><f>""</f><v/></c></row>'
+        + '<row r="4"><c r="D4"><v>10</v></c></row>'
+        : '<row r="2"><c r="C2" s="1"/>' + (mode === 'all_blank' ? '' : '<c r="B2"><v>17</v></c>')
+          + (mode === 'empty_string' ? '<c r="D2" t="inlineStr"><is><t></t></is></c>' : '')
+          + (mode === 'formula_left' ? '<c r="D2" t="str"><f>""</f><v/></c>' : '') + '</row>'
+          + (mode === 'all_blank' ? '' : '<row r="3"><c r="B3" t="b"><v>0</v></c><c r="D3" t="inlineStr"><is><t>=literal</t></is></c></row>');
+      const validation = pastes && mode === 'validation_lost' ? ''
+        : '<dataValidations><dataValidation type="whole" sqref="D4"><formula1>1</formula1></dataValidation></dataValidations>';
+      const comments = mode === 'unreadable_baseline' ? '<comments/>'
+        : '<comments><commentList>' + (pastes && mode === 'note_lost' ? ''
+          : '<comment ref="C2"><text><t>Keep this note</t></text></comment>') + '</commentList></comments>';
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Other" state="hidden" r:id="other"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
+          + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/styles.xml': '<styleSheet><fonts><font/><font><b/></font></fonts>'
+          + '<cellXfs><xf numFmtId="0" fontId="0"/><xf numFmtId="0" fontId="1"/></cellXfs></styleSheet>',
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1"><v>9</v></c></row>' + output
+          + '</sheetData>' + validation + '</worksheet>',
+        'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="B2"><v>'
+          + (pastes && mode === 'other_tab' ? 100 : 99) + '</v></c></row></sheetData></worksheet>',
+        'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships><Relationship Id="note" Type="ooxml/comments" Target="../comments1.xml"/></Relationships>',
+        'xl/comments1.xml': comments,
+      });
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    });
+    if (mode.startsWith('padded_') || mode === 'all_blank') {
+      const result = await run(mode === 'all_blank' ? { range, fields } : update);
+      assert.equal(result.outcome, 'verified');
+      assert.deepEqual(result.batch.steps, [{ request: 'updateCells', sheetId: 8, range: 'B2:D4', outcome: 'verified' }]);
+    } else {
+      const result = await run(update, update);
+      assert.equal(result.outcome, mode === 'unreadable_baseline' ? 'not_dispatched' : 'unknown');
+      assert.equal(result.batch.stoppedAt, 1);
+      assert.equal(result.batch.verified, 0);
+    }
+    assert.equal(pastes, mode === 'unreadable_baseline' ? 0 : 1);
+    assert.equal(readbacks, mode === 'unreadable_baseline' ? 0 : mode === 'padded_first_export_refused' ? 2 : 1);
+    assert.equal(verifiedClipboard, mode !== 'unreadable_baseline');
   });
 });
 

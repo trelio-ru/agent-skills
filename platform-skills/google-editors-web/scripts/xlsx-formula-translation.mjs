@@ -2,6 +2,7 @@ import { lettersForColumn, parseRange } from './editor-data.mjs';
 
 const MAX_COLUMN = 16_384; // XLSX grid ends at XFD1048576.
 const MAX_ROW = 1_048_576;
+export { MAX_COLUMN as MAX_XLSX_COLUMN, MAX_ROW as MAX_XLSX_ROW };
 const cellReference = /^(\$?)([A-Za-z]{1,3})(\$?)([1-9]\d*)$/u;
 const wholeAxis = /^(\$?)([A-Za-z]{1,3}|[1-9]\d*)$/u;
 

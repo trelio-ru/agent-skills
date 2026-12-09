@@ -130,6 +130,7 @@ metadata:
 `parameters.skillInput`
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
   `appendCells`, `updateCells`, `repeatCell` для `bold`. Шаги сверяются по XLSX.
+  Литеральный `updateCells.range` очищает непокрытые ячейки.
 - `search-sheet-rows` — поля коннектора.
 - `replace-document-text-batch` — `{url, tabId, replacements:[{search,replacement}]}`. См. `batch`.
 - `delete-document-range` — `{url, tabId?, range:{startIndex,endIndex}, expectedText}`.
