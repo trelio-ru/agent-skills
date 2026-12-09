@@ -437,6 +437,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         driveCollectionControls, driveFolderDetails, labelledButton, internalOfficeExports, temporaryDownloads, sheetPdfExport,
         internalDriveText: autoDriveRead && originalAttachment,
         controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, embeddedItemActions,
+        nativeSheetMenu: host.VISUAL_ALT_SHIFT_S_API === 'trelio.visual-alt-shift-s/v1',
       });
       if (['trelio.browser-file/v1', 'trelio.browser-png-file/v1', 'trelio.visual-browser/v1'].includes(result.kind)) return result;
       return { schemaVersion: 1, state: 'ready', ...result };

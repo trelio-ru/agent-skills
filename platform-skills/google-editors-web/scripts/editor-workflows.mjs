@@ -903,6 +903,13 @@ function parseSheetBatchAddition(link, params) {
 
 function parseSheetBatchProperties(link, params) {
   if (!batchRecord(params, ['properties', 'fields'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (params.fields === 'index') {
+    if (!batchRecord(params.properties, ['sheetId', 'index'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const { sheetId, index } = params.properties;
+    if (!batchIndex(sheetId) || !batchIndex(index)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return { action: 'updateSheetProperties', sheetId, command: 'move-sheet-in-workbook',
+      spec: { ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), sheetId, index } };
+  }
   if (params.fields === 'hidden') {
     if (!batchRecord(params.properties, ['sheetId', 'hidden'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const { sheetId, hidden } = params.properties;
@@ -5726,7 +5733,7 @@ function sheetDeletionSnapshot(archive, stage, deletions) {
   }
 }
 
-function sheetPropertySnapshot(archive, stage, { rename, hide, freeze, deletions } = {}) {
+function sheetPropertySnapshot(archive, stage, { rename, hide, freeze, deletions, compareContentAfterMove = false } = {}) {
   const hash = createHash('sha256');
   const record = value => hash.update(JSON.stringify(value) + '\n');
   const sheetName = name => rename && name === rename.from ? rename.to : name;
@@ -5743,12 +5750,16 @@ function sheetPropertySnapshot(archive, stage, { rename, hide, freeze, deletions
     }
     return expression(source);
   };
+  const compareText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  const bySheet = (a, b) => compareText(a.sheet, b.sheet);
   // Compare the ordered workbook and every sparse cell, without depending
-  // on cached formula values or the location of the editor's viewport.
+  // on cached formula values or the location of the editor's viewport. A
+  // tab move checks the exact new order separately, so key content by names.
   const sheets = [...exportedWorkbookMetadata(archive, { deriveUsedRange: false })];
+  if (compareContentAfterMove) sheets.sort((a, b) => compareText(a.name, b.name));
   for (const { usedRange, ...sheet } of sheets) {
     record({ ...sheet, name: sheetName(sheet.name), state: sheet.name === hide ? 'hidden' : sheet.state,
-      ...(sheet.name === freeze?.sheet && freeze.panes) });
+      ...(sheet.name === freeze?.sheet && freeze.panes), ...(compareContentAfterMove && { index: undefined }) });
   }
   const ranges = sheets.filter(sheet => !sheet.chartSheet).map(({ name }) => ({ sheet: name, range: 'A1:ZZZ10000000' }));
   for (const item of exportedSheetCellRanges(archive, ranges, {
@@ -5769,25 +5780,102 @@ function sheetPropertySnapshot(archive, stage, { rename, hide, freeze, deletions
     const content = formula === undefined ? ['value', value, error] : ['formula', expression(formula)];
     record([sheet, cell, content, format, numberFormat ?? numberFormatId, note, hyperlink]);
   }
-  for (const { name, scope, expression: source } of exportedWorkbookNamedRanges(archive)) {
-    record([name, scope.type === 'sheet' ? { ...scope, sheet: sheetName(scope.sheet) } : scope, expression(source)]);
-  }
-  for (const { sheet, formulas, colorScale, ...rule } of exportedWorkbookFormatRules(archive)) {
+  const namedRanges = [...exportedWorkbookNamedRanges(archive)].map(({ name, scope, expression: source }) => {
+    const owner = scope.type === 'sheet'
+      ? { ...scope, sheet: sheetName(scope.sheet), ...(compareContentAfterMove && { sheetIndex: undefined }) } : scope;
+    return JSON.stringify([name, owner, expression(source)]);
+  });
+  if (compareContentAfterMove) namedRanges.sort();
+  for (const entry of namedRanges) hash.update(entry + '\n');
+  const rules = [...exportedWorkbookFormatRules(archive)];
+  if (compareContentAfterMove) rules.sort(bySheet);
+  for (const { sheet, formulas, colorScale, ...rule } of rules) {
     const scale = colorScale && { ...colorScale, thresholds: colorScale.thresholds.map(({ formula, val, ...threshold }) =>
       ({ ...threshold, formula: formula === undefined ? undefined : ruleExpression(formula, sheet),
         val: val === undefined || threshold.type !== 'formula' ? val : ruleExpression(val, sheet) })) };
-    record({ ...rule, sheet: sheetName(sheet), formulas: formulas?.map(formula => ruleExpression(formula, sheet)), colorScale: scale });
+    record({ ...rule, sheet: sheetName(sheet), formulas: formulas?.map(formula => ruleExpression(formula, sheet)), colorScale: scale,
+      ...(compareContentAfterMove && { sheetIndex: undefined }) });
   }
-  if (deletions) {
-    for (const chart of exportedWorkbookCharts(archive)) {
+  if (deletions || compareContentAfterMove) {
+    const charts = [...exportedWorkbookCharts(archive)];
+    if (compareContentAfterMove) charts.sort(bySheet);
+    for (const chart of charts) {
       if (chart.titleReference !== undefined) ruleExpression(chart.titleReference, chart.sheet);
       for (const plot of chart.plots) for (const series of plot.series) {
         for (const reference of Object.values(series.references)) ruleExpression(reference, chart.sheet);
       }
-      record(chart);
+      record(compareContentAfterMove ? { ...chart, sheetIndex: undefined } : chart);
     }
   }
   return hash.digest('hex');
+}
+
+function sheetMovePlan(tabs, name, index, stage) {
+  const from = tabs.findIndex(tab => tab.name === name && !tab.chartSheet && tab.state === 'visible');
+  if (from < 0) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+  if (index > tabs.length) throw new EditorFailure('EDITORS_SPEC_INVALID', stage);
+  // Connector indices refer to the order before removing the source.
+  // Moving to either side of the source's own slot leaves it in place.
+  const to = index > from ? index - 1 : index;
+  const crossed = tabs.slice(Math.min(from, to), Math.max(from, to) + 1);
+  if (crossed.some(tab => tab.chartSheet || tab.state !== 'visible')) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  }
+  return { from, to };
+}
+
+async function moveSheetInWorkbook(editor, spec) {
+  editor.stage = 'sheet_move_baseline';
+  const before = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(before, spec, editor.stage);
+  const tabs = exportedWorkbookTabOrder(before);
+  const { from, to } = sheetMovePlan(tabs, spec.sheet, spec.index, editor.stage);
+  if ((await activeExportedSheet(editor, tabs)).name !== spec.sheet) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const result = { sheet: spec.sheet, url: editor.url, index: to };
+  if (from === to) return { ...result, outcome: 'unchanged' };
+  const proof = { compareContentAfterMove: true };
+  let contents;
+  try { contents = sheetPropertySnapshot(before, editor.stage, proof); }
+  catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage); }
+  const step = Math.sign(to - from);
+  const labels = step === 1 ? ['Move right', 'Переместить вправо'] : ['Move left', 'Переместить влево'];
+  let index = from, latest = before;
+  const reference = () => ({ kind: 'spreadsheets', url: result.url, sheet: spec.sheet, sheetId: spec.sheetId,
+    index, destinationIndex: to });
+  while (index !== to) {
+    editor.stage = 'sheet_move_input';
+    let action;
+    try {
+      await openActiveSheetMenu(editor);
+      action = await editor.localized(labels, 'menuitem');
+    } catch (error) {
+      if (index === from || !(error instanceof EditorFailure)) throw error;
+      throw Object.assign(new EditorFailure(error.code, error.stage, 'partial', error.browser), { reference: reference() });
+    }
+
+    editor.stage = 'sheet_move_readback';
+    const next = index + step;
+    [tabs[index], tabs[next]] = [tabs[next], tabs[index]];
+    let dispatchFailure;
+    try {
+      // Reconcile this exact adjacent move even if Chromium loses the reply.
+      // No further input follows when the fresh order or contents disagree.
+      try { await editor.click(action); } catch (error) { dispatchFailure = error; }
+      latest = await sheetReadbackAfterWrite(editor);
+      if (JSON.stringify(exportedWorkbookTabOrder(latest)) !== JSON.stringify(tabs)
+        || sheetPropertySnapshot(latest, editor.stage, proof) !== contents) {
+        throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+      }
+      index = next;
+    } catch (error) {
+      throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser ?? dispatchFailure?.browser),
+        { reference: { ...reference(), pendingIndex: next } });
+    }
+  }
+  rememberSheetBatchState(latest, spec, editor.stage);
+  return { ...result, outcome: 'verified' };
 }
 
 async function renameSheetInBatch(editor, spec) {
@@ -6160,18 +6248,18 @@ async function renameSpreadsheetInBatch(editor, spec) {
   }
 }
 
-async function updateSheetBatch(editor, plan) {
+async function updateSheetBatch(editor, plan, nativeSheetMenu) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
   const trackTitle = plan.steps.some(step => step.command === 'rename-spreadsheet');
   const batch = { trackMerges: trackTitle || plan.steps.some(step =>
-    ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet', 'delete-sheet-dimension'].includes(step.command)) };
+    ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet', 'delete-sheet-dimension', 'move-sheet-in-workbook'].includes(step.command)) };
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
     'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column'), 'rename-sheet': renameSheetInBatch,
     'delete-sheet-dimension': deleteSheetDimension,
     'merge-sheet-cells': mergeCellsInBatch, 'rename-spreadsheet': renameSpreadsheetInBatch, 'sheet-visibility': setSheetVisibilityInBatch,
-    'freeze-sheet': freezeSheetInBatch };
+    'freeze-sheet': freezeSheetInBatch, 'move-sheet-in-workbook': moveSheetInWorkbook };
   const stopped = (error, index, preflight) => {
     const cause = error instanceof EditorFailure ? error
       : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, preflight ? 'not_dispatched' : 'unknown');
@@ -6264,6 +6352,14 @@ async function updateSheetBatch(editor, plan) {
           .map(tab => [tab.name, tab.mergedRanges]));
         checkSheetFreezeBoundaries(plannedMerges.get(sheet), step.spec.freeze, 'sheet_batch_preflight');
         plannedFreezes.set(sheet, { ...plannedFreezes.get(sheet), ...step.spec.freeze });
+        continue;
+      }
+      if (step.command === 'move-sheet-in-workbook') {
+        const { from, to } = sheetMovePlan(plannedTabs, plannedName, step.spec.index, 'sheet_batch_preflight');
+        if (from !== to) {
+          if (!nativeSheetMenu) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'sheet_batch_preflight');
+          plannedTabs.splice(to, 0, plannedTabs.splice(from, 1)[0]);
+        }
         continue;
       }
       if (step.action === 'updateSheetProperties') {
@@ -9507,9 +9603,9 @@ async function hydrateDriveSearch(editor, opened, spec, internalDriveText) {
 
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
-  internalOfficeExports = false, temporaryDownloads = false, internalDriveText = false, sheetPdfExport = true,
-  controlMatchEnabled = false,
-  selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true, embeddedItemActions = false,
+  internalOfficeExports = false, temporaryDownloads = false, internalDriveText = false, sheetPdfExport = true, controlMatchEnabled = false,
+  selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
+  embeddedItemActions = false, nativeSheetMenu = true,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -9522,7 +9618,7 @@ export async function executeWorkflow(name, spec, perform, {
     return shareDriveFile(editor, spec, labelledButton, name === 'verify-drive-share');
   }
   if (name === 'list-shared-drives') return listSharedDrives(editor);
-  if (name === 'batch-update-spreadsheet') return updateSheetBatch(editor, spec);
+  if (name === 'batch-update-spreadsheet') return updateSheetBatch(editor, spec, nativeSheetMenu);
   if (name === 'create-file') {
     const result = await createFile(editor, spec);
     return { ...result, id: editorLink(result.url, spec.kind).id, kind: spec.kind };

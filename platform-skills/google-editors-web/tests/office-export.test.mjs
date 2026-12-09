@@ -1256,6 +1256,187 @@ test('the packaged Sheets freeze step verifies each selected pane and preserves 
   assert.deepEqual(geometry.writes, []);
 });
 
+test('the packaged Sheets tab move obeys connector indices and checks each native adjacent move', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-tab-order-batch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
+  const output = join(directory, 'package');
+  for (const item of JSON.parse(packageBytes).files) {
+    const file = join(output, item.path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
+  const hostFile = join(directory, 'host.mjs');
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
+  await writeFile(hostFile, features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      export let VISUAL_ALT_SHIFT_S_API;
+      export let runVisualSession;
+      export function useFixture(perform, nativeMenu = true) {
+        runVisualSession = perform;
+        VISUAL_ALT_SHIFT_S_API = nativeMenu ? 'trelio.visual-alt-shift-s/v1' : null;
+      }
+      export async function readSkillInput(stdin) { let text = ''; for await (const chunk of stdin) text += chunk; return JSON.parse(text); }
+    `);
+  const hostUrl = pathToFileURL(hostFile).href;
+  const host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  const book = 'https://docs.google.com/spreadsheets/d/synthetic_exact_tab_order/edit';
+  const url = book + '#gid=0';
+  const move = (index, sheetId = 0) => ({ updateSheetProperties: { fields: 'index', properties: { sheetId, index } } });
+  const run = (...requests) => runPackaged(['batch-update-spreadsheet', '--input-stdin'], env,
+    Readable.from([JSON.stringify({ spreadsheet_url: book + '?resourcekey=synthetic-key#gid=99', requests })]));
+  host.useFixture(() => assert.fail('invalid input reached Chromium'));
+  for (const input of [move(-1), move('1'), move(1, -6), move(null),
+    { updateSheetProperties: { fields: 'title,index', properties: { sheetId: 0, index: 1, title: 'Other' } } }]) {
+    assert.equal((await run(input)).code, 'EDITORS_SPEC_INVALID');
+  }
+
+  function fixture({ lost = false, foreign = false, badOrder = false, hiddenMiddle = false, changedCell = false,
+    badScope = false, badFirstNeighbor = false, wrongRule = false, missingSecond = false, nativeMenu = true, russian = false,
+    archiveVisible = false } = {}) {
+    const tabs = [{ gid: 0, name: 'Source', part: 1 }, { gid: 14, name: 'Middle', part: 2, hidden: hiddenMiddle },
+      { gid: 28, name: 'End', part: 3 }, { gid: 99, name: 'Archive', part: 4, hidden: !archiveVisible }];
+    const order = [...tabs];
+    const writes = [], navigations = [];
+    let active = tabs[2], menu = 'editor', serial = 0, exports = 0;
+    const identity = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'native-owner',
+      title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null };
+    host.useFixture(async ({ operation, args }) => {
+      if (operation === 'navigate') {
+        const address = new URL(args.url);
+        assert.equal(address.searchParams.get('resourcekey'), 'synthetic-key');
+        active = tabs.find(tab => address.hash === '#gid=' + tab.gid && !tab.hidden) ?? tabs[2];
+        navigations.push(active.gid);
+        return { ...identity, documentReference: book + '#gid=' + active.gid };
+      }
+      if (operation === 'read-text') {
+        const controls = [];
+        const item = (label, role, x, selected = false) => controls.push({ label, role, x, y: 1, selected });
+        if (menu === 'editor') {
+          item('File', 'menuitem', 0);
+          for (const tab of order.filter(tab => !tab.hidden)) item(tab.name, 'option', tab.part + 6, tab === active);
+        }
+        if (menu === 'file') item('Download ►', 'menuitem', 1);
+        if (menu === 'download') item('Microsoft Excel (.xlsx)', 'menuitem', 2);
+        if (menu === 'sheet' && !(missingSecond && writes.length)) {
+          item(russian ? 'Переместить вправо' : 'Move right', 'menuitem', 3);
+          item(russian ? 'Переместить влево' : 'Move left', 'menuitem', 4);
+          item('Hide sheet', 'menuitem', 5);
+        }
+        const gid = (foreign && menu === 'sheet') ? 28 : active.gid;
+        return { ...identity, frameId: String(++serial), documentReference: book + '#gid=' + gid,
+          controls: controls.filter(control => !args.controlQuery || control.label.includes(args.controlQuery)) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (operation === 'key') {
+        assert.equal(args.key, 'Alt+Shift+S');
+        assert.ok(nativeMenu);
+        assert.equal(menu, 'editor');
+        menu = 'sheet';
+        return identity;
+      }
+      if (operation === 'click') {
+        if (args.x === 0) menu = 'file';
+        if (args.x === 1) menu = 'download';
+        if (args.x === 3 || args.x === 4) {
+          assert.equal(menu, 'sheet');
+          assert.equal(active, tabs[0], 'another tab must never be moved');
+          const direction = args.x === 3 ? 1 : -1;
+          const previous = order.indexOf(active);
+          writes.push(direction);
+          if (!badOrder) {
+            const next = previous + direction;
+            assert.ok(order[next] && !order[next].hidden);
+            [order[previous], order[next]] = [order[next], order[previous]];
+            if (badFirstNeighbor) [order[2], order[3]] = [order[3], order[2]];
+          }
+          menu = 'editor';
+          if (lost) return { ...identity, state: 'error', reason: 'response_lost' };
+        }
+        assert.notEqual(args.x, 5);
+        return identity;
+      }
+      assert.equal(operation, 'download-attachment');
+      assert.equal(menu, 'download');
+      assert.equal(args.x, 2);
+      menu = 'editor';
+      exports++;
+      const worksheetNames = order.map(tab => `<sheet name="${tab.name}" r:id="r${tab.part}"
+        ${tab.hidden ? 'state="hidden"' : ''}/>`).join('');
+      // The exporter emits a sheet-local name indexed by the current
+      // physical order. Moving must preserve the bound sheet and its formula.
+      const names = order.map((tab, i) => `<definedName name="Local" localSheetId="${badScope && writes.length ? (i + 1) % order.length : i}">${tab.name}!$A$1</definedName>`).join('');
+      const files = {
+        'xl/workbook.xml': '<workbook><sheets>' + worksheetNames + '</sheets><definedNames>' + names + '</definedNames></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships>' + tabs.map(tab =>
+          `<Relationship Id="r${tab.part}" Type="ooxml/worksheet" Target="worksheets/sheet${tab.part}.xml"/>`).join('') + '</Relationships>',
+      };
+      for (const tab of tabs) {
+        const value = changedCell && writes.length && tab.gid === 99 ? 42 : tab.part;
+        const rule = wrongRule && writes.length && tab.gid === 14 ? '0' : '3';
+        files[`xl/worksheets/sheet${tab.part}.xml`] = `<worksheet><sheetViews><sheetView><pane state="frozen" xSplit="${tab.part}"/></sheetView></sheetViews>
+          <sheetData><row r="1"><c r="A1"><v>${value}</v></c><c r="B1"><f>Source!A1+Middle!A1</f><v>${exports}</v></c></row></sheetData>
+          <conditionalFormatting sqref="A1"><cfRule type="cellIs" priority="1" operator="greaterThan"><formula>${rule}</formula></cfRule></conditionalFormatting>
+          </worksheet>`;
+      }
+      const bytes = fixtureArchive(files);
+      const filePath = join(directory, 'order.xlsx');
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    }, nativeMenu);
+    return { writes, navigations, get exports() { return exports; } };
+  }
+
+  const ordered = fixture({ lost: true, russian: true });
+  const receipt = await run(move(3), move(1), move(2));
+  assert.equal(receipt.state, 'ready', JSON.stringify(receipt));
+  assert.deepEqual(receipt.batch.steps, [2, 1, 1].map((index, i) => ({
+    request: 'updateSheetProperties', sheetId: 0, sheet: 'Source', url, index, outcome: i === 2 ? 'unchanged' : 'verified',
+  })));
+  assert.deepEqual(ordered.writes, [1, 1, -1]);
+  assert.deepEqual(ordered.navigations, [0]);
+  assert.equal(ordered.exports, 7);
+  const end = fixture({ archiveVisible: true });
+  assert.equal((await run(move(4))).batch.steps[0].index, 3);
+  assert.deepEqual(end.writes, [1, 1, 1]);
+  const old = fixture({ nativeMenu: false });
+  assert.equal((await run(move(0), move(1))).state, 'ready');
+  assert.deepEqual(old.writes, []);
+  for (const [options, requests, code] of [
+    [{ nativeMenu: false }, [move(2)], 'EDITORS_HOST_UPGRADE_REQUIRED'],
+    [{ hiddenMiddle: true }, [move(3)], 'EDITORS_UI_UNSUPPORTED'],
+    [{}, [move(2), move(5)], 'EDITORS_SPEC_INVALID'],
+    [{ foreign: true }, [move(2)], 'EDITORS_TARGET_UNVERIFIED'],
+    [{}, [move(2, 99)], 'EDITORS_TARGET_UNVERIFIED'],
+  ]) {
+    const browser = fixture(options);
+    const failure = await run(...requests);
+    assert.equal(failure.code, code, JSON.stringify(failure));
+    assert.equal(failure.outcome, 'not_dispatched');
+    assert.deepEqual(browser.writes, []);
+  }
+  for (const options of [{ lost: true, badOrder: true }, { badScope: true }, { wrongRule: true },
+    { changedCell: true }, { badFirstNeighbor: true }]) {
+    const browser = fixture(options);
+    const failure = await run(move(3));
+    assert.equal(failure.code, 'EDITORS_ACTION_UNKNOWN', JSON.stringify(failure));
+    assert.equal(failure.reference.index, 0);
+    assert.equal(failure.reference.pendingIndex, 1);
+    assert.deepEqual(browser.writes, [1]);
+  }
+  const partial = fixture({ missingSecond: true });
+  const failure = await run(move(3));
+  assert.equal(failure.outcome, 'partial', JSON.stringify(failure));
+  assert.equal(failure.reference.index, 1);
+  assert.equal(failure.reference.destinationIndex, 2);
+  assert.deepEqual(partial.writes, [1]);
+});
+
 test('the packaged Sheets visibility step verifies the native gid change and every XLSX tab', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-visibility-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
