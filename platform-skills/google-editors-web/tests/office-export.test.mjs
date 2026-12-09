@@ -1048,6 +1048,146 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
   }
 });
 
+test('Sheets batch addSheet creates one blank tab at the end and binds its optional title to the new gid', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-batch-add-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const book = 'https://docs.google.com/spreadsheets/d/synthetic_add_book_1234/edit';
+  const input = book + '?resourcekey=fixture-link#gid=0';
+  const command = 'batch-update-spreadsheet';
+  const add = properties => ({ addSheet: properties === undefined ? {} : { properties } });
+  const named = add({ title: 'Result', index: 2, sheetType: 'GRID', hidden: false });
+  const parse = (...requests) => parseWorkflow(command, JSON.stringify({ spreadsheet_url: input, requests }));
+  for (const props of [{ sheetId: 99 }, { gridProperties: { rowCount: 10 } }, { sheetType: 'OBJECT' }, { hidden: true },
+    { title: '' }, { title: ' Leading space' }, { index: '2' }]) {
+    assert.throws(() => parse(add(props)), { code: 'EDITORS_SPEC_INVALID' });
+  }
+
+  function fixture({ loseAdd = false, loseRename = false, renameNotApplied = false, hiddenLast = false, changedPrevious = false,
+    wrongPosition = false, newNotBlank = false, switchOnly = false } = {}) {
+    const tabs = [{ gid: 0, name: 'Original' }, { gid: 5, name: 'Last', hidden: hiddenLast }];
+    const actions = new Map(), writes = [];
+    let active = tabs[0], mode = 'editor', serial = 0, entered = '', adds = 0;
+    const reference = () => `${book}#gid=${active.gid}`;
+    const state = () => ({ state: 'ready', sessionId: 'native-add-fixture', documentReference: reference(),
+      title: 'Book - Google Sheets', kind: 'trelio.browser-text/v1', scanLimited: false, nextControlsOffset: null });
+    const lost = () => ({ ...state(), state: 'error', reason: 'response_lost' });
+    const perform = async (op, args) => {
+      if (op === 'navigate') {
+        const destination = new URL(args.url);
+        assert.equal(destination.searchParams.get('resourcekey'), 'fixture-link');
+        active = tabs.find(tab => tab.gid === Number(new URLSearchParams(destination.hash.slice(1)).get('gid')));
+        assert.ok(active && !active.hidden);
+        mode = 'editor';
+        return state();
+      }
+      if (op === 'read-text') {
+        actions.clear();
+        const controls = [];
+        const item = (role, label, action, attrs = {}) => {
+          const x = controls.length + 10;
+          if (action) actions.set(x, action);
+          controls.push({ role, label, x, y: 1, ...attrs });
+        };
+        if (mode === 'file') item('menuitem', 'Download', () => { mode = 'export'; });
+        else if (mode === 'export') item('menuitem', 'Microsoft Excel (.xlsx)');
+        else if (mode === 'renameMenu') item('menuitem', 'Rename', () => { mode = 'rename'; });
+        else if (mode === 'rename') item('textbox', '', undefined, { focused: true });
+        else {
+          item('menuitem', 'File', () => { mode = 'file'; });
+          item('button', 'All sheets', () => { mode = 'sheets'; });
+          item('button', 'Document status: Saved to Drive');
+          item('option', active.name, undefined, { selected: true });
+          item('button', 'Add sheet', () => {
+            assert.equal(active, tabs.at(-1), 'start from the last physical tab');
+            writes.push(['add', active.gid]);
+            if (switchOnly) {
+              active = tabs[0];
+              return lost();
+            }
+            active = { gid: 10 + adds, name: 'Sheet' + (3 + adds++) };
+            if (wrongPosition) tabs.splice(1, 0, active);
+            else tabs.push(active);
+            return loseAdd ? lost() : undefined;
+          });
+          if (mode === 'sheets') {
+            for (const tab of tabs.filter(tab => tab !== active && !tab.hidden)) {
+              item('menuitem', tab.name, () => { active = tab; mode = 'editor'; });
+            }
+          }
+        }
+        return { ...state(), frameId: String(++serial),
+          controls: controls.filter(control => !args.controlQuery || control.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (op === 'click') return actions.get(args.x)() ?? state();
+      if (op === 'key') {
+        if (args.key === 'Alt+Shift+S') mode = 'renameMenu';
+        else if (args.key === 'Enter' && mode === 'rename') {
+          writes.push(['rename', active.gid, entered]);
+          assert.ok(active.gid >= 10);
+          if (!renameNotApplied) active.name = entered;
+          mode = 'editor';
+          if (loseRename) return lost();
+        } else assert.equal(args.key, 'Control+A');
+        return state();
+      }
+      if (op === 'type-text') {
+        assert.equal(mode, 'rename');
+        entered = args.text;
+        return state();
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(mode, 'export');
+      mode = 'editor';
+      const archive = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets>' + tabs.map(({ gid, name, hidden }) =>
+          `<sheet name="${name}" r:id="tab${gid}"${hidden ? ' state="hidden"' : ''}/>`).join('') + '</sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships>' + tabs.map(({ gid }) =>
+          `<Relationship Id="tab${gid}" Type="ooxml/worksheet" Target="worksheets/sheet${gid + 1}.xml"/>`).join('') + '</Relationships>',
+        ...Object.fromEntries(tabs.map(({ gid }) => [`xl/worksheets/sheet${gid + 1}.xml`,
+          '<worksheet><sheetData>' + (gid < 10 || newNotBlank
+            ? `<row r="1"><c r="A1"><v>${changedPrevious && adds && gid === 0 ? 99 : 1 + gid}</v></c></row>` : '')
+            + '</sheetData></worksheet>'])),
+      });
+      const path = join(directory, 'fixture.xlsx');
+      await writeFile(path, archive);
+      return { ...state(), kind: 'trelio.browser-file/v1', filePath: path, sizeBytes: archive.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(archive).digest('hex') };
+    };
+    return { writes, run: (...requests) => executeWorkflow(command, parse(...requests), perform, { platform: 'linux' }) };
+  }
+
+  const browser = fixture({ loseAdd: true, loseRename: true });
+  const result = await browser.run(named, add());
+  assert.deepEqual(result.batch.steps, [
+    { request: 'addSheet', outcome: 'verified', sheetId: 10, sheet: 'Result', url: book + '#gid=10' },
+    { request: 'addSheet', outcome: 'verified', sheetId: 11, sheet: 'Sheet4', url: book + '#gid=11' },
+  ]);
+  assert.deepEqual(browser.writes, [['add', 5], ['rename', 10, 'Result'], ['add', 10]]);
+  for (const [options, requests, code] of [
+    [{}, [add(), add({ index: 2 })], 'EDITORS_TARGET_UNVERIFIED'],
+    [{ hiddenLast: true }, [add()], 'EDITORS_TARGET_UNVERIFIED'],
+    [{}, [add({ title: 'last' })], 'EDITORS_TARGET_AMBIGUOUS'],
+    [{}, [named, add({ title: 'Result' })], 'EDITORS_TARGET_AMBIGUOUS'],
+  ]) {
+    const refused = fixture(options);
+    await assert.rejects(refused.run(...requests), { code, stage: 'sheet_batch_preflight', outcome: 'not_dispatched' });
+    assert.deepEqual(refused.writes, []);
+  }
+  for (const options of [{ changedPrevious: true }, { wrongPosition: true }, { newNotBlank: true }, { switchOnly: true }]) {
+    const uncertain = fixture(options);
+    await assert.rejects(uncertain.run(named, add()), { code: 'EDITORS_ACTION_UNKNOWN', stage: 'sheet_add_readback', outcome: 'unknown' });
+    assert.deepEqual(uncertain.writes, [['add', 5]]);
+  }
+  const renameUncertain = fixture({ loseRename: true, renameNotApplied: true });
+  await assert.rejects(renameUncertain.run(named, add()), {
+    code: 'EDITORS_ACTION_UNKNOWN', stage: 'sheet_add_tab_rename',
+    reference: { kind: 'spreadsheets', url: book + '#gid=10', sheetId: 10, sheet: 'Sheet3' },
+  });
+  assert.deepEqual(renameUncertain.writes, [['add', 5], ['rename', 10, 'Result']]);
+});
+
 test('row insertion follows relative, absolute and qualified references without rewriting quoted text', () => {
   const adjust = (formula, current = 'Data rows') => translateFormulaAfterRowInsertion(formula, current, 'Data rows', 3, 2);
   assert.equal(adjust('=SUM($A$1:B4)+$3:$4+LOG10(A4)+N("A4")'), '=SUM($A$1:B6)+$5:$6+LOG10(A6)+N("A4")');

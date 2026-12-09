@@ -127,7 +127,7 @@ metadata:
 
 `parameters.skillInput`
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
-  `appendCells`, `updateCells`, `repeatCell` (`bold`), `insertDimension` (обычная сетка). Сверка по XLSX.
+  `appendCells`, `updateCells`, `repeatCell` (`bold`), `insertDimension`, `addSheet`. Сверка по XLSX.
   Литеральный `updateCells.range` очищает непокрытые ячейки.
 - `search-sheet-rows` — поля коннектора.
 - `replace-document-text-batch` — `replacements` или `requests` с
