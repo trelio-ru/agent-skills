@@ -82,6 +82,7 @@ metadata:
 - `search-drive` (`item_type: folder|document|image`), `recent-drive-files`,
   `list-shared-drives`: ID и ссылки.
   `special_filter_query_str` поддерживает точный MIME Docs, Sheets и Slides.
+  `sharedWithMe` открывает список «Доступные мне» и сочетается с точным MIME.
   `nextCursor` передавай как `cursor` в той же сессии и области.
 - `download-drive-original`: квитанция оригинала по `/file/d/…/view`.
 - `fetch-drive-file {url}`: текст Docs/Sheets/Slides/TXT или до 100 потомков.

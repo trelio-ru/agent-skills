@@ -3658,12 +3658,16 @@ test('the materialized Drive connector search translates supported filters and p
   const requestedQueries = [], copied = [];
   const refs = [docUrl, folderUrl, 'https://drive.google.com/file/d/synthetic_search_binary/view'];
   const childFolderUrl = 'https://drive.google.com/drive/folders/synthetic_child_folder';
+  const sharedUrl = 'https://drive.google.com/drive/shared-with-me';
+  const committedSharedUrl = sharedUrl.replace('/drive/', '/drive/u/0/');
   let url, selected, sessionId = 'private', verified = true, requestedFolder;
+  let sharedListing = committedSharedUrl, sharedRows = refs;
   host.useFixture(async ({ operation, args }) => {
     if (operation === 'navigate') {
       url = args.url;
       requestedQueries.push(new URL(url).searchParams.get('q'));
       if (new URL(url).pathname.startsWith('/drive/folders/')) requestedFolder = url;
+      if (url === sharedUrl) url = sharedListing;
       selected = 0;
     } else if (operation === 'click') {
       selected = args.x;
@@ -3675,15 +3679,16 @@ test('the materialized Drive connector search translates supported filters and p
       return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: copied.at(-1) };
     } else assert.equal(operation, 'read-text', 'a metadata page never downloads or hydrates result contents');
     const rows = args.controlView === 'rows';
-    const controls = rows ? refs.map((_, index) => ({
+    const entries = url === sharedListing ? sharedRows : refs;
+    const controls = rows ? entries.map((_, index) => ({
       role: 'row', label: 'Same display name', rowIndex: index + 1,
       selected: selected === index + 1, x: index + 1, y: 30,
     })) : [{ role: 'radio', label: 'List', checked: true, x: 85, y: 10 },
       { role: 'button', label: 'Copy link', x: 90, y: 10 }];
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, frameId: 'native',
       pageVerified: verified && args.expectedPageUrl === url,
-      ...(verified && { documentReference: url }), text: '', controls, nextControlsOffset: null,
-      scanLimited: false, ...(rows ? { rowViewport: { top: 0, remaining: 0, rowCount: refs.length, height: 100 } } : {}) };
+      ...(verified && { documentReference: url, pageUrl: url }), text: '', controls, nextControlsOffset: null,
+      scanLimited: false, ...(rows ? { rowViewport: { top: 0, remaining: 0, rowCount: entries.length, height: 100 } } : {}) };
   });
   const run = spec => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
@@ -3758,6 +3763,41 @@ test('the materialized Drive connector search translates supported filters and p
   }
   assert.equal(requestedQueries.length, beforeBadParent);
 
+  const sharedSearch = { topn: 1, special_filter_query_str: 'sharedWithMe' };
+  const sharedFirst = await run(sharedSearch);
+  assert.equal(sharedFirst.kind, 'drive-shared-with-me');
+  assert.equal(url, committedSharedUrl);
+  assert.deepEqual(sharedFirst.items.map(row => row.url), [docUrl]);
+  assert.ok(sharedFirst.next_page_token);
+  const sharedNext = await run({ ...sharedSearch, special_filter_query_str: 'sharedWithMe = true',
+    page_token: sharedFirst.next_page_token });
+  assert.deepEqual(sharedNext.items.map(row => row.url), [folderUrl]);
+  assert.equal((await run({ ...parentSearch, page_token: sharedFirst.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal((await run({ ...sharedSearch, page_token: inFolder.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  const sharedCopies = copied.length;
+  sharedRows = [];
+  const emptyShared = await run(sharedSearch);
+  assert.equal(emptyShared.state, 'ready');
+  assert.deepEqual(emptyShared.items, []);
+  assert.equal(emptyShared.next_page_token, null);
+  assert.equal((await run({ ...sharedSearch, page_token: sharedFirst.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  sharedRows = refs;
+  sharedListing = sharedUrl.replace('/drive/', '/drive/u/1/');
+  assert.equal((await run(sharedSearch)).code, 'EDITORS_TARGET_UNVERIFIED');
+  sharedListing = committedSharedUrl;
+  sessionId = 'unrelated-owner-session';
+  assert.equal((await run({ ...sharedSearch, page_token: sharedFirst.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  sessionId = 'private';
+  assert.equal(copied.length, sharedCopies);
+  const beforeUnsupportedShared = requestedQueries.length;
+  for (const extra of [{ special_filter_query_str: 'sharedWithMe = false' }, { query },
+    { special_filter_query_str: sharedSearch.special_filter_query_str + " and 'synthetic_folder_1234' in parents" },
+    { special_filter_query_str: sharedSearch.special_filter_query_str + " and 'me' in owners" }]) {
+    assert.equal((await run({ ...sharedSearch, ...extra })).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  assert.equal((await run({ ...sharedSearch, page_token: 'invalid' })).code, 'EDITORS_SPEC_INVALID');
+  assert.equal(requestedQueries.length, beforeUnsupportedShared);
+
   const beforeBadCursor = copied.length;
   assert.equal((await run({ ...typed, query: 'A different query', page_token: first.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
   sessionId = 'unrelated-owner-session';
@@ -3804,7 +3844,8 @@ test('packed Drive MIME searches verify each exact file in its own properties pa
   let url, selected, reportPanel, files;
   const queries = [], panels = [], folders = [];
   const committedFolder = folderUrl.replace('/drive/folders/', '/drive/u/0/folders/');
-  const listPage = () => new URL(url).pathname === '/drive/search' || url === committedFolder;
+  const sharedUrl = 'https://drive.google.com/drive/shared-with-me';
+  const listPage = () => new URL(url).pathname === '/drive/search' || url === committedFolder || url === sharedUrl;
   host.useFixture(async ({ operation, args, referenceRoutes }) => {
     let documentReference, sessionId = 'same-protected-owner';
     if (operation === 'navigate') {
@@ -3905,6 +3946,17 @@ test('packed Drive MIME searches verify each exact file in its own properties pa
   const onlyFolders = await run({ topn: 3, special_filter_query_str: parentTerm + " and mimeType = 'application/vnd.google-apps.folder'" });
   assert.deepEqual(onlyFolders.items.map(row => row.url), [childFolder]);
   assert.equal(panels.length, beforePanel, 'folder type already follows from the native row link');
+  const sharedMime = { topn: 1, special_filter_query_str: "sharedWithMe and mimeType = 'application/vnd.google-apps.presentation'" };
+  const firstSharedMime = await run(sharedMime);
+  assert.equal(firstSharedMime.state, 'ready', JSON.stringify(firstSharedMime));
+  assert.deepEqual(firstSharedMime.items, []);
+  assert.ok(firstSharedMime.next_page_token);
+  const nextSharedMime = await run({ ...sharedMime, page_token: firstSharedMime.next_page_token });
+  assert.deepEqual(nextSharedMime.items.map(row => [row.id, row.mimeType]), [[files[1].id, 'application/vnd.google-apps.presentation']]);
+  assert.equal((await run({ ...sharedMime, special_filter_query_str: 'sharedWithMe',
+    page_token: firstSharedMime.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  const sharedFolders = await run({ topn: 3, item_type: 'folder', special_filter_query_str: 'sharedWithMe' });
+  assert.deepEqual(sharedFolders.items.map(row => row.url), [childFolder]);
   const before = queries.length, beforeFolders = folders.length;
   for (const invalid of [{ item_type: 'image', special_filter_query_str: "mimeType = 'application/vnd.google-apps.document'" },
     { special_filter_query_str: "mimeType = 'application/vnd.google-apps.document' and mimeType = 'application/vnd.google-apps.spreadsheet'" },

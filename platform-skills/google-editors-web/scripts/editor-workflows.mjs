@@ -629,9 +629,10 @@ const driveMimeSearchTypes = new Map([
   ['application/vnd.google-apps.presentation', 'presentation'],
 ]);
 const driveFolderMime = 'application/vnd.google-apps.folder';
+const sharedWithMePage = DRIVE + '/drive/shared-with-me';
 
 function nativeDriveSearchFilters(filter) {
-  let owner, state, mimeType, parent;
+  let owner, state, mimeType, parent, sharedWithMe;
   for (const term of filter.trim().split(/\s+and\s+/iu)) {
     const identity = /^'(me|[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})'\s+in\s+owners$/u.exec(term);
     const requestedState = /^(starred|trashed)\s*=\s*true$/u.exec(term)?.[1];
@@ -654,11 +655,13 @@ function nativeDriveSearchFilters(filter) {
     } else if (requestedParent && (requestedParent === 'root' || nativeFileId.test(requestedParent))) {
       if (parent && parent !== requestedParent) return null;
       parent = requestedParent;
+    } else if (/^sharedWithMe(?:\s*=\s*true)?$/u.test(term)) {
+      sharedWithMe = true;
     } else return null;
   }
   // Keep the entire query clause set or refuse it. API q is never pasted
   // into Google's web search and unsupported conditions cannot disappear.
-  return { mimeType, parent, terms: [...(owner ? ['owner:' + owner] : []), ...(state ? ['is:' + state] : [])] };
+  return { mimeType, parent, sharedWithMe, terms: [...(owner ? ['owner:' + owner] : []), ...(state ? ['is:' + state] : [])] };
 }
 
 function literalText(value, limit = Infinity, allowEmpty = false) {
@@ -1914,6 +1917,20 @@ export function parseWorkflow(name, raw) {
     const hydration = fetchText && itemType == null && cursor == null ? { hydrationSeconds: fetchTtl ?? 10 } : {};
     if (hydration.hydrationSeconds < 0) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const filters = apiFilter == null ? { terms: [] } : nativeDriveSearchFilters(apiFilter);
+    if (filters?.sharedWithMe) {
+      // Google defines this predicate by membership in the Shared with me
+      // collection. A search chip for a particular recipient is different:
+      // it can also match files that the active account owns.
+      const searchMimeType = filters.mimeType ?? (itemType === 'folder' ? driveFolderMime : undefined);
+      const nativeType = driveMimeSearchTypes.get(searchMimeType);
+      if (query?.trim() || viewed || filters.parent || filters.terms.length
+        || itemType != null && itemType !== nativeType) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
+      if (cursor != null && (typeof cursor !== 'string' || !pageCursorPattern.test(cursor))) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      return { kind: 'drive-shared-with-me', url: sharedWithMePage, collection: true, connectorPage: true,
+        limit, cursor: cursor ?? undefined, ...(searchMimeType && { searchMimeType }), ...hydration };
+    }
     if (filters?.parent) {
       // A folder's native list constrains membership to its direct children.
       // Only a positively verified file type can be combined with this list.
@@ -2566,7 +2583,7 @@ class Editor {
   }
 
   async observeNavigation(frame) {
-    if (['drive-shared-drives', 'drive-trash'].includes(this.spec.kind)) {
+    if (['drive-shared-drives', 'drive-shared-with-me', 'drive-trash'].includes(this.spec.kind)) {
       // These collections can commit with the first account slot in the
       // address. Pin row observations to the actual verified public route.
       const actual = frame?.pageUrl ?? (await this.call('read-text', { includeControls: false })).pageUrl;
@@ -7808,6 +7825,7 @@ async function scrollDriveRows(editor, frame, deltaY, controlView = 'rows') {
 async function driveOrderedPage(editor, opened, spec, { includeLinks = true, navigationLinks } = {}) {
   editor.stage = 'drive_rows';
   const folder = spec.kind === 'drive-folder';
+  const sharedWithMe = spec.kind === 'drive-shared-with-me';
   const allowedKinds = driveSearchKinds[spec.searchItemType];
   const page = (items, rowCount, nextCursor) => ({ kind: spec.kind,
     // Keep the raw page cursor even if a link disagrees with the requested
@@ -7815,7 +7833,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
     items: allowedKinds ? items.filter(item => allowedKinds.includes(item.kind)) : items, rowCount, nextCursor,
     ...(spec.connectorPage ? { next_page_token: nextCursor } : {}),
     ...(folder ? { url: editor.url, representation: 'drive_folder_page' } : {}) });
-  if (folder) await openDriveList(editor, opened, true);
+  if (folder || sharedWithMe) await openDriveList(editor, opened, true);
   const cursor = spec.cursor ? pageCursorPattern.exec(spec.cursor) : null;
   const after = cursor ? Number(cursor[1]) : 0;
   const controlView = spec.includeDetails === true ? 'row-details' : 'rows';
@@ -7826,7 +7844,7 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
     // empty folders. Wait for a row count or Google's visible empty state.
     // A prior cursor cannot be resumed against a now-empty folder.
     const emptyText = folder ? /^(?:Drop files here|Перетащите файлы сюда)[.!]?$/miu
-      : spec.kind === 'drive-hidden-shared-drives' ? null
+      : spec.kind === 'drive-hidden-shared-drives' || sharedWithMe ? null
         : spec.kind === 'drive-shared-drives' ? /^(?:No shared drives|Нет общих дисков)[.!]?$/miu
         : spec.kind === 'drive-trash' ? /^(?:Trash is empty|Your trash is empty|Bin is empty|Your bin is empty|Корзина пуста)[.!]?$/miu
         : /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu;
