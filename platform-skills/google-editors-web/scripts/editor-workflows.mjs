@@ -597,6 +597,29 @@ const driveFolderPageMaximum = 100;
 const driveCollectionPageMaximum = 20;
 const connectorSearchKeys = ['topn', 'page_token', 'item_type', 'require_viewed_by_user', 'special_filter_query_str',
   'best_effort_fetch', 'fetch_ttl'];
+const driveSearchKinds = {
+  folder: ['drive-folder'],
+  document: ['document', 'drive-file'],
+  image: ['drive-file'],
+};
+
+function nativeDriveSearchFilters(filter) {
+  let owner, starred = false, folder = false;
+  for (const term of filter.trim().split(/\s+and\s+/iu)) {
+    const identity = /^'(me|[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})'\s+in\s+owners$/u.exec(term);
+    if (identity) {
+      // Independent owners in API q are conjunctive. The web People chip
+      // may merge multiple identities, so admit only one distinct owner.
+      if (owner && owner !== identity[1]) return null;
+      owner = identity[1];
+    } else if (/^starred\s*=\s*true$/u.test(term)) starred = true;
+    else if (/^mimeType\s*=\s*'application\/vnd\.google-apps\.folder'$/u.test(term)) folder = true;
+    else return null;
+  }
+  // Keep the entire query clause set or refuse it. API q is never pasted
+  // into Google's web search and unsupported conditions cannot disappear.
+  return { folder, terms: [...(owner ? ['owner:' + owner] : []), ...(starred ? ['is:starred'] : [])] };
+}
 
 function literalText(value, limit = Infinity, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -1652,22 +1675,33 @@ export function parseWorkflow(name, raw) {
       special_filter_query_str: apiFilter, best_effort_fetch: fetchText, fetch_ttl: fetchTtl, ...extra } = spec;
     if (Object.keys(extra).length || query != null && typeof query !== 'string'
       || topn !== undefined && !positiveInteger(topn)
-      || itemType != null && !['folder', 'document', 'image'].includes(itemType)
+      || itemType != null && (typeof itemType !== 'string' || !Object.hasOwn(driveSearchKinds, itemType))
       || viewed !== undefined && typeof viewed !== 'boolean'
       || fetchText !== undefined && typeof fetchText !== 'boolean'
       || fetchTtl !== undefined && !Number.isFinite(fetchTtl)
       || apiFilter != null && typeof apiFilter !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
-    const foldersOnly = itemType === 'folder';
-    // The browser can search for visible folders and verify their native
-    // links. It cannot infer an image MIME, read history, parse API q, or
-    // offer the connector's untyped best-effort content retrieval.
-    if (itemType != null && !foldersOnly || viewed || apiFilter != null || fetchText && !foldersOnly) {
+    const filters = apiFilter == null ? { terms: [] } : nativeDriveSearchFilters(apiFilter);
+    if (!filters || viewed || fetchText && itemType == null
+      || filters.folder && itemType != null && itemType !== 'folder') {
       throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
     }
-    const targetQuery = foldersOnly ? ['type:folder', query?.trim()].filter(Boolean).join(' ') : query;
+    const searchItemType = filters.folder ? 'folder' : itemType ?? undefined;
+    // An explicit type remains one metadata-only page, even if the caller
+    // supplied the legacy best-effort hydration flag.
+    const operators = [...(searchItemType ? ['type:' + searchItemType] : []), ...filters.terms];
+    if (apiFilter != null && query) {
+      // Repeating a native chip can broaden a conjunction into distinct
+      // alternatives. The keyword query can still contain quoted phrases.
+      const keywords = query.replace(/"(?:[^"\\]|\\.)*"/gu, '');
+      const keys = new Set(operators.map(operator => operator.split(':', 1)[0]));
+      if ([...keywords.matchAll(/(?:^|\s)-?(type|owner|is):/giu)].some(([, key]) => keys.has(key.toLowerCase()))) {
+        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
+      }
+    }
+    const targetQuery = operators.length ? [...operators, query?.trim()].filter(Boolean).join(' ') : query;
     return { ...parseWorkflow(name, JSON.stringify({ query: targetQuery,
       limit: topn === undefined ? undefined : Math.min(topn, driveCollectionPageMaximum), cursor: cursor ?? undefined })),
-      connectorPage: true, ...(foldersOnly ? { foldersOnly } : {}) };
+      connectorPage: true, ...(searchItemType ? { searchItemType } : {}) };
   }
   const sharedDrives = name === 'list-shared-drives';
   if (sharedDrives || driveCollectionCommands.includes(name)) {
@@ -6432,10 +6466,11 @@ async function scrollDriveRows(editor, frame, deltaY, controlView = 'rows') {
 async function driveOrderedPage(editor, opened, spec, { includeLinks = true } = {}) {
   editor.stage = 'drive_rows';
   const folder = spec.kind === 'drive-folder';
+  const allowedKinds = driveSearchKinds[spec.searchItemType];
   const page = (items, rowCount, nextCursor) => ({ kind: spec.kind,
-    // The continuation belongs to the underlying page, even if its native
-    // links show that none of the observed rows are folders.
-    items: spec.foldersOnly ? items.filter(item => item.kind === 'drive-folder') : items, rowCount, nextCursor,
+    // Keep the raw page cursor even if a link disagrees with the requested
+    // category. Ordinary file URLs never establish a particular image MIME.
+    items: allowedKinds ? items.filter(item => allowedKinds.includes(item.kind)) : items, rowCount, nextCursor,
     ...(spec.connectorPage ? { next_page_token: nextCursor } : {}),
     ...(folder ? { url: editor.url, representation: 'drive_folder_page' } : {}) });
   if (folder) await openDriveList(editor, opened, true);

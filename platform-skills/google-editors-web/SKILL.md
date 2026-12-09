@@ -78,7 +78,8 @@ metadata:
 - `list-drive-folder {url,top_k?}` и `list-drive-folder-page`: папка или `root`.
   `includeLinks` даёт ID и ссылки, `includeDetails` — свойства.
   `resolve-drive-folder-item`: точное имя и позиция.
-- `search-drive`, `recent-drive-files`, `list-shared-drives`: ID и ссылки.
+- `search-drive` (`item_type: folder|document|image`), `recent-drive-files`,
+  `list-shared-drives`: ID и ссылки.
   `nextCursor` передавай как `cursor` в той же сессии и области.
 - `download-drive-original`: квитанция оригинала по `/file/d/…/view`.
 - `fetch-drive-file {url}`: текст Docs/Slides/TXT или до 100 потомков папки.

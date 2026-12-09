@@ -2724,7 +2724,7 @@ test('Drive collection pages bind the query and preserve separate links for equa
   assert.equal(clicks, 2, 'a stale page or cursor never selects a row');
 });
 
-test('the materialized Drive connector search preserves sparse folder pages and links only native results', async t => {
+test('the materialized Drive connector search translates supported filters and preserves sparse native pages', async t => {
   const command = 'search-drive';
   const directory = await mkdtemp(join(tmpdir(), 'search-connector-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -2788,6 +2788,22 @@ test('the materialized Drive connector search preserves sparse folder pages and 
   assert.equal(last.next_page_token, null);
   assert.equal((await run({ item_type: 'folder' })).items[0].url, folderUrl);
   assert.equal(requestedQueries.at(-1), 'type:folder');
+  const documents = await run({ item_type: 'document', query, topn: 2, best_effort_fetch: true });
+  assert.equal(requestedQueries.at(-1), 'type:document ' + query);
+  assert.deepEqual(documents.items.map(item => item.url), [docUrl]);
+  assert.ok(documents.next_page_token);
+  const images = await run({ item_type: 'image', best_effort_fetch: true });
+  assert.equal(requestedQueries.at(-1), 'type:image');
+  assert.deepEqual(images.items.map(item => item.url), [refs[2]]);
+  const owned = { topn: 1, special_filter_query_str:
+    "starred = true and 'owner@example.test' in owners and mimeType = 'application/vnd.google-apps.folder'" };
+  const eligible = await run(owned);
+  assert.equal(requestedQueries.at(-1), 'type:folder owner:owner@example.test is:starred');
+  assert.deepEqual(eligible.items, []);
+  assert.ok(eligible.next_page_token);
+  assert.deepEqual((await run({ ...owned, page_token: eligible.next_page_token })).items.map(item => item.url), [folderUrl]);
+  assert.equal((await run({ ...owned, special_filter_query_str: "'me' in owners", page_token: eligible.next_page_token })).code,
+    'EDITORS_TARGET_UNVERIFIED');
 
   const beforeBadCursor = copied.length;
   assert.equal((await run({ ...typed, query: 'A different query', page_token: first.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
@@ -2799,7 +2815,11 @@ test('the materialized Drive connector search preserves sparse folder pages and 
 
   const beforeUnsupported = requestedQueries.length;
   for (const extra of [{ special_filter_query_str: 'trashed = false' }, { require_viewed_by_user: true },
-    { best_effort_fetch: true }, { item_type: 'image' }, { item_type: 'document' }]) {
+    { best_effort_fetch: true }, { special_filter_query_str: "starred = true or 'me' in owners" },
+    { special_filter_query_str: "'first@example.test' in owners and 'second@example.test' in owners" },
+    { special_filter_query_str: "starred = true and visibility = 'anyoneWithLink'" },
+    { query: 'owner:another@example.test', special_filter_query_str: "'me' in owners" },
+    { item_type: 'image', special_filter_query_str: "mimeType = 'application/vnd.google-apps.folder'" }]) {
     assert.equal((await run({ query, ...extra })).code, 'EDITORS_UI_UNSUPPORTED');
   }
   assert.equal((await run({ query, topn: 1, limit: 1 })).code, 'EDITORS_SPEC_INVALID');
