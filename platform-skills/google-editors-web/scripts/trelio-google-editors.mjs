@@ -313,6 +313,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         || host.VISUAL_FOCUSED_TEXTBOX_API !== 'trelio.visual-focused-textbox/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
+    if (operation === 'batch-update-spreadsheet' && host.VISUAL_ALT_SHIFT_S_API !== 'trelio.visual-alt-shift-s/v1'
+      && parsed.spec.steps.some(step => step.command === 'sheet-visibility' && step.spec.hidden)) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if (operation === 'copy-sheet-to-spreadsheet' && (host.VISUAL_ALT_SHIFT_S_API !== 'trelio.visual-alt-shift-s/v1'
       || parsed.spec.id !== parsed.spec.destination.id && (!embeddedInput
         || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1'))) {

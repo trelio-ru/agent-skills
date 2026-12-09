@@ -861,8 +861,16 @@ function parseSheetBatchAddition(link, params) {
   return { action: 'addSheet', command: 'add-sheet', spec: { ...link, newSheetName: title, sheetIndex: index } };
 }
 
-function parseSheetBatchRename(link, params) {
-  if (!batchRecord(params, ['properties', 'fields']) || params.fields !== 'title'
+function parseSheetBatchProperties(link, params) {
+  if (!batchRecord(params, ['properties', 'fields'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (params.fields === 'hidden') {
+    if (!batchRecord(params.properties, ['sheetId', 'hidden'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const { sheetId, hidden } = params.properties;
+    if (!batchIndex(sheetId) || typeof hidden !== 'boolean') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    return { action: 'updateSheetProperties', sheetId, command: 'sheet-visibility',
+      spec: { ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), sheetId, hidden } };
+  }
+  if (params.fields !== 'title'
     || !batchRecord(params.properties, ['sheetId', 'title'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const { sheetId, title } = params.properties;
   if (!batchIndex(sheetId) || !validSheetTitle(title)) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -927,7 +935,7 @@ function parseSheetBatch(spec) {
     const [[action, params]] = Object.entries(request);
     if (action === 'insertDimension') return parseSheetBatchInsertion(link, params);
     if (action === 'addSheet') return parseSheetBatchAddition(link, params);
-    if (action === 'updateSheetProperties') return parseSheetBatchRename(link, params);
+    if (action === 'updateSheetProperties') return parseSheetBatchProperties(link, params);
     if (action === 'updateSpreadsheetProperties') return parseSpreadsheetBatchTitle(link, params);
     if (action === 'mergeCells' || action === 'unmergeCells') return parseSheetBatchMerge(link, action, params);
     let target, command, input, clearMissing;
@@ -5244,19 +5252,21 @@ function verifySheetRenamePlan(tabs, from, to, stage) {
   return target;
 }
 
-function sheetRenameSnapshot(archive, from, to, stage) {
+function sheetPropertySnapshot(archive, stage, { rename, hide } = {}) {
   const hash = createHash('sha256');
   const record = value => hash.update(JSON.stringify(value) + '\n');
-  const sheetName = name => name === from ? to : name;
+  const sheetName = name => rename && name === rename.from ? rename.to : name;
   const expression = source => {
-    const translated = typeof source === 'string' && translateFormulaAfterSheetRename(source, from, to);
+    const translated = typeof source === 'string' && (rename ? translateFormulaAfterSheetRename(source, rename.from, rename.to) : source);
     if (typeof translated !== 'string') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
     return translated;
   };
   // Compare the ordered workbook and every sparse cell, without depending
   // on cached formula values or the location of the editor's viewport.
   const sheets = [...exportedWorkbookMetadata(archive, { deriveUsedRange: false })];
-  for (const { usedRange, ...sheet } of sheets) record({ ...sheet, name: sheetName(sheet.name) });
+  for (const { usedRange, ...sheet } of sheets) {
+    record({ ...sheet, name: sheetName(sheet.name), state: sheet.name === hide ? 'hidden' : sheet.state });
+  }
   const ranges = sheets.filter(sheet => !sheet.chartSheet).map(({ name }) => ({ sheet: name, range: 'A1:ZZZ10000000' }));
   for (const item of exportedSheetCellRanges(archive, ranges, {
     maximumCells: Infinity, includeFormatting: true, includeAnnotations: true, includeValidation: true,
@@ -5296,7 +5306,7 @@ async function renameSheetInBatch(editor, spec) {
   const result = { sheet: to, url: editor.url };
   if (from === to) return { ...result, outcome: 'unchanged' };
   let expected;
-  try { expected = sheetRenameSnapshot(before, from, to, editor.stage); }
+  try { expected = sheetPropertySnapshot(before, editor.stage, { rename: { from, to } }); }
   catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage); }
   const frame = await editor.observe({ controlQuery: from });
   const targets = frame.controls.filter(item => ['button', 'option'].includes(item.role) && item.label === from);
@@ -5315,7 +5325,7 @@ async function renameSheetInBatch(editor, spec) {
     }
     editor.stage = 'sheet_rename_readback';
     const archive = await sheetReadbackAfterWrite(editor);
-    if (sheetRenameSnapshot(archive, to, to, editor.stage) !== expected
+    if (sheetPropertySnapshot(archive, editor.stage, { rename: { from: to, to } }) !== expected
       || (await activeExportedSheet(editor, exportedWorkbookTabOrder(archive))).name !== to) {
       throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
     }
@@ -5324,6 +5334,81 @@ async function renameSheetInBatch(editor, spec) {
   } catch (error) {
     if (!inputStarted) throw error;
     throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), { reference });
+  }
+}
+
+function validateSheetVisibility(tabs, name, hidden, stage) {
+  const target = tabs.find(tab => tab.name === name && !tab.chartSheet);
+  if (!target || target.state !== 'visible') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  const alternate = tabs.find(tab => tab !== target && tab.state === 'visible' && !tab.chartSheet);
+  // A verified, visible sibling anchors the read-back when Sheets switches
+  // away from the hidden gid. The last visible grid cannot be hidden here.
+  if (hidden && !alternate) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  return { target, alternate };
+}
+
+async function setSheetVisibilityInBatch(editor, spec) {
+  editor.stage = 'sheet_visibility_baseline';
+  const before = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(before, spec, editor.stage);
+  const tabs = exportedWorkbookTabOrder(before);
+  const { alternate } = validateSheetVisibility(tabs, spec.sheet, spec.hidden, editor.stage);
+  if ((await activeExportedSheet(editor, tabs)).name !== spec.sheet) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const original = editor.url;
+  const result = { sheet: spec.sheet, url: original, hidden: spec.hidden };
+  // A previously hidden sheet cannot be identified by a selected tab.
+  // The supported false request only confirms a live, already visible gid.
+  if (!spec.hidden) return { ...result, outcome: 'unchanged' };
+  let expected;
+  try { expected = sheetPropertySnapshot(before, editor.stage, { hide: spec.sheet }); }
+  catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage); }
+
+  editor.stage = 'sheet_visibility_anchor';
+  const originalNavigation = editor.navigationUrl;
+  const label = displayText(alternate.name);
+  if (!label || tabs.some(tab => tab !== alternate && displayText(tab.name) === label)) {
+    throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+  }
+  await selectSheetForRead(editor, label, () => tabs);
+  const anchor = editor.url;
+  if (anchor === original || (await activeExportedSheet(editor, tabs)).name !== alternate.name) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  // Only the browser's verified URL supplies the sibling gid. Retain the
+  // original resource key for returning to either exact editor route.
+  const anchorNavigation = new URL(originalNavigation ?? anchor);
+  anchorNavigation.hash = new URL(anchor).hash;
+  editor.url = original;
+  editor.navigationUrl = originalNavigation;
+  await editor.reopen();
+
+  editor.stage = 'sheet_visibility_input';
+  await openActiveSheetMenu(editor);
+  const action = await editor.localized(['Hide sheet', 'Скрыть лист'], 'menuitem');
+  if (action.item.disabled === true) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  editor.stage = 'sheet_visibility_readback';
+  try {
+    try { await editor.click(action); } catch { /* Reconcile after one possible click. */ }
+    // Hide can automatically select a different sheet. First confirm the
+    // same book, then read the result only from the known visible sibling.
+    const switched = await editor.observe({}, { allowNewSheet: true });
+    const active = editorLink(switched.documentReference, 'spreadsheets').url;
+    editor.url = anchor;
+    editor.navigationUrl = anchorNavigation.href;
+    if (active !== anchor) await editor.reopen();
+    const after = await sheetReadbackAfterWrite(editor);
+    if (sheetPropertySnapshot(after, editor.stage) !== expected
+      || (await activeExportedSheet(editor, exportedWorkbookTabOrder(after))).name !== alternate.name) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
+    rememberSheetBatchState(after, spec, editor.stage);
+    return { ...result, readbackUrl: anchor, outcome: 'verified' };
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), {
+      reference: { kind: 'spreadsheets', ...result, sheetId: spec.sheetId, readbackUrl: anchor },
+    });
   }
 }
 
@@ -5483,12 +5568,12 @@ async function renameSpreadsheetInBatch(editor, spec) {
 async function updateSheetBatch(editor, plan) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
   const trackTitle = plan.steps.some(step => step.command === 'rename-spreadsheet');
-  const batch = { trackMerges: trackTitle || plan.steps.some(step => step.command === 'merge-sheet-cells') };
+  const batch = { trackMerges: trackTitle || plan.steps.some(step => ['merge-sheet-cells', 'sheet-visibility'].includes(step.command)) };
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
     'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column'), 'rename-sheet': renameSheetInBatch,
-    'merge-sheet-cells': mergeCellsInBatch, 'rename-spreadsheet': renameSpreadsheetInBatch };
+    'merge-sheet-cells': mergeCellsInBatch, 'rename-spreadsheet': renameSpreadsheetInBatch, 'sheet-visibility': setSheetVisibilityInBatch };
   const stopped = (error, index, preflight) => {
     const cause = error instanceof EditorFailure ? error
       : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, preflight ? 'not_dispatched' : 'unknown');
@@ -5542,8 +5627,17 @@ async function updateSheetBatch(editor, plan) {
         continue;
       }
       const sheet = names.get(step.sheetId);
+      const plannedName = plannedNames.get(step.sheetId) ?? sheet;
+      if (step.command === 'sheet-visibility') {
+        const { target } = validateSheetVisibility(plannedTabs, plannedName, step.spec.hidden, 'sheet_batch_preflight');
+        if (step.spec.hidden) target.state = 'hidden';
+        continue;
+      }
+      if (plannedTabs.some(tab => tab.name === plannedName && tab.state !== 'visible')) {
+        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'sheet_batch_preflight');
+      }
       if (step.action === 'updateSheetProperties') {
-        const from = plannedNames.get(step.sheetId) ?? sheet;
+        const from = plannedName;
         const to = step.spec.newSheetName;
         const target = verifySheetRenamePlan(plannedTabs, from, to, 'sheet_batch_preflight');
         target.name = to;

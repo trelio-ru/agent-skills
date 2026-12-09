@@ -1073,6 +1073,185 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
   assert.deepEqual(unverified.applied, ['italic', 'underline']);
 });
 
+test('the packaged Sheets visibility step verifies the native gid change and every XLSX tab', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-visibility-batch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
+  const output = join(directory, 'package');
+  for (const item of JSON.parse(packageBytes).files) {
+    const file = join(output, item.path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
+  const hostFile = join(directory, 'protected-host.mjs');
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
+  await writeFile(hostFile, features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      export let VISUAL_ALT_SHIFT_S_API = 'trelio.visual-alt-shift-s/v1';
+      export let runVisualSession;
+      export function useBrowser(perform, supportsMenu = true) {
+        runVisualSession = perform;
+        VISUAL_ALT_SHIFT_S_API = supportsMenu ? 'trelio.visual-alt-shift-s/v1' : null;
+      }
+      export async function readSkillInput(stdin) {
+        let body = '';
+        for await (const chunk of stdin) body += chunk;
+        return JSON.parse(body);
+      }
+    `);
+  const hostUrl = pathToFileURL(hostFile).href;
+  const host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  const command = 'batch-update-spreadsheet';
+  const id = 'synthetic_visibility_book_01';
+  const book = `https://docs.google.com/spreadsheets/d/${id}/edit`;
+  const link = gid => book + '#gid=' + gid;
+  const step = (sheetId, hidden) => ({ updateSheetProperties: { fields: 'hidden', properties: { sheetId, hidden } } });
+  const run = (...requests) => runPackaged([command, '--input-stdin'], env, Readable.from([JSON.stringify({
+    spreadsheet_url: book + '?resourcekey=fixture-link#gid=55', requests,
+  })]));
+  host.useBrowser(() => assert.fail('invalid visibility inputs must fail before Chromium'));
+  for (const request of [step(55, 'true'), step(55, null), step(-1, true),
+    { updateSheetProperties: { fields: 'hidden,title', properties: { sheetId: 55, title: 'Hidden', hidden: true } } },
+    { updateSheetProperties: { fields: 'hidden', properties: { sheetId: 55, hidden: true, index: 1 } } }]) {
+    assert.equal((await run(request)).code, 'EDITORS_SPEC_INVALID');
+  }
+  host.useBrowser(() => assert.fail('a host without the signed key must not open the file for a hide'), false);
+  assert.equal((await run(step(55, true))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+
+  function fixture({ lost, unchanged, wrongWorkbook, changedRule, changedCell, lastVisible, autoThird, disabled, supportsMenu = true } = {}) {
+    const tabs = [{ gid: 55, name: 'Target' }, { gid: 101, name: 'Anchor', hidden: lastVisible },
+      { gid: 502, name: 'Neighbor', hidden: lastVisible }, { gid: 703, name: 'Previously hidden', hidden: true }];
+    const navigated = [], writes = [], exported = [];
+    let active = tabs[0], mode = 'editor', serial = 0, hiddenMenuOpened = 0;
+    const actions = new Map();
+    const browser = () => ({ state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'native-owner',
+      title: 'Workbook - Google Sheets', scanLimited: false, nextControlsOffset: null,
+      documentReference: wrongWorkbook && writes.length ? link(active.gid).replace(id, 'synthetic_wrong_book_01') : link(active.gid) });
+    host.useBrowser(async ({ operation, args }) => {
+      if (operation === 'navigate') {
+        const destination = new URL(args.url);
+        assert.equal(destination.searchParams.get('resourcekey'), 'fixture-link');
+        const gid = Number(destination.hash.slice('#gid='.length));
+        navigated.push(gid);
+        const selected = tabs.find(tab => tab.gid === gid && !tab.hidden);
+        if (selected) active = selected;
+        mode = 'editor';
+        return browser();
+      }
+      if (operation === 'read-text') {
+        actions.clear();
+        const controls = [];
+        const item = (role, label, action, attrs = {}) => {
+          const x = controls.length + 10;
+          if (action) actions.set(x, action);
+          controls.push({ role, label, x, y: 1, ...attrs });
+        };
+        if (mode === 'file') item('menuitem', 'Download', () => { mode = 'export'; });
+        else if (mode === 'export') item('menuitem', 'Microsoft Excel (.xlsx)');
+        else if (mode === 'hide') item('menuitem', 'Hide sheet', () => {
+          assert.equal(active, tabs[0], 'the selected alternate tab must never receive the hide action');
+          writes.push(active.gid);
+          if (!unchanged) active.hidden = true;
+          if (!unchanged) active = tabs[autoThird ? 2 : 1];
+          mode = 'editor';
+          if (lost) return { ...browser(), state: 'error', reason: 'response_lost' };
+        }, { disabled: Boolean(disabled) });
+        else {
+          item('menuitem', 'File', () => { mode = 'file'; });
+          item('button', 'All sheets', () => { mode = 'sheets'; });
+          item('option', active.name, undefined, { selected: true });
+          if (mode === 'sheets') {
+            for (const tab of tabs.filter(tab => tab !== active && !tab.hidden)) {
+              item('menuitem', tab.name, () => { active = tab; mode = 'editor'; });
+            }
+          }
+        }
+        return { ...browser(), frameId: String(++serial),
+          controls: controls.filter(control => !args.controlQuery || control.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (operation === 'click') return actions.get(args.x)() ?? browser();
+      if (operation === 'key') {
+        assert.equal(args.key, 'Alt+Shift+S');
+        assert.equal(active.gid, 55);
+        hiddenMenuOpened++;
+        mode = 'hide';
+        return browser();
+      }
+      assert.equal(operation, 'download-attachment', 'no other protected input is needed');
+      assert.equal(mode, 'export');
+      mode = 'editor';
+      exported.push(active.gid);
+      const worksheet = index => 'worksheets/sheet' + (index + 1) + '.xml';
+      const files = {
+        'xl/workbook.xml': '<workbook><sheets>' + tabs.map((tab, index) => `<sheet name="${tab.name}" sheetId="${index + 1}"
+          r:id="t${index}"${tab.hidden ? ' state="hidden"' : ''}/>`).join('') + '</sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships>' + tabs.map((tab, index) =>
+          `<Relationship Id="t${index}" Type="ooxml/worksheet" Target="${worksheet(index)}"/>`).join('') + '</Relationships>',
+      };
+      for (const [index, tab] of tabs.entries()) {
+        const change = writes.length && tab.gid === 502;
+        const data = tab.gid === 55 ? '<c r="A1"><f>INDIRECT("B1")</f><v>7</v></c><c r="B1"><v>7</v></c>'
+          : '<c r="A1"><v>' + (change && changedCell ? '900' : '41') + '</v></c>';
+        const rules = tab.gid === 502 ? '<dataValidations><dataValidation type="whole" sqref="A1"><formula1>'
+          + (change && changedRule ? '3' : '0') + '</formula1></dataValidation></dataValidations>' : '';
+        files['xl/' + worksheet(index)] = '<worksheet><sheetData><row r="1">' + data + '</row></sheetData>' + rules + '</worksheet>';
+      }
+      const bytes = fixtureArchive(files);
+      const filePath = join(directory, 'book.xlsx');
+      await writeFile(filePath, bytes);
+      return { ...browser(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    }, supportsMenu);
+    return { writes, navigated, exported, hiddenMenuOpened: () => hiddenMenuOpened };
+  }
+
+  for (const options of [{}, { lost: true }, { autoThird: true }]) {
+    const browser = fixture(options);
+    const result = await run(step(55, true), step(101, false));
+    assert.equal(result.state, 'ready', JSON.stringify(result));
+    assert.deepEqual(result.batch, { requested: 2, verified: 2, applied: 1, steps: [
+      { request: 'updateSheetProperties', sheetId: 55, sheet: 'Target', url: link(55), hidden: true, readbackUrl: link(101), outcome: 'verified' },
+      { request: 'updateSheetProperties', sheetId: 101, sheet: 'Anchor', url: link(101), hidden: false, outcome: 'unchanged' },
+    ] });
+    assert.deepEqual(browser.writes, [55]);
+    assert.equal(browser.hiddenMenuOpened(), 1);
+    assert.equal(browser.exported.at(-1), 101, 'the read-back is pinned to a previously verified native gid');
+    assert.equal(browser.navigated.includes(703), false, 'no opaque worksheet ID is guessed');
+  }
+  const already = fixture({ supportsMenu: false });
+  assert.equal((await run(step(55, false))).batch.steps[0].outcome, 'unchanged');
+  assert.deepEqual(already.writes, []);
+  assert.equal(already.hiddenMenuOpened(), 0);
+  const planned = fixture();
+  const cannotUnhide = await run(step(55, true), step(55, false));
+  assert.equal(cannotUnhide.code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal(cannotUnhide.batch.stoppedAt, 2);
+  assert.deepEqual(planned.writes, []);
+  const hidden = fixture();
+  assert.equal((await run(step(703, false))).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.deepEqual(hidden.writes, []);
+  for (const options of [{ lastVisible: true }, { disabled: true }]) {
+    const browser = fixture(options);
+    const error = await run(step(55, true));
+    assert.equal(error.code, 'EDITORS_UI_UNSUPPORTED');
+    assert.equal(error.outcome, 'not_dispatched');
+    assert.deepEqual(browser.writes, []);
+  }
+  for (const options of [{ unchanged: true, lost: true }, { wrongWorkbook: true }, { changedCell: true }, { changedRule: true }]) {
+    const browser = fixture(options);
+    const error = await run(step(55, true));
+    assert.equal(error.code, 'EDITORS_ACTION_UNKNOWN');
+    assert.equal(error.stage, 'sheet_visibility_readback');
+    assert.deepEqual(error.reference, { kind: 'spreadsheets', sheetId: 55, sheet: 'Target', hidden: true, url: link(55), readbackUrl: link(101) });
+    assert.deepEqual(browser.writes, [55]);
+  }
+});
+
 test('Sheets batch changes the workbook title in order and reconciles a lost response without retyping', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sheet-title-batch-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
