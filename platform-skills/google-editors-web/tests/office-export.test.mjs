@@ -501,6 +501,140 @@ test('the protected Sheets formula grid command checks every paste cell and the 
   }
 });
 
+test('Sheets connector batches bind the native gid and stop after verified writes when a later step is uncertain', async t => {
+  const command = 'batch-update-spreadsheet';
+  const id = 'synthetic_ordered_batch_01';
+  const url = `https://docs.google.com/spreadsheets/d/${id}/edit#gid=0`;
+  const value = userEnteredValue => ({ userEnteredValue });
+  const fields = 'userEnteredValue';
+  const requests = [
+    { appendCells: { sheetId: 0, fields, rows: [{ values: [value({ numberValue: 11 }), value({ boolValue: true })] }] } },
+    { updateCells: { start: { sheetId: 0, rowIndex: 1, columnIndex: 1 }, fields,
+      rows: [{ values: [value({ formulaValue: '=A2+1' })] }] } },
+    { repeatCell: { range: { sheetId: 0, startRowIndex: 1, endRowIndex: 2, endColumnIndex: 1 },
+      fields: 'userEnteredFormat.textFormat.bold', cell: { userEnteredFormat: { textFormat: { bold: true } } } } },
+  ];
+  const input = { spreadsheet_id: id, requests };
+  const parse = spec => parseWorkflow(command, JSON.stringify(spec));
+  const plan = parse(input);
+  assert.equal(parseCommand([command, '--input-stdin']).inputStdin, true);
+  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  for (const invalid of [
+    { ...input, include_spreadsheet_in_response: true },
+    { ...input, requests: [requests[0], { appendCells: { ...requests[0].appendCells, tableId: 'native-table' } }] },
+    { ...input, requests: [requests[0], { updateCells: { ...requests[1].updateCells,
+      rows: [{ values: [value({ formulaValue: '=A2+1' }), value({ stringValue: 'literal' })] }] } }] },
+    { ...input, requests: [requests[0], { repeatCell: { ...requests[2].repeatCell, fields: 'userEnteredFormat' } }] },
+    { ...input, requests: [requests[0], { updateCells: { fields,
+      range: { sheetId: 0, endRowIndex: 2, endColumnIndex: 2 }, rows: [{ values: [value({ numberValue: 1 })] }] } }] },
+  ]) assert.throws(() => parse(invalid), { code: 'EDITORS_SPEC_INVALID' });
+
+  const legacyRows = Array.from({ length: 680 }, (_, row) => ({ values: Array.from({ length: 11 }, (_, column) =>
+    value({ stringValue: `${row + 1}.${column + 1}` })) }));
+  const bulkPlan = parse({ ...input, requests: [{ appendCells: { sheetId: 0, fields, rows: legacyRows } }] });
+  assert.equal(bulkPlan.steps[0].spec.rows.length * bulkPlan.steps[0].spec.rows[0].length, 7480);
+
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-ordered-batch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const mode of ['ok', 'concurrent_before', 'concurrent_after', 'inside_style_changed',
+    'wrong_gid', 'wrong_second_gid', 'merged_target']) await t.test(mode, async () => {
+    const identity = { state: 'ready', sessionId: 'ordered-batch-owner',
+      documentReference: mode === 'wrong_gid' ? url.replace('=0', '=4') : url };
+    const nameBox = 'Sheet address', button = 'Bold (Ctrl+B)';
+    let serial = 0, frameId, menu = 'editor', address = 'A1', selected = 'A1', downloads = 0;
+    let pastes = 0, clicks = 0, external = false;
+    const filePath = join(directory, mode + '.xlsx');
+    const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
+    const views = {
+      editor: [control('File', 'menuitem', 0), control('Rows', 'option', 1, { selected: true }),
+        control(nameBox, 'textbox', 2), control(button, 'button', 3)],
+      file: [control('Download ►', 'menuitem', 4)], download: [control('Microsoft Excel (.xlsx)', 'menuitem', 5)],
+    };
+    const perform = async (op, args) => {
+      if (op === 'navigate') {
+        assert.ok(args.url === url || mode === 'wrong_second_gid' && args.url === url.replace('=0', '=44'));
+        return identity;
+      }
+      if (op === 'read-text') {
+        frameId = 'batch-' + ++serial;
+        return { ...identity, frameId, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
+          scanLimited: false, nextControlsOffset: null,
+          controls: views[menu].filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.label === nameBox && check.values.includes(address) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, frameId);
+      if (op === 'click') {
+        if (args.x === 0) menu = 'file';
+        if (args.x === 4) menu = 'download';
+        if (args.x === 3) {
+          assert.equal(pastes, 2);
+          assert.equal(args.expectedButtonLabel, button);
+          assert.equal(selected, 'A2');
+          clicks++;
+        }
+        return identity;
+      }
+      if (op === 'key') {
+        if (args.key === 'Enter') selected = address;
+        else assert.ok(['Control+A', 'Meta+A'].includes(args.key));
+        return identity;
+      }
+      if (op === 'type-text') { address = args.text; return identity; }
+      if (op === 'paste-table') {
+        pastes++;
+        assert.equal(selected, pastes === 1 ? 'A2' : 'B2');
+        if (pastes === 1) assert.match(args.html, /data-sheets-value='[^']+'>11<\/td><td data-sheets-value='[^']+'>TRUE<\/td>/u);
+        else assert.match(args.html, /<td>=A2\+1<\/td>/u);
+        return identity;
+      }
+      assert.equal(op, 'download-attachment');
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      downloads++;
+      if (mode === 'concurrent_before' && downloads === 4) external = true;
+      const neighbor = mode === 'concurrent_after' && pastes >= 2 ? 31 : 30;
+      const newBold = mode === 'inside_style_changed' ? 1 : 0;
+      const added = pastes ? `<row><c r="A2" s="${clicks ? 1 : 0}"><v>11</v></c>`
+        + (pastes === 1 ? '<c r="B2" t="b"><v>1</v></c>' : `<c r="B2" s="${newBold}"><f>A2+1</f><v>12</v></c>`) + '</row>' : '';
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="rows"/><sheet name="Other" r:id="other"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rows" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
+          + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/styles.xml': '<styleSheet><fonts><font><name val="Arial"/></font><font><name val="Arial"/><b/></font></fonts>'
+          + '<cellXfs><xf numFmtId="0" fontId="0"/><xf numFmtId="0" fontId="1"/></cellXfs></styleSheet>',
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c></row>' + added
+          + (external ? '<row><c r="A4"><v>901</v></c></row>' : '') + '</sheetData>'
+          + (mode === 'merged_target' ? '<mergeCells><mergeCell ref="A2:B2"/></mergeCells>' : '') + '</worksheet>',
+        'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row><c r="A1"><v>${neighbor}</v></c></row></sheetData></worksheet>`,
+      });
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    };
+    const request = mode === 'wrong_second_gid' ? parse({ ...input, requests: [requests[0],
+      { updateCells: { ...requests[1].updateCells, start: { ...requests[1].updateCells.start, sheetId: 44 } } }, requests[2]] }) : plan;
+    const result = executeWorkflow(command, request, perform);
+    if (mode === 'ok') {
+      assert.deepEqual((await result).batch, { requested: 3, verified: 3, applied: 3, steps: [
+        { request: 'appendCells', sheetId: 0, range: 'A2:B2', outcome: 'verified' },
+        { request: 'updateCells', sheetId: 0, range: 'B2', outcome: 'verified' },
+        { request: 'repeatCell', sheetId: 0, range: 'A2', outcome: 'verified' },
+      ] });
+      assert.deepEqual([pastes, clicks], [2, 1]);
+    } else {
+      const changed = ['concurrent_after', 'inside_style_changed'].includes(mode);
+      const applied = changed || mode === 'concurrent_before';
+      const outcome = changed ? 'unknown' : applied ? 'partial' : 'not_dispatched';
+      await assert.rejects(result, error => error.outcome === outcome && error.batch.verified === Number(applied)
+        && error.batch.stoppedAt === (applied || ['merged_target', 'wrong_second_gid'].includes(mode) ? 2 : 1));
+      assert.deepEqual([pastes, clicks], [changed ? 2 : applied ? 1 : 0, 0]);
+      assert.equal(external, mode === 'concurrent_before');
+    }
+  });
+});
+
 test('a Sheets bold toggle reconciles a lost click response without touching other cells', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-bold-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

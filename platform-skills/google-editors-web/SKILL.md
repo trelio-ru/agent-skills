@@ -127,6 +127,8 @@ metadata:
   При `EDITORS_ACTION_UNKNOWN` перечитай родителя без повторного создания.
 
 `parameters.skillInput`
+- `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
+  `appendCells`, `updateCells`, `repeatCell` для `bold`. Шаги сверяются по XLSX.
 - `search-sheet-rows` — поля коннектора.
 - `replace-document-text-batch` — `{url, tabId, replacements:[{search,replacement}]}`. См. `batch`.
 - `delete-document-range` — `{url, tabId?, range:{startIndex,endIndex}, expectedText}`.

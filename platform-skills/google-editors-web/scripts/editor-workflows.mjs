@@ -355,6 +355,7 @@ export const workflowCommands = Object.freeze([
   'create-file', 'create-document', 'create-spreadsheet', 'rename-file', 'add-sheet', 'select-sheet', 'read-document-outline', 'read-document-section',
   'read-sheet-formulas', 'open-sheet-import', 'append-sheet-rows', 'write-sheet-range', 'write-sheet-formula', 'write-sheet-formulas', 'show-document-tabs', 'copy-document',
   'insert-sheet-rows', 'insert-sheet-columns',
+  'batch-update-spreadsheet',
   'copy-file', 'copy-file-revision', 'create-presentation-from-template', 'duplicate-sheet-in-new-spreadsheet', 'copy-sheet-to-spreadsheet',
   'read-drive-folder', 'read-presentation', 'create-presentation',
   'insert-presentation-slides',
@@ -500,6 +501,117 @@ function spreadsheetLink(id, url) {
   const link = editorLink(isId(source) ? `${EDITORS}/spreadsheets/d/${source}/edit` : source, 'spreadsheets');
   if (id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
   return link;
+}
+
+const batchRecord = (value, fields) => value !== null && typeof value === 'object' && !Array.isArray(value)
+  && Object.keys(value).every(key => fields.includes(key));
+const batchIndex = value => Number.isSafeInteger(value) && value >= 0;
+
+function batchRows(input) {
+  if (!Array.isArray(input) || !input.length || !Array.isArray(input[0]?.values) || !input[0].values.length) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  let formulas = 0;
+  const width = input[0].values.length;
+  const rows = input.map(row => {
+    if (!batchRecord(row, ['values']) || !Array.isArray(row.values) || row.values.length !== width) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    return row.values.map(cell => {
+      if (!batchRecord(cell, ['userEnteredValue'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+      const value = cell.userEnteredValue;
+      if (value === undefined) return '';
+      if (!batchRecord(value, ['stringValue', 'numberValue', 'boolValue', 'formulaValue']) || Object.keys(value).length !== 1) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      const [[kind, text]] = Object.entries(value);
+      if (kind === 'stringValue' && typeof text === 'string' && text.length > 0 || kind === 'numberValue' && Number.isFinite(text)
+        || kind === 'boolValue' && typeof text === 'boolean') return text;
+      if (kind !== 'formulaValue' || !validSheetFormula(text)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+      formulas++;
+      return text;
+    });
+  });
+  // The protected browser has distinct paste paths for literal and formula
+  // grids. Refuse mixed input before either path can change the sheet.
+  if (formulas && formulas !== rows.length * width) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  return { rows, width, formulas: Boolean(formulas) };
+}
+
+function batchGridRange(range) {
+  if (!batchRecord(range, ['sheetId', 'startRowIndex', 'startColumnIndex', 'endRowIndex', 'endColumnIndex'])) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const { sheetId, startRowIndex: row = 0, startColumnIndex: column = 0, endRowIndex: bottom, endColumnIndex: right } = range;
+  if (![sheetId, row, column, bottom, right].every(batchIndex) || bottom <= row || right <= column) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  return { sheetId, row, column, bottom, right };
+}
+
+function parseSheetBatch(spec) {
+  const { spreadsheet_id: id, spreadsheet_url: url, requests,
+    include_spreadsheet_in_response: include, response_include_grid_data: grid, response_ranges: ranges, ...extra } = spec;
+  if (Object.keys(extra).length || include !== undefined && include !== false || grid !== undefined && grid !== false
+    || ranges != null || !Array.isArray(requests) || !requests.length || requests.length > 20) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const link = spreadsheetLink(id, url);
+  const steps = requests.map(request => {
+    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell']) || Object.keys(request).length !== 1) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const [[action, params]] = Object.entries(request);
+    let target, command, input;
+    if (action === 'repeatCell') {
+      if (!batchRecord(params, ['range', 'cell', 'fields']) || params.fields !== 'userEnteredFormat.textFormat.bold'
+        || !batchRecord(params.cell, ['userEnteredFormat']) || !batchRecord(params.cell.userEnteredFormat, ['textFormat'])
+        || !batchRecord(params.cell.userEnteredFormat.textFormat, ['bold'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+      target = batchGridRange(params.range);
+      command = 'format-sheet-range';
+      input = { bold: params.cell.userEnteredFormat.textFormat.bold };
+    } else {
+      const appending = action === 'appendCells';
+      if (!batchRecord(params, appending ? ['sheetId', 'rows', 'fields'] : ['start', 'range', 'rows', 'fields'])
+        || params.fields !== 'userEnteredValue') throw new EditorFailure('EDITORS_SPEC_INVALID');
+      const { rows, width, formulas } = batchRows(params.rows);
+      if (appending) {
+        if (!batchIndex(params.sheetId) || formulas || rows.at(-1).every(value => value === '')) {
+          throw new EditorFailure('EDITORS_SPEC_INVALID');
+        }
+        target = { sheetId: params.sheetId, row: 0, column: 0, bottom: rows.length, right: width };
+      } else if (params.range !== undefined && params.start === undefined) {
+        target = batchGridRange(params.range);
+        // A shorter grid clears the rest of the requested range in the API.
+        // This browser path only admits rectangles it can verify cell by cell.
+        if (target.bottom - target.row !== rows.length || target.right - target.column !== width) {
+          throw new EditorFailure('EDITORS_SPEC_INVALID');
+        }
+      } else {
+        if (params.range !== undefined || !batchRecord(params.start, ['sheetId', 'rowIndex', 'columnIndex'])) {
+          throw new EditorFailure('EDITORS_SPEC_INVALID');
+        }
+        const { sheetId, rowIndex: row = 0, columnIndex: column = 0 } = params.start;
+        if (![sheetId, row, column].every(batchIndex)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+        target = { sheetId, row, column, bottom: row + rows.length, right: column + width };
+      }
+      command = formulas ? 'write-sheet-formulas' : 'write-sheet-range';
+      input = formulas ? { formulas: rows } : { rows };
+    }
+    const { sheetId, row, column, bottom, right } = target;
+    const address = new URL(link.navigationUrl ?? link.url);
+    address.hash = 'gid=' + sheetId;
+    const range = `${lettersForColumn(column + 1)}${row + 1}:${lettersForColumn(right)}${bottom}`;
+    // Reuse the individual command's address and payload validation. Its
+    // sheet label is bound to the exact gid in Chromium before any write.
+    const step = parseWorkflow(command, JSON.stringify({ ...input, url: address.href, sheet: 'Sheet', range }));
+    if (action === 'appendCells') {
+      delete step.bounds;
+      return { action, sheetId, command: 'append-sheet-rows', spec: { ...step, startColumn: 1 } };
+    }
+    return { action, sheetId, command, spec: step };
+  });
+  return { ...link, steps };
 }
 
 function sheetReadTarget(range, name) {
@@ -744,6 +856,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'export-file') return parseExportSpec(spec);
   if (name === 'read-file-comments') return parseFileComments(spec);
   if (name === 'read-sheet-range') return parseSheetRangeRead(spec);
+  if (name === 'batch-update-spreadsheet') return parseSheetBatch(spec);
   if (name === 'bulk-update-file-comments') return parseSheetCommentBatch(spec);
   if (name === 'search-sheet-rows') return parseSheetSearchSpec(spec);
   if (name === 'read-sheet-cells' && Object.hasOwn(spec, 'ranges')) return parseSheetCellRanges(spec);
@@ -2449,7 +2562,7 @@ async function selectSheetWriteAddress(editor, address, stage) {
   return { frame: destination, check: nameBox };
 }
 
-async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle) {
+async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle, before) {
   const startColumn = lettersForColumn(bounds.startColumn);
   const endColumn = lettersForColumn(bounds.endColumn);
   const start = startColumn + bounds.startRow;
@@ -2465,8 +2578,16 @@ async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle) {
   try {
     try { await editor.call('paste-table', { frameId: destination.frameId, html: table }); }
     catch { /* Reconcile without replay. */ }
-    if (selectRectangle) {
-      await verifyWrittenRectangle(editor, spec, range, bounds);
+    if (selectRectangle || spec.batch) {
+      const after = await verifyWrittenRectangle(editor, spec, range, bounds);
+      if (spec.batch) {
+        const target = { ...spec, bounds };
+        if (sheetGridSnapshot(after, target, editor.stage).outside !== sheetGridSnapshot(before, target, editor.stage).outside
+          || batchRangeFormat(after, target) !== batchRangeFormat(before, target)) {
+          throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+        }
+        rememberSheetBatchState(after, spec, editor.stage);
+      }
     } else {
       const { text } = await download(editor, 'csv', { inlineCsv: true });
       const columnWindow = Math.min(2500, spec.rows[0].length);
@@ -2504,24 +2625,29 @@ async function verifyWrittenRectangle(editor, spec, range, bounds) {
     for (const [columnOffset, value] of row.entries()) {
       const address = lettersForColumn(bounds.startColumn + columnOffset) + (bounds.startRow + rowOffset);
       const cell = cells.get(address);
-      if (cell?.error || cell && Object.hasOwn(cell, 'formula') || (cell?.value ?? '') !== value) {
+      const matches = spec.batch && value === '' ? cell?.value === undefined : (cell?.value ?? '') === value;
+      if (cell?.error || cell && Object.hasOwn(cell, 'formula') || !matches) {
         throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
       }
     }
   }
+  return snapshot;
 }
 
 async function appendSheetRows(editor, spec) {
   editor.stage = 'append_target';
   await selectExactSheet(editor, spec);
   editor.stage = 'append_baseline';
-  const last = lastExportedSheetRow(await officeExport(editor, 'xlsx'), spec.sheet);
+  const before = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(before, spec, editor.stage);
+  const last = lastExportedSheetRow(before, spec.sheet);
   const bounds = {
     startColumn: spec.startColumn, endColumn: spec.startColumn + spec.rows[0].length - 1,
     startRow: last + 1, endRow: last + spec.rows.length,
   };
   parseRange(lettersForColumn(bounds.endColumn) + bounds.endRow);
-  const result = await pasteSheetRows(editor, spec, bounds, 'append', false);
+  if (spec.batch) checkUnmergedSheetRange(before, { ...spec, bounds }, editor.stage);
+  const result = await pasteSheetRows(editor, spec, bounds, 'append', false, before);
   return { ...result, rowsAdded: spec.rows.length };
 }
 
@@ -2675,8 +2801,10 @@ async function writeSheetRange(editor, spec) {
   editor.stage = 'range_target';
   await selectExactSheet(editor, spec);
   editor.stage = 'range_baseline';
-  await checkUnmergedSheetWrite(editor, spec);
-  const result = await pasteSheetRows(editor, spec, spec.bounds, 'range', true);
+  const before = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(before, spec, editor.stage);
+  checkUnmergedSheetRange(before, spec, editor.stage);
+  const result = await pasteSheetRows(editor, spec, spec.bounds, 'range', true, before);
   return { ...result, rowsWritten: spec.rows.length };
 }
 
@@ -2711,17 +2839,17 @@ function sheetWorkbookGrid(archive) {
   return { tabs, cells };
 }
 
-function sheetFormulaGridSnapshot(archive, spec, stage) {
+function sheetGridSnapshot(archive, spec, stage) {
   const { tabs, cells } = sheetWorkbookGrid(archive);
   const outside = createHash('sha256').update(JSON.stringify(tabs) + '\n');
-  const { startRow, endRow, startColumn, endColumn } = spec.bounds;
+  const { startRow, endRow, startColumn, endColumn } = spec.bounds ?? {};
   let matches = 0;
   for (const { sheet, cell, formula, error, value, numberFormatId, numberFormat, format, empty } of cells) {
     if (empty) continue;
-    if (sheet === spec.sheet) {
+    if (spec.bounds && sheet === spec.sheet) {
       const { startRow: row, startColumn: column } = parseRange(cell);
       if (row >= startRow && row <= endRow && column >= startColumn && column <= endColumn) {
-        if (formula === spec.formulas[row - startRow][column - startColumn]) matches++;
+        if (spec.formulas && formula === spec.formulas[row - startRow][column - startColumn]) matches++;
         continue;
       }
     }
@@ -2734,15 +2862,42 @@ function sheetFormulaGridSnapshot(archive, spec, stage) {
   return { outside: outside.digest('hex'), matches };
 }
 
+function checkSheetBatchState(archive, spec, stage) {
+  // An operation's baseline is also the continuation check for the previous
+  // verified write. A changed workbook stops the next step before dispatch.
+  if (spec.batch?.fingerprint !== undefined && sheetGridSnapshot(archive, {}, stage).outside !== spec.batch.fingerprint) {
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+  }
+}
+
+function rememberSheetBatchState(archive, spec, stage) {
+  if (spec.batch) spec.batch.fingerprint = sheetGridSnapshot(archive, {}, stage).outside;
+}
+
+function batchRangeFormat(archive, { sheet, bounds }) {
+  const { startRow, endRow, startColumn, endColumn } = bounds;
+  const range = `${lettersForColumn(startColumn)}${startRow}:${lettersForColumn(endColumn)}${endRow}`;
+  const observed = [];
+  for (const { cell, userEnteredFormat } of exportedSheetCellRanges(archive,
+    [{ sheet, range }], { maximumCells: Infinity, cellFields: new Set(['userEnteredFormat']) })) {
+    // Both a prior and a new formula can cause Sheets to materialize a
+    // computed number format. Compare the other evidenced local overrides.
+    const { numberFormat, ...format } = userEnteredFormat ?? {};
+    if (Object.keys(format).length) observed.push([cell, format]);
+  }
+  return JSON.stringify(observed.sort(([a], [b]) => a.localeCompare(b)));
+}
+
 async function writeSheetFormulas(editor, spec) {
   editor.stage = 'formulas_target';
   await selectExactSheet(editor, spec);
   editor.stage = 'formulas_baseline';
-  let baseline;
+  let baseline, before;
   try {
-    const before = await officeExport(editor, 'xlsx');
+    before = await officeExport(editor, 'xlsx');
+    checkSheetBatchState(before, spec, editor.stage);
     checkUnmergedSheetRange(before, spec, editor.stage);
-    baseline = sheetFormulaGridSnapshot(before, spec, editor.stage);
+    baseline = sheetGridSnapshot(before, spec, editor.stage);
   } catch (error) {
     if (error instanceof EditorFailure) throw error;
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
@@ -2751,17 +2906,23 @@ async function writeSheetFormulas(editor, spec) {
   const result = { sheet: spec.sheet, url: editor.url, range: spec.address, verification: 'xlsx_workbook_formulas' };
   // The baseline already proves the requested state. Pasting over it could
   // still rewrite the cells' formatting even when their formulas match.
-  if (baseline.matches === cellsWritten) return { ...result, outcome: 'unchanged', cellsWritten: 0 };
+  if (baseline.matches === cellsWritten) {
+    rememberSheetBatchState(before, spec, editor.stage);
+    return { ...result, outcome: 'unchanged', cellsWritten: 0 };
+  }
   const html = sheetFormulaTable(spec.formulas);
   const { frame: destination } = await selectSheetWriteAddress(editor, spec.address, 'formulas');
   editor.stage = 'formulas_readback';
   try {
     try { await editor.call('paste-table', { frameId: destination.frameId, html }); }
     catch { /* Reconcile after one native paste without replaying it. */ }
-    const after = sheetFormulaGridSnapshot(await sheetReadbackAfterWrite(editor), spec, editor.stage);
-    if (after.matches !== cellsWritten || after.outside !== baseline.outside) {
+    const archive = await sheetReadbackAfterWrite(editor);
+    const after = sheetGridSnapshot(archive, spec, editor.stage);
+    if (after.matches !== cellsWritten || after.outside !== baseline.outside
+      || spec.batch && batchRangeFormat(archive, spec) !== batchRangeFormat(before, spec)) {
       throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
     }
+    rememberSheetBatchState(archive, spec, editor.stage);
     return { ...result, outcome: 'verified', cellsWritten };
   } catch (error) {
     throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), { range: spec.address });
@@ -2805,11 +2966,15 @@ async function formatSheetRange(editor, spec) {
   await selectExactSheet(editor, spec);
   editor.stage = 'format_range_baseline';
   const archive = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(archive, spec, editor.stage);
   checkUnmergedSheetRange(archive, spec, editor.stage);
   const before = sheetBoldSnapshot(archive, spec, editor.stage);
   const result = { sheet: spec.sheet, url: editor.url, range: spec.address, bold: spec.bold, verification: 'xlsx_workbook_formatting' };
   const expectedBold = spec.bold ? before.selected : 0;
-  if (before.bold === expectedBold) return { ...result, outcome: 'unchanged' };
+  if (before.bold === expectedBold) {
+    rememberSheetBatchState(archive, spec, editor.stage);
+    return { ...result, outcome: 'unchanged' };
+  }
   if (before.bold !== 0 && before.bold !== before.selected) {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   }
@@ -2830,8 +2995,12 @@ async function formatSheetRange(editor, spec) {
     try {
       try { await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label }); }
       catch (error) { dispatchFailure = error; }
-      const after = sheetBoldSnapshot(await officeExport(editor, 'xlsx'), spec, editor.stage);
-      if (after.bold === expectedBold && after.signature === before.signature) return { ...result, outcome: 'verified' };
+      const readback = await officeExport(editor, 'xlsx');
+      const after = sheetBoldSnapshot(readback, spec, editor.stage);
+      if (after.bold === expectedBold && after.signature === before.signature) {
+        rememberSheetBatchState(readback, spec, editor.stage);
+        return { ...result, outcome: 'verified' };
+      }
     } catch (error) { dispatchFailure ??= error; }
     // A lost response can follow a persisted toggle. Never click it again.
     throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', dispatchFailure?.browser),
@@ -3765,6 +3934,56 @@ async function activeExportedSheet(editor, tabs) {
   if (missing.length === 1 && offered.length === visible.length - 1
       && new Set(visible.map(tab => displayText(tab.name))).size === visible.length) return missing[0];
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
+async function updateSheetBatch(editor, plan) {
+  const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
+  const batch = {};
+  const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
+    'write-sheet-formulas': writeSheetFormulas, 'format-sheet-range': formatSheetRange };
+  const stopped = (error, index, preflight) => {
+    const cause = error instanceof EditorFailure ? error
+      : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, preflight ? 'not_dispatched' : 'unknown');
+    const outcome = report.applied && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome;
+    return Object.assign(new EditorFailure(cause.code, cause.stage, outcome, cause.browser),
+      { ...(cause.range && { range: cause.range }), batch: { ...report, stoppedAt: index + 1, stepOutcome: cause.outcome } });
+  };
+  const select = async step => {
+    editor.url = step.spec.url;
+    editor.navigationUrl = step.spec.navigationUrl;
+    await editor.openExactEditor();
+  };
+  const names = new Map();
+  let baseline, tabs;
+  for (const [index, step] of plan.steps.entries()) {
+    try {
+      if (!names.has(step.sheetId)) {
+        await select(step);
+        editor.stage = 'sheet_batch_preflight';
+        if (!baseline) {
+          baseline = await officeExport(editor, 'xlsx');
+          tabs = exportedWorkbookTabOrder(baseline);
+          rememberSheetBatchState(baseline, { batch }, editor.stage);
+        }
+        const sheet = await activeExportedSheet(editor, tabs);
+        const name = displayText(sheet.name);
+        if (sheet.chartSheet || name !== sheet.name || tabs.filter(tab => displayText(tab.name) === name).length !== 1
+          || [...names.values()].includes(name)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+        names.set(step.sheetId, name);
+      }
+      if (step.spec.bounds) checkUnmergedSheetRange(baseline, { ...step.spec, sheet: names.get(step.sheetId) }, 'sheet_batch_preflight');
+    } catch (error) { throw stopped(error, index, true); }
+  }
+  for (const [index, step] of plan.steps.entries()) {
+    try {
+      await select(step);
+      const { outcome, range } = await handlers[step.command](editor, { ...step.spec, sheet: names.get(step.sheetId), batch });
+      report.steps.push({ request: step.action, sheetId: step.sheetId, range, outcome });
+      report.verified++;
+      if (outcome === 'verified') report.applied++;
+    } catch (error) { throw stopped(error, index, false); }
+  }
+  return { outcome: 'verified', id: plan.id, batch: report, verification: 'xlsx_after_each_step' };
 }
 
 function resolveSheetRangeReference(editor, spec, archive, tabs) {
@@ -6083,6 +6302,7 @@ export async function executeWorkflow(name, spec, perform, {
   editor.controlMatchEnabled = controlMatchEnabled;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (name === 'list-shared-drives') return listSharedDrives(editor);
+  if (name === 'batch-update-spreadsheet') return updateSheetBatch(editor, spec);
   if (name === 'create-file') {
     const result = await createFile(editor, spec);
     return { ...result, id: editorLink(result.url, spec.kind).id, kind: spec.kind };
