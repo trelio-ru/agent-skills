@@ -627,7 +627,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
   unexpectedEdit = '', createPage = false, copyWithSharing = false, openedReference = null, targetReference = docUrl,
   blockedExport = false, staleFirstReadback = false, withoutDownload = false, withoutTextFormat = false, withoutSaveBadge = false,
   copyFolder = 'My Drive', searchScope, neighbor, resetScopeBeforeStep, unrelatedEditAt = 1, internalText = false,
-  namedSearchScope = false, exportDocx } = {}) {
+  namedSearchScope = false, exportDocx, nativeReplaceAll = false, tabbedTextExport = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   let document = initial;
@@ -644,6 +644,7 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
   let copies = 0;
   const views = [];
   let lastFrame;
+  let exportScope = 'Current Tab';
   const result = { state: 'ready', kind: 'trelio.browser-text/v1', documentReference: openedReference, sessionId: 'fixture-session' };
   function frame(args) {
     const controls = [];
@@ -684,6 +685,15 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       control('option', 'Current Tab', () => { searchScope = 'Current Tab'; page = 'dialog'; });
       control('option', 'All Tabs', () => { searchScope = 'All Tabs'; page = 'dialog'; });
     }
+    if (page === 'export-dialog' || page === 'export-scope-menu') text = 'Tab\n' + exportScope + '\nCancel';
+    if (page === 'export-dialog') {
+      control('combobox', exportScope, () => { page = 'export-scope-menu'; });
+      control('button', 'Export');
+    }
+    if (page === 'export-scope-menu') {
+      control('option', 'Current Tab', () => { exportScope = 'Current Tab'; page = 'export-dialog'; });
+      control('option', 'All Tabs', () => { exportScope = 'All Tabs'; page = 'export-dialog'; });
+    }
     if (page === 'dialog') {
       for (const label of ['Find', 'Replace with']) control('textbox', label, () => { field = label; });
       for (const label of Object.keys(toggles)) control('checkbox', label, () => { toggles[label] = !toggles[label]; }, toggles[label]);
@@ -703,7 +713,16 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
             }
             if (errorAfterClick === true || errorAfterClick === writes) return { state: 'error', reason: 'browser_process_lost' };
           });
-          control('button', 'Replace all', () => { throw Error('bulk replace is forbidden'); });
+          control('button', 'Replace all', () => {
+            assert.ok(nativeReplaceAll, 'legacy edits use the single Replace button');
+            writes += 1;
+            if (persistWrite) {
+              const replace = value => value.split(fields.Find).join(fields['Replace with']);
+              document = replace(document) + (writes === unrelatedEditAt ? unexpectedEdit : '');
+              if (searchScope === 'All Tabs' && neighbor !== undefined) neighbor = replace(neighbor);
+            }
+            if (errorAfterClick === true || errorAfterClick === writes) return { state: 'error', reason: 'browser_process_lost' };
+          });
         }
       }
       if (namedSearchScope) text = ['Find and replace', 'Find', ...(text ? [text] : []), 'Replace with', 'Search', searchScope].join('\n');
@@ -743,16 +762,23 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
       return result;
     }
     if (op === 'download-attachment') {
-      assert.equal(page, 'download');
-      assert.ok(args.x === 0 || args.x === 1 && exportDocx);
-      const docx = Boolean(exportDocx && (withoutTextFormat || args.x === 1));
+      const confirmingExport = page === 'export-dialog';
+      assert.ok(page === 'download' || confirmingExport);
+      assert.ok(args.x === 0 || args.x === 1 && (exportDocx || confirmingExport));
+      const docx = !confirmingExport && Boolean(exportDocx && (withoutTextFormat || args.x === 1));
       const mimeType = docx ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'text/plain';
       assert.equal(args.temporaryMimeType, internalText ? mimeType : undefined);
       if (blockedExport) return { state: 'error', reason: 'document_blocked' };
+      if (tabbedTextExport && !docx && !confirmingExport) {
+        exportScope = 'Current Tab';
+        page = 'export-dialog';
+        return { ...result, state: 'error', reason: 'attachment_link_required' };
+      }
       page = 'editor';
       exports += 1;
+      const body = staleFirstReadback && exports === 2 && writes ? initial : document;
       const bytes = docx ? exportDocx(document, writes)
-        : Buffer.from(staleFirstReadback && exports === 2 && writes ? initial : document);
+        : Buffer.from(confirmingExport && exportScope === 'All Tabs' && neighbor !== undefined ? body + '\n' + neighbor : body);
       const filePath = join(directory, docx ? 'fixture.docx' : 'fixture.txt');
       await writeFile(filePath, bytes, { mode: 0o600 });
       return { ...result, kind: 'trelio.browser-file/v1', mimeType, filePath,
@@ -787,7 +813,8 @@ async function docsFixture(t, { errorAfterClick = false, persistWrite = true, in
     }
     assert.fail(op);
   };
-  return { perform, state: () => ({ document, writes, navigations, exports }), views, currentTitle: () => title, copyCount: () => copies };
+  return { perform, state: () => ({ document, writes, navigations, exports }), views, currentTitle: () => title,
+    copyCount: () => copies, neighbor: () => neighbor };
 }
 
 test('one literal replacement verifies the whole document via two exports without navigating during autosave', async (t) => {
@@ -843,6 +870,47 @@ test('ordered document edits select the current tab and reuse each complete read
     batch: { requested: 4, verified: 4, replacementsApplied: 3 },
   });
   assert.deepEqual(fake.state(), { document: 'Alpha | Delta', writes: 3, navigations: 0, exports: 4 });
+});
+
+test('connector Replace all verifies exact scope, total occurrences and ordered native effects', async t => {
+  const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const fixture = options => docsFixture(t, { initial: 'Alpha | Alpha | alpha', neighbor: 'Alpha',
+    targetReference: url, openedReference: url, nativeReplaceAll: true, tabbedTextExport: true, ...options });
+  const request = (search, replaceText, tab) => ({ replaceAllText: { containsText: { text: search, matchCase: true }, replaceText,
+    ...(tab && { tabsCriteria: { tabIds: [tab] } }) } });
+  const parse = options => parseWorkflow(command, JSON.stringify({ document_url: url, ...options }));
+  const run = (fake, requests) => executeWorkflow(command, parse({ requests }), fake.perform);
+  const current = await fixture({ searchScope: 'All Tabs', errorAfterClick: 1 });
+  const steps = [request('Alpha', '$&', tabId), request('$&', 'Beta', tabId), request('not found', '', tabId)];
+  assert.deepEqual(await run(current, steps), { outcome: 'verified', tabId, url, verification: 'fresh_text_export',
+    batch: { requested: 3, verified: 3, replacementsApplied: 2, occurrencesChanged: 4 } });
+  assert.equal(current.state().document, 'Beta | Beta | alpha');
+  assert.equal(current.state().writes, 2);
+  assert.equal(current.neighbor(), 'Alpha');
+  const whole = await fixture({ searchScope: 'Current Tab' });
+  assert.deepEqual(await run(whole, [request('Alpha', 'All'), request('All', 'Done')]), {
+    outcome: 'verified', documentTabScope: 'all', url: docUrl, verification: 'fresh_text_export',
+    batch: { requested: 2, verified: 2, replacementsApplied: 2, occurrencesChanged: 6 },
+  });
+  assert.equal(whole.state().document, 'Done | Done | alpha');
+  assert.equal(whole.neighbor(), 'Done');
+  const unknown = await fixture({ searchScope: 'Current Tab', unexpectedEdit: ' concurrent edit' });
+  await assert.rejects(run(unknown, steps), { outcome: 'unknown', batch: { requested: 3, verified: 0,
+    replacementsApplied: 0, occurrencesChanged: 0, stoppedAt: 1, stepOutcome: 'unknown' } });
+  assert.equal(unknown.state().writes, 1);
+  const changedScope = await fixture({ searchScope: 'Current Tab', resetScopeBeforeStep: 1 });
+  await assert.rejects(run(changedScope, steps), { outcome: 'not_dispatched', code: 'EDITORS_TARGET_AMBIGUOUS' });
+  assert.equal(changedScope.state().writes, 0);
+  const tooLarge = await fixture({ initial: 'a'.repeat(5000), searchScope: 'Current Tab' });
+  await assert.rejects(run(tooLarge, [request('a', 'b'.repeat(512), tabId)]),
+    { outcome: 'not_dispatched', code: 'EDITORS_RESULT_TOO_LARGE', stage: 'batch_preflight' });
+  assert.equal(tooLarge.state().writes, 0);
+  for (const options of [{ requests: [steps[0], request('Beta', 'X')] },
+    { requests: [{ replaceAllText: { ...steps[0].replaceAllText, containsText: { text: 'Alpha', matchCase: false } } }] },
+    { requests: [{ replaceAllText: { ...steps[0].replaceAllText, tabsCriteria: { tabIds: [tabId, 't.other'] } } }] },
+    { requests: steps, write_control: { requiredRevisionId: 'native-revision' } },
+    { requests: [...steps, { insertText: { text: 'A', location: { index: 1 } } }] },
+  ]) assert.throws(() => parse(options), { code: 'EDITORS_SPEC_INVALID' });
 });
 
 test('a document batch rejects a bad plan before editing and never replays or continues after an uncertain step', async t => {

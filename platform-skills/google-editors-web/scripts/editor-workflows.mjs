@@ -1,4 +1,4 @@
-import { lettersForColumn, parseRange, parseValueRange, projectOpenRange, readExportBytes, readTextExport, sliceCsv,
+import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, projectOpenRange, readExportBytes, readTextExport, sliceCsv,
   wholeSheetValueRange } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
@@ -32,6 +32,7 @@ const UI = Object.freeze({
   find: ['Find', 'Найти'],
   replacement: ['Replace with', 'Заменить на'],
   replace: ['Replace', 'Заменить'],
+  replaceAll: ['Replace all', 'Заменить все'],
   close: ['Close', 'Закрыть', 'Done', 'Готово'],
   matchCase: ['Match case', 'Учитывать регистр'],
   regex: ['Match using regular expressions', 'Использовать регулярные выражения'],
@@ -811,12 +812,17 @@ function parseSheetSearchSpec(spec) {
     columns: projection.map(index => lettersForColumn(startColumn + index)) };
 }
 
-function parseConnectorDocumentRead(name, { document_id: id, document_url: url, tab_id: tabId, ...options }) {
+function connectorDocumentAddress(id, url) {
   if (id != null && (typeof id !== 'string' || !nativeFileId.test(id))
     || url != null && typeof url !== 'string' || id == null && url == null) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const source = url ?? id;
   const link = nativeFileId.test(source) ? null : editorLink(source, 'document');
   if (id != null && (link?.id ?? source) !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  return { source, link };
+}
+
+function parseConnectorDocumentRead(name, { document_id: id, document_url: url, tab_id: tabId, ...options }) {
+  const { source, link } = connectorDocumentAddress(id, url);
   const target = { url: source, ...(tabId == null ? {} : { tabId }) };
   if (name === 'find-exported-document-range') {
     const { text_to_find: search, instance, ...extra } = options;
@@ -841,10 +847,50 @@ function parseConnectorDocumentRead(name, { document_id: id, document_url: url, 
   return { ...target, ...scope, view, ...(offset === undefined ? {} : { offset }) };
 }
 
+function parseConnectorDocumentReplacement({ document_id: id, document_url: url, requests,
+  image_uris: imageUris, write_control: writeControl, ...extra }) {
+  if (Object.keys(extra).length || imageUris != null || !Array.isArray(requests) || !requests.length || requests.length > 20
+    || writeControl != null && (!batchRecord(writeControl, ['requiredRevisionId', 'targetRevisionId'])
+      || Object.values(writeControl).some(value => value != null))) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const { source } = connectorDocumentAddress(id, url);
+  const scopes = new Set();
+  const replacements = requests.map(request => {
+    if (!batchRecord(request, ['replaceAllText'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const step = request.replaceAllText;
+    if (!batchRecord(step, ['containsText', 'replaceText', 'tabsCriteria'])
+      || !batchRecord(step.containsText, ['text', 'matchCase', 'searchByRegex'])
+      || step.containsText.matchCase !== true
+      || step.containsText.searchByRegex != null && step.containsText.searchByRegex !== false) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const criteria = step.tabsCriteria;
+    if (criteria != null && (!batchRecord(criteria, ['tabIds'])
+      || !Array.isArray(criteria.tabIds) || criteria.tabIds.length !== 1)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    if (criteria && (typeof criteria.tabIds[0] !== 'string' || !nativeDocumentTabId.test(criteria.tabIds[0]))) {
+      throw new EditorFailure('EDITORS_TARGET_INVALID');
+    }
+    scopes.add(criteria?.tabIds[0]);
+    return { search: step.containsText.text, replacement: step.replaceText ?? '' };
+  });
+  // The dialog can verify the current tab or all tabs. Keep one scope
+  // throughout planning, so a later step uses the full verified baseline.
+  if (scopes.size !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const [tabId] = scopes;
+  const target = parseWorkflow('replace-document-text-batch', JSON.stringify({
+    url: source, ...(tabId && { tabId }), replacements,
+  }));
+  return { ...target, replaceAll: true, documentTabScope: tabId ? 'current' : 'all' };
+}
+
 export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'replace-document-text-batch' && Object.hasOwn(spec, 'requests')) return parseConnectorDocumentReplacement(spec);
   const connectorDocument = ['document_url', 'document_id', 'tab_id'].some(key => Object.hasOwn(spec, key));
   const connectorDocumentText = connectorDocument && (name === 'read-document' || name === 'read-document-section');
   if (name === 'find-exported-document-range' && Object.hasOwn(spec, 'text_to_find')
@@ -3479,13 +3525,16 @@ function expectedDocumentReplacement(before, { search, replacement }, stage) {
 }
 
 const docsCurrentTabLabels = ['Current Tab', 'This Tab', 'Текущая вкладка', 'Эта вкладка'];
+const docsAllTabLabels = ['All Tabs', 'Все вкладки'];
 const docsCurrentSearchTab = /^(?:Current Tab|This Tab|Текущая вкладка|Эта вкладка)$/iu;
 const docsAllSearchTabs = /^(?:All Tabs|Все вкладки)$/iu;
 const docsSelectedSearchScope = item => ['button', 'combobox', 'select'].includes(item.role)
   || item.role === 'option' && item.selected === true || item.role === 'radio' && item.checked === true;
 const docsFindScopeUi = [
-  { heading: 'Find and replace', find: 'Find', replacement: 'Replace with', selector: 'Search', choices: docsCurrentTabLabels.slice(0, 2) },
-  { heading: 'Найти и заменить', find: 'Найти', replacement: 'Заменить на', selector: 'Поиск', choices: docsCurrentTabLabels.slice(2) },
+  { heading: 'Find and replace', find: 'Find', replacement: 'Replace with', selector: 'Search',
+    choices: [...docsCurrentTabLabels.slice(0, 2), docsAllTabLabels[0]] },
+  { heading: 'Найти и заменить', find: 'Найти', replacement: 'Заменить на', selector: 'Поиск',
+    choices: [...docsCurrentTabLabels.slice(2), docsAllTabLabels[1]] },
 ];
 
 function documentSearchScope(frame) {
@@ -3513,14 +3562,15 @@ function documentSearchScope(frame) {
   if (frame.nextControlsOffset !== null) return undefined;
   const controls = frame.controls.filter(item => docsSelectedSearchScope(item)
     && (docsCurrentSearchTab.test(item.label) || docsAllSearchTabs.test(item.label)));
-  if (controls.length === 1) return { label: controls[0].label, control: controls[0], choices: docsCurrentTabLabels };
+  if (controls.length === 1) return { label: controls[0].label, control: controls[0],
+    choices: [...docsCurrentTabLabels, ...docsAllTabLabels] };
 }
 
-async function restrictDocumentSearchToTab(editor) {
+async function selectDocumentSearchScope(editor, requestedLabel) {
   const frame = await editor.observe();
   const scope = documentSearchScope(frame);
   if (!scope) throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
-  if (docsCurrentSearchTab.test(scope.label)) return;
+  if (requestedLabel.test(scope.label)) return;
   if (scope.selector) {
     const dropdown = await editor.control([scope.selector], 'combobox', scope.selector);
     if (documentSearchScope(dropdown.frame)?.label !== scope.label) {
@@ -3530,7 +3580,7 @@ async function restrictDocumentSearchToTab(editor) {
   } else if (scope.control.role !== 'radio') {
     await editor.click({ frame, item: scope.control });
   }
-  for (const label of scope.choices) {
+  for (const label of scope.choices.filter(label => requestedLabel.test(label))) {
     const menu = await editor.observe({ controlQuery: label });
     const choices = menu.controls.filter(item => ['menuitem', 'option', 'radio'].includes(item.role)
       && item.label.toLowerCase() === label.toLowerCase());
@@ -3543,20 +3593,22 @@ async function restrictDocumentSearchToTab(editor) {
   throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
 }
 
-async function applyDocumentReplacement(editor, spec, before, expected, requireCurrentTab = false) {
+async function applyDocumentReplacement(editor, spec, before, expected, { scope, count = 1, replaceAll = false } = {}) {
   editor.stage = 'replace_dialog';
   await editor.openFindDialog();
-  if (requireCurrentTab) await restrictDocumentSearchToTab(editor);
+  const scopeLabel = scope === 'all' ? docsAllSearchTabs : docsCurrentSearchTab;
+  if (scope) await selectDocumentSearchScope(editor, scopeLabel);
   const search = await editor.setField(UI.find, spec.search, 'search');
   const replacement = await editor.setField(UI.replacement, spec.replacement, 'replacement');
   // Use one frame for the input check, mode, count and final button. Its token
   // is consumed on dispatch, so no other observations may intervene.
   const result = await editor.count([search, replacement]);
-  if (result.count !== 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
-  if (requireCurrentTab && !docsCurrentSearchTab.test(documentSearchScope(result.frame)?.label ?? '')) {
+  if (result.count !== count) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
+  if (scope && !scopeLabel.test(documentSearchScope(result.frame)?.label ?? '')) {
     throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
   }
-  const buttons = result.frame.controls.filter(item => item.role === 'button' && UI.replace.includes(item.label));
+  const labels = replaceAll ? UI.replaceAll : UI.replace;
+  const buttons = result.frame.controls.filter(item => item.role === 'button' && labels.includes(item.label));
   if (buttons.length !== 1) throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
   // The final click never gets another attempt. Even a failed observation
   // can follow a successful Google autosave. Close the modal and use a fresh
@@ -3570,7 +3622,7 @@ async function applyDocumentReplacement(editor, spec, before, expected, requireC
     // contents prove the result without a separate localized Save badge.
     const waits = [250, 750, 1500];
     for (let attempt = 0; attempt <= waits.length; attempt++) {
-      const after = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+      const after = (await exportDocumentText(editor, scope)).replaceAll('\r\n', '\n');
       if (after === expected) return after;
       // An exact copy of the baseline can be a lagging export. A third
       // version is evidence of a different edit and must never be ignored.
@@ -3623,7 +3675,7 @@ async function insertDocumentText(editor, { index, anchor, text }) {
   const insertion = end - runStart;
   run.text = run.text.slice(0, insertion) + text + run.text.slice(insertion);
   paragraph.text = paragraph.text.slice(0, end) + text + paragraph.text.slice(end);
-  await applyDocumentReplacement(editor, edit, before, expected, true);
+  await applyDocumentReplacement(editor, edit, before, expected, { scope: 'current' });
   try {
     editor.stage = 'readback';
     const after = exportedPlainDocumentLayout(await officeExport(editor, 'docx'));
@@ -3649,10 +3701,26 @@ async function replaceDocument(editor, spec) {
 }
 
 async function replaceDocumentBatch(editor, spec) {
-  if (!new URL(editor.url).searchParams.has('tab')) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const scope = spec.documentTabScope ?? 'current';
+  if (scope === 'current' && !new URL(editor.url).searchParams.has('tab')) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
   editor.stage = 'baseline_export';
-  let before = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+  let before = (await exportDocumentText(editor, scope)).replaceAll('\r\n', '\n');
   const report = { requested: spec.replacements.length, verified: 0, replacementsApplied: 0 };
+  if (spec.replaceAll) report.occurrencesChanged = 0;
+  const planned = (text, edit) => {
+    if (!spec.replaceAll) return { expected: expectedDocumentReplacement(text, edit, 'batch_preflight'), count: 1 };
+    // split/join treats "$" as literal replacement text. The visible match
+    // count must agree before the native Replace all button is dispatched.
+    const pieces = text.split(edit.search);
+    const count = pieces.length - 1;
+    const size = Buffer.byteLength(text) + count * (Buffer.byteLength(edit.replacement) - Buffer.byteLength(edit.search));
+    // A short request can expand a document beyond the TXT reader's limit.
+    // Catch that during plan validation, before allocating or editing.
+    if (size > MAX_TEXT_EXPORT_BYTES) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', 'batch_preflight');
+    return { expected: pieces.join(edit.replacement), count };
+  };
   const stopped = (error, index) => {
     const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
     const outcome = report.replacementsApplied && cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome;
@@ -3664,21 +3732,22 @@ async function replaceDocumentBatch(editor, spec) {
   // Keep only the working text rather than a full snapshot for each step.
   let simulated = before;
   for (const [index, edit] of spec.replacements.entries()) {
-    try { simulated = expectedDocumentReplacement(simulated, edit, 'batch_preflight'); }
+    try { simulated = planned(simulated, edit).expected; }
     catch (error) { throw stopped(error, index); }
   }
   for (const [index, edit] of spec.replacements.entries()) {
-    const expected = expectedDocumentReplacement(before, edit, 'batch_preflight');
+    const { expected, count } = planned(before, edit);
     if (expected !== before) {
-      try { before = await applyDocumentReplacement(editor, edit, before, expected, true); }
+      try { before = await applyDocumentReplacement(editor, edit, before, expected, { scope, count, replaceAll: spec.replaceAll }); }
       catch (error) { throw stopped(error, index); }
       report.replacementsApplied++;
+      if (spec.replaceAll) report.occurrencesChanged += count;
     }
     // The verified export is already the baseline for the next operation.
     // A failed operation leaves its successors undispatched.
     report.verified++;
   }
-  return { outcome: 'verified', ...documentTabEvidence(editor), batch: report, verification: 'fresh_text_export' };
+  return { outcome: 'verified', ...documentTabEvidence(editor, scope), batch: report, verification: 'fresh_text_export' };
 }
 
 async function deleteDocumentRange(editor, { range, expectedText }) {
@@ -3721,7 +3790,7 @@ async function deleteDocumentRange(editor, { range, expectedText }) {
   if (!expectedParagraphs.some(paragraph => paragraph.length)) {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   }
-  await applyDocumentReplacement(editor, edit, before, expected, true);
+  await applyDocumentReplacement(editor, edit, before, expected, { scope: 'current' });
   try {
     editor.stage = 'readback';
     const verified = exportedPlainDocumentParagraphs(await officeExport(editor, 'docx'));
