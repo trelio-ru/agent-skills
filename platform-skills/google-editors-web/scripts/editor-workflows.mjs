@@ -836,6 +836,28 @@ function parseSheetBatchRename(link, params) {
     spec: { ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), sheetId, newSheetName: title } };
 }
 
+const sheetMergeActions = {
+  MERGE_ALL: ['Merge all', 'Объединить все'],
+  MERGE_ROWS: ['Merge horizontally', 'Объединить по горизонтали'],
+  MERGE_COLUMNS: ['Merge vertically', 'Объединить по вертикали'],
+  UNMERGE: ['Unmerge', 'Отменить объединение', 'Отменить объединение ячеек'],
+};
+
+function parseSheetBatchMerge(link, action, params) {
+  const merging = action === 'mergeCells';
+  if (!batchRecord(params, merging ? ['range', 'mergeType'] : ['range'])
+    || merging && (typeof params.mergeType !== 'string' || !Object.hasOwn(sheetMergeActions, params.mergeType)
+      || params.mergeType === 'UNMERGE')) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const { sheetId, row, column, bottom, right } = batchGridRange(params.range);
+  if (bottom > MAX_XLSX_ROW || right > MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
+  const address = sheetBatchRange({ startRow: row + 1, endRow: bottom, startColumn: column + 1, endColumn: right });
+  return { action, sheetId, command: 'merge-sheet-cells',
+    spec: { ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), address, bounds: parseRange(address),
+      mergeType: merging ? params.mergeType : 'UNMERGE' } };
+}
+
 function parseSheetBatch(spec) {
   const { spreadsheet_id: id, spreadsheet_url: url, requests,
     include_spreadsheet_in_response: include, response_include_grid_data: grid, response_ranges: ranges, ...extra } = spec;
@@ -845,7 +867,8 @@ function parseSheetBatch(spec) {
   }
   const link = spreadsheetLink(id, url);
   const steps = requests.map(request => {
-    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'addSheet', 'updateSheetProperties'])
+    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'addSheet', 'updateSheetProperties',
+      'mergeCells', 'unmergeCells'])
       || Object.keys(request).length !== 1) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
@@ -853,6 +876,7 @@ function parseSheetBatch(spec) {
     if (action === 'insertDimension') return parseSheetBatchInsertion(link, params);
     if (action === 'addSheet') return parseSheetBatchAddition(link, params);
     if (action === 'updateSheetProperties') return parseSheetBatchRename(link, params);
+    if (action === 'mergeCells' || action === 'unmergeCells') return parseSheetBatchMerge(link, action, params);
     let target, command, input, clearMissing;
     if (action === 'repeatCell') {
       if (!batchRecord(params, ['range', 'cell', 'fields'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -3440,20 +3464,26 @@ async function insertSheetGrid(editor, spec, axis) {
   }
 }
 
-function checkUnmergedSheetRange(archive, spec, stage) {
+function sheetRangesIntersect(a, b) {
+  return a.startRow <= b.endRow && b.startRow <= a.endRow && a.startColumn <= b.endColumn && b.startColumn <= a.endColumn;
+}
+
+function checkUnmergedSheetAreas(merges, spec, stage) {
   // Sheets handles a merged region as one cell. Refuse an address inside
   // that region so a write cannot land at a different anchor.
-  const workbook = exportedWorkbookMetadata(archive, { deriveUsedRange: false });
-  const target = workbook.find(sheet => sheet.name === spec.sheet);
-  if (!target || target.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+  if (!merges) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
   const areas = spec.blocks?.map(block => block.spec.bounds) ?? [spec.bounds];
-  for (const range of target.mergedRanges) {
+  for (const range of merges) {
     const merged = parseRange(range, { maximumCells: Infinity });
-    if (areas.some(bounds => bounds.startRow <= merged.endRow && merged.startRow <= bounds.endRow
-        && bounds.startColumn <= merged.endColumn && merged.startColumn <= bounds.endColumn)) {
+    if (areas.some(bounds => sheetRangesIntersect(bounds, merged))) {
       throw new EditorFailure('EDITORS_RANGE_MERGED', stage);
     }
   }
+}
+
+function checkUnmergedSheetRange(archive, spec, stage) {
+  const target = exportedWorkbookMetadata(archive, { deriveUsedRange: false }).find(sheet => sheet.name === spec.sheet);
+  checkUnmergedSheetAreas(target?.mergedRanges, spec, stage);
 }
 
 async function checkUnmergedSheetWrite(editor, spec) {
@@ -3531,13 +3561,18 @@ function sheetGridSnapshot(archive, spec, stage) {
 function checkSheetBatchState(archive, spec, stage) {
   // An operation's baseline is also the continuation check for the previous
   // verified write. A changed workbook stops the next step before dispatch.
-  if (spec.batch?.fingerprint !== undefined && sheetGridSnapshot(archive, {}, stage).outside !== spec.batch.fingerprint) {
+  const { fingerprint, mergeStructure } = spec.batch ?? {};
+  if (fingerprint !== undefined && sheetGridSnapshot(archive, {}, stage).outside !== fingerprint
+    || mergeStructure !== undefined && sheetMergeWorkbook(archive) !== mergeStructure) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
   }
 }
 
-function rememberSheetBatchState(archive, spec, stage) {
-  if (spec.batch) spec.batch.fingerprint = sheetGridSnapshot(archive, {}, stage).outside;
+function rememberSheetBatchState(archive, spec, stage, observedWorkbook) {
+  if (!spec.batch) return;
+  spec.batch.fingerprint = sheetGridSnapshot(archive, {}, stage).outside;
+  // Merge rectangles can change without altering a single cell record.
+  if (spec.batch.trackMerges) spec.batch.mergeStructure = observedWorkbook ?? sheetMergeWorkbook(archive);
 }
 
 function batchRangeFormat(archive, { sheet, bounds }) {
@@ -5100,13 +5135,128 @@ async function renameSheetInBatch(editor, spec) {
   }
 }
 
+function sheetMergeGeometry(existing, spec, stage) {
+  if (!existing) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+  const { bounds, mergeType } = spec;
+  const { startRow, endRow, startColumn, endColumn } = bounds;
+  const kept = [];
+  for (const address of existing) {
+    const area = parseRange(address, { maximumCells: Infinity });
+    if (!sheetRangesIntersect(bounds, area)) {
+      kept.push(address);
+      continue;
+    }
+    // Neither unmerge nor a differently shaped merge may split a rectangle
+    // which extends outside the operation's requested selection.
+    if (area.startRow < startRow || area.endRow > endRow || area.startColumn < startColumn || area.endColumn > endColumn
+      || mergeType === 'MERGE_ROWS' && area.startRow !== area.endRow
+      || mergeType === 'MERGE_COLUMNS' && area.startColumn !== area.endColumn) {
+      throw new EditorFailure('EDITORS_RANGE_MERGED', stage);
+    }
+  }
+  if (mergeType === 'MERGE_ROWS' && startColumn < endColumn) {
+    for (let row = startRow; row <= endRow; row++) kept.push(sheetBatchRange({ ...bounds, startRow: row, endRow: row }));
+  } else if (mergeType === 'MERGE_COLUMNS' && startRow < endRow) {
+    for (let column = startColumn; column <= endColumn; column++) {
+      kept.push(sheetBatchRange({ ...bounds, startColumn: column, endColumn: column }));
+    }
+  } else if (mergeType === 'MERGE_ALL' && (startRow !== endRow || startColumn !== endColumn)) kept.push(spec.address);
+  return kept.sort();
+}
+
+function sheetMergeWorkbook(archive, sheet, projected) {
+  // The target sheet may change its merge rectangles. Every other sheet's
+  // rectangles, order, visibility, and frozen rows/columns remain identical.
+  return JSON.stringify([...exportedWorkbookMetadata(archive, { deriveUsedRange: false })]
+    .map(({ usedRange, ...tab }) => tab.chartSheet ? tab : {
+      ...tab, mergedRanges: tab.name === sheet && projected ? projected : [...tab.mergedRanges].sort(),
+    }));
+}
+
+function sheetMergeContents(archive, spec, stage, checkLoss = false) {
+  const hash = createHash('sha256').update(sheetGridSnapshot(archive, spec, stage).outside + '\n');
+  for (const item of exportedSheetCells(archive, spec.sheet, spec.address, {
+    includeAnnotations: true, includeValidation: true,
+  })) {
+    if (item.kind === 'dataValidation') {
+      hash.update(JSON.stringify(item) + '\n');
+      continue;
+    }
+    const { cell, formula, error, value, note, hyperlink } = item;
+    if (formula === null) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+    if (formula === undefined && value === undefined && !error && note === undefined && hyperlink === undefined) continue;
+    if (checkLoss && spec.mergeType !== 'UNMERGE') {
+      const { startRow: row, startColumn: column } = parseRange(cell);
+      const anchor = (spec.mergeType === 'MERGE_ROWS' || row === spec.bounds.startRow)
+        && (spec.mergeType === 'MERGE_COLUMNS' || column === spec.bounds.startColumn);
+      // The native menu can discard filled secondary cells. The unverified
+      // confirmation dialog is not a proof of which cells it will clear.
+      if (!anchor) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+    }
+    // A native merge may restyle blank cells within the selection. Compare
+    // the entered content, annotations and validation there, and retain
+    // the surrounding cells' observed formatting in the separate hash.
+    hash.update(JSON.stringify([cell, formula === undefined ? [value, error] : ['formula', formula], note, hyperlink]) + '\n');
+  }
+  return hash.digest('hex');
+}
+
+async function sheetMergeCommand(editor, spec) {
+  const { check } = await selectSheetWriteAddress(editor, spec.address, 'sheet_merge');
+  await editor.click(await editor.localized(['Format', 'Формат'], 'menuitem'));
+  await editor.click(await editor.control(label =>
+    ['Merge cells', 'Объединить ячейки'].includes(label.replace(/\s*[►▸›]$/u, '')), 'menuitem'));
+  const choices = sheetMergeActions[spec.mergeType];
+  for (const query of choices) {
+    const frame = await editor.observe({ controlQuery: query, checks: [check] });
+    if (!matchedField(frame, check) || frame.scanLimited || frame.nextControlsOffset !== null) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    const allowed = frame.controls.filter(item => item.role === 'menuitem' && choices.includes(item.label) && item.disabled !== true);
+    if (allowed.length > 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    if (allowed.length === 1) return { frame, item: allowed[0] };
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function mergeCellsInBatch(editor, spec) {
+  editor.stage = 'sheet_merge_baseline';
+  const before = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(before, spec, editor.stage);
+  const target = exportedWorkbookMetadata(before, { deriveUsedRange: false }).find(tab => tab.name === spec.sheet);
+  const expected = sheetMergeGeometry(target?.mergedRanges, spec, editor.stage);
+  const result = { range: spec.address };
+  if (JSON.stringify([...target.mergedRanges].sort()) === JSON.stringify(expected)) {
+    return { ...result, outcome: 'unchanged' };
+  }
+  const workbook = sheetMergeWorkbook(before, spec.sheet, expected);
+  const contents = sheetMergeContents(before, spec, editor.stage, true);
+  const action = await sheetMergeCommand(editor, spec);
+  editor.stage = 'sheet_merge_readback';
+  try {
+    try { await editor.click(action); } catch { /* Reconcile after the one possible mutation. */ }
+    const after = await sheetReadbackAfterWrite(editor);
+    const observedWorkbook = sheetMergeWorkbook(after);
+    if (observedWorkbook !== workbook || sheetMergeContents(after, spec, editor.stage) !== contents) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    }
+    rememberSheetBatchState(after, spec, editor.stage, observedWorkbook);
+    return { ...result, outcome: 'verified' };
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser), {
+      range: spec.address, reference: { kind: 'spreadsheets', url: editor.url, sheet: spec.sheet },
+    });
+  }
+}
+
 async function updateSheetBatch(editor, plan) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
-  const batch = {};
+  const batch = { trackMerges: plan.steps.some(step => step.command === 'merge-sheet-cells') };
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
-    'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column'), 'rename-sheet': renameSheetInBatch };
+    'insert-sheet-columns': (editor, spec) => insertSheetGrid(editor, spec, 'column'), 'rename-sheet': renameSheetInBatch,
+    'merge-sheet-cells': mergeCellsInBatch };
   const stopped = (error, index, preflight) => {
     const cause = error instanceof EditorFailure ? error
       : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, preflight ? 'not_dispatched' : 'unknown');
@@ -5122,7 +5272,7 @@ async function updateSheetBatch(editor, plan) {
   };
   const names = new Map();
   const plannedNames = new Map();
-  let baseline, tabs, plannedTabs;
+  let baseline, tabs, plannedTabs, plannedMerges;
   for (const [index, step] of plan.steps.entries()) {
     try {
       const creating = step.action === 'addSheet';
@@ -5156,8 +5306,19 @@ async function updateSheetBatch(editor, plan) {
         target.name = to;
         plannedNames.set(step.sheetId, to);
       }
-      if (step.action === 'insertDimension') sheetInsertionLayout(baseline, sheet, 'sheet_batch_preflight');
-      if (step.spec.bounds) checkUnmergedSheetRange(baseline, { ...step.spec, sheet }, 'sheet_batch_preflight');
+      if (step.action === 'insertDimension') {
+        if (plannedMerges?.get(sheet)?.length) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'sheet_batch_preflight');
+        sheetInsertionLayout(baseline, sheet, 'sheet_batch_preflight');
+      }
+      if (step.spec.bounds) {
+        plannedMerges ??= new Map([...exportedWorkbookMetadata(baseline, { deriveUsedRange: false })]
+          .map(tab => [tab.name, tab.mergedRanges]));
+        if (step.command === 'merge-sheet-cells') {
+          // Carry the projected rectangles into later requests in this
+          // batch. For example, an unmerge can make a later paste valid.
+          plannedMerges.set(sheet, sheetMergeGeometry(plannedMerges.get(sheet), step.spec, 'sheet_batch_preflight'));
+        } else checkUnmergedSheetAreas(plannedMerges.get(sheet), step.spec, 'sheet_batch_preflight');
+      }
     } catch (error) { throw stopped(error, index, true); }
   }
   for (const [index, step] of plan.steps.entries()) {

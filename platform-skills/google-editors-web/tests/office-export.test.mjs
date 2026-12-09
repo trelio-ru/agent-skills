@@ -1073,6 +1073,168 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
   assert.deepEqual(unverified.applied, ['italic', 'underline']);
 });
 
+test('Sheets batch merge and unmerge pin one native range and verify the resulting workbook geometry', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-merge-batch-fixture-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const filePath = join(directory, 'merge.xlsx');
+  const command = 'batch-update-spreadsheet';
+  const book = 'https://docs.google.com/spreadsheets/d/synthetic_merge_batch_1234/edit';
+  const url = book + '#gid=99', address = 'B2:D3', outside = 'F2:G2';
+  const range = { sheetId: 99, startRowIndex: 1, endRowIndex: 3, startColumnIndex: 1, endColumnIndex: 4 };
+  const merge = (mergeType, gridRange = range) => ({ mergeCells: { range: gridRange, mergeType } });
+  const unmerge = { unmergeCells: { range } };
+  const parse = (...requests) => parseWorkflow(command, JSON.stringify({ spreadsheet_url: book, requests }));
+  const geometry = {
+    MERGE_ALL: [address],
+    MERGE_ROWS: ['B2:D2', 'B3:D3'],
+    MERGE_COLUMNS: ['B2:B3', 'C2:C3', 'D2:D3'],
+  };
+  const mergeXml = ranges => ranges.length
+    ? '<mergeCells>' + ranges.map(ref => '<mergeCell ref="' + ref + '"/>').join('') + '</mergeCells>' : '';
+  for (const request of [merge('MERGE_BOTH'), merge('MERGE_ALL', { ...range, endColumnIndex: undefined }),
+    merge('MERGE_ROWS', { ...range, startRowIndex: -1 }), merge('MERGE_ALL', { ...range, sheetId: undefined }),
+    merge('MERGE_COLUMNS', { ...range, endRowIndex: 1 }), { unmergeCells: { range, mergeType: 'MERGE_ALL' } }]) {
+    assert.throws(() => parse(request), /EDITORS_(?:SPEC|RANGE)_INVALID/u);
+  }
+
+  function fixture({ initial = [outside], anchorMode, destructiveValue, lostReply, unchanged,
+    changedAnchor, changedRule, changedNeighbor, changedNeighborMerge, wrongGeometry, wrongSelection } = {}) {
+    const identity = { state: 'ready', sessionId: 'native-test', documentReference: url };
+    const applied = [];
+    let active = [...initial], downloads = 0, serial = 0, menu = 'editor', entered = 'A1', selected;
+    const controls = {
+      editor: [[0, 'File', 'menuitem'], [1, 'Rows', 'option'], [2, 'Sheet address', 'textbox'], [3, 'Format', 'menuitem']],
+      file: [[4, 'Download ►', 'menuitem']],
+      download: [[5, 'Microsoft Excel (.xlsx)', 'menuitem']],
+      format: [[6, 'Merge cells ►', 'menuitem']],
+      merge: [[7, 'Merge all', 'menuitem'], [8, 'Merge horizontally', 'menuitem'],
+        [9, 'Merge vertically', 'menuitem'], [10, 'Unmerge', 'menuitem']],
+    };
+    async function perform(op, args) {
+      if (op === 'navigate') {
+        assert.equal(args.url, url);
+        menu = 'editor';
+        return identity;
+      }
+      if (op === 'read-text') {
+        return { ...identity, frameId: String(++serial), kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
+          scanLimited: false, nextControlsOffset: null,
+          controls: controls[menu].filter(([, label]) => !args.controlQuery || label.includes(args.controlQuery))
+            .map(([x, label, role]) => ({ x, y: 1, label, role, ...(role === 'option' ? { selected: true } : {}) })),
+          fieldChecks: (args.checks ?? []).map(check => ({ id: check.id,
+            state: check.label === 'Sheet address' && check.values.includes(entered) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, String(serial));
+      if (op === 'click') {
+        const action = { 7: 'MERGE_ALL', 8: 'MERGE_ROWS', 9: 'MERGE_COLUMNS', 10: 'UNMERGE' }[args.x];
+        if (action) {
+          assert.equal(menu, 'merge');
+          assert.equal(selected, address, 'the requested rectangle must be selected before any mutation');
+          assert.equal(entered, address, 'a stale name box must not authorize the final click');
+          applied.push(action);
+          if (!unchanged) active = active.filter(ref => ref === outside)
+            .concat(action === 'UNMERGE' ? [] : wrongGeometry ? geometry.MERGE_ROWS : geometry[action]);
+          menu = 'editor';
+          if (lostReply) return { ...identity, state: 'error', reason: 'response_lost' };
+        } else {
+          menu = { 0: 'file', 2: 'editor', 3: 'format', 4: 'download', 6: 'merge' }[args.x];
+          assert.ok(menu, 'only the exact native menu and name box controls are supported');
+          if (menu === 'merge' && wrongSelection) entered = 'C2:E3';
+        }
+        return identity;
+      }
+      if (op === 'key') {
+        if (args.key === 'Enter') selected = entered;
+        else if (args.key === 'Escape') menu = 'editor';
+        else assert.equal(args.key, 'Control+A');
+        return identity;
+      }
+      if (op === 'type-text') {
+        assert.equal(args.text, address);
+        entered = args.text;
+        return identity;
+      }
+      assert.equal(op, 'download-attachment', 'native merge is the only permitted write');
+      assert.equal(menu, 'download');
+      menu = 'editor';
+      downloads++;
+      const after = applied.length > 0;
+      const below = anchorMode === 'MERGE_ROWS' ? '<c r="B3" t="inlineStr"><is><t>Keep row anchor</t></is></c>' : '';
+      const beside = anchorMode === 'MERGE_COLUMNS' ? '<c r="C2" t="b"><v>1</v></c>' : '';
+      const obscured = destructiveValue && !after ? '<c r="C3"><v>81</v></c>' : '';
+      const rule = '<dataValidations><dataValidation sqref="B2" type="whole" operator="greaterThan"><formula1>'
+        + (after && changedRule ? '3' : '0') + '</formula1></dataValidation></dataValidations>';
+      const bytes = fixtureArchive({
+        'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Neighbor" r:id="other"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1"><v>7</v></c></row>'
+          + '<row r="2"><c r="B2"><f>A1+' + (after && changedAnchor ? '4' : '3') + '</f><v>10</v></c>'
+          + beside + '<c r="E2"><v>44</v></c><c r="F2"><v>5</v></c></row>'
+          + '<row r="3">' + below + obscured + '</row></sheetData>' + mergeXml([...active].sort()) + rule + '</worksheet>',
+        'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="1"><c r="A1"><v>'
+          + (after && changedNeighbor ? '43' : '42') + '</v></c></row></sheetData>'
+          + mergeXml(after && changedNeighborMerge ? ['J1:L1'] : ['J1:K1']) + '</worksheet>',
+      });
+      await writeFile(filePath, bytes);
+      return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    }
+    return { applied, downloads: () => downloads, run: (...requests) =>
+      executeWorkflow(command, parse(...requests), perform, { platform: 'linux' }) };
+  }
+
+  for (const mode of Object.keys(geometry)) {
+    const browser = fixture({ anchorMode: mode, lostReply: mode === 'MERGE_COLUMNS' });
+    const result = await browser.run(merge(mode));
+    assert.equal(result.batch.verified, 1);
+    assert.deepEqual(result.batch.steps, [{ request: 'mergeCells', sheetId: 99, range: address, outcome: 'verified' }]);
+    assert.deepEqual(browser.applied, [mode], 'a lost browser response must never repeat the final click');
+    assert.ok(browser.downloads() >= 2, 'confirmation needs both XLSX snapshots');
+  }
+  const reversible = fixture();
+  assert.deepEqual((await reversible.run(merge('MERGE_ALL'), unmerge)).batch.steps, [
+    { request: 'mergeCells', sheetId: 99, range: address, outcome: 'verified' },
+    { request: 'unmergeCells', sheetId: 99, range: address, outcome: 'verified' },
+  ]);
+  assert.deepEqual(reversible.applied, ['MERGE_ALL', 'UNMERGE']);
+  const separated = fixture({ initial: [outside, ...geometry.MERGE_ROWS], anchorMode: 'MERGE_ROWS', lostReply: true });
+  assert.deepEqual((await separated.run(unmerge)).batch.steps,
+    [{ request: 'unmergeCells', sheetId: 99, range: address, outcome: 'verified' }]);
+  assert.deepEqual(separated.applied, ['UNMERGE']);
+
+  for (const [browser, request] of [[fixture({ initial: [outside, address] }), merge('MERGE_ALL')],
+    [fixture({ initial: [outside, ...geometry.MERGE_ROWS] }), merge('MERGE_ROWS')], [fixture(), unmerge]]) {
+    const result = await browser.run(request);
+    assert.equal(result.batch.applied, 0);
+    assert.equal(result.batch.steps[0].outcome, 'unchanged');
+    assert.deepEqual(browser.applied, []);
+  }
+  for (const [browser, request, code, stage] of [
+    [fixture({ initial: [outside, 'D3:E3'] }), merge('MERGE_ALL'), 'EDITORS_RANGE_MERGED', 'sheet_batch_preflight'],
+    [fixture({ initial: [outside, 'D3:E3'] }), unmerge, 'EDITORS_RANGE_MERGED', 'sheet_batch_preflight'],
+    [fixture({ destructiveValue: true }), merge('MERGE_ALL'), 'EDITORS_UI_UNSUPPORTED', 'sheet_merge_baseline'],
+    [fixture({ wrongSelection: true }), merge('MERGE_ALL'), 'EDITORS_TARGET_UNVERIFIED', 'sheet_merge_selection'],
+  ]) {
+    await assert.rejects(browser.run(request), error => error.code === code && error.stage === stage
+      && error.outcome === 'not_dispatched' && error.batch.stoppedAt === 1 && error.batch.applied === 0);
+    assert.deepEqual(browser.applied, [], 'partial coverage, cell loss and a stale address must block the write');
+  }
+  const futurePartial = fixture();
+  await assert.rejects(futurePartial.run(merge('MERGE_ALL'), { unmergeCells: { range: { ...range, endColumnIndex: 2 } } }),
+    error => error.code === 'EDITORS_RANGE_MERGED' && error.stage === 'sheet_batch_preflight'
+      && error.outcome === 'not_dispatched' && error.batch.stoppedAt === 2 && error.batch.applied === 0);
+  assert.deepEqual(futurePartial.applied, [], 'preflight must check the merge geometry projected by earlier requests');
+  for (const changes of [{ changedAnchor: true }, { changedRule: true }, { changedNeighbor: true }, { changedNeighborMerge: true },
+    { wrongGeometry: true }, { lostReply: true, unchanged: true }]) {
+    const browser = fixture(changes);
+    await assert.rejects(browser.run(merge('MERGE_ALL')),
+      { code: 'EDITORS_ACTION_UNKNOWN', outcome: 'unknown' });
+    assert.deepEqual(browser.applied, ['MERGE_ALL']);
+    assert.ok(browser.downloads() >= 2);
+  }
+});
+
 test('a Sheets row insertion preserves literals and projects all workbook formula references', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'row-insertion-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
