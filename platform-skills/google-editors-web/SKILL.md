@@ -75,18 +75,19 @@ metadata:
   `presentation_url` — все таблицы с нативными ссылками слайдов.
 - Передавай `nextOffset` в `spec.offset` с теми же аргументами.
   После изменения файла начни чтение заново.
-- `list-drive-folder {url,top_k?}` и `list-drive-folder-page` читают папку или `root`.
-  `includeLinks: true` добавляет типы, ID и ссылки, `includeDetails: true` —
-  видимые свойства. `resolve-drive-folder-item` даёт ссылку по имени и позиции.
-- `search-drive`, `recent-drive-files`, `list-shared-drives` дают ID и ссылки.
-  Продолжай `nextCursor` как `cursor` в той же сессии и области.
-  Форму коннектора поиска описывают `guides`.
-- `download-drive-original` скачивает оригинал по точной `/file/d/…/view`
-  и выдаёт файловую квитанцию.
+- `list-drive-folder {url,top_k?}` и `list-drive-folder-page`: папка или `root`.
+  `includeLinks` даёт ID и ссылки, `includeDetails` — свойства.
+  `resolve-drive-folder-item`: точное имя и позиция.
+- `search-drive`, `recent-drive-files`, `list-shared-drives`: ID и ссылки.
+  `nextCursor` передавай как `cursor` в той же сессии и области.
+- `download-drive-original`: квитанция оригинала по `/file/d/…/view`.
+- `fetch-drive-file {url}`: текст Docs/Slides или до 100 потомков папки.
+  `download_raw_file: true, include_base64: false`: квитанция.
+  `raw_export_mime_type`: явный формат редактора.
 - `read-drive-metadata` — `{url}` или `{fileId,fields?}` для ID/ссылки.
   `view: "access"` сверяет «Доступно только вам». Роли — в панели доступа.
   `view: "trash"` сверяет ID в личной Корзине. `sizeBytes` — точный размер в байтах.
-- `read-drive-profile` без параметров читает имя и адрес текущего аккаунта.
+- `read-drive-profile`: имя и адрес текущего аккаунта.
 - `rename-file` принимает `{url, newTitle, title?}` или `{fileId, name}`.
   ID сверяется до ввода и после сохранения. При `unknown` перечитай тот же файл.
 - `move-drive-file` — `{fileId, addParents, removeParents}` или
@@ -120,10 +121,9 @@ metadata:
   Одна ячейка и одна строка до 512 символов. Сверка — `read-file-comments`.
 - `list-file-revisions` принимает `{fileId, pageSize?, pageToken?}`.
   `select-file-revision` открывает карточку редактора.
-- `create-drive-folder` принимает `{name, parent_folder?}` или `{newTitle, url?}`.
-  Родитель — ссылка, ID папки или `root`. Если он опущен или равен `null`,
-  используется «Мой диск». Команда возвращает `parentUrl` и проверенный `url`.
-  При `EDITORS_ACTION_UNKNOWN` перечитай родителя без повторного создания.
+- `create-drive-folder`: `{name, parent_folder?}` или `{newTitle, url?}`.
+  Родитель — ссылка, ID, `root` или `null` («Мой диск»). Результат — `parentUrl`, `url`.
+  При `unknown` перечитай родителя без повтора.
 
 `parameters.skillInput`
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.

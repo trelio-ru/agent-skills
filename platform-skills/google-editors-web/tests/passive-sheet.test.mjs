@@ -190,6 +190,11 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.equal(descriptor.schemaVersion, 3);
   const manualOnly = new Set(['setup', 'show-login', 'open-manual', 'disconnect', 'bulk-update-file-comments']);
   assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !manualOnly.has(c)).sort());
+  // Fetch can run an explicitly requested native file export. The signed
+  // read classification matches literal prefixes, so it cannot attest that
+  // only the text or folder arguments ran.
+  assert.ok(descriptor.taskCommands.some(args => args[0] === 'fetch-drive-file'));
+  assert.ok(!descriptor.readOnlyCommands.some(args => args[0] === 'fetch-drive-file'));
   assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
     ['commands','guides','doctor','export-slide-thumbnail','inspect-file','get-document','select-sheet','read-sheet-range','find-sheet-rows','search-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
       'read-drive-profile','list-shared-drives',

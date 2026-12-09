@@ -1574,6 +1574,120 @@ test('a Drive resource key survives navigation without becoming part of the edit
   assert.equal(result.text, 'first marker');
 });
 
+test('materialized fetch routes only verified editor text and returns untampered file receipts', async t => {
+  const command = 'fetch-drive-file';
+  const directory = await mkdtemp(join(tmpdir(), 'editor-fetch-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ATTACHMENT_FILE'];
+  await writeFile(new URL(hostUrl), features.map(name =>
+    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+      let perform;
+      export function useFixture(value) { perform = value; }
+      export function runVisualSession(input) { return perform(input); }
+    `);
+  const host = await import(hostUrl);
+  const run = (spec, guest = false, entry = command) => packaged.runEditors([entry, '--spec', JSON.stringify(spec)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+    ...(guest ? { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' } : {}),
+  });
+  const native = { download_raw_file: true, include_base64: false, raw_export_mime_type: 'text/plain' };
+  const raw = { download_raw_file: true, include_base64: false };
+  const viewer = 'https://drive.google.com/file/d/synthetic_original_1234/view';
+  let browserCalls = 0;
+  host.useFixture(() => { browserCalls++; throw new Error('invalid fetch reached browser'); });
+  for (const [input, code] of [
+    [{ url: viewer }, 'UI_UNSUPPORTED'], [{ url: sheetUrl }, 'UI_UNSUPPORTED'],
+    [{ url: docUrl, ...raw }, 'UI_UNSUPPORTED'], [{ url: folderUrl, ...raw }, 'UI_UNSUPPORTED'],
+    [{ url: viewer, download_raw_file: true }, 'UI_UNSUPPORTED'],
+    [{ url: viewer, ...raw, include_base64: true }, 'UI_UNSUPPORTED'],
+    [{ url: docUrl, raw_export_mime_type: 'text/plain' }, 'SPEC_INVALID'],
+    [{ url: docUrl, download_raw_file: null }, 'SPEC_INVALID'],
+    [{ url: docUrl, include_base64: 'false' }, 'SPEC_INVALID'],
+    [{ url: viewer, page_token: 'unexpected' }, 'SPEC_INVALID'],
+    [{ url: 'https://example.test/drive/folders/synthetic_original_1234' }, 'TARGET_INVALID'],
+  ]) {
+    const result = await run(input);
+    assert.equal(result.code, 'EDITORS_' + code);
+    assert.equal(result.outcome, 'not_dispatched');
+  }
+  assert.equal((await run({ url: docUrl, ...native }, true)).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.equal(browserCalls, 0);
+
+  const doc = await docsFixture(t, { tabbedTextExport: true, neighbor: 'Other tab' });
+  host.useFixture(({ operation, args, externalNavigation }) => {
+    assert.equal(externalNavigation, false);
+    return doc.perform(operation, args);
+  });
+  assert.equal((await run({ url: docUrl, include_base64: null }, true)).text, 'first marker\nOther tab');
+  const resolvedViewer = 'https://drive.google.com/file/d/synthetic_document_1234/view?resourcekey=0-qa';
+  let receipt;
+  host.useFixture(async ({ operation, args }) => {
+    if (operation === 'navigate') {
+      assert.equal(args.url, 'https://drive.google.com/open?id=synthetic_document_1234&resourcekey=0-qa');
+      args = { ...args, url: docUrl };
+    }
+    const result = await doc.perform(operation, args);
+    if (result.kind === 'trelio.browser-file/v1') receipt = result;
+    return result;
+  });
+  const exported = await run({ url: resolvedViewer, ...native });
+  assert.ok(receipt);
+  assert.deepEqual(exported, receipt);
+  assert.equal(await readFile(exported.filePath, 'utf8'), 'first marker\nOther tab');
+
+  const original = { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'original',
+    mimeType: 'application/octet-stream', filePath: join(directory, 'original.bin'), sizeBytes: 2,
+    sha256: createHash('sha256').update(Buffer.from([0, 255])).digest('hex') };
+  let originalDownloads = 0, wrongTarget = false;
+  host.useFixture(({ operation, args }) => {
+    if (operation === 'download-attachment') {
+      assert.equal(args.frameId, 'original-frame');
+      originalDownloads++;
+      return original;
+    }
+    assert.ok(['read-text', 'navigate'].includes(operation));
+    if (operation === 'navigate') assert.equal(args.url, viewer);
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: original.sessionId, frameId: 'original-frame',
+      title: 'source.bin – Google Drive', documentReference: wrongTarget ? viewer.replace('1234', '9999') : viewer,
+      controls: [{ role: 'button', label: 'Download', x: 4, y: 2 }], nextControlsOffset: null, scanLimited: false };
+  });
+  assert.deepEqual(await run({ url: viewer, raw_export_mime_type: null, ...raw }, true), original);
+  assert.equal(originalDownloads, 1);
+  wrongTarget = true;
+  assert.equal((await run({ url: viewer, ...raw })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(originalDownloads, 1);
+
+  const slides = 'https://docs.google.com/presentation/d/synthetic_deck_1234/edit';
+  const slideExport = fixtureArchive({
+    'ppt/presentation.xml': '<p:presentation><p:sldId r:id="r1"/></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="r1" Type="urn:test/slide" Target="slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide1.xml': '<p:sld><a:p><a:r><a:t>First slide</a:t></a:r></a:p></p:sld>',
+  });
+  const pptx = { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'slides', filePath: join(directory, 'fixture.pptx'),
+    mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    sizeBytes: slideExport.length, sha256: createHash('sha256').update(slideExport).digest('hex'), expiresAt: Date.now() + 60_000 };
+  await writeFile(pptx.filePath, slideExport, { mode: 0o600 });
+  let stage = 0, unavailable = false;
+  host.useFixture(({ operation, args }) => {
+    if (operation === 'navigate') { assert.equal(args.url, slides); stage = 0; }
+    if (operation === 'click') stage++;
+    if (operation === 'download-attachment') return unavailable
+      ? { state: 'error', sessionId: 'slides', reason: 'attachment_unsupported' } : pptx;
+    const label = ['File', 'Download', 'Microsoft PowerPoint (.pptx)'][stage];
+    return { state: 'ready', sessionId: 'slides', title: 'Sample – Google Slides', documentReference: slides,
+      text: 'Visible editor chrome', frameId: 'slide-frame', nextControlsOffset: null, scanLimited: false,
+      controls: !args.controlQuery || label.toLowerCase().includes(args.controlQuery.toLowerCase())
+        ? [{ label, role: 'menuitem', x: stage + 1, y: 1 }] : [] };
+  });
+  assert.equal((await run({ url: slides })).text, 'First slide');
+  unavailable = true;
+  assert.equal((await run({ url: slides })).code, 'EDITORS_EXPORT_UNAVAILABLE');
+  assert.equal((await run({ url: slides }, false, 'read-presentation')).representation, 'visible_presentation_page');
+});
+
 test('a stale baseline export is read again in the same editor without replacing twice', async t => {
   const fake = await docsFixture(t, { staleFirstReadback: true, openedReference: docUrl });
   const spec = parseWorkflow('replace-document-text', JSON.stringify(docSpec));
@@ -3683,8 +3797,9 @@ test('the materialized Drive folder CLI lists immediate children and keeps conne
       text: count ? '' : 'Drop files here', frameId: 'folder-frame', controls, nextControlsOffset: null,
       scanLimited: false, ...(rows ? { rowViewport: { top: 0, remaining: 0, rowCount: count, height: 100 } } : {}) };
   });
-  const run = (spec, entry = command) => packaged.runEditors([entry, '--spec', JSON.stringify(spec)], {
+  const run = (spec, entry = command, guest = false) => packaged.runEditors([entry, '--spec', JSON.stringify(spec)], {
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+    ...(guest ? { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' } : {}),
   });
   const spec = { url: folderUrl, page_size: 1, page_token: null };
   const first = await run(spec);
@@ -3729,6 +3844,11 @@ test('the materialized Drive folder CLI lists immediate children and keeps conne
   assert.equal(defaults.state, 'ready');
   assert.deepEqual(defaults.items.map(item => item.url), refs);
   assert.equal(defaults.next_page_token, null);
+  assert.deepEqual(await run({ url: folderUrl }, 'fetch-drive-file'), defaults);
+  assert.equal(packaged.parseCommand(['fetch-drive-file', '--spec', JSON.stringify({ url: folderUrl })]).spec.limit, 100);
+  const beforeGuest = visited.length;
+  assert.equal((await run({ url: folderUrl }, 'fetch-drive-file', true)).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.equal(visited.length, beforeGuest);
   assert.ok(!visited.includes(child), 'the linked child folder is never opened recursively');
 
   assert.equal(parser(list, { url: folderUrl, top_k: 150 }).limit, 100);

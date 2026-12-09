@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMoveLabels, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseWorkflow, pickerFieldLabels, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
+import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMoveLabels, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseDriveFetch, parseWorkflow, pickerFieldLabels, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
 export const SKILL_VERSION = '1.4.1';
@@ -70,6 +70,7 @@ const commands = Object.freeze({
   ...Object.fromEntries(privateInputCommands.map(name => [name, { inputStdin: 'json' }])),
   'read-presentation-outline': { spec: 'string' },
   'list-drive-folder': { spec: 'string' },
+  'fetch-drive-file': { spec: 'string' },
   'read-drive-profile': {},
 });
 
@@ -167,6 +168,7 @@ export function parseCommand(argv) {
   if (operation === 'list-drive-folder') {
     return { operation: 'list-drive-folder-page', spec: parseWorkflow(operation, args.spec) };
   }
+  if (operation === 'fetch-drive-file') return parseDriveFetch(args.spec);
   if (workflowCommands.includes(operation)) return { operation, spec: parseWorkflow(operation, args.spec ?? '{}') };
   return { operation, browserOperation: operation, args };
 }

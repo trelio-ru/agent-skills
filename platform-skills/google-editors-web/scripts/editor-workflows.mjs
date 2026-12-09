@@ -1299,6 +1299,46 @@ function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, 
   return { ...link, insertions, requireBlankLayout: true };
 }
 
+export function parseDriveFetch(raw) {
+  let input;
+  try { input = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  const { url, download_raw_file: rawFile = false, include_base64: base64, raw_export_mime_type: mimeType, ...extra } = input;
+  if (Object.keys(extra).length || typeof url !== 'string' || typeof rawFile !== 'boolean'
+    || base64 != null && typeof base64 !== 'boolean'
+    || mimeType != null && (!rawFile || typeof mimeType !== 'string' || !mimeType.trim())) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  const link = driveOrEditorLink(url);
+  const route = (operation, spec) => ({ operation, spec: parseWorkflow(operation, JSON.stringify(spec)) });
+  const source = link.navigationUrl ?? link.url;
+  if (rawFile) {
+    // The protected native download hands back a file receipt. An inline
+    // request or an unspecified Google Workspace format cannot be fulfilled
+    // with an arbitrary native export.
+    if (base64 !== false || link.kind === 'drive-folder') throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+    if (mimeType != null) {
+      const documentTabScope = link.kind === 'document'
+        ? new URL(link.url).searchParams.has('tab') ? 'current' : 'all' : undefined;
+      const read = route('export-file', { url: source, mime_type: mimeType, documentTabScope });
+      // A Drive viewer link has no Docs tab selector. Only its resolved
+      // editor can tell us whether the download needs all document tabs.
+      if (read.spec.openByDriveId) read.spec.requireWholeDocument = true;
+      return read;
+    }
+    if (link.kind === 'drive-file') return route('download-drive-original', { url: source });
+  } else {
+    if (link.kind === 'drive-folder') {
+      return { operation: 'list-drive-folder-page',
+        spec: parseWorkflow('list-drive-folder', JSON.stringify({ url: source, top_k: driveFolderPageMaximum })) };
+    }
+    const read = link.kind === 'document' ? route('read-document', { document_url: source })
+      : link.kind === 'presentation' ? route('read-presentation', { url: source }) : undefined;
+    if (read) return { ...read, spec: { ...read.spec, requireExportedText: true } };
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+}
+
 export function parseWorkflow(name, raw) {
   let spec;
   try { spec = JSON.parse(raw); } catch { throw new EditorFailure('EDITORS_SPEC_INVALID'); }
@@ -5504,12 +5544,12 @@ async function searchSheetRows(editor, spec) {
 async function exportFile(editor, sheetPdfExport) {
   editor.stage = 'export_target';
   const opened = await editor.reopen();
-  const { format, print_layout: layout, documentTabScope } = editor.spec;
+  const { format, print_layout: layout } = editor.spec;
   if (editor.spec.openByDriveId) {
     // The verified Drive redirect already opened this editor. Rebind the
     // same browser session and active tab without a second navigation.
     const link = editorLink(opened.documentReference);
-    assertExportKind(link.kind, format, layout, documentTabScope);
+    assertExportKind(link.kind, format, layout, editor.spec.documentTabScope);
     const resolved = new Editor(editor.perform, { ...editor.spec, ...link, openByDriveId: false }, editor.platform);
     resolved.internalOfficeExports = editor.internalOfficeExports;
     resolved.controlMatchEnabled = editor.controlMatchEnabled;
@@ -5528,6 +5568,8 @@ async function exportFile(editor, sheetPdfExport) {
     await selectSheetForRead(editor, null);
   }
   editor.stage = 'export_menu';
+  const documentTabScope = editor.spec.requireWholeDocument && editor.spec.kind === 'document'
+    ? 'all' : editor.spec.documentTabScope;
   return download(editor, format, { documentTabScope });
 }
 
@@ -7815,9 +7857,9 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
     }
     return { ...documentSection(document, spec.offset ?? 0, spec.limit ?? Infinity, representation), ...target };
   } catch (error) {
-    // This is a viewport, never a substitute for an arbitrary character
-    // offset, an original file, or an explicit access/browser refusal.
-    if (error.code !== 'EDITORS_EXPORT_UNAVAILABLE' || spec.offset > 0 || allTabs) throw error;
+    // The legacy reader can return a labelled viewport. A fetch requires
+    // exported text, so viewport labels cannot become document contents.
+    if (error.code !== 'EDITORS_EXPORT_UNAVAILABLE' || spec.offset > 0 || allTabs || spec.requireExportedText) throw error;
     if (name === 'read-presentation') {
       const frame = await editor.observe();
       // Visible text may include thumbnails and interface labels. It is
