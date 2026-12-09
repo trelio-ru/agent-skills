@@ -2552,7 +2552,7 @@ test('protected connector createSlide verifies blank layout and native identity 
   assert.deepEqual(reordered.writes, ['second']);
 });
 
-test('protected slide visibility batches use one exact marked toggle and reconcile every native slide', async t => {
+test('packaged Slides batches preflight mixed steps, verify the prefix and reconcile native slides', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'skip-native-slide-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const command = 'batch-update-presentation';
@@ -2564,7 +2564,7 @@ test('protected slide visibility batches use one exact marked toggle and reconci
     requests: [step('second', true), step('second', true), step('first')] };
   const fakeHost = join(directory, 'protected-host.mjs');
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS', 'CONTROL_MATCH'];
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS', 'CONTROL_MATCH', 'LABELLED_BUTTON'];
   await writeFile(fakeHost, markers.map(name =>
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
       export let runVisualSession;
@@ -2579,23 +2579,35 @@ test('protected slide visibility batches use one exact marked toggle and reconci
   const host = await import(url);
   const environment = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: url,
     TRELIO_BROWSER_SESSION_MODULE_URL: url };
-  const run = (spec = input, env = environment) => runEditors([command, '--input-stdin'], env, Readable.from([JSON.stringify(spec)]));
+  const signedRoot = join(directory, 'package');
+  const artifact = JSON.parse(buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url))).packageBytes);
+  for (const file of artifact.files) {
+    const path = join(signedRoot, file.path);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, Buffer.from(file.contentBase64, 'base64'));
+  }
+  const { runEditors: runSigned } = await import(pathToFileURL(join(signedRoot, 'trelio-google-editors.mjs')).href);
+  const inputPolicy = JSON.parse(await readFile(join(signedRoot, 'trelio-skill-input.json'), 'utf8'));
+  assert.ok(inputPolicy.commands.some(entry => entry.prefix[0] === command && entry.kind === 'json'));
+  const run = (spec = input, env = environment) => runSigned([command, '--input-stdin'], env, Readable.from([JSON.stringify(spec)]));
   host.useBrowser(() => assert.fail('invalid private input must fail before Chromium'));
   assert.equal((await run(input, { ...environment, TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
   assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
   assert.equal((await run({ ...input, write_control: { requiredRevisionId: 'native-revision' } })).code, 'EDITORS_UI_UNSUPPORTED');
   assert.equal((await run({ ...input, presentation_id: 'other_synthetic_deck_1' })).code, 'EDITORS_TARGET_INVALID');
-  assert.equal((await run({ ...input, requests: [step('first', true), { createSlide: {} }] })).code, 'EDITORS_SPEC_INVALID');
+  assert.equal((await run({ ...input, requests: [step('first', true), { deleteObject: { objectId: 'second' } }] })).code, 'EDITORS_SPEC_INVALID');
   assert.equal((await run({ ...input, requests: [{ updateSlideProperties: { ...step('first').updateSlideProperties, fields: '*' } }] })).code,
     'EDITORS_UI_UNSUPPORTED');
 
   function fixture({ locale = 'ru', lostReply = false, delayedPublication = false, neighborAt, badOrder = false,
-    ambiguousItem = false, wrongMenuTarget = false, invalidExport = false } = {}) {
+    ambiguousItem = false, wrongMenuTarget = false, invalidExport = false, nonblankFirst = false, wrongNewLayout = false } = {}) {
     const stack = ['first', 'second'], states = new Map([['first', true], ['second', false]]);
-    const toggles = [], counts = { downloads: 0, menus: 0 };
+    const layouts = new Map([['first', nonblankFirst ? 2 : 1], ['second', 1]]);
+    const toggles = [], insertions = [], counts = { downloads: 0, menus: 0 };
     let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, oldStates;
     const english = locale === 'en';
     const slideMenu = english ? 'Slide' : 'Слайд';
+    const newSlide = english ? 'New slide (Ctrl+M)' : 'Новый слайд (Ctrl+M)';
     const identity = () => ({ state: 'ready', sessionId: 'slide-visibility-session', documentReference: link(selected) });
     async function perform({ operation, args, referenceRoutes }) {
       if (operation === 'navigate') {
@@ -2610,18 +2622,18 @@ test('protected slide visibility batches use one exact marked toggle and reconci
         if (args.readOrderedItems) {
           assert.ok(referenceRoutes.some(route => route.selector === 'slide' && route.orderedItems));
           const { offset } = args;
-          return { ...identity(), frameId, nextOffset: offset === 0 ? 1 : null,
+          return { ...identity(), frameId, nextOffset: offset + 1 < stack.length ? offset + 1 : null,
             orderedItems: { ids: [stack[offset]], offset, total: stack.length, selectedId: selected,
               orderSha256: createHash('sha256').update(JSON.stringify(stack)).digest('hex') } };
         }
         seenLabel = {
-          editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : slideMenu,
+          editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : args.controlQuery === 'Ctrl+M' ? newSlide : slideMenu,
           slide: states.get(selected) ? english ? 'Unskip slide' : 'Отменить пропуск слайда' : english ? 'Skip slide' : 'Пропускать слайд',
           file: english ? 'Download ►' : 'Скачать ►',
           download: 'Microsoft PowerPoint (.ppt x )',
         }[page];
         const found = !args.controlMatch?.labels || args.controlMatch.labels.includes(seenLabel);
-        const hit = { role: 'menuitem', label: seenLabel, x: 10, y: 20 };
+        const hit = { role: seenLabel === newSlide ? 'button' : 'menuitem', label: seenLabel, x: 10, y: 20 };
         const controls = !found ? [] : page === 'slide' && ambiguousItem ? [hit, { ...hit, y: 30 }] : [hit];
         return { ...identity(), kind: 'trelio.browser-text/v1', title: 'Deck - Google Slides', frameId, controls,
           ...(page === 'slide' && wrongMenuTarget ? { documentReference: link('first') } : {}),
@@ -2629,6 +2641,17 @@ test('protected slide visibility batches use one exact marked toggle and reconci
       }
       assert.equal(args.frameId, frameId);
       if (operation === 'click') {
+        if (args.expectedButtonLabel) {
+          assert.equal(seenLabel, newSlide);
+          assert.equal(args.expectedButtonLabel, newSlide);
+          const id = 'new-' + (insertions.length + 1);
+          insertions.push({ anchor: selected, id });
+          stack.splice(stack.indexOf(selected) + 1, 0, id);
+          layouts.set(id, wrongNewLayout ? 2 : layouts.get(selected));
+          states.set(id, false);
+          selected = id;
+          return lostReply ? { ...identity(), state: 'error', reason: 'response_lost' } : identity();
+        }
         assert.deepEqual(Object.keys(args).sort(), ['frameId', 'x', 'y']);
         if (page === 'slide') {
           toggles.push(selected);
@@ -2650,13 +2673,27 @@ test('protected slide visibility batches use one exact marked toggle and reconci
       page = 'editor';
       const pptxStates = oldStates ?? states;
       oldStates = undefined;
-      const bytes = fixtureArchive({
-        'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="older"/><p:sldId r:id="later"/></p:sldIdLst></p:presentation>',
-        'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="older" Type="ooxml/slide" Target="slides/slide2.xml"/>'
-          + '<Relationship Id="later" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
-        'ppt/slides/slide2.xml': `<p:sld show="${invalidExport ? 'unknown' : Number(!pptxStates.get(stack[0]))}"/>`,
-        'ppt/slides/slide1.xml': `<p:sld show="${Number(!pptxStates.get(stack[1]))}"/>`,
-      });
+      const rel = (id, type, target) => `<Relationship Id="${id}" Type="ooxml/${type}" Target="${target}"/>`;
+      const wrap = entries => '<Relationships>' + entries.join('') + '</Relationships>';
+      const tree = '<p:cSld><p:spTree/></p:cSld>';
+      const files = {
+        'ppt/presentation.xml': '<p:presentation><p:sldIdLst>'
+          + stack.map((id, i) => `<p:sldId r:id="r${i + 1}"/>`).join('') + '</p:sldIdLst></p:presentation>',
+        'ppt/_rels/presentation.xml.rels': wrap(stack.map((id, i) => rel('r' + (i + 1), 'slide', `slides/slide${stack.length - i}.xml`))),
+        'ppt/slideMasters/slideMaster1.xml': '<p:sldMaster><p:sldLayoutIdLst><p:sldLayoutId r:id="r1"/>'
+          + '<p:sldLayoutId r:id="r2"/></p:sldLayoutIdLst></p:sldMaster>',
+        'ppt/slideMasters/_rels/slideMaster1.xml.rels': wrap([1, 2].map(n => rel(`r${n}`, 'slideLayout', `../slideLayouts/slideLayout${n}.xml`))),
+      };
+      for (const [i, id] of stack.entries()) {
+        const part = `slide${stack.length - i}.xml`;
+        files[`ppt/slides/${part}`] = `<p:sld show="${invalidExport && i === 0 ? 'unknown' : Number(!pptxStates.get(id))}">` + tree + '</p:sld>';
+        files[`ppt/slides/_rels/${part}.rels`] = wrap([rel('layout', 'slideLayout', `../slideLayouts/slideLayout${layouts.get(id)}.xml`)]);
+      }
+      for (const n of [1, 2]) {
+        files[`ppt/slideLayouts/slideLayout${n}.xml`] = `<p:sldLayout type="${n === 1 ? 'blank' : 'title'}">` + tree + '</p:sldLayout>';
+        files[`ppt/slideLayouts/_rels/slideLayout${n}.xml.rels`] = wrap([rel('master', 'slideMaster', '../slideMasters/slideMaster1.xml')]);
+      }
+      const bytes = fixtureArchive(files);
       const filePath = join(directory, 'skip-' + ++counts.downloads + '.pptx');
       await writeFile(filePath, bytes);
       return { ...identity(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
@@ -2664,7 +2701,7 @@ test('protected slide visibility batches use one exact marked toggle and reconci
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
     }
     host.useBrowser(perform);
-    return { toggles, counts, states };
+    return { stack, toggles, insertions, counts, states };
   }
   for (const locale of ['ru', 'en']) {
     const browser = fixture({ locale, lostReply: true, delayedPublication: locale === 'ru' });
@@ -2707,6 +2744,50 @@ test('protected slide visibility batches use one exact marked toggle and reconci
     { objectId: 'second', url: link('second'), isSkipped: true, changed: false },
   ] });
   assert.deepEqual(partial.toggles, ['second', 'first']);
+
+  const create = args => ({ createSlide: args ?? {} });
+  const mixed = { ...input, requests: [create({ insertionIndex: 1 }), step('second', true), create({ insertionIndex: 2 }), step('first', false)] };
+  const browser = fixture({ lostReply: true });
+  const combined = await run(mixed);
+  const firstCreated = { kind: 'createSlide', objectId: 'new-1', insertionIndex: 1, changed: true, url: link('new-1') };
+  assert.deepEqual(combined, { schemaVersion: 1, state: 'ready', url: presentationUrl, outcome: 'verified',
+    verification: 'native_slide_order_and_pptx_blank_layout_and_skip_states', batch: { requested: 4, verified: 4, steps: [
+      firstCreated,
+      { kind: 'updateSlideProperties', objectId: 'second', isSkipped: true, changed: true, url: link('second') },
+      { kind: 'createSlide', objectId: 'new-2', insertionIndex: 2, changed: true, url: link('new-2') },
+      { kind: 'updateSlideProperties', objectId: 'first', isSkipped: false, changed: true, url: link('first') },
+    ] } });
+  assert.deepEqual(browser.stack, ['first', 'new-1', 'new-2', 'second']);
+  assert.deepEqual(browser.insertions, [{ anchor: 'first', id: 'new-1' }, { anchor: 'new-1', id: 'new-2' }]);
+  assert.deepEqual(browser.toggles, ['second', 'first']);
+  assert.equal(browser.counts.downloads, 5);
+
+  const noLayout = fixture({ nonblankFirst: true });
+  const inadmissible = await run({ ...input, requests: [step('second', true), create({ insertionIndex: 1 })] });
+  assert.equal(inadmissible.code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal(inadmissible.batch.stoppedAt, 2);
+  assert.deepEqual(noLayout.toggles, []);
+  assert.deepEqual(noLayout.insertions, []);
+  const wrongPosition = fixture();
+  assert.equal((await run({ ...input, requests: [step('second', true), create({ insertionIndex: 9 })] })).code, 'EDITORS_RANGE_INVALID');
+  assert.deepEqual(wrongPosition.counts, { downloads: 0, menus: 0 });
+  host.useBrowser(() => assert.fail('caller IDs must fail before invoking Chromium'));
+  assert.equal((await run({ ...input, requests: [step('second', true), create({ objectId: 'caller-slide-id' })] })).code,
+    'EDITORS_UI_UNSUPPORTED');
+  const wrongLayout = fixture({ wrongNewLayout: true });
+  const failedCreation = await run(mixed);
+  assert.equal(failedCreation.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(failedCreation.reference, link('new-1'));
+  assert.deepEqual(failedCreation.batch.steps, []);
+  assert.deepEqual(wrongLayout.insertions, [{ anchor: 'first', id: 'new-1' }]);
+  assert.deepEqual(wrongLayout.toggles, []);
+  const conflictAfterInsert = fixture({ neighborAt: 1 });
+  const failedChange = await run(mixed);
+  assert.equal(failedChange.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(failedChange.reference, link('second'));
+  assert.deepEqual(failedChange.batch.steps, [firstCreated]);
+  assert.deepEqual(conflictAfterInsert.insertions, [{ anchor: 'first', id: 'new-1' }]);
+  assert.deepEqual(conflictAfterInsert.toggles, ['second']);
 
 });
 

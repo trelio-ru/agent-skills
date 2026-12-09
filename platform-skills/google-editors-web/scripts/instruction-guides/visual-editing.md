@@ -130,5 +130,5 @@ ID книги. Переданный в ссылке gid должен совпа�
 Для отказа браузера до замены сохраняй код и этап. `document_observation` означает проверку текущей вкладки, `document_navigation` – открытие нужной вкладки, `baseline_export` – чтение текста до правки, `replace_dialog` – подготовку формы. Исход `not_dispatched` фиксирует, что клик «Заменить» ещё не отправлялся. Проверки сохранения по-прежнему относятся к `readback`.
 
 `batch-update-presentation --input-stdin`: `presentation_url`/`presentation_id`,
-`requests: [{updateSlideProperties:{objectId,fields:"isSkipped",slideProperties:{isSkipped}}}]`.
-Проверяй `batch`, после `unknown` только чтение.
+`requests`: `createSlide` и `updateSlideProperties:{objectId,fields:"isSkipped",slideProperties:{isSkipped}}`.
+Сверяй `batch`. После `unknown` читай.
