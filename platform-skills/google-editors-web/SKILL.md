@@ -73,7 +73,7 @@ metadata:
   `presentation_url` — все таблицы с нативными ссылками слайдов.
 - Передавай `nextOffset` в `spec.offset` с теми же аргументами.
   После изменения файла начни чтение заново.
-- `list-drive-folder-page` читает папку или `root` («Мой диск»).
+- `list-drive-folder {url,top_k?}` и `list-drive-folder-page` читают папку или `root`.
   `includeLinks: true` добавляет типы, ID и ссылки, `includeDetails: true` —
   видимые свойства. `resolve-drive-folder-item` даёт ссылку по имени и позиции.
 - `search-drive` и `recent-drive-files` читают поиск и «Недавние» с именами,

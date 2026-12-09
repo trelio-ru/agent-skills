@@ -3323,7 +3323,7 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
   assert.equal(selected, 0);
 });
 
-test('the materialized Drive folder CLI accepts connector paging and keeps the token in the same folder and session', async t => {
+test('the materialized Drive folder CLI lists immediate children and keeps connector paging in the same folder and session', async t => {
   const command = 'list-drive-folder-page';
   const directory = await mkdtemp(join(tmpdir(), 'folder-connector-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -3341,11 +3341,12 @@ test('the materialized Drive folder CLI accepts connector paging and keeps the t
   const root = 'https://drive.google.com/drive/my-drive';
   const otherFolder = 'https://drive.google.com/drive/folders/synthetic_neighbor_folder';
   const refs = ['https://drive.google.com/file/d/synthetic_binary_file/view', docUrl];
-  const copied = [];
-  let url, selected, sessionId = 'private', count = 2;
+  const copied = [], visited = [];
+  let url, selected, sessionId = 'private', count = 2, redirect = false;
   host.useFixture(async ({ operation, args }) => {
     if (operation === 'navigate') {
-      url = args.url;
+      visited.push(args.url);
+      url = redirect ? otherFolder : args.url;
       selected = 0;
     } else if (operation === 'click') {
       assert.equal(args.x, 10, 'the only clicked controls are read-only row selections');
@@ -3370,7 +3371,7 @@ test('the materialized Drive folder CLI accepts connector paging and keeps the t
       text: count ? '' : 'Drop files here', frameId: 'folder-frame', controls, nextControlsOffset: null,
       scanLimited: false, ...(rows ? { rowViewport: { top: 0, remaining: 0, rowCount: count, height: 100 } } : {}) };
   });
-  const run = spec => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
+  const run = (spec, entry = command) => packaged.runEditors([entry, '--spec', JSON.stringify(spec)], {
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
   });
   const spec = { url: folderUrl, page_size: 1, page_token: null };
@@ -3400,6 +3401,36 @@ test('the materialized Drive folder CLI accepts connector paging and keeps the t
   assert.equal(empty.state, 'ready');
   assert.deepEqual(empty.items, []);
   assert.equal(empty.next_page_token, null);
+
+  const list = 'list-drive-folder';
+  const child = 'https://drive.google.com/drive/folders/synthetic_child_folder';
+  refs.push(child);
+  count = 3;
+  const partial = await run({ url: 'root', top_k: 2 }, list);
+  assert.equal(partial.state, 'ready');
+  assert.deepEqual(partial.items.map(item => item.url), refs.slice(0, 2));
+  assert.ok(partial.next_page_token);
+  const remaining = await run({ url: 'root', page_token: partial.next_page_token });
+  assert.deepEqual(remaining.items.map(item => [item.kind, item.url]), [['drive-folder', child]]);
+  assert.equal(remaining.next_page_token, null);
+  const defaults = await run({ url: folderUrl }, list);
+  assert.equal(defaults.state, 'ready');
+  assert.deepEqual(defaults.items.map(item => item.url), refs);
+  assert.equal(defaults.next_page_token, null);
+  assert.ok(!visited.includes(child), 'the linked child folder is never opened recursively');
+
+  assert.equal(parser(list, { url: folderUrl, top_k: 150 }).limit, 100);
+  const beforeInvalid = visited.length;
+  for (const invalid of [{ url: folderUrl, top_k: 0 }, { url: folderUrl, top_k: 1.5 },
+    { url: folderUrl, top_k: '2' }, { url: folderUrl, page_token: partial.next_page_token }]) {
+    assert.equal((await run(invalid, list)).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.equal((await run({ url: docUrl, top_k: 2 }, list)).code, 'EDITORS_TARGET_INVALID');
+  assert.equal(visited.length, beforeInvalid, 'invalid parent and arguments never reach Chromium');
+  redirect = true;
+  const beforeRedirect = copied.length;
+  assert.equal((await run({ url: folderUrl }, list)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(copied.length, beforeRedirect, 'a different parent is rejected before resolving rows');
 });
 
 test('a Drive empty state needs the exact folder page and expires an old cursor', async () => {

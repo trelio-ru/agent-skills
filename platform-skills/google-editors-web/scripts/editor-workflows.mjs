@@ -496,6 +496,7 @@ export const driveRowCommands = ['list-drive-folder-items', 'list-drive-folder-p
 export const driveCollectionCommands = ['search-drive', 'recent-drive-files'];
 export const driveFileVersionCommands = ['list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version'];
 const pageCursorPattern = /^([1-9]\d{0,7})\.([A-Za-z0-9_-]{43})$/u;
+const driveFolderPageMaximum = 100;
 
 function literalText(value, limit = Infinity, allowEmpty = false) {
   return typeof value === 'string' && value.isWellFormed() && value.length <= limit && (allowEmpty || value.length > 0)
@@ -1036,6 +1037,17 @@ export function parseWorkflow(name, raw) {
     // the Drive API cannot bypass the later file, session and history check.
     spec = { url, ...(limit === undefined ? {} : { limit }), ...(cursor == null ? {} : { cursor }) };
   }
+  if (name === 'list-drive-folder') {
+    const { url, top_k: requested, ...extra } = spec;
+    if (Object.keys(extra).length || requested !== undefined && !positiveInteger(requested)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    // Keep the same bounded browser page and native row references. The
+    // continuation still belongs to the exact folder and pinned session.
+    return parseWorkflow('list-drive-folder-page', JSON.stringify({
+      url, page_size: requested === undefined ? undefined : Math.min(requested, driveFolderPageMaximum), page_token: null,
+    }));
+  }
   if (name === 'list-drive-folder-page' && ['page_size', 'page_token'].some(key => Object.hasOwn(spec, key))) {
     const { url, page_size: limit, page_token: cursor, ...extra } = spec;
     if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -1386,7 +1398,7 @@ export function parseWorkflow(name, raw) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (name === 'list-drive-folder-page' && (Object.hasOwn(spec, 'limit')
-    && (!Number.isSafeInteger(spec.limit) || spec.limit < 1 || spec.limit > 100)
+    && (!positiveInteger(spec.limit) || spec.limit > driveFolderPageMaximum)
     || Object.hasOwn(spec, 'cursor') && (typeof spec.cursor !== 'string' || !pageCursorPattern.test(spec.cursor))
     || Object.hasOwn(spec, 'includeLinks') && typeof spec.includeLinks !== 'boolean'
     || Object.hasOwn(spec, 'includeDetails') && typeof spec.includeDetails !== 'boolean')) {

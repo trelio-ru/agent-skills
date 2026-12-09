@@ -69,6 +69,7 @@ const commands = Object.freeze({
   ...Object.fromEntries(workflowCommands.map(name => [name, { spec: 'string' }])),
   ...Object.fromEntries(privateInputCommands.map(name => [name, { inputStdin: 'json' }])),
   'read-presentation-outline': { spec: 'string' },
+  'list-drive-folder': { spec: 'string' },
   'read-drive-profile': {},
 });
 
@@ -162,6 +163,9 @@ export function parseCommand(argv) {
   }
   if (operation === 'read-presentation-outline') {
     return { operation: 'read-presentation-structure', spec: parseWorkflow(operation, args.spec) };
+  }
+  if (operation === 'list-drive-folder') {
+    return { operation: 'list-drive-folder-page', spec: parseWorkflow(operation, args.spec) };
   }
   if (workflowCommands.includes(operation)) return { operation, spec: parseWorkflow(operation, args.spec ?? '{}') };
   return { operation, browserOperation: operation, args };
