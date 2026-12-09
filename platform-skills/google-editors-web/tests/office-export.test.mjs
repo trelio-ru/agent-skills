@@ -5941,6 +5941,124 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   assert.deepEqual(mismatched.navigations, [start, start + '#gid=77']);
 });
 
+test('Sheets appendDimension adds rows once through the exact numeric footer and proves the new physical grid', async t => {
+  const command = 'batch-update-spreadsheet';
+  const book = 'https://docs.google.com/spreadsheets/d/synthetic_append_dimensions/edit';
+  const url = book + '#gid=8';
+  const request = (length = 3, dimension = 'ROWS') => ({ appendDimension: { sheetId: 8, dimension, length } });
+  const parse = (...requests) => parseWorkflow(command, JSON.stringify({ spreadsheet_url: book, requests }));
+  assert.throws(() => parse(request(0)), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse(request(3, 'COLUMNS')), { code: 'EDITORS_UI_UNSUPPORTED' });
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-append-dimensions-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workbook = value => fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" sheetId="1" r:id="main"/><sheet name="Other" sheetId="2" r:id="other"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1"><v>41</v></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row r="1"><c r="A1"><v>${value}</v></c></row></sheetData></worksheet>`,
+  });
+  const before = workbook(7), changed = workbook(8);
+  for (const mode of ['ok', 'lost_reply', 'wrong_count', 'wrong_size', 'neighbor_changed']) await t.test(mode, async () => {
+    let rows = 100, selection = 'A1', fieldValue = '1000', focus, allCount = 0, atBottom = false, menu = 'editor';
+    let frameNumber = 0, clicks = 0;
+    const identity = { state: 'ready', sessionId: 'grid-append-fixture', documentReference: url };
+    const control = (label, role, x) => ({ label, role, x, y: 1 });
+    const addressField = 'Sheet address', rowField = 'Number of rows to add';
+    const file = control('File', 'menuitem', 1), add = control('Add', 'button', 9);
+    const perform = async (op, args) => {
+      if (op === 'navigate') { assert.equal(args.url, url); return identity; }
+      if (op === 'read-text') {
+        const views = {
+          editor: [file, { ...control('Rows', 'option', 13), selected: true },
+            control(addressField, 'textbox', 4), control('Data', 'menuitem', 5),
+            ...(atBottom ? [control(rowField, 'textbox', 8), add] : [])],
+          file: [control('Download', 'menuitem', 2)], export: [control('Microsoft Excel (.xlsx)', 'menuitem', 3)],
+          data: [control('So r t range ►', 'menuitem', 6)],
+          sort: [control('Advanced range s orting options', 'menuitem', 7)],
+          dialog: [control('Cancel', 'button', 10), control('Sort', 'button', 11)],
+        };
+        let controls = views[menu];
+        if (args.controlMatch) {
+          const marker = args.controlMatch;
+          if (marker.className === 'addRowsButton-ltr') {
+            assert.deepEqual(marker.labels, ['Add', 'Добавьте']);
+            controls = controls.filter(item => item === add);
+          } else if (marker.id === 'docs-file-menu') controls = controls.filter(item => item === file);
+          else if (marker.descendantClass === 'docs-icon-editors-ia-download') controls = controls.filter(item => item.x === 2);
+          else assert.fail(JSON.stringify(marker));
+        }
+        if (args.controlQuery) controls = controls.filter(item =>
+          item.label.toLowerCase().includes(args.controlQuery.toLowerCase()));
+        return { ...identity, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets', frameId: String(++frameNumber),
+          width: 1400, height: 980, scanLimited: false, nextControlsOffset: null, nextOffset: null, controls,
+          text: menu === 'dialog' ? `Sort range from A1 to Z${rows}` : '',
+          fieldChecks: args.checks?.map(check => ({ id: check.id,
+            state: check.values.includes(check.label === addressField ? selection
+              : mode === 'wrong_count' && fieldValue === '3' ? '4' : fieldValue) ? 'matches' : 'different' })) };
+      }
+      assert.equal(args.frameId, String(frameNumber));
+      if (op === 'click') {
+        switch (args.x) {
+          case 1: menu = 'file'; break;
+          case 2: menu = 'export'; break;
+          case 4: focus = 'address'; allCount = 0; break;
+          case 5: menu = 'data'; break;
+          case 6: menu = 'sort'; break;
+          case 7: menu = 'dialog'; break;
+          case 8: focus = 'count'; break;
+          case 9:
+            assert.equal(selection, `A${rows}`);
+            assert.equal(fieldValue, '3');
+            clicks++;
+            assert.equal(clicks, 1);
+            if (mode !== 'wrong_size') rows += Number(fieldValue);
+            if (mode === 'lost_reply') return { ...identity, state: 'error', reason: 'stale_frame' };
+            break;
+          case 10: menu = 'editor'; break;
+          default: assert.fail('Unexpected click ' + args.x);
+        }
+      } else if (op === 'key') {
+        if (args.key === 'Escape') focus = undefined;
+        else if (args.key === 'Enter') { assert.equal(focus, 'address'); focus = undefined; }
+        else {
+          assert.ok(['Control+A', 'Meta+A'].includes(args.key));
+          if (!focus) selection = ++allCount === 1 ? 'A1' : `1:${rows}`;
+        }
+      } else if (op === 'type-text') {
+        if (focus === 'address') { selection = args.text; atBottom = false; }
+        else { assert.equal(focus, 'count'); fieldValue = args.text; }
+      } else if (op === 'scroll') {
+        assert.equal(selection, `A${rows}`);
+        atBottom = true;
+      } else {
+        assert.equal(op, 'download-attachment');
+        assert.equal(menu, 'export');
+        menu = 'editor';
+        const bytes = mode === 'neighbor_changed' && clicks ? changed : before;
+        const filePath = join(directory, mode + '.xlsx');
+        await writeFile(filePath, bytes);
+        return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
+          expiresAt: Date.now() + 10_000, sha256: createHash('sha256').update(bytes).digest('hex'),
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+      }
+      return identity;
+    };
+    const run = () => executeWorkflow(command, parse(request()), perform, { controlMatchEnabled: true });
+    if (mode === 'ok' || mode === 'lost_reply') {
+      const result = await run();
+      assert.deepEqual(result.batch.steps, [{ request: 'appendDimension', sheetId: 8, range: '101:103',
+        outcome: 'verified', rowsAdded: 3, gridProperties: { rowCount: 103, columnCount: 26 } }]);
+    } else {
+      await assert.rejects(run, error => {
+        assert.equal(error.outcome, mode === 'wrong_count' ? 'not_dispatched' : 'unknown');
+        assert.equal(error.batch.stoppedAt, 1);
+        return true;
+      });
+    }
+    assert.equal(clicks, mode === 'wrong_count' ? 0 : 1);
+  });
+});
+
 test('CSV MIME and TSV export the physical first tab while legacy CSV follows the supplied gid', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editor-delimited-first-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

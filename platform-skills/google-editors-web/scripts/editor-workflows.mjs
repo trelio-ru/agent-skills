@@ -51,6 +51,7 @@ const UI = Object.freeze({
   addSheet: ['Add sheet', 'Добавить лист'],
   allSheets: ['All sheets', 'Все листы'],
   sheetNameBox: ['Sheet address'],
+  sheetAppendRowCount: ['Number of rows to add', 'Количество новых строк'],
   importSheet: ['Import', 'Импортировать'],
   showDocumentTabs: ['Show tabs and outlines', 'Показать вкладки и их структуру'],
   hideDocumentTabs: ['Hide tabs and outlines', 'Скрыть вкладки и их структуру'],
@@ -91,7 +92,8 @@ const editorMenuMarkers = Object.freeze({
 
 export const fieldCheckPolicy = {
   origins: [EDITORS, DRIVE],
-  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox, ...UI.driveFolderName, ...UI.comment],
+  labels: [...UI.find, ...UI.replacement, ...UI.rename, ...UI.copyName, ...UI.sheetNameBox, ...UI.sheetAppendRowCount,
+    ...UI.driveFolderName, ...UI.comment],
   adjacentTextboxes: [{ origin: EDITORS, label: UI.sheetNameBox[0], buttonLabels: [
     // Both English labels identify the same menu next to the address input.
     // The host still checks exact text, geometry and uniqueness.
@@ -900,6 +902,25 @@ function parseSheetBatchInsertion(link, params) {
   return { action: 'insertDimension', sheetId, command, spec };
 }
 
+function verifyAppendSheetRowCount(rowCount, stage) {
+  try { parseRange('A' + rowCount); }
+  catch { throw new EditorFailure('EDITORS_RANGE_INVALID', stage); }
+}
+
+function parseSheetBatchAppendDimension(link, params) {
+  if (!batchRecord(params, ['sheetId', 'dimension', 'length'])
+    || !batchIndex(params.sheetId) || !positiveInteger(params.length)
+    || !['ROWS', 'COLUMNS'].includes(params.dimension)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  // The numeric footer appends rows at the native bottom. The column menu
+  // can offer a single insert even for a two-column Name Box selection.
+  if (params.dimension === 'COLUMNS') throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
+  verifyAppendSheetRowCount(params.length);
+  return { action: 'appendDimension', sheetId: params.sheetId, command: 'append-sheet-dimension',
+    spec: { ...editorLink(sheetBatchTabUrl(link, params.sheetId), 'spreadsheets'), rowCount: params.length } };
+}
+
 function parseSheetBatchDeletion(link, params) {
   if (!batchRecord(params, ['range']) || !batchRecord(params.range, ['sheetId', 'dimension', 'startIndex', 'endIndex'])) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -1039,13 +1060,14 @@ function parseSheetBatch(spec) {
   }
   const link = spreadsheetLink(id, url);
   const steps = requests.map(request => {
-    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'deleteDimension', 'addSheet', 'updateSheetProperties',
+    if (!batchRecord(request, ['updateCells', 'appendCells', 'repeatCell', 'insertDimension', 'appendDimension', 'deleteDimension', 'addSheet', 'updateSheetProperties',
       'updateSpreadsheetProperties', 'mergeCells', 'unmergeCells', 'duplicateSheet'])
       || Object.keys(request).length !== 1) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     const [[action, params]] = Object.entries(request);
     if (action === 'insertDimension') return parseSheetBatchInsertion(link, params);
+    if (action === 'appendDimension') return parseSheetBatchAppendDimension(link, params);
     if (action === 'deleteDimension') return parseSheetBatchDeletion(link, params);
     if (action === 'addSheet') return parseSheetBatchAddition(link, params);
     if (action === 'duplicateSheet') return parseSheetBatchDuplication(link, params);
@@ -3975,6 +3997,82 @@ async function appendSheetRows(editor, spec) {
   return { ...result, rowsAdded: spec.rows.length };
 }
 
+const sheetAppendRowsButton = { role: 'button', className: 'addRowsButton-ltr', labels: ['Add', 'Добавьте'] };
+
+async function sheetAppendGrid(editor, archive, sheet) {
+  const target = [...exportedWorkbookMetadata(archive)].find(item => item.name === sheet && !item.chartSheet
+    && item.state === 'visible');
+  if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  const address = await editor.control(UI.sheetNameBox, 'textbox', UI.sheetNameBox[0]);
+  const grid = await readSheetGridDimensions(editor, address, target.usedRange);
+  if (!grid) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  return grid;
+}
+
+async function sheetAppendButton(editor) {
+  const frame = await editor.observe({ controlMatch: sheetAppendRowsButton });
+  if (frame.scanLimited || frame.nextControlsOffset !== null || frame.controls.length !== 1) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  return { frame, item: frame.controls[0] };
+}
+
+async function prepareSheetAppendRows(editor, archive, spec) {
+  if (!editor.controlMatchEnabled) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
+  const grid = await sheetAppendGrid(editor, archive, spec.sheet);
+  const rowCount = grid.rowCount + spec.rowCount;
+  verifyAppendSheetRowCount(rowCount, editor.stage);
+  const { check } = await selectSheetWriteAddress(editor, 'A' + grid.rowCount, 'append_dimension');
+  editor.stage = 'append_dimension_footer';
+  // Selecting the last row brings the footer near the viewport. It can sit
+  // behind the tabs until the worksheet scrolls farther. Only its actually
+  // hit-testable native control and numeric field authorize the next step.
+  const [english, russian] = UI.sheetAppendRowCount;
+  for (let remaining = 3; remaining >= 0; remaining--) {
+    const first = await editor.control([english], 'textbox', english, undefined, true);
+    const current = first.item ? first : await editor.control([russian], 'textbox', russian, undefined, true);
+    if (current.item) {
+      await sheetAppendButton(editor);
+      return { grid, rowCount, check, label: current.item.label };
+    }
+    if (!remaining) break;
+    await editor.call('scroll', { frameId: current.frame.frameId, x: Math.floor(current.frame.width / 2),
+      y: Math.floor(current.frame.height * .55), deltaY: 1000 });
+  }
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
+async function appendSheetDimension(editor, spec) {
+  editor.stage = 'append_dimension_baseline';
+  const archive = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(archive, spec, editor.stage);
+  const { grid, rowCount, check, label } = await prepareSheetAppendRows(editor, archive, spec);
+  editor.stage = 'append_dimension_count';
+  const count = await editor.setField([label], String(spec.rowCount), 'append_dimension_count');
+  const filled = await editor.observe({ checks: [check, count] });
+  if (!matchedField(filled, check) || !matchedField(filled, count)) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  const button = await sheetAppendButton(editor);
+  const range = `${grid.rowCount + 1}:${rowCount}`;
+  editor.stage = 'append_dimension_readback';
+  let dispatchFailure;
+  try {
+    try { await editor.click(button); } catch (error) { dispatchFailure = error; }
+    // The receipt can be lost after the click. Only reread the workbook and
+    // the same native grid. Never issue a second Add to resolve uncertainty.
+    const after = await sheetReadbackAfterWrite(editor);
+    checkSheetBatchState(after, spec, editor.stage);
+    const confirmed = await sheetAppendGrid(editor, after, spec.sheet);
+    if (confirmed.rowCount !== rowCount || confirmed.columnCount !== grid.columnCount) {
+      throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
+    }
+    return { outcome: 'verified', range, rowsAdded: spec.rowCount, gridProperties: confirmed };
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser ?? dispatchFailure?.browser), { range });
+  }
+}
+
 function sheetInsertionLayout(archive, sheetName, stage) {
   const layout = exportedDefaultInsertionLayout(archive, sheetName);
   if (layout === null) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
@@ -6559,9 +6657,10 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
   const report = { requested: plan.steps.length, verified: 0, applied: 0, steps: [] };
   const trackTitle = plan.steps.some(step => step.command === 'rename-spreadsheet');
   const batch = { trackMerges: trackTitle || plan.steps.some(step =>
-    ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet', 'delete-sheet-dimension', 'move-sheet-in-workbook',
+    ['merge-sheet-cells', 'sheet-visibility', 'freeze-sheet', 'delete-sheet-dimension', 'append-sheet-dimension', 'move-sheet-in-workbook',
       'align-sheet-range', 'duplicate-sheet-in-workbook'].includes(step.command)) };
   const handlers = { 'append-sheet-rows': appendSheetRows, 'write-sheet-range': writeSheetRange,
+    'append-sheet-dimension': appendSheetDimension,
     'write-sheet-formulas': writeSheetFormulas, 'write-sheet-batch-blocks': writeSheetBatchBlocks, 'format-sheet-range': formatSheetRange,
     'align-sheet-range': alignSheetRange,
     'insert-sheet-rows': (editor, spec) => insertSheetGrid(editor, spec, 'row'),
@@ -6597,6 +6696,7 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
   const plannedFreezes = new Map();
   const deletionPlans = [];
   const deletionSteps = new Map();
+  const appendRowPlans = new Map();
   let baseline, tabs, plannedTabs, plannedMerges, deletionFingerprint;
   let canProjectDeletion = true;
   for (const [index, step] of plan.steps.entries()) {
@@ -6637,6 +6737,18 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
       }
       const sheet = names.get(step.sheetId);
       const plannedName = plannedNames.get(step.sheetId) ?? sheet;
+      if (step.action === 'appendDimension') {
+        let rowCount = appendRowPlans.get(step.sheetId);
+        if (rowCount === undefined) {
+          if (editor.url !== step.spec.url) await select(step);
+          const prepared = await prepareSheetAppendRows(editor, baseline, { ...step.spec, sheet });
+          rowCount = prepared.rowCount;
+        } else {
+          rowCount += step.spec.rowCount;
+          verifyAppendSheetRowCount(rowCount, editor.stage);
+        }
+        appendRowPlans.set(step.sheetId, rowCount);
+      }
       if (step.action === 'duplicateSheet') {
         const stage = 'sheet_batch_preflight';
         if (!nativeSheetMenu) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage);
@@ -6717,7 +6829,8 @@ async function updateSheetBatch(editor, plan, nativeSheetMenu) {
         report.steps.push({ request: step.action, ...result });
       } else {
         report.steps.push(['addSheet', 'duplicateSheet'].includes(step.action) ? { request: step.action, ...result }
-          : { request: step.action, sheetId: step.sheetId, range, outcome });
+          : { request: step.action, sheetId: step.sheetId, range, outcome,
+            ...(step.action === 'appendDimension' && { rowsAdded: result.rowsAdded, gridProperties: result.gridProperties }) });
       }
       report.verified++;
       if (outcome === 'verified') report.applied++;
