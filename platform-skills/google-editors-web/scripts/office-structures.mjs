@@ -412,9 +412,16 @@ export function* exportedSheetCells(archive, sheetName, range, options) {
   yield* sheetCells(read, sheet.part, readWorkbookSheet(read, sheet.part), range, options);
 }
 
-function selectedCellData(item, fields) {
+function sheetLiteralValue(value) {
+  if (typeof value === 'string') return { stringValue: value };
+  if (typeof value === 'boolean') return { boolValue: value };
+  if (typeof value === 'number') return { numberValue: value };
+}
+
+function selectedCellData(item, fields, displayed) {
   const { cell, note, formula, error, value, userEnteredFormat } = item;
   const result = { cell };
+  if (displayed !== undefined) result.formattedValue = displayed;
   if (fields.has('note') && note !== undefined) result.note = note;
   if (fields.has('userEnteredFormat') && userEnteredFormat) result.userEnteredFormat = userEnteredFormat;
   if (fields.has('userEnteredValue')) {
@@ -422,9 +429,19 @@ function selectedCellData(item, fields) {
     // An unresolved shared expression or an error cache cannot establish
     // the entered content. Never report either as a literal string.
     else if (formula === null || error) throw Error('EDITORS_EXPORT_UNVERIFIED');
-    else if (typeof value === 'string') result.userEnteredValue = { stringValue: value };
-    else if (typeof value === 'boolean') result.userEnteredValue = { boolValue: value };
-    else if (typeof value === 'number') result.userEnteredValue = { numberValue: value };
+    else if (!item.calculated) {
+      const entered = sheetLiteralValue(value);
+      if (entered !== undefined) result.userEnteredValue = entered;
+    }
+  }
+  if (fields.has('effectiveValue')) {
+    // ErrorValue requires Google's diagnostic, which the Excel cache does
+    // not carry. A missing formula cache is likewise distinct from a blank.
+    if (error || (formula !== undefined || item.calculated) && value === undefined) {
+      throw Error('EDITORS_EXPORT_UNVERIFIED');
+    }
+    const effective = sheetLiteralValue(value);
+    if (effective !== undefined) result.effectiveValue = effective;
   }
   return Object.keys(result).length > 1 ? result : undefined;
 }
@@ -445,13 +462,21 @@ export function* exportedSheetCellRanges(archive, ranges, options) {
       previousPart = part;
     }
     const position = { rangeIndex: index + 1, sheet, range };
+    const displayed = options?.displayedRanges?.[index];
+    let remainingDisplayedValues = displayed?.size ?? 0;
     let hasItems = false;
     for (const item of sheetCells(read, part, worksheet, range, options)) {
-      const selected = options?.cellFields ? selectedCellData(item, options.cellFields) : item;
+      const formatted = displayed?.get(item.cell);
+      if (formatted !== undefined) remainingDisplayedValues--;
+      const selected = options?.cellFields ? selectedCellData(item, options.cellFields,
+        formatted ?? (displayed && item.hasDisplayedValue ? '' : undefined)) : item;
       if (!selected) continue;
       hasItems = true;
       yield { ...position, ...selected };
     }
+    // The CSV has a visible value at an address absent from the typed
+    // snapshot. Do not silently drop it or project another cell's metadata.
+    if (remainingDisplayedValues) throw Error('EDITORS_EXPORT_UNVERIFIED');
     if (!hasItems) yield { ...position, empty: true };
   }
 }
@@ -722,13 +747,15 @@ function worksheetColumnStyles(worksheet, { startColumn, endColumn }) {
 }
 
 function* sheetCells(read, part, worksheet, range, {
-  includeAnnotations = false, includeValidation = false, includeFormatting = false, cellFields, ...rangeOptions
+  includeAnnotations = false, includeValidation = false, includeFormatting = false, cellFields, displayedRanges, ...rangeOptions
 } = {}) {
   const bounds = parseRange(range, rangeOptions);
   const includeNotes = cellFields ? cellFields.has('note') : includeAnnotations;
   const annotations = includeNotes ? worksheetCellAnnotations(read, part, worksheet, bounds, { includeHyperlinks: !cellFields }) : undefined;
   const annotatedEntries = annotations ? [] : undefined;
   const includeValues = !cellFields || cellFields.has('userEnteredValue');
+  const includeEffective = cellFields?.has('effectiveValue');
+  const includeDisplay = displayedRanges !== undefined;
   const includeEnteredFormat = cellFields?.has('userEnteredFormat');
   const columnStyles = includeEnteredFormat ? worksheetColumnStyles(worksheet, bounds) : undefined;
   const strings = new Map();
@@ -763,7 +790,7 @@ function* sheetCells(read, part, worksheet, range, {
   const readFormula = worksheetFormulaReader(rows);
   // A note-only mask can use the separate comments part directly, including
   // addresses with no worksheet cell record at all.
-  const includeCellRecords = includeValues || includeEnteredFormat;
+  const includeCellRecords = includeValues || includeEffective || includeDisplay || includeEnteredFormat;
   const followers = cellFields && includeCellRecords ? arrayFormulaFollowers(rows, bounds) : undefined;
   for (const row of includeCellRecords ? nodes(rows, 'row') : []) {
     const rowIndex = integer(row.attributes.r);
@@ -781,10 +808,20 @@ function* sheetCells(read, part, worksheet, range, {
       const follower = !formula && followers?.has(address);
       const entry = { cell: address, ...annotations?.get(address) };
       annotations?.delete(address);
-      if (includeValues && !follower) {
-        if (formula) entry.formula = readFormula(startColumn, startRow, formula.attributes, textOf(formula));
-        const raw = first(cell.inner, 'v');
-        const type = cell.attributes.t ?? 'n';
+      const needsValue = includeEffective || includeValues && !follower;
+      const raw = needsValue || includeDisplay ? first(cell.inner, 'v') : undefined;
+      const type = cell.attributes.t ?? 'n';
+      if (includeDisplay && (formula || follower || raw?.inner || type === 'str' && raw || first(cell.inner, 'is'))) {
+        entry.hasDisplayedValue = true;
+      }
+      if (includeEffective && (formula || follower)) entry.calculated = true;
+      if (includeValues && formula) entry.formula = readFormula(startColumn, startRow, formula.attributes, textOf(formula));
+      if (needsValue) {
+        // An Office date exported as ISO text cannot establish the Sheets
+        // numeric date serial. Standard numeric date caches take the n path.
+        if (includeEffective && !['inlineStr', 's', 'str', 'b', 'n', 'e'].includes(type)) {
+          throw Error('EDITORS_EXPORT_UNVERIFIED');
+        }
         if (type === 'inlineStr') entry.value = flatText(first(cell.inner, 'is')?.inner ?? '', 't', {});
         else if (raw?.inner) {
           const value = textOf(raw);

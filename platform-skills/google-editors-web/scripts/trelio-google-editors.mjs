@@ -231,6 +231,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if ((operation === 'read-sheet-range' && parsed.spec.renderOption === undefined
+      || operation === 'read-sheet-cells' && parsed.spec.cellFields?.has('formattedValue')
       || ['find-sheet-rows', 'search-sheet-rows', ...clipboardCommands].includes(operation))
         && host.VISUAL_INLINE_TEXT_API !== 'trelio.browser-inline-text/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');

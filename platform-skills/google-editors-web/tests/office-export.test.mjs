@@ -5185,7 +5185,7 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
   const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
   const id = 'synthetic_cells_mask_book';
   const url = 'https://docs.google.com/spreadsheets/d/' + id + '/edit';
-  const archive = fixtureArchive({
+  const parts = {
     'xl/workbook.xml': '<workbook><sheets><sheet name="O&apos;Reilly" r:id="main"/><sheet name="Adjacent" r:id="other"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
       + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
@@ -5215,7 +5215,9 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
       + '<conditionalFormatting sqref="D2"><cfRule type="expression" dxfId="0"><formula>TRUE</formula></cfRule></conditionalFormatting>'
       + '<hyperlinks><hyperlink ref="B2" r:id="web"/></hyperlinks></worksheet>',
     'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="B2"><v>10</v></c></row>'
-      + '<row r="8"><c r="H8"><f t="shared" si="9"/><v>17</v></c><c r="I8" t="e"><v>#N/A</v></c></row></sheetData></worksheet>',
+      + '<row r="8"><c r="H8"><f t="shared" si="9"/><v>17</v></c><c r="I8" t="e"><v>#N/A</v></c>'
+      + '<c r="J8"><f>0</f></c><c r="K8" t="str"><f>""</f><v/></c>'
+      + '<c r="L8" t="d"><v>2026-12-09</v></c></row></sheetData></worksheet>',
     'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships><Relationship Id="legacy" Type="ooxml/comments" Target="../comments1.xml"/>'
       + '<Relationship Id="web" Type="ooxml/hyperlink" Target="https://example.test/guide" TargetMode="External"/>'
       + '<Relationship Id="thread" Type="' + threadRelationshipType + '" Target="../threadedComments/thread1.xml"/></Relationships>',
@@ -5229,37 +5231,73 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
       + threadUuid + '}"/></ThreadedComments>',
     'xl/comments2.xml': '<comments><commentList><comment ref="B2"><text><t>Second tab</t></text></comment>'
       + '<comment ref="H8"><text><t>Unresolved mask-independent note</t></text></comment></commentList></comments>',
-  });
+  };
+  const archive = fixtureArchive(parts);
+  const changedArchive = fixtureArchive({ ...parts, 'xl/worksheets/sheet2.xml':
+    parts['xl/worksheets/sheet2.xml'].replace('<v>10</v>', '<v>12</v>') });
   const filePath = join(directory, 'fixture.xlsx');
   await writeFile(filePath, archive);
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
   const hostFile = join(directory, 'host.mjs');
   await writeFile(hostFile, markers.map(name => 'export const VISUAL_' + name + '_API = "trelio.visual-'
     + name.toLowerCase().replaceAll('_', '-') + '/v1";').join('\n')
+    + '\nexport const VISUAL_INLINE_TEXT_API = "trelio.browser-inline-text/v1";'
     + '\nexport let runVisualSession; export function setBrowser(call) { runVisualSession = call; }');
   const hostUrl = pathToFileURL(hostFile);
   const host = await import(hostUrl.href);
   const run = spec => runPackaged(['read-sheet-cells', '--spec', JSON.stringify(spec)], {
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl.href,
   });
-  let menu = 0, downloads = 0;
+  let menu = 0, downloads = 0, gid = 8;
+  let changeGidAfterCsv = false, changeWorkbook = false, extraCsvValue = false;
   const nav = [];
-  const ready = { state: 'ready', reason: 'none', sessionId: 'native-cell-mask', documentReference: url + '#gid=8',
-    title: 'Fixture - Google Sheets', kind: 'trelio.browser-text/v1', scanLimited: false, nextControlsOffset: null };
+  const csvReads = [];
+  const ready = () => ({ state: 'ready', reason: 'none', sessionId: 'native-cell-mask', documentReference: url + '#gid=' + gid,
+    title: 'Fixture - Google Sheets', kind: 'trelio.browser-text/v1', scanLimited: false, nextControlsOffset: null });
+  const label = () => gid === 8 ? "O'Reilly" : 'Adjacent';
   host.setBrowser(async ({ operation, args, referenceRoutes }) => {
     assert.ok(referenceRoutes.some(route => route.selector === 'gid'));
-    if (operation === 'navigate') { nav.push(args.url); return ready; }
-    if (operation === 'read-text') return { ...ready, frameId: String(menu),
-      controls: [{ label: ['File', 'Download', 'Microsoft Excel (.xlsx)'][menu], role: 'menuitem', x: menu + 10, y: 1 }] };
+    if (operation === 'navigate') { nav.push(args.url); gid = 8; return ready(); }
+    if (operation === 'read-text') {
+      const controls = [[{ label: 'File', role: 'menuitem', x: 10 },
+        { label: 'All sheets', role: 'button', x: 20 }, { label: label(), role: 'option', selected: true }],
+      [{ label: 'Download', role: 'menuitem', x: 11 }],
+      [{ label: 'Microsoft Excel (.xlsx)', role: 'menuitem', x: 12 },
+        { label: 'Comma-separated values (.csv)', role: 'menuitem', x: 21 }],
+      [{ label: gid === 8 ? 'Adjacent' : "O'Reilly", role: 'menuitem', x: 22 }]][menu];
+      return { ...ready(), frameId: String(menu), controls: controls.map(item => ({ ...item, y: 1 })) };
+    }
     assert.equal(args.frameId, String(menu));
-    assert.equal(args.x, menu + 10);
-    if (operation === 'click') { menu++; return ready; }
+    if (operation === 'click') {
+      if (args.x === 22) {
+        assert.equal(menu, 3);
+        gid = gid === 8 ? 99 : 8;
+        menu = 0;
+      } else if (args.x === 20) {
+        assert.equal(menu, 0);
+        menu = 3;
+      } else {
+        assert.equal(args.x, menu + 10);
+        menu++;
+      }
+      return ready();
+    }
     assert.equal(operation, 'download-attachment');
     assert.equal(menu, 2);
     menu = 0;
+    if (args.x === 21) {
+      assert.equal(args.inlineMimeType, 'text/csv');
+      csvReads.push(gid);
+      const text = gid === 8 ? '\n,"5,00",FALSE,001\n,7,1\n,,2\n' : (extraCsvValue ? 'unexpected' : '') + '\n,10.00\n';
+      if (changeGidAfterCsv) gid = gid === 8 ? 99 : 8;
+      return { ...ready(), kind: 'trelio.browser-inline-text/v1', mimeType: 'text/csv', text };
+    }
+    assert.equal(args.x, 12);
     downloads++;
-    return { ...ready, kind: 'trelio.browser-file/v1', filePath, sizeBytes: archive.length, expiresAt: Date.now() + 60_000,
-      sha256: createHash('sha256').update(archive).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
+    const bytes = changeWorkbook && csvReads.length ? changedArchive : archive;
+    await writeFile(filePath, bytes);
+    return { ...ready(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
+      sha256: createHash('sha256').update(bytes).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
   });
 
   const input = { spreadsheet_id: id, spreadsheet_url: url + '#gid=8&range=Z9',
@@ -5284,6 +5322,50 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
   assert.deepEqual(await run({ spreadsheet_id: id, ranges: ["'O''Reilly'!C4"], cell_fields: 'userEnteredValue' }), {
     ...envelope, rangeCount: 1, items: [{ rangeIndex: 1, sheet: "O'Reilly", range: 'C4', empty: true }],
   }, 'a sliced array follower has no entered value, even with its master outside the slice');
+  const cached = { spreadsheet_id: id, cell_fields: 'userEnteredValue,effectiveValue' };
+  assert.deepEqual((await run({ ...cached, ranges: ["'O''Reilly'!B2:D4"] })).items.map(
+    ({ cell, userEnteredValue, effectiveValue }) => [cell, userEnteredValue, effectiveValue]), [
+    ['B2', { formulaValue: '=A2+1' }, { numberValue: 5 }],
+    ['C2', { boolValue: false }, { boolValue: false }],
+    ['D2', { stringValue: '001' }, { stringValue: '001' }],
+    ['B3', { numberValue: 7 }, { numberValue: 7 }],
+    ['C3', { formulaValue: '=TRANSPOSE({1,2})' }, { numberValue: 1 }],
+    ['C4', undefined, { numberValue: 2 }],
+  ]);
+  const effective = { ...cached, cell_fields: 'effectiveValue' };
+  const results = await run({ ...effective, ranges: ['Adjacent!H8', 'Adjacent!K8', 'Adjacent!Z8'] });
+  assert.deepEqual(results.items.map(item => item.effectiveValue ?? item.empty), [
+    { numberValue: 17 }, { stringValue: '' }, true,
+  ]);
+  for (const cell of ['I8', 'J8', 'L8']) {
+    assert.equal((await run({ ...effective, ranges: ['Adjacent!' + cell] })).code, 'EDITORS_EXPORT_UNVERIFIED');
+  }
+  const formatted = { ...input, ranges: ["'O''Reilly'!B2:D2", 'Adjacent!B2', "'O''Reilly'!C4", 'Adjacent!K8', 'Adjacent!Z8'],
+    cell_fields: 'effectiveValue,formattedValue' };
+  const beforeDisplayDownloads = downloads;
+  const display = await run(formatted);
+  assert.equal(display.representation, 'xlsx_and_csv_exports');
+  assert.deepEqual(csvReads, [8, 99], 'one native CSV per gid, even with repeated disjoint ranges');
+  assert.equal(downloads - beforeDisplayDownloads, 2, 'the typed snapshot brackets the display reads');
+  assert.deepEqual(display.items.map(({ cell, formattedValue, effectiveValue, empty }) => [cell, formattedValue, effectiveValue, empty]), [
+    ['B2', '5,00', { numberValue: 5 }, undefined],
+    ['C2', 'FALSE', { boolValue: false }, undefined],
+    ['D2', '001', { stringValue: '001' }, undefined],
+    ['B2', '10.00', { numberValue: 10 }, undefined],
+    ['C4', '2', { numberValue: 2 }, undefined],
+    ['K8', '', { stringValue: '' }, undefined],
+    [undefined, undefined, undefined, true],
+  ]);
+  changeGidAfterCsv = true;
+  assert.equal((await run(formatted)).code, 'EDITORS_TARGET_UNVERIFIED');
+  changeGidAfterCsv = false;
+  csvReads.length = 0;
+  changeWorkbook = true;
+  assert.equal((await run(formatted)).code, 'EDITORS_EXPORT_UNVERIFIED');
+  changeWorkbook = false;
+  extraCsvValue = true;
+  assert.equal((await run({ ...formatted, ranges: ['Adjacent!A1'] })).code, 'EDITORS_EXPORT_UNVERIFIED');
+  extraCsvValue = false;
   assert.deepEqual(await run({ spreadsheet_id: id, ranges: ['Adjacent!B2', 'Adjacent!H8:I8'], cell_fields: 'note' }), {
     ...envelope, rangeCount: 2, items: [
       { rangeIndex: 1, sheet: 'Adjacent', range: 'B2', cell: 'B2', note: 'Second tab' },

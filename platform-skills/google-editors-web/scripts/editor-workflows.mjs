@@ -1223,10 +1223,10 @@ function parseSheetCellRanges(spec) {
   // A legacy URL or any explicit legacy option still selects the XLSX result.
   const legacyOptions = sheetCellReadOptions.some(key => Object.hasOwn(spec, key));
   if (Object.hasOwn(spec, 'cell_fields') || (!legacyOptions && (id != null || spreadsheetUrl != null))) {
-    // Accept the fields that the native XLSX can substantiate. Silently
+    // Accept the fields that the native exports can substantiate. Silently
     // ignoring another field would return a successful but incomplete result.
     const defaults = ['userEnteredValue', 'userEnteredFormat'];
-    const supported = [...defaults, 'note'];
+    const supported = [...defaults, 'note', 'effectiveValue', 'formattedValue'];
     const fields = mask == null ? defaults
       : typeof mask === 'string' ? mask.split(',').map(field => field.trim()) : [];
     if (!fields.length || fields.some(field => !supported.includes(field))) {
@@ -9848,6 +9848,55 @@ async function workbookTextFromExport(editor, { gid }, archive) {
   return { ...result, text: lines.join('\n') };
 }
 
+function sheetCellReadFingerprint(archive, ranges, cellFields) {
+  const hash = createHash('sha256');
+  // Compare only the requested rectangles. Ignore package timestamps and
+  // unrelated edits while rejecting observable changes to the paired cells.
+  const options = { includeFormatting: true, includeAnnotations: cellFields.has('note') };
+  for (const cell of exportedSheetCellRanges(archive, ranges, options)) hash.update(JSON.stringify(cell) + '\n');
+  return hash.digest('hex');
+}
+
+async function readSheetCellDisplay(editor, spec, archive) {
+  editor.stage = 'sheet_cell_display';
+  const tabs = exportedWorkbookTabOrder(archive);
+  const visible = tabs.filter(tab => tab.state === 'visible');
+  const groups = new Map();
+  for (const [index, range] of spec.ranges.entries()) {
+    const target = visible.find(tab => tab.name === range.sheet && !tab.chartSheet);
+    if (!target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    const label = displayText(target.name);
+    if (visible.filter(tab => displayText(tab.name) === label).length !== 1) {
+      throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    }
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push({ index, address: range.range });
+  }
+  const before = sheetCellReadFingerprint(archive, spec.ranges, spec.cellFields);
+  const displayedRanges = [];
+  for (const [label, targets] of groups) {
+    await selectSheetForRead(editor, label, async () => tabs);
+    const { text } = await download(editor, 'csv', { inlineCsv: true });
+    // CSV supplies Google's display text, including locale and formatting.
+    // Keep only addresses requested for this verified gid.
+    for (const { index, address } of targets) {
+      const { startRow, startColumn } = parseRange(address);
+      const values = new Map();
+      for (const [row, cells] of sliceCsv(text, address).entries()) {
+        for (const [column, value] of cells.entries()) {
+          if (value !== '') values.set(lettersForColumn(startColumn + column) + (startRow + row), value);
+        }
+      }
+      displayedRanges[index] = values;
+    }
+  }
+  const after = await officeExport(editor, 'xlsx');
+  if (sheetCellReadFingerprint(after, spec.ranges, spec.cellFields) !== before) {
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
+  return { archive: after, displayedRanges };
+}
+
 async function readOfficeStructure(name, editor, spec, opened) {
   if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') {
     const archive = await officeExport(editor, 'xlsx');
@@ -9862,10 +9911,15 @@ async function readOfficeStructure(name, editor, spec, opened) {
     }
     if (name === 'read-workbook-structure' && spec.includeSheetIds) return readWorkbookSheetReferences(editor, spec, archive, opened);
     const { includeAnnotations, includeValidation, includeFormatting, cellFields } = spec;
-    // The mask controls both the fields decoded from XLSX and the fields
+    // The mask controls both the native evidence needed and the fields
     // returned. Legacy flags still apply to requests without a mask.
     const options = cellFields ? { cellFields } : { includeAnnotations, includeValidation, includeFormatting };
     if (spec.ranges) {
+      if (cellFields?.has('formattedValue')) {
+        const paired = await readSheetCellDisplay(editor, spec, archive);
+        const items = exportedSheetCellRanges(paired.archive, spec.ranges, { ...options, displayedRanges: paired.displayedRanges });
+        return { representation: 'xlsx_and_csv_exports', rangeCount: spec.ranges.length, ...pageExport(items, spec.offset) };
+      }
       const items = exportedSheetCellRanges(archive, spec.ranges, options);
       return { representation: 'xlsx_export', rangeCount: spec.ranges.length, ...pageExport(items, spec.offset) };
     }
