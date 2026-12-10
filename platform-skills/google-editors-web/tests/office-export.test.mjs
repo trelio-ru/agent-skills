@@ -559,7 +559,7 @@ test('Sheets connector batches bind the native gid and stop after verified write
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const mode of ['ok', 'concurrent_before', 'concurrent_after', 'inside_style_changed',
     'wrong_gid', 'wrong_second_gid', 'merged_target', 'bulk_ok', 'bulk_tail_changed',
-    'bulk_prior_changed', 'bulk_neighbor_changed']) await t.test(mode, async () => {
+    'bulk_prior_changed', 'bulk_neighbor_changed', 'bulk_readback_offline']) await t.test(mode, async () => {
     const bulk = mode.startsWith('bulk_');
     const identity = { state: 'ready', sessionId: 'ordered-batch-owner',
       documentReference: mode === 'wrong_gid' ? url.replace('=0', '=4') : url };
@@ -580,6 +580,10 @@ test('Sheets connector batches bind the native gid and stop after verified write
         return identity;
       }
       if (op === 'read-text') {
+        if (pastedRows && mode === 'bulk_readback_offline') {
+          return { ...identity, state: 'error', reason: 'document_blocked',
+            documentDiagnostic: { stage: 'response_rejected', frame: 'main', networkError: true } };
+        }
         frameId = 'batch-' + ++serial;
         return { ...identity, frameId, kind: 'trelio.browser-text/v1', title: 'Book - Google Sheets',
           scanLimited: false, nextControlsOffset: null,
@@ -670,8 +674,17 @@ test('Sheets connector batches bind the native gid and stop after verified write
           { request: 'appendCells', sheetId: 0, range: 'A1129:K1808', outcome: 'verified' },
         ] });
       } else {
-        await assert.rejects(result, error => error.code === 'EDITORS_ACTION_UNKNOWN' && error.outcome === 'unknown'
-          && error.batch.verified === 0 && error.batch.stoppedAt === 1);
+        await assert.rejects(result, error => {
+          assert.equal(error.code, 'EDITORS_ACTION_UNKNOWN');
+          assert.equal(error.outcome, 'unknown');
+          assert.equal(error.batch.verified, 0);
+          assert.equal(error.batch.stoppedAt, 1);
+          if (mode === 'bulk_readback_offline') assert.deepEqual(error.browser, {
+            operation: 'read-text', reason: 'document_blocked',
+            detail: { stage: 'response_rejected', frame: 'main', networkError: true },
+          });
+          return true;
+        });
       }
       assert.equal(pastes, 1);
       assert.deepEqual(pastedRows, bulkRows);

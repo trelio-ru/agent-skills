@@ -4164,10 +4164,11 @@ async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle, befo
       }
     }
     return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range };
-  } catch {
-    const error = new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
-    error.range = range;
-    throw error;
+  } catch (cause) {
+    // Read-back can fail because the browser lost the network. Keep its
+    // bounded diagnostic while preserving the original write's unknown outcome.
+    const browser = cause instanceof EditorFailure ? cause.browser : undefined;
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', browser), { range });
   }
 }
 
