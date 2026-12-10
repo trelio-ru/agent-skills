@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { visualHostMarker } from './fixture-browser-host.mjs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -205,7 +206,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   // Feed the same materialized entrypoint an old and a new host. The old
   // host would persist a normal download if called; reject it before any I/O.
   const markers = ['PRESENTATION','SEMANTIC_CONTROLS','FORM_CHECKS','ATTACHMENT_REDIRECT','EMBEDDED_PICKER','DOCUMENT_REFERENCE']
-    .map(name => "export const VISUAL_" + name + "_API = 'trelio.visual-" + name.toLowerCase().replaceAll('_','-') + "/v1';").join('\n');
+    .map(name => visualHostMarker(name)).join('\n');
   const oldHost = join(directory,'old.mjs'), host = join(directory,'host.mjs');
   const searchFixture = { ...normal, csvText: csv
     + 'outside needle,before\nfirst Needle,first\nother,middle\nsecond needle,second\nlast,none\noutside needle,after\n' };

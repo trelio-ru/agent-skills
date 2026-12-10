@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-editors-web",
-    "version": "1.4.1",
-    "summary": "При сбое браузера навык сообщает, на какой операции возникла ошибка и какую причину вернул браузер.",
+    "version": "1.4.2",
+    "summary": "Восстановлена совместимость навыка Google Диска и редакторов с текущим браузерным рантаймом.",
     "routingSummary": "Search Google Drive and read folders, work with Docs and Sheets, and read, create, rename, and export Google Slides."
   },
   "connection": {
@@ -17,8 +17,8 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.4.1",
-    "minimumHostVersion": "3.39.5",
+    "version": "1.4.2",
+    "minimumHostVersion": "3.40.34",
     "entrypoint": { "path": "trelio-google-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
     "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },

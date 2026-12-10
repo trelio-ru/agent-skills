@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { visualHostMarker } from './fixture-browser-host.mjs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -39,7 +40,7 @@ test('the materialized get-document CLI projects exact metadata and corroborated
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -161,7 +162,7 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD', 'ORDERED_DOCUMENT_TREE'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -274,7 +275,7 @@ test('packed get-document projects named and direct paragraph styles from the sa
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD', 'EMBEDDED_TEXT'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -827,7 +828,7 @@ test('the packaged shared drive list reads the independently verified hidden cat
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -1047,7 +1048,7 @@ test('folder trash confirms the exact folder in the native Trash even when openi
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS'];
   const markers = list => list.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
+    visualHostMarker(name)).join('\n');
   await writeFile(new URL(hostUrl), markers([...features, 'SELECTED_CONTROL_MATCH']) + `
     let perform;
     export function useFixture(value) { perform = value; }
@@ -1260,7 +1261,7 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
   const commonFeatures = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS'];
   const declarations = features => features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
+    visualHostMarker(name)).join('\n');
   const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
   const oldUrl = pathToFileURL(join(directory, 'old.mjs')).href;
   const stdinUrl = pathToFileURL(join(directory, 'stdin.mjs')).href;
@@ -1802,7 +1803,7 @@ async function documentInputCli(t, command = 'insert-document-text', { packaged 
   const modulePath = join(directory, 'protected-host.mjs');
   const capabilities = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD']
-    .map(name => 'export const VISUAL_' + name + '_API = "trelio.visual-' + name.toLowerCase().replaceAll('_', '-') + '/v1";');
+    .map(name => visualHostMarker(name));
   await writeFile(modulePath, [...capabilities, 'let driver;',
     'export function bind(value) { driver = value; }',
     'export const runVisualSession = ({ operation, args }) => driver(operation, args);',
@@ -2366,7 +2367,7 @@ async function materializeFetchFixture(t, { driveScratch = true, nativeScratch =
   const temporaryDownloadVersion = driveScratch ? 2 : 1;
   if (driveScratch || nativeScratch) features.push('TEMPORARY_DOWNLOAD');
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v${name === 'TEMPORARY_DOWNLOAD' ? temporaryDownloadVersion : 1}';`).join('\n') + `
+    visualHostMarker(name, name === 'TEMPORARY_DOWNLOAD' ? temporaryDownloadVersion : undefined)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -2806,7 +2807,7 @@ test('the real CLI reports the failing browser operation after opening the exact
   t.after(() => rm(directory, { recursive: true, force: true }));
   const host = join(directory, 'host.mjs');
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE']
-    .map(name => "export const VISUAL_" + name + "_API = 'trelio.visual-" + name.toLowerCase().replaceAll('_', '-') + "/v1';");
+    .map(name => visualHostMarker(name));
   const frame = {
     kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-session-canary', title: 'Fixture - Google Docs',
     documentReference: docUrl, frameId: 'private-frame-canary', text: 'private-document-canary',
@@ -3736,7 +3737,7 @@ test('manual browser continuation opens only the reviewed resource with the sele
   t.after(() => rm(directory, { recursive: true, force: true }));
   const host = join(directory, 'host.mjs');
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE']
-    .map(name => `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`);
+    .map(name => visualHostMarker(name));
   await writeFile(host, markers.join('\n') + `
     export function runVisualSession({ operation, args, env, presentation }) {
       if (operation !== 'setup' || args.url !== ${JSON.stringify(sheetUrl)} || presentation !== 'hidden'
@@ -3848,7 +3849,7 @@ test('the materialized Drive connector search translates supported filters and p
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
     'SELECTED_CONTROL_MATCH'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -4046,7 +4047,7 @@ test('packed Drive MIME searches verify each exact file in its own properties pa
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE', 'EMBEDDED_TEXT',
     'SELECTED_CONTROL_MATCH'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -4205,7 +4206,7 @@ test('Drive legacy search hydrates verified text in the same owner without chang
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE', 'ATTACHMENT_FILE',
     'TEMPORARY_DOWNLOAD'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v${name === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
+    visualHostMarker(name, name === 'TEMPORARY_DOWNLOAD' ? 2 : undefined)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -4562,7 +4563,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
     'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD', 'LABELLED_BUTTON'];
   await writeFile(new URL(hostFile), markers.map(feature =>
-    `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v${feature === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
+    visualHostMarker(feature, feature === 'TEMPORARY_DOWNLOAD' ? 2 : undefined)).join('\n') + `
     let driver;
     export function useFixture(value) { driver = value; }
     export const runVisualSession = ({ operation, args }) => driver(operation, args);
@@ -4780,7 +4781,7 @@ test('the materialized comment CLI accepts typed editor IDs and keeps the browse
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'LIST_ITEMS', 'LABELLED_BUTTON'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -5053,7 +5054,7 @@ test('the materialized revisions CLI resolves an exact fileId and keeps legacy w
   const packaged = await materializeEditors(directory);
   const common = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
   const markers = (features) => [...common, ...features].map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
+    visualHostMarker(name)).join('\n');
 
   const cards = ['Current entry', 'Earlier entry'].map((label, index) => ({
     role: 'listitem', label, itemText: (index === 0 ? 'Current version\n' : '') + 'Editor from visible history', selected: index === 0,
@@ -5412,7 +5413,7 @@ test('the materialized Drive folder CLI lists immediate children and keeps conne
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -5658,7 +5659,7 @@ test('the rename CLI resolves a raw fileId before input and preserves the exact 
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE',
     'LABELLED_BUTTON'];
   await writeFile(new URL(hostFile), markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
     let perform;
     export function useFixture(value) { perform = value; }
     export function runVisualSession({ operation, args }) { return perform(operation, args); }
@@ -5814,7 +5815,7 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'EMBEDDED_TEXT', 'ROW_CONTROLS', 'LABELLED_BUTTON'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
@@ -5976,7 +5977,7 @@ test('Drive general access reads the exact native dialog without changing its au
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'CONTROL_MATCH', 'LABELLED_BUTTON'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession({ operation, args }) { return perform(operation, args); }
@@ -6052,7 +6053,7 @@ test('materialized sharing selects one exact recipient and verifies the unchange
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'CONTROL_MATCH', 'LABELLED_BUTTON'];
   await writeFile(new URL(hostUrl), features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession({ operation, args }) { return perform(operation, args); }
@@ -6504,7 +6505,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
     'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD', 'LABELLED_BUTTON'];
   await writeFile(new URL(hostFile), features.map(feature =>
-    `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v${feature === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
+    visualHostMarker(feature, feature === 'TEMPORARY_DOWNLOAD' ? 2 : undefined)).join('\n') + `
     let driver;
     export function useFixture(value) { driver = value; }
     export let VISUAL_SELECTED_CONTROL_MATCH_API;

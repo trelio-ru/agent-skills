@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { visualHostMarker } from './fixture-browser-host.mjs';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -275,7 +276,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     'EMBEDDED_TEXT', 'EMBEDDED_CONTROL_INPUT', 'EMBEDDED_ITEM_ACTION', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS',
     'SELECTED_CONTROL_MATCH', 'COPIED_REFERENCE', 'LABELLED_BUTTON', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD'];
   await writeFile(new URL(hostUrl), markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v${name === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
+    visualHostMarker(name, name === 'TEMPORARY_DOWNLOAD' ? 2 : undefined)).join('\n') + `
     import assert from 'node:assert/strict';
     let perform;
     export function useFixture(value) { perform = value; }

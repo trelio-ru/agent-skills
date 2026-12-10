@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMoveLabels, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseDriveFetch, parseWorkflow, pickerFieldLabels, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
-export const SKILL_VERSION = '1.4.1';
-// The signed host must be able to select a guest even when a personal account
-// is already bound. The provider never rewrites the host's session identity.
-export const MINIMUM_HOST_VERSION = '3.39.5';
+export const SKILL_VERSION = '1.4.2';
+// This is the first published host with the generic document-reference v2
+// contract. The skill declares the selector syntax for each Google editor.
+export const MINIMUM_HOST_VERSION = '3.40.34';
 const origins = [
   'https://docs.google.com', 'https://drive.google.com', 'https://accounts.google.com',
   'https://workspace.google.com', 'https://accounts.google.ru', 'https://accounts.youtube.com',
@@ -23,9 +23,9 @@ const referenceSelectors = {
   slide: { name: 'slide', source: 'fragment', target: 'fragment', prefix: 'id.', format: 'opaque', maxLength: 120 },
 };
 const referenceRoutes = [
-  { origin: 'https://docs.google.com', prefix: '/document/d/', suffix: '/edit', selector: 'tab' },
-  { origin: 'https://docs.google.com', prefix: '/spreadsheets/d/', suffix: '/edit', selector: 'gid' },
-  { origin: 'https://docs.google.com', prefix: '/presentation/d/', suffix: '/edit', selector: 'none' },
+  { origin: 'https://docs.google.com', prefix: '/document/d/', suffix: '/edit', selector: referenceSelectors.tab },
+  { origin: 'https://docs.google.com', prefix: '/spreadsheets/d/', suffix: '/edit', selector: referenceSelectors.gid },
+  { origin: 'https://docs.google.com', prefix: '/presentation/d/', suffix: '/edit', selector: referenceSelectors.slide },
   { origin: 'https://drive.google.com', prefix: '/drive/folders/', suffix: '', selector: 'none' },
   { origin: 'https://drive.google.com', prefix: '/drive/u/0/folders/', suffix: '', selector: 'none' },
   { origin: 'https://drive.google.com', prefix: '/file/d/', suffix: '/view', selector: 'none' },
@@ -234,27 +234,24 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     try { adapter = new URL(env.TRELIO_VISUAL_SESSION_MODULE_URL); } catch { throw new EditorFailure('EDITORS_HOST_REQUIRED'); }
     if (env.TRELIO_SKILL_ID !== SKILL_ID || adapter.protocol !== 'file:') throw new EditorFailure('EDITORS_HOST_REQUIRED');
     const host = await import(adapter.href);
-    const referenceSelector = host.VISUAL_DOCUMENT_REFERENCE_API === 'trelio.visual-document-reference/v2';
     if (host.VISUAL_PRESENTATION_API !== 'trelio.visual-presentation/v1'
         || host.VISUAL_SEMANTIC_CONTROLS_API !== 'trelio.visual-semantic-controls/v1'
         || host.VISUAL_FORM_CHECKS_API !== 'trelio.visual-form-checks/v1'
         || host.VISUAL_ATTACHMENT_REDIRECT_API !== 'trelio.visual-attachment-redirect/v1'
         || host.VISUAL_EMBEDDED_PICKER_API !== 'trelio.visual-embedded-picker/v1'
-        || !referenceSelector && host.VISUAL_DOCUMENT_REFERENCE_API !== 'trelio.visual-document-reference/v1'
+        || host.VISUAL_DOCUMENT_REFERENCE_API !== 'trelio.visual-document-reference/v2'
         || typeof host.runVisualSession !== 'function') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    const selectorFor = name => referenceSelector ? referenceSelectors[name] : name;
-    const slideReference = referenceSelector || host.VISUAL_SLIDE_REFERENCE_API === 'trelio.visual-slide-reference/v1';
     const originalAttachment = host.VISUAL_ATTACHMENT_FILE_API === 'trelio.visual-attachment-file/v1';
-    const orderedItemsEnabled = slideReference && host.VISUAL_ORDERED_ITEMS_API === 'trelio.visual-ordered-items/v1';
+    const orderedItemsEnabled = host.VISUAL_ORDERED_ITEMS_API === 'trelio.visual-ordered-items/v1';
     const filmstripScroll = orderedItemsEnabled && host.VISUAL_SCROLLPORT_MATCH_API === 'trelio.visual-scrollport-match/v1';
     const numberedSlideFilmstrip = host.VISUAL_ORDERED_NUMBER_API === 'trelio.visual-ordered-number/v1';
     const slideSelectionMarker = orderedItemsEnabled
       && host.VISUAL_ORDERED_SELECTION_MARKER_API === 'trelio.visual-ordered-selection-marker/v1';
     const documentTree = host.VISUAL_ORDERED_DOCUMENT_TREE_API === 'trelio.visual-ordered-document-tree/v1';
     if (parsed.spec?.allDocumentTabs && !documentTree) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    if (operation === 'export-slide-thumbnail' && (!slideReference || parsed.spec.pngThumbnail !== undefined
+    if (operation === 'export-slide-thumbnail' && (parsed.spec.pngThumbnail !== undefined
       && host.VISUAL_PNG_THUMBNAIL_API !== 'trelio.visual-png-thumbnail/v1' || parsed.spec.svgThumbnail !== undefined
       && (!originalAttachment || host.VISUAL_SVG_THUMBNAIL_API !== 'trelio.visual-svg-thumbnail/v1'))) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
@@ -321,7 +318,6 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     // folder routes. Search results and the account home get no panel grant.
     const driveMovePicker = embeddedInput && host.VISUAL_EMBEDDED_ITEM_ACTION_API === 'trelio.visual-embedded-item-action/v1';
     const sessionReferences = referenceRoutes.map(route => {
-      if (route.selector !== 'none') route = { ...route, selector: selectorFor(route.selector) };
       if (route.origin === 'https://docs.google.com' && route.suffix === '/edit') {
         route = { ...route, ...(revisionHistory && { listFields: editorRevisionFields }),
           ...(driveRootPicker && { embeddedButtons: driveCopyFolderButtons }) };
@@ -329,10 +325,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       if (pdfFormDownload && route.origin === 'https://docs.google.com' && route.prefix === '/spreadsheets/d/') {
         route = { ...route, pdfForm: { pathSuffix: '/pdf', redirectPathPrefix: '/pdf/', redirectDomain: 'googleusercontent.com' } };
       }
-      if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: selectorFor('slide'),
-        ...(orderedItemsEnabled && { orderedItems: { ...presentationOrderedItems,
+      if (orderedItemsEnabled && route.prefix === '/presentation/d/') return { ...route,
+        orderedItems: { ...presentationOrderedItems,
           ...(slideSelectionMarker && { selectionMarkerPath: [{ className: 'punch-filmstrip-thumbnail-drag-overlay' }] }),
-          ...(numberedSlideFilmstrip && { orderByNumber: true }) } }) };
+          ...(numberedSlideFilmstrip && { orderByNumber: true }) } };
       if (documentTree && route.prefix === '/document/d/') return { ...route, orderedItems: documentOrderedItems };
       if (embeddedText && route.origin === 'https://drive.google.com' && (route.suffix === '/view' || route.prefix.endsWith('/folders/'))) {
         return { ...route, readPanelPaths: [drivePropertiesPath],

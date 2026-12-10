@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { visualHostMarker } from './fixture-browser-host.mjs';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -406,7 +407,7 @@ test('the protected Sheets formula grid command checks every paste cell and the 
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
   await writeFile(fakeHost, markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       export let runVisualSession;
       export function useBrowser(perform) { runVisualSession = perform; }
       export async function readSkillInput(stdin) {
@@ -917,7 +918,7 @@ test('Sheets updateCells clears uncovered literal positions with one bounded nat
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
   await writeFile(fakeHost, markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
     export let runVisualSession;
     export function useBrowser(perform) { runVisualSession = perform; }
     export async function readSkillInput(stdin) { let body = ''; for await (const chunk of stdin) body += chunk; return JSON.parse(body); }
@@ -1191,7 +1192,7 @@ test('the packaged Sheets alignment verifies each axis without repeating an unce
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
   await writeFile(hostFile, features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       export let VISUAL_LABELLED_BUTTON_API;
       export let runVisualSession;
       export function useFixture(perform, labelled = true) {
@@ -1373,7 +1374,7 @@ test('the packaged Sheets freeze step verifies each selected pane and preserves 
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
   await writeFile(hostFile, features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       export let runVisualSession;
       export function useBrowser(perform) { runVisualSession = perform; }
       export async function readSkillInput(stdin) {
@@ -1556,7 +1557,7 @@ test('the packaged Sheets tab move obeys connector indices and checks each nativ
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
   await writeFile(hostFile, features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       export let VISUAL_ALT_SHIFT_S_API;
       export let runVisualSession;
       export function useFixture(perform, nativeMenu = true) {
@@ -1737,7 +1738,7 @@ test('the packaged Sheets visibility step verifies the native gid change and eve
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
   await writeFile(hostFile, features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       export let VISUAL_ALT_SHIFT_S_API = 'trelio.visual-alt-shift-s/v1';
       export let runVisualSession;
       export function useBrowser(perform, supportsMenu = true) {
@@ -2423,7 +2424,7 @@ test('packaged Sheets dimension deletion attests each native span and reconciles
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
   await writeFile(hostFile, features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       export let runVisualSession;
       export function useFixture(perform) { runVisualSession = perform; }
       export async function readSkillInput(stdin) { let text = ''; for await (const chunk of stdin) text += chunk; return JSON.parse(text); }
@@ -2777,7 +2778,7 @@ test('packaged Sheets duplicate verifies the copy and each move to its final ind
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
   await writeFile(hostFile, features.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       export let VISUAL_ALT_SHIFT_S_API;
       export let runVisualSession;
       export function useFixture(perform, nativeMenu = true) {
@@ -3640,9 +3641,9 @@ test('protected connector createSlide verifies blank layout and native identity 
     slideLayoutReference: { predefinedLayout: 'BLANK' } })] };
   const fakeHost = join(directory, 'protected-host.mjs');
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'LABELLED_BUTTON', 'ORDERED_ITEMS'];
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'LABELLED_BUTTON', 'ORDERED_ITEMS'];
   await writeFile(fakeHost, markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       export let runVisualSession;
       export function useBrowser(perform) { runVisualSession = perform; }
       export async function readSkillInput(stdin) {
@@ -3711,7 +3712,7 @@ test('protected connector createSlide verifies blank layout and native identity 
         assert.ok(!args.readGoogleSlideMap, 'New connector flow uses generic signed order when available');
         frameId = 'layout-frame-' + ++serial;
         if (args.readOrderedItems) {
-          assert.ok(referenceRoutes.some(route => route.selector === 'slide' && route.orderedItems));
+          assert.ok(referenceRoutes.some(route => route.selector?.name === 'slide' && route.orderedItems));
           const ids = stack.map(slide => slide.id);
           return { ...identity(), frameId, nextOffset: null, orderedItems: { ids, offset: args.offset, total: ids.length,
             selectedId: target.id, orderSha256: createHash('sha256').update(JSON.stringify(ids)).digest('hex') } };
@@ -3797,10 +3798,10 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     requests: [step('second', true), step('second', true), step('first')] };
   const fakeHost = join(directory, 'protected-host.mjs');
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS', 'CONTROL_MATCH', 'LABELLED_BUTTON',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ORDERED_ITEMS', 'CONTROL_MATCH', 'LABELLED_BUTTON',
     'ORDERED_SELECTION_MARKER'];
   await writeFile(fakeHost, markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
       export let runVisualSession;
       export function useBrowser(perform) { runVisualSession = perform; }
       export async function readSkillInput(stdin) {
@@ -3896,7 +3897,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         frameId = 'visibility-' + ++serial;
         assert.equal(args.readGoogleSlideMap, undefined);
         if (args.readOrderedItems) {
-          assert.ok(referenceRoutes.some(route => route.selector === 'slide'
+          assert.ok(referenceRoutes.some(route => route.selector?.name === 'slide'
             && route.orderedItems?.selectionMarkerPath?.[0].className === 'punch-filmstrip-thumbnail-drag-overlay'));
           const { offset } = args;
           const documentReference = referencePending || awaitingReopen
@@ -4643,9 +4644,9 @@ test('native slide links map to PPTX positions only while the browser order is u
 
   const adapter = pathToFileURL(join(directory, 'stock-slides-fixture.mjs'));
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
-    'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS'];
+    'DOCUMENT_REFERENCE', 'ORDERED_ITEMS'];
   await writeFile(adapter, markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
     let run;
     export function useFixture(value) { run = value; }
     export function runVisualSession({ operation, args }) { return run(operation, args); }
@@ -4841,9 +4842,9 @@ test('connector presentation tables, outline and text read the whole deck from a
 
   const adapter = pathToFileURL(join(directory, 'stock-presentation-outline.mjs'));
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
-    'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS', 'SCROLLPORT_MATCH'];
+    'DOCUMENT_REFERENCE', 'ORDERED_ITEMS', 'SCROLLPORT_MATCH'];
   await writeFile(adapter, markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
+    visualHostMarker(name)).join('\n') + `
     let run;
     export function useFixture(value) { run = value; }
     export function runVisualSession({ operation, args }) { return run(operation, args); }
@@ -4928,9 +4929,9 @@ test('connector presentation fields return only projected evidence from the exac
   const presentationId = 'synthetic_deck_1234';
   const fakeHost = join(directory, 'protected-host.mjs');
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS'];
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ORDERED_ITEMS'];
   await writeFile(fakeHost, markers.map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n')
+    visualHostMarker(name)).join('\n')
     + '\nexport let runVisualSession; export function useBrowser(perform) { runVisualSession = perform; }');
   const url = pathToFileURL(fakeHost).href;
   const host = await import(url);
@@ -4962,7 +4963,7 @@ test('connector presentation fields return only projected evidence from the exac
       if (operation === 'read-text') {
         const frameId = 'field-frame-' + ++serial;
         if (args.readOrderedItems) {
-          assert.ok(referenceRoutes.some(route => route.selector === 'slide' && route.orderedItems));
+          assert.ok(referenceRoutes.some(route => route.selector?.name === 'slide' && route.orderedItems));
           orderedOffsets.push(args.offset);
           const ids = foreignSelection ? ['native-first', 'not-the-selection'] : ['native-first', 'second'];
           return { ...identity, title: '', text: '', controls: [], frameId, nextOffset: args.offset === 0 ? 1 : null,
@@ -5111,8 +5112,7 @@ test('the CLI gates exact Slides structure on the shared signed ordered reader',
   const directory = await mkdtemp(join(tmpdir(), 'editors-slide-capabilities-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const baseMarkers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
-  const marker = name => `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`;
-  const run = async (label, capabilities, input, command = 'read-presentation-structure', referenceVersion = 1, guest = false) => {
+  const run = async (label, capabilities, input, { command = 'read-presentation-structure', referenceVersion, guest = false } = {}) => {
     const file = join(directory, label + '.mjs');
     const source = `
       export const calls = [];
@@ -5125,7 +5125,7 @@ test('the CLI gates exact Slides structure on the shared signed ordered reader',
         return { ...identity, state: 'error', reason: 'invalid_input' };
       }`;
     const markers = [...baseMarkers, ...capabilities].map(name =>
-      name === 'DOCUMENT_REFERENCE' ? marker(name).replace('/v1', '/v' + referenceVersion) : marker(name));
+      visualHostMarker(name, name === 'DOCUMENT_REFERENCE' ? referenceVersion : undefined));
     await writeFile(file, markers.join('\n') + source);
     const module = pathToFileURL(file);
     const result = await runEditors([command, '--spec', JSON.stringify(input)], {
@@ -5135,11 +5135,11 @@ test('the CLI gates exact Slides structure on the shared signed ordered reader',
     return { result, calls: (await import(module)).calls };
   };
   const exact = { url: presentationUrl, slideId: 'second', view: 'layout' };
-  const ordered = await run('ordered', ['SLIDE_REFERENCE', 'ORDERED_ITEMS', 'GOOGLE_SLIDE_MAP'], exact);
+  const ordered = await run('ordered', ['ORDERED_ITEMS', 'GOOGLE_SLIDE_MAP'], exact);
   assert.equal(ordered.result.code, 'EDITORS_BROWSER_UNAVAILABLE');
   assert.deepEqual(ordered.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
   assert.ok(ordered.calls.every(call => !call.args.readGoogleSlideMap));
-  const slideRoute = ordered.calls.at(-1).referenceRoutes.find(route => route.selector === 'slide');
+  const slideRoute = ordered.calls.at(-1).referenceRoutes.find(route => route.selector?.name === 'slide');
   assert.deepEqual(slideRoute.orderedItems, {
     root: [{ id: 'filmstrip' }, { tag: 'svg', className: 'punch-filmstrip-thumbnails' }],
     item: { tag: 'g', className: 'punch-filmstrip-thumbnail' },
@@ -5150,10 +5150,10 @@ test('the CLI gates exact Slides structure on the shared signed ordered reader',
   });
   assert.ok(ordered.calls.every(call => JSON.stringify(call.referenceRoutes) === JSON.stringify(ordered.calls[0].referenceRoutes)));
 
-  const orderedOnly = await run('ordered-only', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], exact);
+  const orderedOnly = await run('ordered-only', ['ORDERED_ITEMS'], exact);
   assert.deepEqual(orderedOnly.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
   const declared = await run('declared-reference', ['ORDERED_ITEMS', 'ATTACHMENT_FILE',
-    'PDF_FORM_DOWNLOAD', 'PREPARED_ATTACHMENT', 'LIST_FIELDS', 'EMBEDDED_BUTTON'], exact, 'read-presentation-structure', 2);
+    'PDF_FORM_DOWNLOAD', 'PREPARED_ATTACHMENT', 'LIST_FIELDS', 'EMBEDDED_BUTTON'], exact);
   assert.deepEqual(declared.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
   const routes = new Map(declared.calls.at(-1).referenceRoutes.map(route => [route.prefix, route]));
   assert.deepEqual(routes.get('/presentation/d/').selector,
@@ -5165,36 +5165,36 @@ test('the CLI gates exact Slides structure on the shared signed ordered reader',
   assert.equal(routes.get('/spreadsheets/d/').pdfForm.redirectDomain, 'googleusercontent.com');
   assert.equal(declared.calls.at(-1).attachmentFilePolicy.preparation.path, '/auth_warmup');
   const guest = await run('guest-reference', ['ORDERED_ITEMS', 'ATTACHMENT_FILE', 'PREPARED_ATTACHMENT'],
-    exact, 'read-presentation-structure', 2, true);
+    exact, { guest: true });
   assert.equal(guest.calls[0].operation, 'navigate');
   assert.equal(guest.calls[0].externalNavigation, false);
   assert.deepEqual(guest.calls[0].attachmentFilePolicy, { origins: [] });
-  const numbered = await run('numbered-filmstrip', ['SLIDE_REFERENCE', 'ORDERED_ITEMS', 'ORDERED_NUMBER'], exact);
-  assert.deepEqual(numbered.calls.at(-1).referenceRoutes.find(route => route.selector === 'slide').orderedItems,
+  const numbered = await run('numbered-filmstrip', ['ORDERED_ITEMS', 'ORDERED_NUMBER'], exact);
+  assert.deepEqual(numbered.calls.at(-1).referenceRoutes.find(route => route.selector?.name === 'slide').orderedItems,
     { ...slideRoute.orderedItems, orderByNumber: true });
   const singleSlide = { presentation_id: 'synthetic_deck_1234', slide_object_id: 'second' };
-  const singleSlideLegacy = await run('connector-single-legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], singleSlide);
+  const singleSlideLegacy = await run('connector-single-legacy', ['GOOGLE_SLIDE_MAP'], singleSlide);
   assert.equal(singleSlideLegacy.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(singleSlideLegacy.calls, []);
-  const singleSlideWithoutNativeIds = await run('connector-single-no-map', ['SLIDE_REFERENCE'], singleSlide);
+  const singleSlideWithoutNativeIds = await run('connector-single-no-map', [], singleSlide);
   assert.equal(singleSlideWithoutNativeIds.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(singleSlideWithoutNativeIds.calls, []);
   const outlineInput = { presentation_url: presentationUrl };
-  const outlineLegacy = await run('outline-legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], outlineInput, 'read-presentation-outline');
+  const outlineLegacy = await run('outline-legacy', ['GOOGLE_SLIDE_MAP'], outlineInput, { command: 'read-presentation-outline' });
   assert.equal(outlineLegacy.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(outlineLegacy.calls, []);
-  const outlineNoMap = await run('outline-no-map', ['SLIDE_REFERENCE'], outlineInput, 'read-presentation-outline');
+  const outlineNoMap = await run('outline-no-map', [], outlineInput, { command: 'read-presentation-outline' });
   assert.equal(outlineNoMap.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(outlineNoMap.calls, []);
-  const connectorTables = await run('connector-tables', ['SLIDE_REFERENCE', 'ORDERED_ITEMS'], { presentation_url: presentationUrl });
+  const connectorTables = await run('connector-tables', ['ORDERED_ITEMS'], { presentation_url: presentationUrl });
   assert.deepEqual(connectorTables.calls.at(-1).args, { readOrderedItems: true, offset: 0 });
-  const connectorWithoutNativeIds = await run('connector-tables-no-map', ['SLIDE_REFERENCE'], { presentation_url: presentationUrl });
+  const connectorWithoutNativeIds = await run('connector-tables-no-map', [], { presentation_url: presentationUrl });
   assert.equal(connectorWithoutNativeIds.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(connectorWithoutNativeIds.calls, []);
-  const legacy = await run('legacy', ['SLIDE_REFERENCE', 'GOOGLE_SLIDE_MAP'], exact);
+  const legacy = await run('v1-reference', ['ORDERED_ITEMS'], exact, { referenceVersion: 1 });
   assert.equal(legacy.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(legacy.calls, []);
-  const unsupported = await run('unsupported', ['SLIDE_REFERENCE'], { url: presentationUrl, includeSlideIds: true });
+  const unsupported = await run('unsupported', [], { url: presentationUrl, includeSlideIds: true });
   assert.equal(unsupported.result.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.deepEqual(unsupported.calls, []);
   const viewer = await run('viewer', [], { url: presentationUrl });
@@ -5293,8 +5293,8 @@ test('the CLI admits thumbnail presets only on a capable host and forwards its f
   const url = `${presentationUrl}#slide=id.second`;
   const sessionId = 'c3284524-c0cd-494b-be70-75cf83b2ff03';
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
-    'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE'].map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n');
+    'DOCUMENT_REFERENCE'].map(name =>
+    visualHostMarker(name)).join('\n');
   const receipt = { state: 'ready', reason: 'none', kind: 'trelio.browser-png-file/v1', mimeType: 'image/png',
     sessionId, filePath: join(directory, 'fixture.png'), width: 200, height: 113,
     sizeBytes: 120, expiresAt: 12345, sha256: 'a'.repeat(64), sourceSha256: 'b'.repeat(64) };
@@ -5340,7 +5340,7 @@ test('the CLI admits thumbnail presets only on a capable host and forwards its f
   assert.equal((await current.run(large)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
   assert.equal(current.calls.length, before);
   const svgHost = await host('fit-svg', ['SVG_THUMBNAIL', 'ATTACHMENT_FILE'].map(name =>
-    `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n'));
+    visualHostMarker(name)).join('\n'));
   assert.deepEqual(await svgHost.run(large), largeReceipt);
   assert.deepEqual(svgHost.calls.filter(call => call.operation === 'download-attachment').map(call => call.args),
     [{ frameId: 'frame', x: 4, y: 3, svgThumbnail: 1600 }]);
@@ -5602,8 +5602,7 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
   await writeFile(filePath, archive);
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
   const hostFile = join(directory, 'host.mjs');
-  await writeFile(hostFile, markers.map(name => 'export const VISUAL_' + name + '_API = "trelio.visual-'
-    + name.toLowerCase().replaceAll('_', '-') + '/v1";').join('\n')
+  await writeFile(hostFile, markers.map(name => visualHostMarker(name)).join('\n')
     + '\nexport const VISUAL_INLINE_TEXT_API = "trelio.browser-inline-text/v1";'
     + '\nexport let runVisualSession; export function setBrowser(call) { runVisualSession = call; }');
   const hostUrl = pathToFileURL(hostFile);
@@ -5620,7 +5619,7 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
     title: 'Fixture - Google Sheets', kind: 'trelio.browser-text/v1', scanLimited: false, nextControlsOffset: null });
   const label = () => gid === 8 ? "O'Reilly" : 'Adjacent';
   host.setBrowser(async ({ operation, args, referenceRoutes }) => {
-    assert.ok(referenceRoutes.some(route => route.selector === 'gid'));
+    assert.ok(referenceRoutes.some(route => route.selector?.name === 'gid'));
     if (operation === 'navigate') {
       nav.push(args.url);
       gid = Number(new URLSearchParams(new URL(args.url).hash.slice(1)).get('gid') ?? 8);
