@@ -26,6 +26,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   const copyTitle = 'Copy of ' + sourceTitle;
   const viewer = id => 'https://drive.google.com/file/d/' + id + '/view';
   const original = viewer(sourceId), copied = viewer(copyId);
+  const opener = 'https://drive.google.com/open?id=' + sourceId;
   const acrossId = 'distinct_target_folder_01';
   const across = 'https://drive.google.com/drive/folders/' + acrossId;
   const acrossNeighbor = 'preexisting_target_file_01';
@@ -66,8 +67,8 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     const readbackTitle = () => url === original ? sourceTitle : url === copied ? renamed : 'Destination';
     async function perform(op, args) {
       if (op === 'navigate') {
-        assert.ok([original, copied, root, sourceParent, across, search.href].includes(args.url));
-        url = args.url;
+        assert.ok([opener, original, copied, root, sourceParent, across, search.href].includes(args.url));
+        url = args.url === opener ? original : args.url;
         locationReads.push(url);
         menu = false;
         info = false;
@@ -181,6 +182,8 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           assert.ok(labels.includes(label));
           controls = selected !== requiredSelection.value || info && locationHidden ? []
             : [control(role, label, info ? 93 : menu ? 92 : 91)];
+        } else if (labels.includes('Copy link')) {
+          controls = selected === requiredSelection.value ? [control(role, 'Copy link', 20)] : [];
         } else if (role === 'button') {
           assert.ok(labels.includes('More actions'));
           controls = selected === requiredSelection.value ? [control(role, 'More actions', 50)] : [];
@@ -197,7 +200,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           controls = activating ? [control('button', '', 83)] : [control('button', 'Move', 84)];
         } else controls = panel === 'start' ? [control('button', 'Search', 81)] : [control('textbox', 'Search', 82)];
       } else if (args.embeddedTextPath) {
-        if (existing && url === copied) text = 'File details\nType\nPlain text';
+        if (url === original || existing && url === copied) text = 'File details\nType\nPlain text';
         else {
           assert.equal(url, across);
           assert.ok(details);
@@ -238,7 +241,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         ...(args.controlView === 'rows' ? { rowViewport: { rowCount: rowsHere().length, top: 0, remaining: 0, height: 100 } } : {}),
       };
     }
-    return { identifiers, locationReads, clickCount: () => copyClicks, trace, perform, rows, destinationRows,
+    return { identifiers, locationReads, clickCount: () => copyClicks, downloadCount: () => downloads, trace, perform, rows, destinationRows,
       run: () => executeWorkflow(command, spec, perform, { driveCollectionControls: true, selectedControlMatch: true }) };
   }
   const once = fixture({ lostReply: true });
@@ -288,6 +291,25 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     await writeFile(target, Buffer.from(item.contentBase64, 'base64'));
   }
   const packaged = await import(pathToFileURL(join(packageDir, 'trelio-google-editors.mjs')).href);
+  for (const { options, code, locationCount } of [
+    { options: {}, locationCount: 1 },
+    { options: { wrongLocation: true }, code: 'EDITORS_TARGET_UNVERIFIED', locationCount: 1 },
+    { options: { searchShortcut: true }, code: 'EDITORS_UI_UNSUPPORTED', locationCount: 0 },
+    { options: { locationSession: true }, code: 'EDITORS_SESSION_CHANGED', locationCount: 1 },
+  ]) {
+    const scenario = fixture({ nested: true, sourceParent: folder, ...options });
+    host.useFixture(scenario.perform);
+    const result = await packaged.runEditors(['read-drive-metadata', '--spec',
+      JSON.stringify({ fileId: sourceId, fields: 'id,parents' })], {
+      TRELIO_SKILL_ID: 'google-editors-web', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"one-private-account"}',
+      TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+    });
+    if (code) assert.equal(result.code, code);
+    else assert.deepEqual(result, { schemaVersion: 1, state: 'ready', id: sourceId, parents: [folderId] });
+    assert.equal(scenario.trace.locations, locationCount);
+    assert.equal(scenario.downloadCount(), 0, 'metadata never downloads the source');
+    assert.equal(scenario.clickCount(), 0, 'metadata never creates a copy');
+  }
   for (const { input = {}, options, error } of [
     { options: { lostReply: true } },
     { input: { new_title: newTitle, parent_folder: 'root' }, options: { named: true } },

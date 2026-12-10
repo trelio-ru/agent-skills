@@ -243,7 +243,7 @@ function driveMetadataSpec(link, title) {
   return { ...editorLink(viewer.href, 'drive-file'), ...options, metadataTarget: { kind: link.kind, url: original.href } };
 }
 
-const driveMetadataFields = ['id', 'name', 'webViewLink', 'size', 'mimeType'];
+const driveMetadataFields = ['id', 'name', 'webViewLink', 'size', 'mimeType', 'parents'];
 
 const nativeDriveMimeByType = new Map([
   ...Object.values(officeImport).flatMap(({ types, mimeType }) => types.map(label => [label, mimeType])),
@@ -3043,7 +3043,7 @@ async function readDriveMetadata(editor, opened) {
   throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
-async function openDriveMetadata(editor, driveFolderDetails) {
+async function observeDriveMetadata(editor, driveFolderDetails) {
   let opened;
   if (editor.spec.openByDriveId) {
     editor.stage = 'drive_metadata_target';
@@ -3056,17 +3056,20 @@ async function openDriveMetadata(editor, driveFolderDetails) {
     if (!exact.spec.metadataTarget) opened = exact.verifyTarget(observed);
     editor = exact;
   }
-  if (editor.spec.kind === 'drive-folder') {
-    if (!driveFolderDetails) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    // The title of the folder is sometimes still generic at first paint.
-    // The properties read checks the loaded page and its native pane together.
-    return readDriveMetadata(editor, opened ?? await editor.reopen());
-  }
-  return readDriveMetadata(editor, editor.verifyTitle(opened ?? await editor.reopen()));
+  const folder = editor.spec.kind === 'drive-folder';
+  if (folder && !driveFolderDetails) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+  // The folder pane checks its loaded title together with the page. A file
+  // has an exact viewer title as soon as the viewer can be read.
+  opened ??= await editor.reopen();
+  return { editor, metadata: await readDriveMetadata(editor, folder ? opened : editor.verifyTitle(opened)) };
 }
 
-async function readDriveFileMetadata(editor, driveFolderDetails) {
-  const metadata = await openDriveMetadata(editor, driveFolderDetails);
+async function openDriveMetadata(editor, driveFolderDetails) {
+  return (await observeDriveMetadata(editor, driveFolderDetails)).metadata;
+}
+
+async function readDriveFileMetadata(editor, driveFolderDetails, driveCollectionControls, selectedControlMatch) {
+  const { editor: viewer, metadata } = await observeDriveMetadata(editor, driveFolderDetails);
   if (!editor.spec.metadataFields) return metadata;
   const { id, url: webViewLink, name, properties: { sizeBytes, typeDisplay } } = metadata;
   // The Files schema uses a decimal byte string. Rounded display sizes
@@ -3076,6 +3079,23 @@ async function readDriveFileMetadata(editor, driveFolderDetails) {
   const mimeType = nativeDriveMimeByType.get(typeDisplay);
   const visible = { id, webViewLink, ...(name ? { name } : {}), ...(mimeType && { mimeType }),
     ...(metadata.kind !== 'drive-folder' && sizeBytes !== undefined ? { size: String(sizeBytes) } : {}) };
+  if (editor.spec.metadataFields.includes('parents') && viewer.spec.kind === 'drive-file') {
+    const stage = 'drive_metadata_parent';
+    if (!driveCollectionControls || !selectedControlMatch) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage);
+    }
+    // Location in the Details pane is a display name. Follow Drive's own
+    // command on the exact file and attest its row in the folder opened by
+    // that command before returning the folder ID.
+    const list = await selectDriveFileByName(viewer, name, metadata.kind);
+    const { parent, opened } = await openSelectedDriveFileLocation(list, id, stage);
+    const folder = new Editor(viewer.perform, parent, viewer.platform);
+    folder.sessionId = viewer.sessionId;
+    if (!await findDriveChild(folder, { id }, name, { requireNativeRow: true, opened })) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+    }
+    visible.parents = [parent.id];
+  }
   return Object.fromEntries(editor.spec.metadataFields.filter(field => Object.hasOwn(visible, field))
     .map(field => [field, visible[field]]));
 }
@@ -4989,8 +5009,10 @@ async function verifyCreatedEditorInDriveFolder(folder, created, wantedTitle) {
   if (!await findDriveChild(folder, created, wantedTitle)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', folder.stage);
 }
 
-async function findDriveChild(folder, target, wantedTitle, { requireNativeRow = false } = {}) {
-  const opened = await folder.reopen();
+async function findDriveChild(folder, target, wantedTitle, { requireNativeRow = false, opened } = {}) {
+  // A native location action can supply the exact open folder. Keep its
+  // current view so looking up the child does not navigate away and back.
+  opened = opened ? folder.verifyTarget(opened) : await folder.reopen();
   const readReference = driveReferenceReader(folder);
   const label = displayText(wantedTitle);
   let cursor;
@@ -8534,6 +8556,11 @@ async function selectDriveFileForAction(editor, initial) {
   editor.stage = 'drive_file_lookup';
   const opened = editor.verifyTitle(initial ? editor.verifyTarget(initial) : await editor.reopen());
   const name = visibleEditorTitle(opened.title, 'drive-file');
+  return { list: await selectDriveFileByName(editor, name, 'drive-file'), name };
+}
+
+async function selectDriveFileByName(editor, name, kind) {
+  editor.stage = 'drive_file_lookup';
   if (!name) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   // The viewer supplies a name for searching, not an identity. Files with
   // duplicate names can share the result page. Compare the native Copy link
@@ -8549,7 +8576,7 @@ async function selectDriveFileForAction(editor, initial) {
     for (const row of page.items) {
       if (row.name !== name) continue;
       const selected = await driveRowReference(list, name, row.rowIndex, page.rowCount);
-      if (selected.kind === 'drive-file' && selected.id === editor.spec.id) return { list, name };
+      if ((selected.kind === kind || selected.kind === 'drive-file') && selected.id === editor.spec.id) return list;
     }
     cursor = page.nextCursor;
   } while (cursor);
@@ -8558,7 +8585,12 @@ async function selectDriveFileForAction(editor, initial) {
 
 async function locateOrdinaryDriveCopyParent(viewer, opened) {
   const { list } = await selectDriveFileForAction(viewer, opened);
-  list.stage = 'drive_copy_source_location';
+  const { parent } = await openSelectedDriveFileLocation(list, viewer.spec.id, 'drive_copy_source_location');
+  return parent;
+}
+
+async function openSelectedDriveFileLocation(list, fileId, stage) {
+  list.stage = stage;
   for (const [role, labels] of [
     ['button', driveFileVersionControls.more],
     ['menuitem', driveFileVersionControls.info],
@@ -8566,7 +8598,7 @@ async function locateOrdinaryDriveCopyParent(viewer, opened) {
     // The pinned row ensures this menu belongs to the exact source file.
     ['menuitem', ['Show file location', 'Показать путь к файлу']],
   ]) {
-    const action = await matchSelectedDriveControl(list, viewer.spec.id, role, labels);
+    const action = await matchSelectedDriveControl(list, fileId, role, labels);
     if (!action) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
     await list.click(action);
   }
@@ -8576,7 +8608,7 @@ async function locateOrdinaryDriveCopyParent(viewer, opened) {
   do {
     const frame = await list.call('read-text', { includeControls: false });
     if (frame.documentReference) {
-      try { return editorLink(frame.documentReference, 'drive-folder'); }
+      try { return { parent: editorLink(frame.documentReference, 'drive-folder'), opened: frame }; }
       catch { throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage); }
     }
     await delay(100);
@@ -11166,7 +11198,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'read-drive-metadata') {
     if (spec.view === 'access') return readVisibleDriveAccess(editor);
     if (spec.view === 'general_access') return readDriveGeneralAccess(editor, labelledButton);
-    return readDriveFileMetadata(editor, driveFolderDetails);
+    return readDriveFileMetadata(editor, driveFolderDetails, driveCollectionControls, selectedControlMatch);
   }
   if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
   if (name === 'export-file') {
