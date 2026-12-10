@@ -6052,14 +6052,15 @@ test('materialized sharing selects one exact recipient and verifies the unchange
     owner: 'Владелец', member: 'Читатель', editor: 'Редактор', commenter: 'Комментатор', remove: 'Удалить ',
   };
   function fixture({ locale = labels, lost = false, foreign = false, swap = false, duplicate = false, pending = false,
-    wrongAfter = false, wrongAudience = false, unknownRole = false, refusal = false, existing = false } = {}) {
+    wrongAfter = false, wrongAudience = false, unknownRole = false, refusal = false, existing = false,
+    fileUrl = sheetUrl, wrongFileOnReadback = false } = {}) {
     let pane = pending ? 'draft' : 'editor', typed = '', checked = true, role = locale.editor;
     let granted = existing ? locale.commenter : undefined;
     const submits = [], clicks = [];
     const el = (label, x, role = 'button', state) => ({ label, x, y: 30, role, ...state });
     const perform = async (op, args) => {
       if (op === 'navigate') {
-        assert.equal(args.url, sheetUrl);
+        assert.equal(args.url, fileUrl);
         pane = refusal && submits.length ? 'warning' : 'editor';
       } else if (op === 'click') {
         clicks.push({ phase: pane, x: args.x });
@@ -6119,9 +6120,14 @@ test('materialized sharing selects one exact recipient and verifies the unchange
       if (args.controlQuery) controls = controls.filter(item => item.label.includes(args.controlQuery));
       if (args.controlMatch) controls = controls.filter(item => item.role === args.controlMatch.role
         && args.controlMatch.labels.includes(item.label));
+      const original = fileUrl !== sheetUrl;
+      const wrongTarget = foreign && pane === 'draft' || wrongFileOnReadback && submits.length;
+      const reference = wrongTarget ? original
+        ? fileUrl.replace('synthetic_drive_share_1234', 'synthetic_same_name_1234')
+        : sheetUrl.replace('#gid=0', '#gid=8') : fileUrl;
       return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-test', frameId: 'native',
-        documentReference: foreign && pane === 'draft' ? sheetUrl.replace('#gid=0', '#gid=8') : sheetUrl,
-        title: title + ' - Google Sheets', controls, nextOffset: null, nextControlsOffset: null, scanLimited: false, text };
+        documentReference: reference, title: title + (original ? ' - Google Drive' : ' - Google Sheets'),
+        controls, nextOffset: null, nextControlsOffset: null, scanLimited: false, text };
     };
     return { perform, submits, clicks };
   }
@@ -6141,6 +6147,26 @@ test('materialized sharing selects one exact recipient and verifies the unchange
   const local = fixture({ locale: ruLabels });
   assert.equal((await run(local, { ...input, send_notification_email: true })).outcome, 'verified');
   assert.deepEqual(local.submits, [{ email, role: ruLabels.commenter, checked: true }]);
+
+  const fileId = 'synthetic_drive_share_1234';
+  const fileUrl = 'https://drive.google.com/file/d/' + fileId + '/view';
+  const fileInput = { ...input, url: fileUrl };
+  const original = fixture({ fileUrl, locale: ruLabels, lost: true });
+  assert.deepEqual(await run(original, fileInput), {
+    ...result, kind: 'drive-file', id: fileId, url: fileUrl,
+  });
+  assert.deepEqual(original.submits, [{ email, role: ruLabels.commenter, checked: false }]);
+  assert.equal((await run(original, { ...base, url: fileUrl }, verify)).visiblePermission, 'commenter');
+  assert.equal((await run(original, fileInput)).outcome, 'unchanged');
+  assert.equal(original.submits.length, 1);
+  const wrongDraftFile = fixture({ fileUrl, foreign: true });
+  assert.equal((await run(wrongDraftFile, fileInput)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(wrongDraftFile.submits.length, 0);
+  const wrongSavedFile = fixture({ fileUrl, wrongFileOnReadback: true });
+  const uncertainSavedFile = await run(wrongSavedFile, fileInput);
+  assert.deepEqual([uncertainSavedFile.code, uncertainSavedFile.outcome, uncertainSavedFile.reference],
+    ['EDITORS_ACTION_UNKNOWN', 'unknown', fileUrl]);
+  assert.equal(wrongSavedFile.submits.length, 1);
 
   for (const [options, code] of [
     [{ duplicate: true }, 'EDITORS_TARGET_AMBIGUOUS'], [{ swap: true }, 'EDITORS_TARGET_UNVERIFIED'],

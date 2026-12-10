@@ -3164,7 +3164,6 @@ function parseDriveShare(spec, verifyOnly) {
   if (company || permission === 'owner') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_share_target');
   const target = editorLink(url);
   if (target.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
-  if (target.kind === 'drive-file') throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_share_target');
   // The suggestions can show an address without proving whether it is a
   // Workspace group. A Gmail address selects a personal Google account.
   if (!verifyOnly && !/@gmail\.com$/iu.test(email)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_share_target');
@@ -3219,7 +3218,7 @@ function visibleGeneralAccessDialog(frame, title) {
   return matchingModes.length === 1 && matchingModes[0].label === mode ? displayShareAudiences.get(mode) : null;
 }
 
-async function readDriveGeneralAccess(editor, labelledButton, { requireEditorToolbar = false, verifyPrivateOpener = false } = {}) {
+async function readDriveGeneralAccess(editor, labelledButton, { requireFileToolbar = false, verifyPrivateOpener = false } = {}) {
   if (!editor.controlMatchEnabled || !labelledButton) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
   const opened = await editor.openExactEditor();
   editor.stage = 'drive_general_access';
@@ -3231,14 +3230,14 @@ async function readDriveGeneralAccess(editor, labelledButton, { requireEditorToo
   if (verifyPrivateOpener && audience) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   if (!audience) {
     const opener = verifyPrivateOpener ? privateEditorShareControl : nativeShareOpeners;
-    const frame = requireEditorToolbar ? opened : await editor.observe({ controlMatch: opener });
+    const frame = requireFileToolbar ? opened : await editor.observe({ controlMatch: opener });
     const opening = frame.controls.filter(item => item.role === 'button' && opener.labels.includes(item.label));
     const lines = driveShareLines(frame);
     // The pending form can have a submit button labelled Share too. The
     // verified reader must never press it when opening or reconciling access.
     if (!lines || opening.length !== 1 || driveShareTitleIndex(lines, title) !== -1
       || frame.controls.some(item => item.role === 'checkbox' && shareNotifyLabels.includes(item.label))
-      || requireEditorToolbar && !oneShareControl(frame.controls, ['menuitem'], UI.file)) {
+      || requireFileToolbar && !oneShareControl(frame.controls, ['menuitem'], UI.file)) {
       throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
     }
     const [button] = opening;
@@ -3341,7 +3340,9 @@ function shareRecipientDraft(frame, title, recipientName, email) {
 async function shareDriveFile(editor, spec, labelledButton, verifyOnly) {
   const email = spec.email.toLowerCase();
   const openRoster = async () => {
-    await readDriveGeneralAccess(editor, labelledButton, { requireEditorToolbar: true });
+    // Both the native editors and the Drive preview show a File menu on
+    // the exact document. A standalone Share button can belong to a draft.
+    await readDriveGeneralAccess(editor, labelledButton, { requireFileToolbar: true });
     const frame = await editor.observe();
     const title = visibleEditorTitle(frame.title, spec.kind);
     const roster = readDriveShareRoster(frame, title);
