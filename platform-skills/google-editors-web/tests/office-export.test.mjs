@@ -3731,7 +3731,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   function fixture({ locale = 'ru', lostReply = false, delayedPublication = false, neighborAt, badOrder = false,
     ambiguousItem = false, wrongMenuTarget = false, invalidExport = false, nonblankFirst = false, wrongNewLayout = false,
     singleSlide = false, unavailableMove = false, unavailableAfterCreate = false, changedPreviousOrder = false,
-    thirdSlide = false, deleteConflict, copyConflict, changedSelectionAfterOpening = false,
+    thirdSlide = false, deleteConflict, copyConflict, keepCopySourceSelected = false, delayedCopyReference = false, changedSelectionAfterOpening = false,
     fiveSlides = false, nestedMoveMenu = false, moveConflict, moveConflictAt = 1, unavailableAfterMoves,
     wrongMoveShortcut = false } = {}) {
     const stack = ['first', 'second', 'third', 'fourth', 'fifth'].slice(0, singleSlide ? 1 : fiveSlides ? 5 : thirdSlide ? 3 : 2);
@@ -3741,9 +3741,10 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     const texts = new Map([['first', 'First'], ['second', 'Second 📊'], ['third', 'Third']]);
     const notes = new Map([['second', 'Speaker notes']]);
     const tableTexts = new Map([['second', 'Table cell']]);
+    const tableNames = new Map([['second', 'Table']]);
     const toggles = [], insertions = [], moves = [], moveCommands = [], submenus = [], exportedOrders = [];
     const deletions = [], copies = [], dismissed = [], counts = { downloads: 0, menus: 0 };
-    let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, marked, oldStates;
+    let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, marked, oldStates, copyReferencePending;
     const english = locale === 'en';
     const slideMenu = english ? 'Slide' : 'Слайд';
     const newSlide = english ? 'New slide (Ctrl+M)' : 'Новый слайд (Ctrl+M)';
@@ -3774,7 +3775,9 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         if (args.readOrderedItems) {
           assert.ok(referenceRoutes.some(route => route.selector === 'slide' && route.orderedItems));
           const { offset } = args;
-          return { ...identity(), frameId, nextOffset: offset + 1 < stack.length ? offset + 1 : null,
+          const documentReference = copyReferencePending ? link(stack.find(id => id !== selected)) : link(selected);
+          copyReferencePending = false;
+          return { ...identity(), documentReference, frameId, nextOffset: offset + 1 < stack.length ? offset + 1 : null,
             orderedItems: { ids: [stack[offset]], offset, total: stack.length, selectedId: selected,
               orderSha256: createHash('sha256').update(JSON.stringify(stack)).digest('hex') } };
         }
@@ -3857,13 +3860,16 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           copies.push(source);
           if (copyConflict !== 'unchanged') {
             stack.splice(stack.indexOf(source) + 1, 0, id);
-            for (const data of [states, backgrounds, layouts, texts, notes, tableTexts]) data.set(id, data.get(source));
+            for (const data of [states, backgrounds, layouts, texts, notes, tableTexts, tableNames]) data.set(id, data.get(source));
             if (copyConflict === 'order') stack.reverse();
             if (copyConflict === 'clone-text') texts.set(id, 'Different');
             if (copyConflict === 'clone-notes') notes.delete(id);
             if (copyConflict === 'clone-table') tableTexts.set(id, 'Different');
+            if (copyConflict === 'clone-table-name') tableNames.set(id, 'New export table name');
+            if (copyConflict === 'original-table-name') tableNames.set(source, 'Changed source table name');
             if (copyConflict === 'original-text') texts.set(source, 'Different');
-            selected = id;
+            selected = keepCopySourceSelected ? source : id;
+            copyReferencePending = delayedCopyReference;
           }
           page = 'editor';
           if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
@@ -3898,7 +3904,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
       const shape = (text, id, type = 'title') => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Text"/>`
         + `<p:nvPr><p:ph type="${type}"/></p:nvPr></p:nvSpPr>`
         + `<p:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`;
-      const table = (text, id) => `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="Table"/></p:nvGraphicFramePr>`
+      const table = (text, id, name) => `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${name}"/></p:nvGraphicFramePr>`
         + '<a:graphic><a:graphicData><a:tbl><a:tblGrid><a:gridCol w="250"/></a:tblGrid><a:tr h="80"><a:tc>'
         + `<a:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
       const files = {
@@ -3926,7 +3932,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         }
         files[`ppt/slides/${part}`] = `<p:sld show="${invalidExport && i === 0 ? 'unknown' : Number(!pptxStates.get(id))}">`
           + '<p:cSld>' + background + '<p:spTree>' + (content ? shape(content, i + 2) : '')
-          + (tableText ? table(tableText, i + 10) : '') + '</p:spTree></p:cSld></p:sld>';
+          + (tableText ? table(tableText, i + 10, tableNames.get(id)) : '') + '</p:spTree></p:cSld></p:sld>';
         files[`ppt/slides/_rels/${part}.rels`] = wrap(relationships);
       }
       for (const n of [1, 2]) {
@@ -4154,7 +4160,15 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   const movedSelection = fixture({ changedSelectionAfterOpening: true });
   assert.equal((await run({ ...input, requests: [duplicate('second')] })).stage, 'slide_duplicate_menu');
   assert.deepEqual(movedSelection.copies, []);
-  for (const conflict of ['order', 'clone-text', 'clone-notes', 'clone-table', 'original-text', 'unchanged']) {
+  const republishedCopy = fixture({ copyConflict: 'clone-table-name', keepCopySourceSelected: true, delayedCopyReference: true });
+  const copied = await run({ ...input, requests: [duplicate('second')] });
+  assert.deepEqual(copied.batch, { requested: 1, verified: 1, steps: [
+    { kind: 'duplicateObject', objectId: 'copy-1', sourceObjectId: 'second', insertionIndex: 2, changed: true, url: link('copy-1') },
+  ] });
+  assert.deepEqual(republishedCopy.copies, ['second']);
+  assert.deepEqual(republishedCopy.stack, ['first', 'second', 'copy-1']);
+
+  for (const conflict of ['order', 'clone-text', 'clone-notes', 'clone-table', 'original-table-name', 'original-text', 'unchanged']) {
     const browser = fixture({ lostReply: true, copyConflict: conflict });
     const result = await run({ ...input, requests: [step('first', false), duplicate('second'), remove('first')] });
     assert.equal(result.code, 'EDITORS_ACTION_UNKNOWN');

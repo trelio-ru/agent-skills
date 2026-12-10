@@ -9654,31 +9654,47 @@ async function deleteBatchSlide(editor, before, id, orderedItems) {
   throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_delete_readback', 'unknown', browser), { reference });
 }
 
+function duplicatedSlideContent(slide) {
+  return { ...slide, elements: slide.elements.map(element => {
+    if (element.kind !== 'table') return element;
+    // Google assigns a different PPTX shape name to the cloned table.
+    // Its alt text, geometry, cells and parent position are still evidence.
+    const { name: _pptxName, ...content } = element;
+    return content;
+  }) };
+}
+
 async function duplicateBatchSlide(editor, before, id, orderedItems) {
   const { order, copies } = before;
   const { reference, action } = await selectSlideMenuAction(editor, order, id, orderedItems, duplicateSlideLabels, 'slide_duplicate');
   const insertionIndex = order.slideIds.indexOf(id) + 1;
-  const expected = [...copies];
-  expected.splice(insertionIndex, 0, expected[insertionIndex - 1]);
+  const expectedCopy = duplicatedSlideContent(copies[insertionIndex - 1]);
   editor.stage = 'slide_duplicate_readback';
   let browser, observedReference;
   try { await editor.click(action); } catch (error) { browser = error?.browser; }
   try {
     for (const wait of [0, 250, 750]) {
       if (wait) await delay(wait);
-      const current = await readVerifiedSlideOrder(editor, orderedItems);
+      let current;
+      try { current = await readVerifiedSlideOrder(editor, orderedItems); }
+      catch (error) {
+        // The filmstrip and URL can briefly disagree after one click.
+        // Wait for a coherent observation of this document without input.
+        if (error.code === 'EDITORS_TARGET_UNVERIFIED') continue;
+        throw error;
+      }
       if (sameSlideStack(current, order)) continue;
       const objectId = current.slideIds[insertionIndex];
       if (current.total !== order.total + 1 || !objectId || order.slideIds.includes(objectId)
         || order.slideIds.some((previous, index) => previous !== current.slideIds[index < insertionIndex ? index : index + 1])) break;
-      // The order can advance before the newly duplicated slide is selected.
-      // Another selection gives no evidence that our click produced it.
-      if (current.selectedId === id) continue;
-      if (current.selectedId !== objectId) break;
+      // The new native ID is pinned by position in a verified full order.
+      // Google can keep the source selected while the new slide is published.
       observedReference = `${editor.url}#slide=id.${objectId}`;
       editor.stage = 'slide_duplicate_readback';
       const snapshot = await readSlideBatchSnapshot(editor, current, orderedItems, before);
-      if (isDeepStrictEqual(snapshot.copies, expected)) {
+      const originals = snapshot.copies.filter((_, index) => index !== insertionIndex);
+      if (isDeepStrictEqual(originals, copies)
+        && isDeepStrictEqual(duplicatedSlideContent(snapshot.copies[insertionIndex]), expectedCopy)) {
         return { snapshot, result: { objectId, sourceObjectId: id, insertionIndex, url: observedReference, changed: true } };
       }
       break;
