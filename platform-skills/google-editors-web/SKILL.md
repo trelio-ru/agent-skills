@@ -41,11 +41,11 @@ metadata:
 и доступные `browser.httpStatus` и `browser.detail`. Без деталей `unknown` и
 `operation_failed` означают общий сбой. Этап `document_read` идёт после проверки URL.
 
-Сверь аккаунт, файл, вкладку и границы записи. Предпочитай команду навыка.
-При сбое сам перечитай файл в той же сессии через `read-text` или PNG.
-Продолжай по видимым элементам после подтверждения, что запись не началась.
-После возможной записи только сверяй результат. Без подтверждения верни
-`unknown`. `open-manual` — по просьбе. Закрой только сессию навыка.
+Типовые действия и пакеты выполняй готовыми командами. Для редких действий и
+при сбое до записи работай сам в той же сессии по свежему `read-text` или снимку.
+Сверяй аккаунт, ID, вкладку и границы записи. После возможной записи только сверяй
+итог. Без сверки верни `unknown`. `open-manual` по просьбе передаёт окно человеку.
+Закрой только свою сессию.
 
 ## Структура файлов и операции в папке Диска
 
@@ -118,14 +118,11 @@ metadata:
 - `export-file` всех вкладок Docs — `documentTabScope: "all"`.
 - `export-slide-thumbnail` — `presentation_id`/`presentation_url`, `slide_object_id`,
   `thumbnail_size` (`SMALL`/`MEDIUM`/`LARGE`). `url` без размера — оригинал.
-- Версии файла Диска — `list-drive-file-versions`, `fetch-drive-file-version`,
-  `upload-drive-file-version` с `{fileId, file_uri, folderUrl?}` или `{url, file, folderUrl?}`.
+- История версий и действия с ней описаны в `guides`.
 - `read-file-comments` — `url`, `id` или поля коннектора из `guides`.
 - `bulk-update-file-comments` для Sheets: `parameters.skillInput` с `url` или
   `id` и до 20 `comments:[{content,sheet_cell_range:"'Лист 1'!C7"}]`.
   Одна ячейка и одна строка до 512 символов. Сверка — `read-file-comments`.
-- `list-file-revisions` принимает `{fileId, pageSize?, pageToken?}`.
-  `select-file-revision` открывает карточку редактора.
 - `create-drive-folder`: `{name, parent_folder?}` или `{newTitle, url?}`.
   Родитель — ссылка, ID, `root` или `null` («Мой диск»). Результат — `parentUrl`, `url`.
   При `unknown` перечитай родителя без повтора.
