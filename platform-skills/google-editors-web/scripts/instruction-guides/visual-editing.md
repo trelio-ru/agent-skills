@@ -47,9 +47,10 @@
 `rename-file` с `{url, newTitle, title?}` использует диалог
 просмотра файла и проверяет имя по прежнему ID. При неопределённой записи
 перечитай свойства того же файла.
-`move-drive-file`: `{fileId,addParents,removeParents}` или
+`move-drive-file`: `{fileId,addParents,removeParents,name?}` или
 `{url, sourceFolderUrl, destinationFolderUrl, title?}`. Укажи обе папки.
-Навык сверяет ID в picker и обе папки после клика. При `unknown` сверь
+Навык сверяет ID в picker и обе папки после клика. Затем меняет имя, если задано.
+При `unknown` сверь
 `reference` и обе папки. Вопрос Google о доступе решает пользователь.
 
 `list-drive-file-versions` читает «Управление версиями» обычного файла

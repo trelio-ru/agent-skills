@@ -5629,9 +5629,10 @@ test('moving an editor file binds its viewer and both exact folders', () => {
   }
   assert.deepEqual(parser(command, { ...connector, removeParents: 'root' }),
     parser(command, { url: sheetUrl, sourceFolderUrl: 'root', destinationFolderUrl }));
+  assert.deepEqual(parser(command, { ...connector, name: 'new title' }), { ...spec, newTitle: 'new title' });
   for (const change of [{ removeParents: null }, { addParents: 'root' }, { addParents: folderUrl }, { addParents: 123456789012 },
     { addParents: addParents + ',' + removeParents }, { removeParents: removeParents + ',' + addParents },
-    { name: 'new title' }, { file_uri: '/tmp/fixture.bin' }, { mime_type: 'text/plain' }, { url: sheetUrl }]) {
+    { name: ' ' }, { name: 'first\nsecond' }, { file_uri: '/tmp/fixture.bin' }, { mime_type: 'text/plain' }, { url: sheetUrl }]) {
     assert.throws(() => parser(command, { ...connector, ...change }), /EDITORS_SPEC_INVALID/u);
   }
 });

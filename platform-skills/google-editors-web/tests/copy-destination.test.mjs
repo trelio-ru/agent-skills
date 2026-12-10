@@ -49,7 +49,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     emptyClipboard = 0, copyLabel = 'Make a copy', existing = false,
     sourceParent = folder, missingSource = false, misleadingLink = false, otherSession = false,
     nested = false, wrongLocation = false, locationHidden = false, locationSession = false, searchShortcut = false,
-    russianLocationMenu = false, rootListUnavailable = false } = {}) {
+    russianLocationMenu = false, rootListUnavailable = false, renameBlocked = false, lostRenameReply = false } = {}) {
     let url = original, selected, menu = false, copyClicks = 0, downloads = 0, info = false, locationOpened = false;
     let panel, details, rename, renamed = copyTitle;
     const trace = { moves: [], names: [], locations: 0, clipboardMisses: 0, destinationVerified: false };
@@ -109,12 +109,16 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           }
         } else {
           assert.equal(url, copied, 'only the newly byte-verified file can be renamed or moved');
-          if (args.x === 70) rename = true;
+          if (args.x === 70) {
+            if (renameBlocked) return { ...ready(), state: 'error', reason: 'document_blocked' };
+            rename = true;
+          }
           else if (args.x === 71) {
             assert.equal(renamed, newTitle);
             trace.names.push(renamed);
-            rows.find(([id]) => id === copyId)[1] = renamed;
+            [...rows, ...destinationRows].find(([id]) => id === copyId)[1] = renamed;
             rename = false;
+            if (lostRenameReply) return { ...ready(), state: 'error', reason: 'stale_frame' };
           } else if (args.x === 80) panel = 'start';
           else if (args.x === 81) panel = 'query';
           else if (args.x === 82) assert.equal(panel, 'query');
@@ -412,17 +416,20 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   // two-folder read-back, without a copy or rename on either path.
   const move = 'move-drive-file';
   const movedFile = { kind: 'drive-file', id: copyId, url: copied, sourceFolderUrl: folder, destinationFolderUrl: across };
-  for (const options of [{ lostMoveReply: true }, { wrongPlacement: true }, { wrongFolder: true }, { wrongSource: true }]) {
+  for (const options of [{ lostMoveReply: true }, { wrongPlacement: true }, { wrongFolder: true }, { wrongSource: true },
+    { renameAfterMove: true, lostRenameReply: true }, { renameAfterMove: true, renameBlocked: true },
+    { renameAfterMove: true, wrongPlacement: true }]) {
     const scenario = fixture({ cross: true, existing: true, ...options });
     host.useFixture(scenario.perform);
     const input = { fileId: copyId, addParents: acrossId, removeParents: options.wrongSource ? acrossId : folderId,
-      name: null, file_uri: null, mime_type: null };
+      name: options.renameAfterMove ? newTitle : null, file_uri: null, mime_type: null };
     const result = await runEditors([move, '--spec', JSON.stringify(input)], {
       TRELIO_SKILL_ID: 'google-editors-web', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"one-private-account"}',
       TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
     });
     assert.equal(scenario.clickCount(), 0);
-    assert.deepEqual(scenario.trace.names, []);
+    const renamed = options.renameAfterMove && !options.renameBlocked && !options.wrongPlacement;
+    assert.deepEqual(scenario.trace.names, renamed ? [newTitle] : []);
     assert.ok(scenario.rows.some(([id]) => id === 'old_drive_copy_01'));
     assert.ok(scenario.destinationRows.some(([id]) => id === acrossNeighbor));
     if (options.wrongFolder || options.wrongSource) {
@@ -437,8 +444,13 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       assert.deepEqual(result, { schemaVersion: 1, state: 'error', code: 'EDITORS_ACTION_UNKNOWN',
         outcome: 'unknown', stage: 'drive_move_readback', reference: movedFile });
       assert.ok(scenario.rows.some(([id]) => id === copyId));
+    } else if (options.renameBlocked) {
+      assert.equal(result.outcome, 'partial');
+      assert.equal(result.code, 'EDITORS_DOCUMENT_BLOCKED');
+      assert.deepEqual(result.reference, { ...movedFile, moveOutcome: 'verified', targetTitle: newTitle });
+      assert.ok(scenario.destinationRows.some(([id, name]) => id === copyId && name === copyTitle));
     } else {
-      assert.deepEqual(result, { schemaVersion: 1, state: 'ready', outcome: 'verified', name: copyTitle, ...movedFile });
+      assert.deepEqual(result, { schemaVersion: 1, state: 'ready', outcome: 'verified', name: renamed ? newTitle : copyTitle, ...movedFile });
       assert.ok(scenario.destinationRows.some(([id]) => id === copyId));
       assert.ok(!scenario.rows.some(([id]) => id === copyId));
     }

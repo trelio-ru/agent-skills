@@ -1699,10 +1699,10 @@ export function parseWorkflow(name, raw) {
       ...(limit === undefined ? {} : { limit }), ...(cursor == null ? {} : { cursor }) })), connectorPage: true };
   }
   if (name === 'move-drive-file' && ['fileId', 'addParents', 'removeParents'].some(key => Object.hasOwn(spec, key))) {
-    // Drive's picker moves to one parent. Require the exact source as well
-    // and refuse mixed changes before any browser input.
-    const { fileId, addParents, removeParents, ...extra } = spec;
-    const inactiveFields = ['file_uri', 'mime_type', 'name'];
+    // The picker moves to one parent. The optional title is applied after
+    // the move is verified. Replacement bytes use a different native UI.
+    const { fileId, addParents, removeParents, name: newTitle, ...extra } = spec;
+    const inactiveFields = ['file_uri', 'mime_type'];
     if (typeof fileId !== 'string' || typeof addParents !== 'string' || !nativeFileId.test(addParents)
       || typeof removeParents !== 'string' || removeParents !== 'root' && !nativeFileId.test(removeParents)
       || Object.entries(extra).some(([field, value]) => value !== null || !inactiveFields.includes(field))) {
@@ -1711,7 +1711,8 @@ export function parseWorkflow(name, raw) {
     const link = nativeFileId.test(fileId) ? undefined : driveOrEditorLink(fileId);
     const folderUrl = id => `${DRIVE}/drive/folders/${id}`;
     spec = { url: link?.navigationUrl ?? link?.url ?? fileId,
-      sourceFolderUrl: removeParents === 'root' ? 'root' : folderUrl(removeParents), destinationFolderUrl: folderUrl(addParents) };
+      sourceFolderUrl: removeParents === 'root' ? 'root' : folderUrl(removeParents), destinationFolderUrl: folderUrl(addParents),
+      ...(newTitle == null ? {} : { newTitle }) };
   }
   if (name === 'rename-file' && (Object.hasOwn(spec, 'fileId') || Object.hasOwn(spec, 'name'))) {
     // The connector uses null for an omitted replacement, MIME or parent
@@ -2032,6 +2033,7 @@ export function parseWorkflow(name, raw) {
     if (spec.nativeIndices) optional.push('documentTabScope');
   }
   if (name === 'trash-drive-file') optional.push('folderUrl');
+  if (name === 'move-drive-file') optional.push('newTitle');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
   if (name === 'fetch-drive-file-version') optional.push('view', 'offset', 'limit');
@@ -2245,13 +2247,15 @@ export function parseWorkflow(name, raw) {
   }
   if (name === 'move-drive-file') {
     if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+    if (spec.newTitle !== undefined && !validNewTitle(spec.newTitle, 'drive-file')) throw new EditorFailure('EDITORS_SPEC_INVALID');
     // My Drive has no folder ID. Its source observations use the same
     // exact page attestation as an ordinary listing of the personal root.
     const sourceFolder = [myDrive, 'root'].includes(spec.sourceFolderUrl)
       ? { kind: 'drive-folder', url: myDrive, collection: true }
       : editorLink(spec.sourceFolderUrl, 'drive-folder');
     return { ...driveMetadataSpec(link, spec.title), sourceFolder,
-      destinationFolder: editorLink(spec.destinationFolderUrl, 'drive-folder') };
+      destinationFolder: editorLink(spec.destinationFolderUrl, 'drive-folder'),
+      ...(spec.newTitle === undefined ? {} : { newTitle: spec.newTitle }) };
   }
   if (name === 'copy-file' || name === 'create-presentation-from-template') {
     // Both operations copy the entire file. Strip the presentation position
@@ -3448,16 +3452,30 @@ async function prepareDriveMoveDestination(editor, spec) {
 
 async function moveDriveFile(editor, spec) {
   const initial = await openDriveMetadata(editor, true);
+  const reference = { kind: initial.kind, id: spec.id, url: initial.url,
+    sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
+  let moved;
   try {
-    return await moveDriveFileFromVerifiedSource(editor, spec, initial);
+    moved = await moveDriveFileFromVerifiedSource(editor, spec, initial);
   } catch (error) {
     // Only read-back can resolve a possible move. Give the caller the same
     // file reference and folders that were verified before the picker input.
-    if (error instanceof EditorFailure && error.outcome === 'unknown') {
-      error.reference = { kind: initial.kind, id: spec.id, url: initial.url,
-        sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
-    }
+    if (error instanceof EditorFailure && error.outcome === 'unknown') error.reference = reference;
     throw error;
+  }
+  if (spec.newTitle === undefined || displayText(spec.newTitle) === initial.name) return moved;
+  // Keep the old name until both folder observations are complete so a
+  // rename cannot hide the source row or make an uncertain move look done.
+  editor.stage = 'drive_move_rename';
+  try {
+    const opened = editor.verifyTitle(await editor.reopen(), initial.name);
+    const named = await renameDriveOriginal(editor, opened, spec.newTitle);
+    return { ...moved, outcome: 'verified', name: named.title };
+  } catch (error) {
+    const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, 'unknown');
+    const outcome = cause.outcome === 'not_dispatched' && moved.outcome === 'verified' ? 'partial' : cause.outcome;
+    throw Object.assign(new EditorFailure(cause.code, cause.stage, outcome, cause.browser),
+      { reference: { ...reference, moveOutcome: moved.outcome, targetTitle: spec.newTitle } });
   }
 }
 
