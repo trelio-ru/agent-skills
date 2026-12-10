@@ -64,9 +64,9 @@
 сверяемым SHA-256. `view: "text"` (по умолчанию) читает UTF-8 TXT/CSV
 и возвращает дату и автора из истории.
 `upload-drive-file-version` получает `{url, file, folderUrl?}` или
-`{fileId, file_uri, folderUrl?}` через `parameters.skillInput`. Файл —
+`{fileId, file_uri, folderUrl?, name?}` через `parameters.skillInput`. Файл —
 абсолютный путь. Для нового файла вызови `upload-drive-file`. При `unknown`
-сверь историю и байты по тому же ID без повтора.
+сверь историю и байты по тому же ID без повтора. Имя меняется после сверки байтов.
 
 Для создания пустого Документа, Таблицы или Презентации в заданной папке
 передай `folderUrl` вместе с `title` в команду создания редактора. После

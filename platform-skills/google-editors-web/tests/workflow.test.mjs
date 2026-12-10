@@ -4291,6 +4291,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   const openById = `https://drive.google.com/open?id=${fileId}`;
   const unrelated = 'https://drive.google.com/file/d/revision_file_decoy_01/view';
   const name = 'Version 1';
+  const updatedName = 'New file title';
   const directory = await mkdtemp(join(tmpdir(), 'editor-drive-revision-'));
   t.after(() => rm(directory, { force: true, recursive: true }));
   const file = join(directory, name);
@@ -4305,6 +4306,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   let page, menu = 0, selected = 0, versions = 3, uploads = 0, oldDownloads = 0, wrongBytes = false, rendering = false;
   let viewsAfterScroll, scrolls = 0, concurrentRevision = false, navigations = 0, currentDownloads = 0;
   let receivedInAnotherSession = false;
+  let visibleName = name, renameDialog = false, renameDraft, renameClicks = 0, renameBlocked = false;
   const targets = [];
   async function perform(operation, args) {
     const sessionId = 'synthetic-drive-session';
@@ -4316,10 +4318,22 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
       else assert.equal(page.href, original);
       menu = 0;
       selected = 0;
+      renameDialog = false;
       viewsAfterScroll = undefined;
     }
     if (operation === 'click') {
       if (args.y === 100) selected = args.x;
+      else if (page.href === original && args.expectedButtonLabel === `Rename file ${visibleName}`) {
+        assert.ok(currentDownloads > 0);
+        if (renameBlocked) return { ...ready, state: 'error', reason: 'document_blocked' };
+        renameDialog = true;
+      } else if (page.href === original && args.expectedButtonLabel === 'OK') {
+        assert.ok(renameDialog);
+        assert.equal(++renameClicks, 1);
+        visibleName = renameDraft;
+        renameDialog = false;
+        return { ...ready, state: 'error', reason: 'stale_frame' };
+      }
       else if (args.expectedButtonLabel) {
         assert.equal(menu, 3);
         assert.equal(selected, 2);
@@ -4330,6 +4344,14 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
         assert.equal(args.x, 100 + menu);
         menu += 1;
       }
+    }
+    if (operation === 'key') {
+      assert.ok(renameDialog);
+      assert.match(args.key, /^(Meta|Control)\+A$/u);
+    }
+    if (operation === 'type-text') {
+      assert.ok(renameDialog);
+      renameDraft = args.text;
     }
     if (operation === 'scroll') {
       assert.equal(menu, 3);
@@ -4381,7 +4403,11 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
     const visibleVersion = viewsAfterScroll !== undefined && viewsAfterScroll++ > 0 ? 1 : 2;
     const controls = rows ? [1, 2].map(position => ({ role: 'row', label: name, rowIndex: position,
       selected: selected === position, x: position, y: 100 })) : page.href === original
-      ? [{ role: 'button', label: 'Download', x: 10, y: 10 }] : [
+      ? renameDialog
+        ? [{ role: 'button', label: 'OK', x: 25, y: 20 }, { role: 'button', label: 'Cancel', x: 30, y: 20 }]
+        : [{ role: 'button', label: 'Download', x: 10, y: 10 },
+          { role: 'button', label: `Rename file ${visibleName}`, x: 20, y: 20 }]
+      : [
         { role: menu === 0 || menu === 3 ? 'button' : 'menuitem', label: menu === 4 ? 'Download' : captions[menu], x: 100 + menu, y: 110 },
         ...(menu === 3 ? [{ role: 'button', label: `More actions for version ${visibleVersion}`, x: 160, y: 110 }] : []),
         { role: 'button', label: 'Copy link', x: 30, y: 30 },
@@ -4389,8 +4415,9 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
     const body = rendering ? [`Current version\n${name}`] : items;
     rendering = false;
     return { ...ready, kind: 'trelio.browser-text/v1', frameId: 'native', documentReference: page.href,
-      pageVerified: args.expectedPageUrl === page.href, title: `${name} - Google Drive`,
-      text: menu >= 3 ? ['Manage versions', 'About file versions', 'Upload new version', ...body, 'Close'].join('\n') : '',
+      pageVerified: args.expectedPageUrl === page.href, title: `${visibleName} - Google Drive`,
+      text: renameDialog ? 'Rename' : menu >= 3
+        ? ['Manage versions', 'About file versions', 'Upload new version', ...body, 'Close'].join('\n') : '',
       controls, scanLimited: false, nextOffset: null, nextControlsOffset: null,
       ...(rows ? { rowViewport: { rowCount: 2, top: 0, remaining: 0, height: 100 } } : {}) };
   }
@@ -4446,7 +4473,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   const hostFile = pathToFileURL(join(directory, 'protected-host.mjs')).href;
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
-    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD'];
+    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD', 'LABELLED_BUTTON'];
   await writeFile(new URL(hostFile), markers.map(feature =>
     `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v${feature === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
     let driver;
@@ -4460,7 +4487,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   const navigationCount = navigations;
   for (const change of [{ file_uri: null }, { file_uri: 'replacement.bin' }, { file_uri: pathToFileURL(file).href },
     { fileId: docUrl }, { fileId: folderUrl }, { fileId: openById + '&id=revision_file_decoy_01' },
-    { name: 'another file' }, { mime_type: 'text/plain' }, { addParents: fileId }, { removeParents: fileId },
+    { name: ' ' }, { name: 'wrong\nname' }, { mime_type: 'text/plain' }, { addParents: fileId }, { removeParents: fileId },
     { url: original }, { file }]) {
     assert.match((await update({ ...connector, ...change })).code, /^EDITORS_(?:SPEC|TARGET)_INVALID$/u);
   }
@@ -4477,7 +4504,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   await assert.rejects(fetch(), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(oldDownloads, 1, 'a stale revision reference cannot download a different version');
   wrongBytes = true;
-  const unknown = await update({ fileId: original, file_uri: file });
+  const unknown = await update({ fileId: original, file_uri: file, name: updatedName });
   assert.equal(unknown.outcome, 'unknown');
   assert.equal(unknown.reference?.url, original);
   assert.equal(uploads, 2, 'a mismatched receipt cannot replay the Drive upload');
@@ -4488,6 +4515,22 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   assert.equal(foreignReceipt.reference?.url, original);
   assert.equal(uploads, 3, 'a receipt from another browser owner cannot replay the Drive upload');
   assert.equal(currentDownloads, downloadsBeforeForeignReceipt);
+  assert.equal(renameClicks, 0);
+  receivedInAnotherSession = false;
+  wrongBytes = false;
+  renameBlocked = true;
+  const partial = await update({ ...connector, name: updatedName });
+  assert.equal(partial.outcome, 'partial');
+  assert.equal(partial.code, 'EDITORS_DOCUMENT_BLOCKED');
+  assert.deepEqual(partial.reference, { kind: 'drive-file', id: fileId, name, url: original,
+    versionOutcome: 'verified', sizeBytes: bytes.length, sha256, targetTitle: updatedName });
+  assert.equal(uploads, 4);
+  assert.equal(renameClicks, 0);
+  renameBlocked = false;
+  const renamed = await update({ ...connector, name: updatedName });
+  assert.deepEqual(renamed, { ...result, name: updatedName });
+  assert.equal(uploads, 5);
+  assert.equal(renameClicks, 1, 'a lost rename response must only read back the name');
   assert.throws(() => parser('list-drive-file-versions', { url: docUrl }), /EDITORS_TARGET_INVALID/u);
 });
 

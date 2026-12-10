@@ -1751,16 +1751,16 @@ export function parseWorkflow(name, raw) {
     return { ...upload, ...(keepSourceFileType ? { keepSourceFileType } : { nativeImport: format }) };
   }
   if (name === 'upload-drive-file-version' && (Object.hasOwn(spec, 'fileId') || Object.hasOwn(spec, 'file_uri'))) {
-    // The existing version chooser replaces bytes only. Null connector
-    // fields are omitted, so a requested MIME, rename or move must fail
-    // before resolving a target or handing the file to the native picker.
-    const { fileId, file_uri: file, folderUrl, ...extra } = spec;
-    const inactiveFields = ['name', 'mime_type', 'addParents', 'removeParents'];
+    // The version chooser replaces bytes. The name belongs to a separate
+    // native dialog and is applied only after the byte read-back.
+    const { fileId, file_uri: file, folderUrl, name: newTitle, ...extra } = spec;
+    const inactiveFields = ['mime_type', 'addParents', 'removeParents'];
     if (Object.entries(extra).some(([field, value]) => value !== null || !inactiveFields.includes(field))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     const link = typeof fileId === 'string' && !nativeFileId.test(fileId) ? driveOrEditorLink(fileId) : undefined;
-    spec = { url: link?.navigationUrl ?? link?.url ?? fileId, file, ...(folderUrl === undefined ? {} : { folderUrl }) };
+    spec = { url: link?.navigationUrl ?? link?.url ?? fileId, file, ...(folderUrl === undefined ? {} : { folderUrl }),
+      ...(newTitle == null ? {} : { newTitle }) };
   }
   if (name === 'copy-file' && ['new_title', 'parent_folder'].some(key => Object.hasOwn(spec, key))) {
     const { url, new_title: title, parent_folder: parent, sourceFolderUrl, ...extra } = spec;
@@ -2033,7 +2033,7 @@ export function parseWorkflow(name, raw) {
     if (spec.nativeIndices) optional.push('documentTabScope');
   }
   if (name === 'trash-drive-file') optional.push('folderUrl');
-  if (name === 'move-drive-file') optional.push('newTitle');
+  if (name === 'move-drive-file' || name === 'upload-drive-file-version') optional.push('newTitle');
   if (driveFileVersionCommands.includes(name)) optional.push('folderUrl');
   if (name === 'list-drive-file-versions') optional.push('limit', 'cursor');
   if (name === 'fetch-drive-file-version') optional.push('view', 'offset', 'limit');
@@ -2170,9 +2170,9 @@ export function parseWorkflow(name, raw) {
     || !literalText(spec.file, 4096) || !displayText(basename(spec.file)))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  // The requested upload name belongs to the new binary, including when
-  // the destination is the ID-less My Drive root.
-  if (name === 'upload-drive-file' && Object.hasOwn(spec, 'newTitle') && !validNewTitle(spec.newTitle, 'drive-file')) {
+  // Both Drive upload workflows apply any requested title to verified bytes.
+  if (['upload-drive-file', 'upload-drive-file-version'].includes(name)
+    && Object.hasOwn(spec, 'newTitle') && !validNewTitle(spec.newTitle, 'drive-file')) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (['list-drive-folder-page', 'upload-drive-file'].includes(name) && [myDrive, 'root'].includes(spec.url)) {
@@ -3463,19 +3463,25 @@ async function moveDriveFile(editor, spec) {
     if (error instanceof EditorFailure && error.outcome === 'unknown') error.reference = reference;
     throw error;
   }
-  if (spec.newTitle === undefined || displayText(spec.newTitle) === initial.name) return moved;
   // Keep the old name until both folder observations are complete so a
   // rename cannot hide the source row or make an uncertain move look done.
-  editor.stage = 'drive_move_rename';
+  return renameAfterDriveMutation(editor, moved, spec.newTitle, { ...reference, moveOutcome: moved.outcome });
+}
+
+async function renameAfterDriveMutation(editor, result, newTitle, reference, { viewerOpen = false } = {}) {
+  if (newTitle === undefined || displayText(newTitle) === result.name) return result;
+  editor.stage = 'drive_rename_open';
   try {
-    const opened = editor.verifyTitle(await editor.reopen(), initial.name);
-    const named = await renameDriveOriginal(editor, opened, spec.newTitle);
-    return { ...moved, outcome: 'verified', name: named.title };
+    const opened = editor.verifyTitle(await (viewerOpen ? editor.observe() : editor.reopen()), result.name);
+    const named = await renameDriveOriginal(editor, opened, newTitle);
+    return { ...result, outcome: 'verified', name: named.title };
   } catch (error) {
     const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, 'unknown');
-    const outcome = cause.outcome === 'not_dispatched' && moved.outcome === 'verified' ? 'partial' : cause.outcome;
+    // Report the earlier confirmed mutation even when reopening or
+    // renaming fails. A retry of the full update would repeat that input.
+    const outcome = cause.outcome === 'not_dispatched' && result.outcome === 'verified' ? 'partial' : cause.outcome;
     throw Object.assign(new EditorFailure(cause.code, cause.stage, outcome, cause.browser),
-      { reference: { ...reference, moveOutcome: moved.outcome, targetTitle: spec.newTitle } });
+      { reference: { ...reference, targetTitle: newTitle } });
   }
 }
 
@@ -8967,6 +8973,7 @@ async function uploadDriveFileVersion(editor, spec) {
   }
   const expected = uploaded.files[0];
   list.stage = 'drive_version_readback';
+  let saved;
   try {
     // The chooser has already accepted the file. A receipt from another
     // owner leaves this upload uncertain and cannot authorize a replay.
@@ -8975,16 +8982,17 @@ async function uploadDriveFileVersion(editor, spec) {
     // dialog. A temporarily incomplete render does not end this read-back.
     await waitForDriveVersions(list, name, { expectedCount: count + 1 });
     editor.verifyTitle(await editor.reopen(), name);
-    const saved = await downloadDriveOriginal(editor, true);
+    saved = await downloadDriveOriginal(editor, true);
     // This was an internal read-back, so consume just its private
     // receipt. An explicit download still retains the requested file.
     await readExportBytes(saved, saved.mimeType, editor.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
-    if (saved.sha256 === expected.sha256 && saved.sizeBytes === expected.sizeBytes) {
-      return { kind: 'drive-file', id: spec.id, name, url: spec.url, sizeBytes: saved.sizeBytes,
-        sha256: saved.sha256, outcome: 'verified' };
-    }
   } catch (error) { throw unknown(list.stage, error.browser); }
-  throw unknown(list.stage);
+  if (saved.sha256 !== expected.sha256 || saved.sizeBytes !== expected.sizeBytes) throw unknown(list.stage);
+  const reference = { kind: 'drive-file', id: spec.id, name, url: spec.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256 };
+  // Keep the original file ID and the confirmed bytes in the receipt even
+  // if the subsequent title change is rejected by Drive.
+  return renameAfterDriveMutation(editor, { ...reference, outcome: 'verified' }, spec.newTitle,
+    { ...reference, versionOutcome: 'verified' }, { viewerOpen: true });
 }
 
 async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true) {

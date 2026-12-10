@@ -347,7 +347,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if ((operation === 'rename-file' && parsed.spec.kind === 'drive-file'
-      || uploadsDriveFile && parsed.spec.newTitle !== undefined)
+      || (uploadsDriveFile || operation === 'upload-drive-file-version') && parsed.spec.newTitle !== undefined)
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'duplicate-sheet-in-new-spreadsheet' && (host.VISUAL_ALT_SHIFT_S_API !== 'trelio.visual-alt-shift-s/v1'
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1'
