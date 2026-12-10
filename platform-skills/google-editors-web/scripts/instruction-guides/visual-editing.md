@@ -135,6 +135,5 @@ ID книги. Переданный в ссылке gid должен совпа�
 
 `batch-update-presentation --input-stdin`: `presentation_url`/`presentation_id`,
 `requests`: `createSlide` и `updateSlideProperties:{objectId,fields:"isSkipped",slideProperties:{isSkipped}}`.
-`updateSlidesPosition:{slideObjectIds,insertionIndex}`: ID без повторов в
-текущем порядке, индекс до перемещения. Сверяй `batch.moveProgress`.
-После `unknown` перечитай порядок.
+`updateSlidesPosition`: ID по порядку, индекс до переноса.
+Сверяй `batch`, после `unknown` перечитай порядок.
