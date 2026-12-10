@@ -1602,7 +1602,7 @@ const backgroundFillKinds = {
   'a:blipFill': 'picture', 'a:pattFill': 'pattern', 'a:grpFill': 'group',
 };
 
-function declaredSlideBackground(root) {
+function declaredSlideBackground(root, { includeOpacity = false } = {}) {
   const surface = first(root.inner, 'p:cSld');
   const background = surface && first(surface.inner, 'p:bg');
   if (!background) return undefined;
@@ -1622,7 +1622,20 @@ function declaredSlideBackground(root) {
     }
     // The exported base color is evidence even when a tint, opacity or
     // theme mapping means another color will be displayed.
-    if (result.baseColor && children(color.inner).length) result.hasColorTransforms = true;
+    if (result.baseColor) {
+      const transforms = children(color.inner);
+      if (transforms.length) result.hasColorTransforms = true;
+      if (includeOpacity && result.baseColor.rgb) {
+        const [alpha] = transforms;
+        const opacity = alpha?.attributes.val;
+        // A single absolute alpha preserves the sRGB channels. A chain of
+        // transformations does not establish a directly exported RGB fill.
+        if (!alpha) result.opacity = 1;
+        else if (transforms.length === 1 && alpha.name === 'a:alpha' && /^(?:[0-9]{1,5}|100000)$/u.test(opacity ?? '')) {
+          result.opacity = Number(opacity) / 100_000;
+        }
+      }
+    }
   }
   return result;
 }
@@ -1654,10 +1667,13 @@ function slideSkipState(slide) {
   return show === undefined ? null : !show;
 }
 
-function exportedSlideProperties(read, slidePart, xml) {
+function exportedSlideProperties(read, slidePart, xml, { ownBackground = false } = {}) {
   const slide = first(xml, 'p:sld');
   if (!slide) invalid();
-  return { isSkipped: slideSkipState(slide), background: exportedSlideBackground(read, slidePart, slide) };
+  // The connector's PageProperties omits inherited background. Reading
+  // a direct declaration must not follow the slide's layout or master.
+  const background = ownBackground ? declaredSlideBackground(slide, { includeOpacity: true }) : exportedSlideBackground(read, slidePart, slide);
+  return { isSkipped: slideSkipState(slide), background };
 }
 
 function slideTransform(node) {
@@ -1784,10 +1800,10 @@ export function exportedSlideSkipStates(archive, expectedCount) {
   });
 }
 
-export function exportedSlidePropertiesInOrder(archive, expectedCount) {
+export function exportedSlidePropertiesInOrder(archive, expectedCount, options) {
   const read = openOfficeParts(archive);
   return completePresentationParts(read, expectedCount)
-    .map(({ file }) => exportedSlideProperties(read, file, read(file)));
+    .map(({ file }) => exportedSlideProperties(read, file, read(file), options));
 }
 
 export function exportedSlideCopyEvidenceInOrder(archive, expectedCount) {

@@ -4862,7 +4862,7 @@ test('connector presentation fields return only projected evidence from the exac
     'EDITORS_TARGET_INVALID');
 
   function fixture({ title = 'Roadmap – Google Slides', changedOrder = false, foreignFile = false, foreignSelection = false,
-    showFirst = '0', duplicatePart = false, missingPosition = false } = {}) {
+    showFirst = '0', duplicatePart = false, missingPosition = false, firstBackground, secondBackground } = {}) {
     const calls = [], orderedOffsets = [];
     let page = 'editor', serial = 0, downloads = 0;
     const identity = { state: 'ready', sessionId: 'native-presentation-fields', kind: 'trelio.browser-text/v1',
@@ -4898,15 +4898,19 @@ test('connector presentation fields return only projected evidence from the exac
       assert.equal(page, 'download');
       page = 'editor';
       const filePath = join(directory, 'fields-' + ++downloads + '.pptx');
+      const slide = (show, background) => `<p:sld${show}><p:cSld>`
+        + (background ? `<p:bg><p:bgPr>${background}</p:bgPr></p:bg>` : '')
+        + '</p:cSld></p:sld>';
       const bytes = fixtureArchive({
         'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="first"/>'
           + (missingPosition ? '' : '<p:sldId r:id="second"/>')
           + '</p:sldIdLst><p:sldSz cx="10160001" cy="5555555"/></p:presentation>',
         'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="first" Type="ooxml/slide" Target="slides/slide2.xml"/>'
           + `<Relationship Id="second" Type="ooxml/slide" Target="slides/slide${duplicatePart ? 2 : 1}.xml"/></Relationships>`,
-        'ppt/slides/slide2.xml': `<p:sld show="${showFirst}"/>`,
-        'ppt/slides/slide1.xml': '<p:sld/>',
-        // A visibility projection must not follow an unrelated background link.
+        'ppt/slides/slide2.xml': slide(` show="${showFirst}"`, firstBackground),
+        'ppt/slides/slide1.xml': slide('', secondBackground),
+        // Visibility and direct background projections must not follow an
+        // unrelated layout link, even when the slide declares no background.
         'ppt/slides/_rels/slide2.xml.rels': '<Relationships><Relationship Id="layout" Type="ooxml/slideLayout"'
           + ' Target="https://example.invalid/blocked.xml" TargetMode="External"/></Relationships>',
       });
@@ -4962,6 +4966,46 @@ test('connector presentation fields return only projected evidence from the exac
   const unknownTitle = fixture({ title: 'Roadmap – Google Presentaciones' });
   assert.equal((await run({ presentation_id: presentationId, fields: 'title' })).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal(unknownTitle.downloads, 0);
+
+  const solid = '<a:solidFill><a:srgbClr val="1234AB"/></a:solidFill>';
+  const noFill = '<a:noFill/>';
+  const backgroundInput = { presentation_url: shared, fields: 'slides(objectId,pageProperties(pageBackgroundFill))' };
+  const direct = fixture({ firstBackground: solid, secondBackground: noFill });
+  assert.deepEqual(await run(backgroundInput), { schemaVersion: 1, state: 'ready', slides: [
+    { objectId: 'native-first', pageProperties: { pageBackgroundFill: { propertyState: 'RENDERED',
+      solidFill: { color: { rgbColor: { red: 18 / 255, green: 52 / 255, blue: 171 / 255 } }, alpha: 1 } } } },
+    { objectId: 'second', pageProperties: { pageBackgroundFill: { propertyState: 'NOT_RENDERED' } } },
+  ] });
+  assert.deepEqual(direct.orderedOffsets, [0, 1, 0]);
+  assert.equal(direct.downloads, 1);
+  fixture({ secondBackground: solid });
+  assert.deepEqual(await run({ ...backgroundInput,
+    fields: 'slides(objectId,slideProperties/isSkipped,pageProperties/pageBackgroundFill/solidFill/color/rgbColor/red)' }), {
+    schemaVersion: 1, state: 'ready', slides: [
+      { objectId: 'native-first', slideProperties: { isSkipped: true } },
+      { objectId: 'second', slideProperties: { isSkipped: false },
+        pageProperties: { pageBackgroundFill: { solidFill: { color: { rgbColor: { red: 18 / 255 } } } } } },
+    ],
+  });
+  const colorWith = transform => `<a:solidFill><a:srgbClr val="1234AB">${transform}</a:srgbClr></a:solidFill>`;
+  fixture({ firstBackground: colorWith('<a:alpha val="65000"/>'), secondBackground: colorWith('<a:alpha val="0"/>') });
+  assert.deepEqual(await run(backgroundInput), { schemaVersion: 1, state: 'ready', slides: [
+    { objectId: 'native-first', pageProperties: { pageBackgroundFill: { propertyState: 'RENDERED',
+      solidFill: { color: { rgbColor: { red: 18 / 255, green: 52 / 255, blue: 171 / 255 } }, alpha: 0.65 } } } },
+    { objectId: 'second', pageProperties: { pageBackgroundFill: { propertyState: 'RENDERED',
+      solidFill: { color: { rgbColor: { red: 18 / 255, green: 52 / 255, blue: 171 / 255 } }, alpha: 0 } } } },
+  ] });
+  const transformed = colorWith('<a:alpha val="65000"/><a:tint val="50000"/>');
+  fixture({ firstBackground: transformed, secondBackground: noFill });
+  assert.equal((await run(backgroundInput)).code, 'EDITORS_UI_UNSUPPORTED');
+  fixture({ firstBackground: colorWith('<a:alpha val="100001"/>'), secondBackground: noFill });
+  assert.equal((await run(backgroundInput)).code, 'EDITORS_UI_UNSUPPORTED');
+  fixture({ firstBackground: transformed, secondBackground: noFill });
+  assert.deepEqual(await run({ ...backgroundInput, offset: 1 }), { schemaVersion: 1, state: 'ready', slides: [
+    { objectId: 'second', pageProperties: { pageBackgroundFill: { propertyState: 'NOT_RENDERED' } } },
+  ] });
+  fixture({ firstBackground: solid, changedOrder: true });
+  assert.equal((await run(backgroundInput)).code, 'EDITORS_EXPORT_UNVERIFIED');
 });
 
 test('the CLI gates exact Slides structure on the shared signed ordered reader', async t => {

@@ -284,10 +284,13 @@ function exactPresentationDeck(source, view, offset) {
     ...(anchor ? { slideReference: `${link.url}#slide=id.${anchor}` } : {}) };
 }
 
+const presentationBackgroundPath = 'slides.pageProperties.pageBackgroundFill';
 const visiblePresentationFields = ['presentationId', 'title', 'pageSize.width.magnitude', 'pageSize.width.unit',
-  'pageSize.height.magnitude', 'pageSize.height.unit', 'slides.objectId', 'slides.pageType', 'slides.slideProperties.isSkipped'];
+  'pageSize.height.magnitude', 'pageSize.height.unit', 'slides.objectId', 'slides.pageType', 'slides.slideProperties.isSkipped',
+  ...['propertyState', 'solidFill.alpha', ...['red', 'green', 'blue'].map(channel => `solidFill.color.rgbColor.${channel}`)]
+    .map(field => presentationBackgroundPath + '.' + field)];
 
-function parseResponseFields(fields, visibleFields, { expandable, unsupportedCode = 'EDITORS_UI_UNSUPPORTED' } = {}) {
+function parseResponseFields(fields, visibleFields, { expandable = [], unsupportedCode = 'EDITORS_UI_UNSUPPORTED' } = {}) {
   // Google partial responses accept both path separators and grouped
   // selectors. Resolve only the leaves the browser or a real export proves.
   if (typeof fields !== 'string' || !fields.trim()) throw new EditorFailure(unsupportedCode);
@@ -314,7 +317,7 @@ function parseResponseFields(fields, visibleFields, { expandable, unsupportedCod
         select(path + '.');
         if (tokens[index++] !== ')') invalidMask();
       } else if (visibleFields.includes(path)) selected.add(path);
-      else if (descendants.length && expandable && (path === expandable || path.startsWith(expandable + '.'))) {
+      else if (descendants.length && expandable.some(field => path === field || path.startsWith(field + '.'))) {
         descendants.forEach(leaf => selected.add(leaf));
       } else throw new EditorFailure(unsupportedCode);
       if (tokens[index] !== ',') break;
@@ -327,7 +330,7 @@ function parseResponseFields(fields, visibleFields, { expandable, unsupportedCod
 }
 
 function parsePresentationFields(fields) {
-  return parseResponseFields(fields, visiblePresentationFields, { expandable: 'pageSize' });
+  return parseResponseFields(fields, visiblePresentationFields, { expandable: ['pageSize', presentationBackgroundPath] });
 }
 
 function parseConnectorPresentation({ presentation_id: id, presentation_url: url, fields, offset, ...extra }) {
@@ -10313,11 +10316,12 @@ async function readConnectorPresentation(editor, spec, opened, orderedItems, fil
   if (selected.has('title')) result.title = confirmedPresentationTitle(editor, opened);
   const includePageSize = spec.presentationFields.some(field => field.startsWith('pageSize.'));
   const includeSkipStates = selected.has('slides.slideProperties.isSkipped');
-  const requireArchive = includePageSize || includeSkipStates;
+  const includeBackground = spec.presentationFields.some(field => field.startsWith(presentationBackgroundPath + '.'));
+  const requireArchive = includePageSize || includeSkipStates || includeBackground;
   const { order, archive: verified } = spec.includeSlideIds
     ? await readPresentationSnapshot(editor, { orderedItems, filmstripScroll, requireArchive }) : {};
-  let skipStates;
-  if (includePageSize || includeSkipStates) {
+  let skipStates, properties;
+  if (requireArchive) {
     editor.stage = 'document_read';
     const archive = verified ?? await officeExport(editor, 'pptx');
     if (includePageSize) {
@@ -10330,19 +10334,52 @@ async function readConnectorPresentation(editor, spec, opened, orderedItems, fil
       }
       result.pageSize = projected;
     }
+    if (includeBackground) properties = exportedSlidePropertiesInOrder(archive, order.total, { ownBackground: true });
     if (includeSkipStates) {
-      skipStates = exportedSlideSkipStates(archive, order.total);
+      skipStates = properties?.map(slide => slide.isSkipped) ?? exportedSlideSkipStates(archive, order.total);
       if (skipStates.includes(null)) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
     }
   }
   if (order) {
-    const { items, nextOffset } = pageExport(order.slideIds.map((objectId, index) => ({
-      ...(selected.has('slides.objectId') && { objectId }), ...(selected.has('slides.pageType') && { pageType: 'SLIDE' }),
-      ...(skipStates && { slideProperties: { isSkipped: skipStates[index] } }),
-    })), spec.offset);
+    function* slides() {
+      for (let index = spec.offset ?? 0; index < order.total; index++) {
+        const pageBackgroundFill = projectConnectorSlideBackground(properties?.[index].background, selected, editor.stage);
+        yield {
+          ...(selected.has('slides.objectId') && { objectId: order.slideIds[index] }),
+          ...(selected.has('slides.pageType') && { pageType: 'SLIDE' }),
+          ...(skipStates && { slideProperties: { isSkipped: skipStates[index] } }),
+          ...(pageBackgroundFill && { pageProperties: { pageBackgroundFill } }),
+        };
+      }
+    }
+    const { items, nextOffset } = pageExport(slides());
     result.slides = items;
-    if (nextOffset !== null) result.nextOffset = nextOffset;
+    if (nextOffset !== null) result.nextOffset = (spec.offset ?? 0) + nextOffset;
   }
+  return result;
+}
+
+function projectConnectorSlideBackground(background, selected, stage) {
+  if (!background) return undefined;
+  const result = {};
+  const wants = field => selected.has(`${presentationBackgroundPath}.${field}`);
+  if (wants('propertyState')) result.propertyState = background.kind === 'none' ? 'NOT_RENDERED' : 'RENDERED';
+  if (background.kind === 'none') return Object.keys(result).length ? result : undefined;
+  if (background.kind !== 'solid' || background.opacity === undefined) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  }
+  // The PPTX reader only attests opacity for direct sRGB, with at most one
+  // absolute alpha. Use the same evidence for the color and alpha leaves.
+  const solidFill = {};
+  const rgbColor = {};
+  for (const [index, channel] of ['red', 'green', 'blue'].entries()) {
+    if (wants(`solidFill.color.rgbColor.${channel}`)) {
+      rgbColor[channel] = parseInt(background.baseColor.rgb.slice(1 + index * 2, 3 + index * 2), 16) / 255;
+    }
+  }
+  if (Object.keys(rgbColor).length) solidFill.color = { rgbColor };
+  if (wants('solidFill.alpha')) solidFill.alpha = background.opacity;
+  if (Object.keys(solidFill).length) result.solidFill = solidFill;
   return result;
 }
 
