@@ -3743,7 +3743,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     const tableTexts = new Map([['second', 'Table cell']]);
     const toggles = [], insertions = [], moves = [], moveCommands = [], submenus = [], exportedOrders = [];
     const deletions = [], copies = [], dismissed = [], counts = { downloads: 0, menus: 0 };
-    let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, oldStates;
+    let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, marked, oldStates;
     const english = locale === 'en';
     const slideMenu = english ? 'Slide' : 'Слайд';
     const newSlide = english ? 'New slide (Ctrl+M)' : 'Новый слайд (Ctrl+M)';
@@ -3779,6 +3779,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
               orderSha256: createHash('sha256').update(JSON.stringify(stack)).digest('hex') } };
         }
         const move = movements.find(({ caption, label }) => args.controlQuery === caption || args.controlMatch?.labels?.includes(label));
+        marked = Boolean(args.controlMatch);
         seenLabel = {
           editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : args.controlQuery === 'Ctrl+M' ? newSlide : slideMenu,
           slide: move ? move.label : nestedMoveMenu && args.controlMatch?.labels?.includes(moveSubmenu) ? moveSubmenu
@@ -3821,6 +3822,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           return lostReply ? { ...identity(), state: 'error', reason: 'response_lost' } : identity();
         }
         assert.deepEqual(Object.keys(args).sort(), ['frameId', 'x', 'y']);
+        if (page === 'slide' || page === 'move-submenu') assert.equal(marked, true);
         const movement = movements.find(({ label }) => label === seenLabel);
         if ((page === 'slide' || page === 'move-submenu') && movement) {
           moves.push(selected);
@@ -3876,6 +3878,9 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
         } else if (page === 'editor' && seenLabel === slideMenu) {
           counts.menus++;
+          // The live editor acknowledged the marked top-level click without
+          // exposing any submenu items. Mutating items still require a mark.
+          if (marked) return identity();
           page = 'slide';
           if (changedSelectionAfterOpening) selected = stack.find(id => id !== selected);
         } else page = { editor: 'file', file: 'download' }[page];

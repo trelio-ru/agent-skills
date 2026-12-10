@@ -9452,6 +9452,16 @@ const slideVisibilityMenu = {
 const deleteSlideLabels = ['Delete slide', 'Удалить слайд'];
 const duplicateSlideLabels = ['Duplicate slide', 'Дублировать слайд'];
 
+async function openSlideActionMenu(editor, reference) {
+  // Opening the menu only changes the editor's visible UI. In Chromium,
+  // the marked top-level click can return ready without exposing the menu.
+  // Read its visible label on the exact slide and reserve the mark for the
+  // command that can actually change the document.
+  const menu = await editor.localized(slideVisibilityMenu.menu, 'menuitem');
+  if (menu.frame.documentReference !== reference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  await editor.click(menu);
+}
+
 async function markedSlideMenuItem(editor, labels, reference) {
   // Mark the named menu item in Chromium. The host resolves the same live
   // node again after hover before dispatching its click in this document.
@@ -9526,7 +9536,7 @@ async function observeSlideMoveLabel(editor, { labels, edge, up }, reference) {
 }
 
 async function openSlideMove(editor, reference, command) {
-  await editor.click(await markedSlideMenuItem(editor, slideVisibilityMenu.menu, reference));
+  await openSlideActionMenu(editor, reference);
   const choice = slideMoveCommands[command];
   const direct = await observeSlideMoveLabel(editor, choice, reference);
   if (direct) return direct;
@@ -9582,7 +9592,7 @@ async function changeSlideVisibility(editor, before, position, isSkipped, ordere
   editor.stage = 'slide_skip_selection';
   const reference = await selectSlideForMenu(editor, order, order.slideIds[position], orderedItems);
   editor.stage = 'slide_skip_menu';
-  await editor.click(await markedSlideMenuItem(editor, slideVisibilityMenu.menu, reference));
+  await openSlideActionMenu(editor, reference);
   const action = await markedSlideMenuItem(editor, isSkipped ? slideVisibilityMenu.skip : slideVisibilityMenu.unskip, reference);
   editor.stage = 'slide_skip_readback';
   let browser;
@@ -9611,7 +9621,7 @@ async function selectSlideMenuAction(editor, order, id, orderedItems, labels, st
   if (!order.slideIds.includes(id)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const reference = await selectSlideForMenu(editor, order, id, orderedItems);
   editor.stage = stage + '_menu';
-  await editor.click(await markedSlideMenuItem(editor, slideVisibilityMenu.menu, reference));
+  await openSlideActionMenu(editor, reference);
   // The pane can select multiple thumbnails. The order observation requires
   // a single selected slide and its exact URL even after the menu is open.
   await verifySlideSelection(editor, order, id, reference, orderedItems);
