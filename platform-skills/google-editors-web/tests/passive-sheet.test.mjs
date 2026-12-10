@@ -189,10 +189,20 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   const descriptor = JSON.parse(await readFile(join(directory,'trelio-assistant-execution.json'),'utf8'));
   const catalog = await runEditors(['commands'], {});
   assert.equal(descriptor.schemaVersion, 3);
-  // A verified address read can run in a scoped task. Granting access or
-  // sending the Google notification needs the owner's direct instruction.
-  const manualOnly = new Set(['setup', 'show-login', 'open-manual', 'disconnect', 'bulk-update-file-comments', 'share-drive-file']);
-  assert.deepEqual(descriptor.taskCommands.flat().sort(), Object.keys(catalog.commands).filter(c => !manualOnly.has(c)).sort());
+  // The host rejects the whole policy above 64 prefixes. The interactive CLI
+  // can still offer its longer catalog without admitting it to autonomous tasks.
+  const allowed = descriptor.taskCommands.flat();
+  assert.ok(allowed.length <= 64);
+  assert.equal(new Set(allowed).size, allowed.length);
+  assert.ok(allowed.every(command => Object.hasOwn(catalog.commands, command)));
+  assert.ok(descriptor.readOnlyCommands.every(([command]) => allowed.includes(command)));
+  for (const command of ['read-text', 'click', 'type-text', 'add-sheet', 'export-file', 'replace-document-text',
+    'append-sheet-rows', 'batch-update-spreadsheet']) assert.ok(allowed.includes(command), command);
+  for (const command of ['setup', 'show-login', 'open-manual', 'disconnect', 'bulk-update-file-comments',
+    'share-drive-file', 'copy-file-revision', 'convert-office-file', 'batch-update-presentation']) {
+    assert.ok(Object.hasOwn(catalog.commands, command), command);
+    assert.ok(!allowed.includes(command), command);
+  }
   // Fetch can run an explicitly requested native file export. The signed
   // read classification matches literal prefixes, so it cannot attest that
   // only the text or folder arguments ran.
