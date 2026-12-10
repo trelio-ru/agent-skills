@@ -1,3 +1,4 @@
-# The Google Editors guide travels in both copies of the signed MCP response.
-# Use the same UTF-8 bytes for the budget check on every checkout.
+# Google Editors instructions need identical UTF-8 bytes on each checkout.
+# SKILL.md counts twice in MCP, and each packaged guide has its own byte limit.
 /platform-skills/google-editors-web/SKILL.md text eol=lf
+/platform-skills/google-editors-web/scripts/instruction-guides/*.md text eol=lf
