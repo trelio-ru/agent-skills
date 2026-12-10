@@ -2648,12 +2648,16 @@ class Editor {
       if (matches.length === 1 || allowMissing && !matches.length) return { frame, item: matches[0] ?? null };
       throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
     }
-    // On large pages filter before Chromium paginates controls.
+    // On large pages filter before Chromium paginates controls. Keep the
+    // unfiltered frame for inventories and the latest observation for callers
+    // that need to tell whether a transient page state appeared meanwhile.
+    let lastFrame = frame;
     for (const label of labels) {
       const found = await this.control(labels, role, label, undefined, true);
       if (found.item) return found;
+      lastFrame = found.frame;
     }
-    if (allowMissing) return { frame, item: null };
+    if (allowMissing) return { frame, item: null, lastFrame };
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
   }
 
@@ -3528,7 +3532,9 @@ async function allSheetsButton(editor, allowMissing = false) {
   let closed = await editor.observe();
   let menu = await editor.localized(UI.allSheets, 'button', true, closed);
   for (const wait of [500, 1300, 3000, 6000]) {
-    if (menu.item || !sheetTabsLoading.test(closed.text ?? '')) break;
+    // The full page can arrive before the toast. If the controls were
+    // paginated, its appearance is recorded in the later targeted read.
+    if (menu.item || !sheetTabsLoading.test((menu.lastFrame ?? menu.frame).text ?? '')) break;
     // Sheets can overlay the bottom tab bar while opening a workbook. The
     // browser's hit test omits the covered button. Wait for a fresh view of
     // this same workbook and use only the ordinary observed control.

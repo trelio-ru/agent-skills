@@ -3296,7 +3296,10 @@ test('a failed Sheets popup resolves the one new workbook before applying its fi
   });
 });
 
-test('sheet selection waits for the real switcher when the loading toast covers the tab bar', async () => {
+for (const [label, delayedToast] of [
+  ['sheet selection waits when the loading toast covers the tab bar', false],
+  ['sheet selection waits when the loading toast appears after a paginated observation', true],
+]) test(label, async () => {
   const command = 'select-sheet';
   const sheet = 'Second sheet';
   const target = sheetUrl.replace('gid=0', 'gid=7');
@@ -3320,13 +3323,16 @@ test('sheet selection waits for the real switcher when the loading toast covers 
     if (operation === 'read-text' && !args.controlQuery && url === sheetUrl && !open) reads++;
     frameId = String(++serial);
     const loading = reads < 3;
+    // The first sheet-switcher observation can predate the toast. The
+    // paged frame triggers a targeted read after the overlay has appeared.
+    const beforeToast = delayedToast && reads === 2 && !args.controlQuery && url === sheetUrl;
     const controls = [];
     if (!loading) controls.push({ role: 'button', label: 'All sheets', x: 20, y: 30 });
     if (open) controls.push({ role: 'menuitem', label: sheet, x: 40, y: 30 });
     if (url === target) controls.push({ role: 'option', label: sheet, selected: true, x: 40, y: 30 });
     return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'native-account', frameId,
-      documentReference: url, title: 'Source - Google Sheets', text: loading ? 'Подождите...' : '',
-      scanLimited: false, nextControlsOffset: null,
+      documentReference: url, title: 'Source - Google Sheets', text: loading && !beforeToast ? 'Подождите...' : '',
+      scanLimited: false, nextControlsOffset: beforeToast ? 120 : null,
       controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)) };
   };
   assert.deepEqual(await executeWorkflow(command, parser(command, { url: sheetUrl, sheet }), perform), { sheet, url: target });
