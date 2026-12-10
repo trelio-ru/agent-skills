@@ -2639,10 +2639,10 @@ class Editor {
     return { frame, item: controls[0] ?? null };
   }
 
-  async localized(labels, role, allowMissing = false) {
+  async localized(labels, role, allowMissing = false, initialFrame) {
     // Both translations describe the same control. Prefer the visible match
     // in the actual frame, irrespective of the file's title or UI language.
-    const frame = await this.observe();
+    const frame = initialFrame ?? await this.observe();
     const matches = frame.controls.filter(item => role === item.role && labels.includes(item.label));
     if (!frame.scanLimited && frame.nextControlsOffset === null) {
       if (matches.length === 1 || allowMissing && !matches.length) return { frame, item: matches[0] ?? null };
@@ -3532,12 +3532,14 @@ async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {})
       || before.controls.some(item => item.role === 'menuitem' && item.label === sheet)) {
     throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
   }
-  const menu = await editor.localized(UI.allSheets, 'button', allowMissingMenuItem);
+  const closed = await editor.observe();
+  const menu = await editor.localized(UI.allSheets, 'button', allowMissingMenuItem, closed);
   if (!menu.item) return null;
   await editor.click(menu);
   let target;
   try {
-    target = await editor.control([sheet], 'menuitem', sheet, undefined, allowMissingMenuItem);
+    target = await editor.control([sheet], 'menuitem', sheet, undefined, true);
+    if (!target.item) target = await findScrolledSheetMenuItem(editor, sheet, closed, target.frame);
   } catch (error) {
     // Opening the sheet menu is local UI state. Close it on the original
     // file so the visual fallback can inspect the tabs instead of guessing.
@@ -3545,8 +3547,10 @@ async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {})
     await editor.call('key', { frameId: frame.frameId, key: 'Escape' });
     throw error;
   }
-  if (!target.item) {
-    await editor.call('key', { frameId: target.frame.frameId, key: 'Escape' });
+  if (!target) {
+    const frame = await editor.observe();
+    await editor.call('key', { frameId: frame.frameId, key: 'Escape' });
+    if (!allowMissingMenuItem) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
     return null;
   }
   await editor.click(target);
@@ -3721,26 +3725,69 @@ async function duplicateSheetInNewSpreadsheet(editor, spec) {
   }
 }
 
+const sheetMenuItemIdentity = item => JSON.stringify([item.label, item.x, item.y]);
+
+async function readVisibleMenuItems(editor) {
+  let offset = 0;
+  const entries = [];
+  do {
+    const frame = await editor.observe({ controlOffset: offset });
+    if (frame.scanLimited) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    entries.push(...frame.controls.filter(control => control.role === 'menuitem'));
+    offset = frame.nextControlsOffset;
+  } while (offset !== null);
+  return entries;
+}
+
+async function findScrolledSheetMenuItem(editor, sheet, closed, unmatched) {
+  let baseline = closed.controls.filter(item => item.role === 'menuitem');
+  if (closed.scanLimited || closed.nextControlsOffset !== null) {
+    // The usual targeted read can use the first frame directly. If it
+    // only covered a page of controls, reopen the chooser after collecting
+    // the complete closed-menu baseline used to identify its rows.
+    await editor.call('key', { frameId: unmatched.frameId, key: 'Escape' });
+    baseline = await readVisibleMenuItems(editor);
+    await editor.click(await editor.localized(UI.allSheets, 'button'));
+  }
+  const original = new Set(baseline.map(sheetMenuItemIdentity));
+  const sameItem = item => candidate => sheetMenuItemIdentity(candidate) === sheetMenuItemIdentity(item);
+  const readWindow = async () => (await readVisibleMenuItems(editor))
+    .filter(item => !original.has(sheetMenuItemIdentity(item))).sort((a, b) => a.y - b.y);
+  // The chooser only exposes hit-testable rows. Locate a visible menu
+  // item for the wheel and use overlapping views so a sheet between two
+  // positions cannot be skipped. The chooser may open at the active sheet.
+  let visible = await readWindow();
+  for (const direction of [1, -1]) {
+    const visited = new Set();
+    while (visible.length) {
+      const target = visible.find(item => item.label === sheet);
+      if (target) {
+        const fresh = await editor.control([sheet], 'menuitem', sheet);
+        if (!sameItem(target)(fresh.item)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+        return fresh;
+      }
+      const signature = JSON.stringify(visible.map(sheetMenuItemIdentity));
+      const distance = Math.floor((visible.at(-1).y - visible[0].y) * 0.8);
+      if (distance < 1 || visited.has(signature)) break;
+      visited.add(signature);
+      const middle = visible[Math.floor(visible.length / 2)];
+      const wheel = await editor.control([middle.label], 'menuitem', middle.label, sameItem(middle));
+      await editor.call('scroll', { frameId: wheel.frame.frameId, x: wheel.item.x, y: wheel.item.y,
+        deltaY: direction * distance });
+      visible = await readWindow();
+    }
+  }
+  return null;
+}
+
 async function listSheetMenuNames(editor) {
-  const readMenus = async () => {
-    let offset = 0;
-    const entries = [];
-    do {
-      const frame = await editor.observe({ controlOffset: offset });
-      if (frame.scanLimited) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-      entries.push(...frame.controls.filter(control => control.role === 'menuitem'));
-      offset = frame.nextControlsOffset;
-    } while (offset !== null);
-    return entries;
-  };
-  const identity = item => JSON.stringify([item.label, item.x, item.y]);
-  const original = new Set((await readMenus()).map(identity));
+  const original = new Set((await readVisibleMenuItems(editor)).map(sheetMenuItemIdentity));
   await editor.click(await editor.localized(UI.allSheets, 'button'));
   let names;
   try {
     // Keep only controls that appeared with the All sheets menu. Toolbar
     // menus stay present in both frames and can have the same visible names.
-    names = (await readMenus()).filter(item => !original.has(identity(item))).map(item => item.label);
+    names = (await readVisibleMenuItems(editor)).filter(item => !original.has(sheetMenuItemIdentity(item))).map(item => item.label);
   } finally {
     const frame = await editor.observe();
     await editor.call('key', { frameId: frame.frameId, key: 'Escape' });

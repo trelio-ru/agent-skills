@@ -127,8 +127,8 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
   await writeFile(hiddenFirstPath, hiddenFirst);
   const command = 'read-sheet-range';
   const execute = (args, { showSelected = true, changeAfter = false, changeAfterCsv = false, actions = [],
-    firstHidden = false } = {}) => {
-    let view = 'editor', serial = 0, address = url, active = 'Current';
+    firstHidden = false, revealAt } = {}) => {
+    let view = 'editor', serial = 0, address = url, active = 'Current', revealed = false;
     const identity = () => ({ state: 'ready', reason: 'none', sessionId: 'native-test', documentReference: address });
     const controls = {
       editor: [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'All sheets', role: 'button', x: 4 }],
@@ -141,10 +141,20 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
       if (op === 'navigate') return identity();
       if (op === 'read-text') return { ...identity(), frameId: String(++serial), kind: 'trelio.browser-text/v1',
         title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null,
-        controls: [...controls[view], ...(view === 'editor' && showSelected
+        controls: [...(view === 'tabs' && revealAt !== undefined && !revealed
+          ? [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'Current', role: 'menuitem', x: 7, y: 30 },
+            { label: 'Midway', role: 'menuitem', x: 7, y: 60 }] : controls[view]), ...(view === 'editor' && showSelected
           ? [{ label: active, role: 'option', selected: true }] : [])]
-          .filter(item => !params.controlQuery || item.label.includes(params.controlQuery)).map(item => ({ ...item, y: 1 })) };
+          .filter(item => !params.controlQuery || item.label.includes(params.controlQuery)).map(item => ({ y: 1, ...item })) };
       assert.equal(params.frameId, String(serial));
+      if (op === 'scroll') {
+        assert.equal(view, 'tabs');
+        assert.equal(params.x, 7, 'wheel only over a chooser row, not the File menu');
+        const direction = Math.sign(params.deltaY);
+        actions.push('scroll:' + direction);
+        revealed = direction === revealAt;
+        return identity();
+      }
       if (op === 'click') {
         if (view === 'tabs' && params.x === 5) {
           actions.push('select:First');
@@ -230,6 +240,13 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
   assert.deepEqual(await execute({ url, range: 'First', sheet_name: 'First' }), {
     sheet: 'First', range: 'First', resolvedRange: 'A2', representation: 'displayed_values', values: [['99']],
   });
+  for (const revealAt of [1, -1]) {
+    const actions = [];
+    assert.deepEqual(await execute({ url, range: 'First', sheet_name: 'First' }, { revealAt, actions }), {
+      sheet: 'First', range: 'First', resolvedRange: 'A2', representation: 'displayed_values', values: [['99']],
+    });
+    assert.deepEqual(actions, ['xlsx', 'scroll:1', ...(revealAt < 0 ? ['scroll:-1'] : []), 'select:First', 'csv:First']);
+  }
   assert.deepEqual((await execute({ ...active, range: 'Current', sheet_name: 'First' })).values, [[99]]);
   assert.deepEqual((await execute({ ...active, range: 'Starting_At_Two' })).values,
     [[7, '=A2+3', '001', '', false], ['', '', '', '', ''], ['', '', 'tail', '', '']]);
