@@ -293,7 +293,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const embeddedText = !guest && host.VISUAL_EMBEDDED_TEXT_API === 'trelio.visual-embedded-text/v1';
     const embeddedInput = !guest && host.VISUAL_EMBEDDED_CONTROL_INPUT_API === 'trelio.visual-embedded-control-input/v1';
     const pdfFormDownload = originalAttachment && host.VISUAL_PDF_FORM_DOWNLOAD_API === 'trelio.visual-pdf-form-download/v1';
-    const preparedAttachment = originalAttachment && host.VISUAL_PREPARED_ATTACHMENT_API === 'trelio.visual-prepared-attachment/v1';
+    // The Drive preparation hop needs ordinary navigation to its authenticated
+    // download origin. Guests keep their restricted navigation and use native
+    // export receipts without that account-only preparation.
+    const preparedAttachment = !guest && originalAttachment
+      && host.VISUAL_PREPARED_ATTACHMENT_API === 'trelio.visual-prepared-attachment/v1';
     const revisionHistory = !guest && host.VISUAL_LIST_FIELDS_API === 'trelio.visual-list-fields/v1';
     const driveRootPicker = !guest && host.VISUAL_EMBEDDED_BUTTON_API === 'trelio.visual-embedded-button/v1';
     const baseFields = tablePaste ? fieldCheckPolicy

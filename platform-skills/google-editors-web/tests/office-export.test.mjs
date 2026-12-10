@@ -5080,12 +5080,12 @@ test('the CLI gates exact Slides structure on the shared signed ordered reader',
   t.after(() => rm(directory, { recursive: true, force: true }));
   const baseMarkers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
   const marker = name => `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`;
-  const run = async (label, capabilities, input, command = 'read-presentation-structure', referenceVersion = 1) => {
+  const run = async (label, capabilities, input, command = 'read-presentation-structure', referenceVersion = 1, guest = false) => {
     const file = join(directory, label + '.mjs');
     const source = `
       export const calls = [];
-      export function runVisualSession({ operation, args, referenceRoutes, attachmentFilePolicy }) {
-        calls.push({ operation, args, referenceRoutes, attachmentFilePolicy });
+      export function runVisualSession({ operation, args, referenceRoutes, attachmentFilePolicy, externalNavigation }) {
+        calls.push({ operation, args, referenceRoutes, attachmentFilePolicy, externalNavigation });
         const identity = { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'slide-cli',
           documentReference: '${presentationUrl}#slide=id.second', title: '', text: '', controls: [],
           nextControlsOffset: null, scanLimited: false };
@@ -5098,6 +5098,7 @@ test('the CLI gates exact Slides structure on the shared signed ordered reader',
     const module = pathToFileURL(file);
     const result = await runEditors([command, '--spec', JSON.stringify(input)], {
       TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: module.href,
+      ...(guest && { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' }),
     });
     return { result, calls: (await import(module)).calls };
   };
@@ -5131,6 +5132,11 @@ test('the CLI gates exact Slides structure on the shared signed ordered reader',
   assert.equal(routes.get('/spreadsheets/d/').selector.name, 'gid');
   assert.equal(routes.get('/spreadsheets/d/').pdfForm.redirectDomain, 'googleusercontent.com');
   assert.equal(declared.calls.at(-1).attachmentFilePolicy.preparation.path, '/auth_warmup');
+  const guest = await run('guest-reference', ['ORDERED_ITEMS', 'ATTACHMENT_FILE', 'PREPARED_ATTACHMENT'],
+    exact, 'read-presentation-structure', 2, true);
+  assert.equal(guest.calls[0].operation, 'navigate');
+  assert.equal(guest.calls[0].externalNavigation, false);
+  assert.deepEqual(guest.calls[0].attachmentFilePolicy, { origins: [] });
   const numbered = await run('numbered-filmstrip', ['SLIDE_REFERENCE', 'ORDERED_ITEMS', 'ORDERED_NUMBER'], exact);
   assert.deepEqual(numbered.calls.at(-1).referenceRoutes.find(route => route.selector === 'slide').orderedItems,
     { ...slideRoute.orderedItems, orderByNumber: true });
