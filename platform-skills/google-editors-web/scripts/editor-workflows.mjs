@@ -3522,6 +3522,24 @@ async function addSheet(editor) {
   }
 }
 
+const sheetTabsLoading = /^(?:Подождите|Please wait)(?:[.!… ]*)$/imu;
+
+async function allSheetsButton(editor, allowMissing = false) {
+  let closed = await editor.observe();
+  let menu = await editor.localized(UI.allSheets, 'button', true, closed);
+  for (const wait of [500, 1300, 3000, 6000]) {
+    if (menu.item || !sheetTabsLoading.test(closed.text ?? '')) break;
+    // Sheets can overlay the bottom tab bar while opening a workbook. The
+    // browser's hit test omits the covered button. Wait for a fresh view of
+    // this same workbook and use only the ordinary observed control.
+    await delay(wait);
+    closed = await editor.observe();
+    menu = await editor.localized(UI.allSheets, 'button', true, closed);
+  }
+  if (!menu.item && !allowMissing) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  return { ...menu, closed };
+}
+
 async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {}) {
   editor.requireActiveSheet();
   // Google exposes menu items across the whole page. Select only an item that
@@ -3535,8 +3553,8 @@ async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {})
       || before.controls.some(item => item.role === 'menuitem' && item.label === sheet)) {
     throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
   }
-  const closed = await editor.observe();
-  const menu = await editor.localized(UI.allSheets, 'button', allowMissingMenuItem, closed);
+  const menu = await allSheetsButton(editor, allowMissingMenuItem);
+  const { closed } = menu;
   if (!menu.item) return null;
   await editor.click(menu);
   let target;
@@ -3750,7 +3768,7 @@ async function findScrolledSheetMenuItem(editor, sheet, closed, unmatched) {
     // the complete closed-menu baseline used to identify its rows.
     await editor.call('key', { frameId: unmatched.frameId, key: 'Escape' });
     baseline = await readVisibleMenuItems(editor);
-    await editor.click(await editor.localized(UI.allSheets, 'button'));
+    await editor.click(await allSheetsButton(editor));
   }
   const original = new Set(baseline.map(sheetMenuItemIdentity));
   const sameItem = item => candidate => sheetMenuItemIdentity(candidate) === sheetMenuItemIdentity(item);
@@ -3785,7 +3803,7 @@ async function findScrolledSheetMenuItem(editor, sheet, closed, unmatched) {
 
 async function listSheetMenuNames(editor) {
   const original = new Set((await readVisibleMenuItems(editor)).map(sheetMenuItemIdentity));
-  await editor.click(await editor.localized(UI.allSheets, 'button'));
+  await editor.click(await allSheetsButton(editor));
   let names;
   try {
     // Keep only controls that appeared with the All sheets menu. Toolbar
@@ -3887,6 +3905,7 @@ async function copySheetToSpreadsheet(editor, spec) {
   const target = sameBook ? editor : new Editor(editor.perform, spec.destination, editor.platform, false);
   target.stage = 'sheet_destination_baseline';
   const initial = await target.openExactEditor(!sameBook);
+  target.requireActiveSheet();
   const title = visibleEditorTitle(initial.title, 'spreadsheets');
   const before = await listSheetMenuNames(target);
   const former = target.url;
@@ -3931,13 +3950,14 @@ async function copySheetToSpreadsheet(editor, spec) {
       await target.openExactEditor();
     } else {
       try { await openSheetCopyResult(editor); } catch { /* The destination already has an exact ID. */ }
-      // Google may report the prior active gid in the Open link. Use the
-      // same destination reference and compare its tab inventory instead.
-      target.url = spec.pickerUrl;
-      const navigation = new URL(spec.destination.navigationUrl ?? target.url);
-      navigation.hash = '';
+      // All sheets can omit the active tab. Compare both inventories
+      // from the same existing gid, which still exists after copying.
+      // The Open link can choose a different active tab in this book.
+      target.url = former;
+      const navigation = new URL(spec.destination.navigationUrl ?? former);
+      navigation.hash = new URL(former).hash;
       target.navigationUrl = navigation.href;
-      await target.openExactEditor(true);
+      await target.openExactEditor();
     }
     const after = await listSheetMenuNames(target);
     const added = after.filter(name => !before.includes(name));

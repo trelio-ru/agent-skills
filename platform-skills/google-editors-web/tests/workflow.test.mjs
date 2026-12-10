@@ -3296,6 +3296,43 @@ test('a failed Sheets popup resolves the one new workbook before applying its fi
   });
 });
 
+test('sheet selection waits for the real switcher when the loading toast covers the tab bar', async () => {
+  const command = 'select-sheet';
+  const sheet = 'Second sheet';
+  const target = sheetUrl.replace('gid=0', 'gid=7');
+  let url = sheetUrl, open = false, reads = 0, serial = 0, frameId;
+  const clicks = [];
+  const perform = async (operation, args) => {
+    if (operation === 'click') {
+      assert.equal(args.frameId, frameId);
+      clicks.push(args.x);
+      if (args.x === 20) {
+        assert(reads >= 3);
+        open = true;
+      } else {
+        assert.equal(args.x, 40);
+        assert.equal(open, true);
+        url = target;
+        open = false;
+      }
+    } else if (operation === 'navigate') assert.equal(args.url, sheetUrl);
+    else assert.equal(operation, 'read-text');
+    if (operation === 'read-text' && !args.controlQuery && url === sheetUrl && !open) reads++;
+    frameId = String(++serial);
+    const loading = reads < 3;
+    const controls = [];
+    if (!loading) controls.push({ role: 'button', label: 'All sheets', x: 20, y: 30 });
+    if (open) controls.push({ role: 'menuitem', label: sheet, x: 40, y: 30 });
+    if (url === target) controls.push({ role: 'option', label: sheet, selected: true, x: 40, y: 30 });
+    return { state: 'ready', kind: 'trelio.browser-text/v1', sessionId: 'native-account', frameId,
+      documentReference: url, title: 'Source - Google Sheets', text: loading ? 'Подождите...' : '',
+      scanLimited: false, nextControlsOffset: null,
+      controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)) };
+  };
+  assert.deepEqual(await executeWorkflow(command, parser(command, { url: sheetUrl, sheet }), perform), { sheet, url: target });
+  assert.deepEqual(clicks, [20, 40]);
+});
+
 test('one-sheet copy uses the active gid and renames only the copied tab', async () => {
   const command = 'duplicate-sheet-in-new-spreadsheet';
   const source = sheetUrl.replace('gid=0', 'gid=7');
@@ -3403,11 +3440,12 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
     assert.throws(() => parser(command, { ...native, ...extra }), /EDITORS_SPEC_INVALID/u);
   }
 
-  for (const [label, verified, autoSelected, refuseFirstClick = false] of [
+  for (const [label, verified, autoSelected, refuseFirstClick = false, opensNewTab = false] of [
     ['explicit selection', true, false],
     ['automatic selection with the Russian button name', true, true],
     ['new observation after a proven refusal before dispatch', true, true, true],
     ['mismatched picker field', false, false],
+    ['the picker opens the copy and the menu omits the active tab', true, false, false, true],
   ]) await t.test(label, async () => {
     let url = old, page = 'book', input = '', created = 0, selected = 0, serial = 0, frameId, actions;
     let selectedPanelReads = 0, searchAttempts = 0, insertAttempts = 0;
@@ -3427,8 +3465,11 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
         if (created) add('button', 'Copy of Source tab', () => { url = newTab; });
       }
       if (page === 'allSheets') {
-        add('menuitem', 'Original tab');
-        if (created) add('menuitem', 'Copy of Source tab', () => { url = newTab; page = 'book'; });
+        if (!opensNewTab || url === newTab) add('menuitem', 'Original tab');
+        if (opensNewTab) add('menuitem', 'Neighbor tab');
+        if (created && (!opensNewTab || url !== newTab)) {
+          add('menuitem', 'Copy of Source tab', () => { url = newTab; page = 'book'; });
+        }
       }
       if (page === 'sheetMenu') add('menuitem', 'Copy to… ►', () => { page = 'copyChoice'; });
       if (page === 'copyChoice') add('menuitem', 'Existing spreadsheet', () => { page = 'picker'; });
@@ -3444,7 +3485,7 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
           });
         }
       }
-      if (page === 'copied') add('button', 'Open', () => { url = old; page = 'book'; });
+      if (page === 'copied') add('button', 'Open', () => { url = opensNewTab ? newTab : old; page = 'book'; });
       frameId = 'picker-frame-' + ++serial;
       return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: owner, frameId, documentReference: url,
         title: (url === sheetUrl ? 'Source book' : 'Destination book') + ' - Google Sheets',
@@ -3455,8 +3496,8 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
     };
     const perform = async (operation, args) => {
       if (operation === 'navigate') {
-        assert.ok([book, sheetUrl].includes(args.url));
-        url = args.url === book ? old : sheetUrl;
+        assert.ok([book, old, sheetUrl].includes(args.url));
+        url = args.url === book ? (opensNewTab && created ? newTab : old) : args.url;
         page = 'book';
       } else if (['click', 'key', 'type-text'].includes(operation)) {
         assert.equal(args.frameId, frameId);
