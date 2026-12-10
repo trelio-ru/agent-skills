@@ -547,20 +547,26 @@ test('Sheets connector batches bind the native gid and stop after verified write
       range: { sheetId: 0, endRowIndex: 2, endColumnIndex: 1 }, rows: [{ values: [value({ formulaValue: '=A1+1' }), {}] }] } }] },
   ]) assert.throws(() => parse(invalid), { code: 'EDITORS_SPEC_INVALID' });
 
-  const legacyRows = Array.from({ length: 680 }, (_, row) => ({ values: Array.from({ length: 11 }, (_, column) =>
-    value({ stringValue: `${row + 1}.${column + 1}` })) }));
-  const bulkPlan = parse({ ...input, requests: [{ appendCells: { sheetId: 0, fields, rows: legacyRows } }] });
-  assert.equal(bulkPlan.steps[0].spec.rows.length * bulkPlan.steps[0].spec.rows[0].length, 7480);
+  const bulkRows = Array.from({ length: 680 }, (_, row) => Array.from({ length: 11 }, (_, column) =>
+    `${row + 1}.${column + 1}`));
+  bulkRows[0][0] = '001';
+  bulkRows[340][4] = 'line 1\nline 2';
+  bulkRows[679][10] = '=literal';
+  const bulkRequest = { appendCells: { sheetId: 0, fields,
+    rows: bulkRows.map(row => ({ values: row.map(stringValue => value({ stringValue })) })) } };
 
   const directory = await mkdtemp(join(tmpdir(), 'sheet-ordered-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const mode of ['ok', 'concurrent_before', 'concurrent_after', 'inside_style_changed',
-    'wrong_gid', 'wrong_second_gid', 'merged_target']) await t.test(mode, async () => {
+    'wrong_gid', 'wrong_second_gid', 'merged_target', 'bulk_ok', 'bulk_tail_changed',
+    'bulk_prior_changed', 'bulk_neighbor_changed']) await t.test(mode, async () => {
+    const bulk = mode.startsWith('bulk_');
     const identity = { state: 'ready', sessionId: 'ordered-batch-owner',
       documentReference: mode === 'wrong_gid' ? url.replace('=0', '=4') : url };
     const nameBox = 'Sheet address', button = 'Bold (Ctrl+B)';
     let serial = 0, frameId, menu = 'editor', address = 'A1', selected = 'A1', downloads = 0;
     let pastes = 0, clicks = 0, external = false;
+    let pastedRows;
     const filePath = join(directory, mode + '.xlsx');
     const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
     const views = {
@@ -601,6 +607,16 @@ test('Sheets connector batches bind the native gid and stop after verified write
       if (op === 'type-text') { address = args.text; return identity; }
       if (op === 'paste-table') {
         pastes++;
+        if (bulk) {
+          assert.equal(selected, 'A1129');
+          // Build the next XLSX from the actual clipboard values. A fixture
+          // that always exports the requested values cannot catch a broken paste.
+          const observedRows = Array.from(args.html.matchAll(/<tr>(.*?)<\/tr>/gu), ([, row]) =>
+            Array.from(row.matchAll(/<td data-sheets-value='([^']+)'>/gu), ([, data]) => JSON.parse(data)));
+          assert.deepEqual(observedRows, bulkRows.map(row => row.map(cell => ({ 1: 2, 2: cell }))));
+          pastedRows = observedRows.map(row => row.map(cell => cell[2]));
+          return identity;
+        }
         assert.equal(selected, pastes === 1 ? 'A2' : 'B2');
         if (pastes === 1) assert.match(args.html, /data-sheets-value='[^']+'>11<\/td><td data-sheets-value='[^']+'>TRUE<\/td>/u);
         else assert.match(args.html, /<td>=A2\+1<\/td>/u);
@@ -611,9 +627,21 @@ test('Sheets connector batches bind the native gid and stop after verified write
       menu = 'editor';
       downloads++;
       if (mode === 'concurrent_before' && downloads === 4) external = true;
-      const neighbor = mode === 'concurrent_after' && pastes >= 2 ? 31 : 30;
+      const neighborChanged = mode === 'concurrent_after' && pastes >= 2 || mode === 'bulk_neighbor_changed' && pastedRows;
+      const neighbor = neighborChanged ? 31 : 30;
       const newBold = mode === 'inside_style_changed' ? 1 : 0;
-      const added = pastes ? `<row><c r="A2" s="${clicks ? 1 : 0}"><v>11</v></c>`
+      const before = bulk ? Array.from({ length: 1127 }, (_, index) => {
+        const row = index + 1;
+        const cell = row === 1 && mode === 'bulk_prior_changed' && pastedRows ? -1 : row;
+        return `<row r="${row}"><c r="A${row}"><v>${cell}</v></c></row>`;
+      }).join('') + '<row r="1128"><c r="A1128" t="str"><f>""</f><v></v></c></row>' : '<row><c r="A1"><v>7</v></c></row>';
+      const added = bulk ? (pastedRows ?? []).map((cells, index) => {
+        const row = 1129 + index;
+        return `<row r="${row}">` + cells.map((cell, column) => {
+          const stored = mode === 'bulk_tail_changed' && row === 1808 && column === 10 ? '=wrong' : cell;
+          return `<c r="${String.fromCharCode(65 + column)}${row}" t="inlineStr"><is><t xml:space="preserve">${stored}</t></is></c>`;
+        }).join('') + '</row>';
+      }).join('') : pastes ? `<row><c r="A2" s="${clicks ? 1 : 0}"><v>11</v></c>`
         + (pastes === 1 ? '<c r="B2" t="b"><v>1</v></c>' : `<c r="B2" s="${newBold}"><f>A2+1</f><v>12</v></c>`) + '</row>' : '';
       const bytes = fixtureArchive({
         'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="rows"/><sheet name="Other" r:id="other"/></sheets></workbook>',
@@ -621,7 +649,7 @@ test('Sheets connector batches bind the native gid and stop after verified write
           + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
         'xl/styles.xml': '<styleSheet><fonts><font><name val="Arial"/></font><font><name val="Arial"/><b/></font></fonts>'
           + '<cellXfs><xf numFmtId="0" fontId="0"/><xf numFmtId="0" fontId="1"/></cellXfs></styleSheet>',
-        'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c></row>' + added
+        'xl/worksheets/sheet1.xml': '<worksheet><sheetData>' + before + added
           + (external ? '<row><c r="A4"><v>901</v></c></row>' : '') + '</sheetData>'
           + (mode === 'merged_target' ? '<mergeCells><mergeCell ref="A2:B2"/></mergeCells>' : '') + '</worksheet>',
         'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row><c r="A1"><v>${neighbor}</v></c></row></sheetData></worksheet>`,
@@ -631,10 +659,23 @@ test('Sheets connector batches bind the native gid and stop after verified write
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
         sha256: createHash('sha256').update(bytes).digest('hex') };
     };
-    const request = mode === 'wrong_second_gid' ? parse({ ...input, requests: [requests[0],
-      { updateCells: { ...requests[1].updateCells, start: { ...requests[1].updateCells.start, sheetId: 44 } } }, requests[2]] }) : plan;
+    let request = plan;
+    if (bulk) request = parse({ ...input, requests: [bulkRequest] });
+    if (mode === 'wrong_second_gid') request = parse({ ...input, requests: [requests[0],
+      { updateCells: { ...requests[1].updateCells, start: { ...requests[1].updateCells.start, sheetId: 44 } } }, requests[2]] });
     const result = executeWorkflow(command, request, perform);
-    if (mode === 'ok') {
+    if (bulk) {
+      if (mode === 'bulk_ok') {
+        assert.deepEqual((await result).batch, { requested: 1, verified: 1, applied: 1, steps: [
+          { request: 'appendCells', sheetId: 0, range: 'A1129:K1808', outcome: 'verified' },
+        ] });
+      } else {
+        await assert.rejects(result, error => error.code === 'EDITORS_ACTION_UNKNOWN' && error.outcome === 'unknown'
+          && error.batch.verified === 0 && error.batch.stoppedAt === 1);
+      }
+      assert.equal(pastes, 1);
+      assert.deepEqual(pastedRows, bulkRows);
+    } else if (mode === 'ok') {
       assert.deepEqual((await result).batch, { requested: 3, verified: 3, applied: 3, steps: [
         { request: 'appendCells', sheetId: 0, range: 'A2:B2', outcome: 'verified' },
         { request: 'updateCells', sheetId: 0, range: 'B2', outcome: 'verified' },
