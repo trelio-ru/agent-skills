@@ -284,7 +284,7 @@ function worksheetThreadKeys(read, part, relationship, bounds) {
   return keys;
 }
 
-function worksheetCellAnnotations(read, part, worksheet, bounds, { includeHyperlinks }) {
+function worksheetCellAnnotations(read, part, worksheet, bounds, { includeNotes, includeHyperlinks }) {
   const annotations = new Map();
   const links = includeHyperlinks ? nodes(first(worksheet.inner, 'hyperlinks')?.inner ?? '', 'hyperlink') : [];
   const relationshipPart = posix.join(posix.dirname(part), '_rels', posix.basename(part) + '.rels');
@@ -294,10 +294,10 @@ function worksheetCellAnnotations(read, part, worksheet, bounds, { includeHyperl
     const root = first(read(relationshipPart), 'Relationships');
     if (!root) invalid();
     for (const { attributes: relation } of nodes(root.inner, 'Relationship')) {
-      if (relation.Type?.endsWith('/comments')) {
+      if (includeNotes && relation.Type?.endsWith('/comments')) {
         if (commentsPart) invalid();
         commentsPart = worksheetAnnotationTarget(part, relation);
-      } else if (relation.Type === threadedCommentRelationship) {
+      } else if (includeNotes && relation.Type === threadedCommentRelationship) {
         if (threadRelationship) invalid();
         threadRelationship = relation;
       } else if (includeHyperlinks && relation.Type?.endsWith('/hyperlink')) {
@@ -419,10 +419,16 @@ function sheetLiteralValue(value) {
 }
 
 function selectedCellData(item, fields, displayed) {
-  const { cell, note, formula, error, value, userEnteredFormat } = item;
+  const { cell, note, hyperlink, formula, error, value, userEnteredFormat } = item;
   const result = { cell };
   if (displayed !== undefined) result.formattedValue = displayed;
   if (fields.has('note') && note !== undefined) result.note = note;
+  if (fields.has('hyperlink') && hyperlink) {
+    // An Office location, including one attached to an external relationship,
+    // cannot establish the single URL exposed by Google Sheets.
+    if (!hyperlink.target || hyperlink.location !== undefined) throw Error('EDITORS_EXPORT_UNVERIFIED');
+    result.hyperlink = hyperlink.target;
+  }
   if (fields.has('userEnteredFormat') && userEnteredFormat) result.userEnteredFormat = userEnteredFormat;
   if (fields.has('userEnteredValue')) {
     if (typeof formula === 'string') result.userEnteredValue = { formulaValue: formula };
@@ -747,11 +753,14 @@ function worksheetColumnStyles(worksheet, { startColumn, endColumn }) {
 }
 
 function* sheetCells(read, part, worksheet, range, {
-  includeAnnotations = false, includeValidation = false, includeFormatting = false, cellFields, displayedRanges, ...rangeOptions
+  includeAnnotations = false, includeValidation = false, includeFormatting = false, cellFields, displayedRanges,
+  annotationFields = cellFields, ...rangeOptions
 } = {}) {
   const bounds = parseRange(range, rangeOptions);
-  const includeNotes = cellFields ? cellFields.has('note') : includeAnnotations;
-  const annotations = includeNotes ? worksheetCellAnnotations(read, part, worksheet, bounds, { includeHyperlinks: !cellFields }) : undefined;
+  const includeNotes = annotationFields ? annotationFields.has('note') : includeAnnotations;
+  const includeHyperlinks = annotationFields ? annotationFields.has('hyperlink') : includeAnnotations;
+  const annotations = includeNotes || includeHyperlinks
+    ? worksheetCellAnnotations(read, part, worksheet, bounds, { includeNotes, includeHyperlinks }) : undefined;
   const annotatedEntries = annotations ? [] : undefined;
   const includeValues = !cellFields || cellFields.has('userEnteredValue');
   const includeEffective = cellFields?.has('effectiveValue');
@@ -788,8 +797,8 @@ function* sheetCells(read, part, worksheet, range, {
   const seen = new Set();
   const rows = first(worksheet.inner, 'sheetData')?.inner ?? '';
   const readFormula = worksheetFormulaReader(rows);
-  // A note-only mask can use the separate comments part directly, including
-  // addresses with no worksheet cell record at all.
+  // An annotation-only mask can use comments and hyperlink relationships
+  // directly, including addresses with no worksheet cell record.
   const includeCellRecords = includeValues || includeEffective || includeDisplay || includeEnteredFormat;
   const followers = cellFields && includeCellRecords ? arrayFormulaFollowers(rows, bounds) : undefined;
   for (const row of includeCellRecords ? nodes(rows, 'row') : []) {

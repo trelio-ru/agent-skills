@@ -5495,7 +5495,7 @@ test('XLSX legacy placeholders require the same worksheet, cell and threaded aut
   assert.throws(() => [...exportedSheetCells(unsafe, 'One', 'A1', options)], /EDITORS_OFFICE_EXPORT_INVALID/u);
 });
 
-test('the packaged Sheets CellData mask selects entered values, formats and notes before pagination', async t => {
+test('the packaged Sheets CellData mask selects fields before pagination', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editor-sheet-cell-mask-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
@@ -5536,7 +5536,7 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
       + '<row r="5" s="1" customFormat="1"><c r="A5" s="1"/><c r="B5" s="3"/></row>'
       + '<row r="6"><c r="A6" s="0"/><c r="B6" s="4"/><c r="C6" s="5"/></row></sheetData>'
       + '<conditionalFormatting sqref="D2"><cfRule type="expression" dxfId="0"><formula>TRUE</formula></cfRule></conditionalFormatting>'
-      + '<hyperlinks><hyperlink ref="B2" r:id="web"/></hyperlinks></worksheet>',
+      + '<hyperlinks><hyperlink ref="B2" r:id="web"/><hyperlink ref="H7" location="Adjacent!B2"/></hyperlinks></worksheet>',
     'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="B2"><v>10</v></c></row>'
       + '<row r="8"><c r="H8"><f t="shared" si="9"/><v>17</v></c><c r="I8" t="e"><v>#N/A</v></c>'
       + '<c r="J8"><f>0</f></c><c r="K8" t="str"><f>""</f><v/></c>'
@@ -5558,6 +5558,8 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
   const archive = fixtureArchive(parts);
   const changedArchive = fixtureArchive({ ...parts, 'xl/worksheets/sheet2.xml':
     parts['xl/worksheets/sheet2.xml'].replace('<v>10</v>', '<v>12</v>') });
+  const changedHyperlinkArchive = fixtureArchive({ ...parts, 'xl/worksheets/_rels/sheet1.xml.rels':
+    parts['xl/worksheets/_rels/sheet1.xml.rels'].replace('https://example.test/guide', 'https://example.test/updated') });
   const filePath = join(directory, 'fixture.xlsx');
   await writeFile(filePath, archive);
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
@@ -5572,7 +5574,7 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl.href,
   });
   let menu = 0, downloads = 0, gid = 8;
-  let changeGidAfterCsv = false, changeWorkbook = false, extraCsvValue = false;
+  let changeGidAfterCsv = false, workbookAfterCsv, extraCsvValue = false;
   const nav = [];
   const csvReads = [];
   const ready = () => ({ state: 'ready', reason: 'none', sessionId: 'native-cell-mask', documentReference: url + '#gid=' + gid,
@@ -5617,7 +5619,7 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
     }
     assert.equal(args.x, 12);
     downloads++;
-    const bytes = changeWorkbook && csvReads.length ? changedArchive : archive;
+    const bytes = csvReads.length && workbookAfterCsv ? workbookAfterCsv : archive;
     await writeFile(filePath, bytes);
     return { ...ready(), kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length, expiresAt: Date.now() + 60_000,
       sha256: createHash('sha256').update(bytes).digest('hex'), mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
@@ -5683,9 +5685,9 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
   assert.equal((await run(formatted)).code, 'EDITORS_TARGET_UNVERIFIED');
   changeGidAfterCsv = false;
   csvReads.length = 0;
-  changeWorkbook = true;
+  workbookAfterCsv = changedArchive;
   assert.equal((await run(formatted)).code, 'EDITORS_EXPORT_UNVERIFIED');
-  changeWorkbook = false;
+  workbookAfterCsv = undefined;
   extraCsvValue = true;
   assert.equal((await run({ ...formatted, ranges: ['Adjacent!A1'] })).code, 'EDITORS_EXPORT_UNVERIFIED');
   extraCsvValue = false;
@@ -5695,6 +5697,23 @@ test('the packaged Sheets CellData mask selects entered values, formats and note
       { rangeIndex: 2, sheet: 'Adjacent', range: 'H8:I8', cell: 'H8', note: 'Unresolved mask-independent note' },
     ],
   });
+  const linkSpec = { spreadsheet_id: id, ranges: ["'O''Reilly'!B2", 'Adjacent!B2'] };
+  const linkCell = { rangeIndex: 1, sheet: "O'Reilly", range: 'B2', cell: 'B2', hyperlink: 'https://example.test/guide' };
+  assert.deepEqual(await run({ ...linkSpec, cell_fields: 'hyperlink' }), {
+    ...envelope, rangeCount: 2, items: [linkCell, { rangeIndex: 2, sheet: 'Adjacent', range: 'B2', empty: true }],
+  });
+  assert.deepEqual((await run({ ...linkSpec, cell_fields: 'hyperlink,note' })).items, [
+    { ...linkCell, note: 'First tab' }, { rangeIndex: 2, sheet: 'Adjacent', range: 'B2', cell: 'B2', note: 'Second tab' },
+  ]);
+  assert.equal((await run({ ...linkSpec, ranges: ["'O''Reilly'!H7"], cell_fields: 'hyperlink' })).code,
+    'EDITORS_EXPORT_UNVERIFIED', 'an Office-only location does not establish a Google hyperlink');
+  const formattedLink = { ...linkSpec, ranges: ["'O''Reilly'!B2"], cell_fields: 'hyperlink,formattedValue' };
+  assert.deepEqual((await run(formattedLink)).items, [{ ...linkCell, formattedValue: '5,00' }]);
+  csvReads.length = 0;
+  workbookAfterCsv = changedHyperlinkArchive;
+  assert.equal((await run(formattedLink)).code, 'EDITORS_EXPORT_UNVERIFIED',
+    'a relationship change invalidates paired XLSX and CSV evidence even when the displayed text matches');
+  workbookAfterCsv = undefined;
   const bold = { textFormat: { bold: true } };
   const red = { rgbColor: { red: 1, green: 0, blue: 0 } };
   const styled = { textFormat: { bold: true }, backgroundColorStyle: red,

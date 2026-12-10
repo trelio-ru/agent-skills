@@ -1288,7 +1288,7 @@ function parseSheetCellRanges(spec) {
     // Accept the fields that the native exports can substantiate. Silently
     // ignoring another field would return a successful but incomplete result.
     const defaults = ['userEnteredValue', 'userEnteredFormat'];
-    const supported = [...defaults, 'note', 'effectiveValue', 'formattedValue'];
+    const supported = [...defaults, 'note', 'hyperlink', 'effectiveValue', 'formattedValue'];
     const fields = mask == null ? defaults
       : typeof mask === 'string' ? mask.split(',').map(field => field.trim()) : [];
     if (!fields.length || fields.some(field => !supported.includes(field))) {
@@ -10853,7 +10853,9 @@ function sheetCellReadFingerprint(archive, ranges, cellFields) {
   const hash = createHash('sha256');
   // Compare only the requested rectangles. Ignore package timestamps and
   // unrelated edits while rejecting observable changes to the paired cells.
-  const options = { includeFormatting: true, includeAnnotations: cellFields.has('note') };
+  // Keep the unprojected values and styles that can affect CSV display, and
+  // restrict annotations to the fields requested alongside that display.
+  const options = { includeFormatting: true, annotationFields: cellFields };
   for (const cell of exportedSheetCellRanges(archive, ranges, options)) hash.update(JSON.stringify(cell) + '\n');
   return hash.digest('hex');
 }
