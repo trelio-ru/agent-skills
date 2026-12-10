@@ -5792,14 +5792,32 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
       let perform;
       export function useFixture(value) { perform = value; }
       export function runVisualSession(input) { return perform(input); }
+    ` + `
+      export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
+      export const VISUAL_TEMPORARY_DOWNLOAD_API = 'trelio.visual-temporary-download/v2';
     `);
   const host = await import(hostUrl);
   const navigated = [];
   let url, size = '7 bytes', type = 'Binary', redirect = false, panelReads = 0, trashed = false;
+  const contents = Buffer.alloc(1537, 42);
+  const cache = join(directory, 'opaque-attachments');
+  await mkdir(cache);
+  const path = join(cache, '11e60e23-0d8c-404a-92e0-e60cdc4a6b27.dat');
+  let downloadCount = 0, rejectDownload = false, wrongDownloadTarget = false, corruptReceipt = false;
   host.useFixture(async ({ operation, args, referenceRoutes }) => {
     if (operation === 'navigate') {
       navigated.push(args.url);
       url = args.url === opener ? redirect ? redirected : viewer : args.url;
+    } else if (operation === 'download-attachment') {
+      assert.equal(url, viewer);
+      assert.deepEqual(args, { frameId: 'native', x: 25, y: 10, temporaryMimeType: null });
+      downloadCount++;
+      if (rejectDownload) return { state: 'error', sessionId: 'private', reason: 'attachment_unsupported' };
+      await writeFile(path, contents);
+      if (wrongDownloadTarget) url = redirected;
+      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', filePath: path,
+        sizeBytes: contents.length, sha256: corruptReceipt ? 'a'.repeat(64) : createHash('sha256').update(contents).digest('hex'),
+        mimeType: 'application/octet-stream', expiresAt: Date.now() + 60_000 };
     } else assert.equal(operation, 'read-text', 'a preopened properties panel requires no external input');
     const folder = url === folderUrl;
     const panel = args.embeddedTextPath;
@@ -5810,7 +5828,8 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
     }
     const controls = folder && args.controlQuery === 'details'
       ? [{ role: 'button', label: 'Hide details', x: 40, y: 10 }]
-      : !folder && !trashed ? [{ role: 'menuitem', label: 'File', x: 25, y: 10 }] : [];
+      : !folder && !trashed ? [{ role: args.controlQuery === 'Download' ? 'button' : 'menuitem',
+        label: args.controlQuery === 'Download' ? 'Download' : 'File', x: 25, y: 10 }] : [];
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'native',
       title: 'Fixture - Google Drive', documentReference: url, nextControlsOffset: null, scanLimited: false,
       nextOffset: null, controls, ...(panel ? { embeddedTextPath: panel,
@@ -5829,6 +5848,30 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
   assert.deepEqual(await run({ fileId: viewer }), legacy);
   size = '1 KB';
   assert.deepEqual(await run({ fileId: viewer, fields: 'name,size' }), { ...ready, name: 'Fixture' });
+  assert.equal(downloadCount, 0, 'an unrecognized type or an exact byte field does not cause a download');
+  type = 'Plain text';
+  size = '1.5 KB';
+  assert.deepEqual(await run({ fileId: id, fields: 'name' }), { ...ready, name: 'Fixture' });
+  assert.equal(downloadCount, 0, 'fetch original content only for an explicitly requested size');
+  assert.deepEqual(await run({ fileId: id, fields: 'id,name,size' }),
+    { ...ready, id, name: 'Fixture', size: '1537' });
+  assert.equal(downloadCount, 1);
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+  rejectDownload = true;
+  assert.deepEqual(await run({ fileId: viewer, fields: 'name,size' }), { ...ready, name: 'Fixture' });
+  rejectDownload = false;
+  corruptReceipt = true;
+  size = '1,5 КБ';
+  assert.deepEqual(await run({ fileId: viewer, fields: 'name,size' }), { ...ready, name: 'Fixture' });
+  corruptReceipt = false;
+  wrongDownloadTarget = true;
+  assert.equal((await run({ fileId: viewer, fields: 'size' })).code, 'EDITORS_TARGET_UNVERIFIED');
+  wrongDownloadTarget = false;
+  url = viewer;
+  type = 'Google Docs';
+  size = '2 KB';
+  assert.deepEqual(await run({ fileId: viewer, fields: 'size' }), ready);
+  assert.equal(downloadCount, 4, 'a native editor export cannot prove the original byte count');
   size = '0 bytes';
   assert.deepEqual(await run({ fileId: viewer, fields: 'size' }), { ...ready, size: '0' });
   assert.deepEqual(await run({ fileId: folderUrl, fields: 'id,size' }), { ...ready, id: 'synthetic_folder_1234' });
