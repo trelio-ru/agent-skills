@@ -31,9 +31,10 @@ const referenceRoutes = [
   { origin: 'https://drive.google.com', prefix: '/file/d/', suffix: '/view', selector: 'none' },
   { origin: 'https://drive.google.com', prefix: '/file/u/0/d/', suffix: '/view', selector: 'none' },
 ];
-// Only this signed route describes Google's slide filmstrip. The native
-// selection marker lives on the visible number. The direct path to the
-// preview's root group excludes child objects with a similar DOM ID.
+// Only this signed route describes Google's slide filmstrip. The selected
+// number can lose its class when the filmstrip receives focus. The visible
+// selection overlay remains on the same thumbnail while its menu is open.
+// The direct ID path excludes child objects with a similar DOM ID.
 const presentationOrderedItems = {
   root: [{ id: 'filmstrip' }, { tag: 'svg', className: 'punch-filmstrip-thumbnails' }],
   item: { tag: 'g', className: 'punch-filmstrip-thumbnail' },
@@ -248,6 +249,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const orderedItemsEnabled = slideReference && host.VISUAL_ORDERED_ITEMS_API === 'trelio.visual-ordered-items/v1';
     const filmstripScroll = orderedItemsEnabled && host.VISUAL_SCROLLPORT_MATCH_API === 'trelio.visual-scrollport-match/v1';
     const numberedSlideFilmstrip = host.VISUAL_ORDERED_NUMBER_API === 'trelio.visual-ordered-number/v1';
+    const slideSelectionMarker = orderedItemsEnabled
+      && host.VISUAL_ORDERED_SELECTION_MARKER_API === 'trelio.visual-ordered-selection-marker/v1';
     const documentTree = host.VISUAL_ORDERED_DOCUMENT_TREE_API === 'trelio.visual-ordered-document-tree/v1';
     if (parsed.spec?.allDocumentTabs && !documentTree) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'export-slide-thumbnail' && (!slideReference || parsed.spec.pngThumbnail !== undefined
@@ -323,6 +326,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       }
       if (slideReference && route.prefix === '/presentation/d/') return { ...route, selector: selectorFor('slide'),
         ...(orderedItemsEnabled && { orderedItems: { ...presentationOrderedItems,
+          ...(slideSelectionMarker && { selectionMarkerPath: [{ className: 'punch-filmstrip-thumbnail-drag-overlay' }] }),
           ...(numberedSlideFilmstrip && { orderByNumber: true }) } }) };
       if (documentTree && route.prefix === '/document/d/') return { ...route, orderedItems: documentOrderedItems };
       if (embeddedText && route.origin === 'https://drive.google.com' && (route.suffix === '/view' || route.prefix.endsWith('/folders/'))) {
@@ -486,7 +490,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         internalDriveText: temporaryOriginal && originalAttachment,
         controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, filmstripScroll,
         nativeSheetMenu: host.VISUAL_ALT_SHIFT_S_API === 'trelio.visual-alt-shift-s/v1',
-        moveDispatchDeadline,
+        moveDispatchDeadline, slideSelectionMarker,
       });
       if (['trelio.browser-file/v1', 'trelio.browser-png-file/v1', 'trelio.visual-browser/v1'].includes(result.kind)) return result;
       return { schemaVersion: 1, state: 'ready', ...result };

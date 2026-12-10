@@ -3685,7 +3685,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     requests: [step('second', true), step('second', true), step('first')] };
   const fakeHost = join(directory, 'protected-host.mjs');
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS', 'CONTROL_MATCH', 'LABELLED_BUTTON'];
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'SLIDE_REFERENCE', 'ORDERED_ITEMS', 'CONTROL_MATCH', 'LABELLED_BUTTON',
+    'ORDERED_SELECTION_MARKER'];
   await writeFile(fakeHost, markers.map(name =>
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
       export let runVisualSession;
@@ -3733,7 +3734,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     singleSlide = false, unavailableMove = false, unavailableAfterCreate = false, changedPreviousOrder = false,
     thirdSlide = false, deleteConflict, copyConflict, keepCopySourceSelected = false, delayedCopyReference = false, changedSelectionAfterOpening = false,
     fiveSlides = false, nestedMoveMenu = false, moveConflict, moveConflictAt = 1, unavailableAfterMoves,
-    wrongMoveShortcut = false } = {}) {
+    wrongMoveShortcut = false, focusRequired = false, delayedMoveReference = false } = {}) {
     const stack = ['first', 'second', 'third', 'fourth', 'fifth'].slice(0, singleSlide ? 1 : fiveSlides ? 5 : thirdSlide ? 3 : 2);
     const states = new Map([['first', true], ['second', false], ['third', true]]);
     const backgrounds = new Map([['first', '102030'], ['second', '405060'], ['third', '708090']]);
@@ -3743,8 +3744,9 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     const tableTexts = new Map([['second', 'Table cell']]);
     const tableNames = new Map([['second', 'Table']]);
     const toggles = [], insertions = [], moves = [], moveCommands = [], submenus = [], exportedOrders = [];
-    const deletions = [], copies = [], dismissed = [], counts = { downloads: 0, menus: 0 };
-    let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, marked, oldStates, copyReferencePending;
+    const deletions = [], copies = [], dismissed = [], focuses = [], counts = { downloads: 0, menus: 0 };
+    let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, marked, oldStates, referencePending;
+    let filmstripFocused = false;
     const english = locale === 'en';
     const slideMenu = english ? 'Slide' : 'Слайд';
     const newSlide = english ? 'New slide (Ctrl+M)' : 'Новый слайд (Ctrl+M)';
@@ -3767,25 +3769,36 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         selected = new URL(args.url).hash.slice('#slide=id.'.length);
         assert.ok(stack.includes(selected));
         page = 'editor';
+        filmstripFocused = false;
         return identity();
       }
       if (operation === 'read-text') {
         frameId = 'visibility-' + ++serial;
         assert.equal(args.readGoogleSlideMap, undefined);
         if (args.readOrderedItems) {
-          assert.ok(referenceRoutes.some(route => route.selector === 'slide' && route.orderedItems));
+          assert.ok(referenceRoutes.some(route => route.selector === 'slide'
+            && route.orderedItems?.selectionMarkerPath?.[0].className === 'punch-filmstrip-thumbnail-drag-overlay'));
           const { offset } = args;
-          const documentReference = copyReferencePending ? link(stack.find(id => id !== selected)) : link(selected);
-          copyReferencePending = false;
+          const documentReference = referencePending ? link(stack.find(id => id !== selected)) : link(selected);
+          referencePending = false;
           return { ...identity(), documentReference, frameId, nextOffset: offset + 1 < stack.length ? offset + 1 : null,
             orderedItems: { ids: [stack[offset]], offset, total: stack.length, selectedId: selected,
               orderSha256: createHash('sha256').update(JSON.stringify(stack)).digest('hex') } };
+        }
+        if (args.controlMatch?.role === 'rendered-item') {
+          assert.deepEqual(args.controlMatch, { role: 'rendered-item', className: 'punch-filmstrip-thumbnail',
+            descendantClass: 'punch-filmstrip-thumbnail-drag-overlay' });
+          marked = true;
+          seenLabel = 'selected-thumbnail';
+          return { ...identity(), frameId, scanLimited: false, nextControlsOffset: null,
+            controls: focusRequired ? [{ role: 'rendered-item', label: '', x: 10, y: 20 }] : [] };
         }
         const move = movements.find(({ caption, label }) => args.controlQuery === caption || args.controlMatch?.labels?.includes(label));
         marked = Boolean(args.controlMatch);
         seenLabel = {
           editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : args.controlQuery === 'Ctrl+M' ? newSlide : slideMenu,
-          slide: move ? move.label : nestedMoveMenu && args.controlMatch?.labels?.includes(moveSubmenu) ? moveSubmenu
+          slide: move ? move.label : nestedMoveMenu && (!focusRequired || filmstripFocused)
+            && !args.controlMatch ? moveSubmenu
             : args.controlMatch?.labels?.includes(deleteLabel) ? deleteLabel
             : args.controlMatch?.labels?.includes(duplicateLabel) ? duplicateLabel
             : states.get(selected) ? english ? 'Unskip slide' : 'Отменить пропуск слайда'
@@ -3825,7 +3838,13 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           return lostReply ? { ...identity(), state: 'error', reason: 'response_lost' } : identity();
         }
         assert.deepEqual(Object.keys(args).sort(), ['frameId', 'x', 'y']);
-        if (page === 'slide' || page === 'move-submenu') assert.equal(marked, true);
+        if (page === 'editor' && seenLabel === 'selected-thumbnail') {
+          assert.equal(marked, true);
+          focuses.push(selected);
+          filmstripFocused = true;
+          return identity();
+        }
+        if (page === 'slide' || page === 'move-submenu') assert.equal(marked, seenLabel !== moveSubmenu);
         const movement = movements.find(({ label }) => label === seenLabel);
         if ((page === 'slide' || page === 'move-submenu') && movement) {
           moves.push(selected);
@@ -3837,9 +3856,11 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
             stack.splice(from, 1);
             if (changedPreviousOrder) stack.reverse();
             stack.splice(to, 0, selected);
+            referencePending = delayedMoveReference;
             if (conflict === 'text') texts.set(stack.find(id => id !== selected), 'Different');
           }
           page = 'editor';
+          filmstripFocused = false;
           if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
         } else if (page === 'slide' && seenLabel === moveSubmenu) {
           submenus.push(selected);
@@ -3869,7 +3890,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
             if (copyConflict === 'original-table-name') tableNames.set(source, 'Changed source table name');
             if (copyConflict === 'original-text') texts.set(source, 'Different');
             selected = keepCopySourceSelected ? source : id;
-            copyReferencePending = delayedCopyReference;
+            referencePending = delayedCopyReference;
           }
           page = 'editor';
           if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
@@ -3947,7 +3968,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
     }
     host.useBrowser(perform);
-    return { stack, toggles, insertions, moves, moveCommands, submenus, exportedOrders, deletions, copies, dismissed, counts, states };
+    return { stack, toggles, insertions, moves, moveCommands, submenus, exportedOrders, deletions, copies, dismissed, focuses, counts, states };
   }
   for (const locale of ['ru', 'en']) {
     const browser = fixture({ locale, lostReply: true, delayedPublication: locale === 'ru' });
@@ -4240,7 +4261,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     ['second', 'third', 'fifth', 'fourth', 'first'],
     ['second', 'fifth', 'third', 'fourth', 'first'],
   ]);
-  const group = fixture({ fiveSlides: true, nestedMoveMenu: true, lostReply: true });
+  const group = fixture({ fiveSlides: true, nestedMoveMenu: true, lostReply: true, focusRequired: true, delayedMoveReference: true });
   const moved = await run({ ...input, requests: [
     repositionGroup(['first', 'fifth'], 3), step('first', false), repositionGroup(['first', 'fifth'], 3),
   ] });
@@ -4251,6 +4272,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   ] });
   assert.deepEqual(group.stack, ['second', 'third', 'first', 'fifth', 'fourth']);
   assert.deepEqual(group.moves, ['first', 'first', 'fifth']);
+  assert.deepEqual(group.focuses, group.moves);
   assert.deepEqual(group.moveCommands, ['down', 'down', 'up']);
 
   const stoppedGroup = fixture({ fiveSlides: true, unavailableAfterMoves: 2 });

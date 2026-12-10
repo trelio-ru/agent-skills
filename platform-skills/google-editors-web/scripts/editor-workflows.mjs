@@ -9353,6 +9353,17 @@ async function readVerifiedSlideOrder(editor, orderedItems, first) {
   return order;
 }
 
+async function sampleSlideOrderAfterInput(editor, orderedItems) {
+  try { return await readVerifiedSlideOrder(editor, orderedItems); }
+  catch (error) {
+    // Google can publish the filmstrip and selected URL separately after
+    // one click. The caller may sample again in the same live session.
+    // Keep every identity check and the original dispatch boundary.
+    if (error?.code !== 'EDITORS_TARGET_UNVERIFIED') throw error;
+    return null;
+  }
+}
+
 const filmstripMatch = { role: 'scrollport', className: 'punch-filmstrip-scroll', descendantClass: 'punch-filmstrip-thumbnails' };
 
 async function observeFilmstrip(editor, reference) {
@@ -9536,12 +9547,26 @@ async function observeSlideMoveLabel(editor, { labels, edge, up }, reference) {
 }
 
 async function openSlideMove(editor, reference, command) {
+  if (editor.slideSelectionMarker) {
+    // Click only the existing selection, whose native ID and order were
+    // just verified. The editor enables slide movement from the filmstrip.
+    // Older layouts may already expose the menu without this marker.
+    const frame = await editor.observe({ controlMatch: { role: 'rendered-item', className: 'punch-filmstrip-thumbnail',
+      descendantClass: 'punch-filmstrip-thumbnail-drag-overlay' } });
+    if (frame.documentReference !== reference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    if (!frame.scanLimited && frame.nextControlsOffset === null && frame.controls.length === 1) {
+      await editor.click({ frame, item: frame.controls[0] });
+    }
+  }
   await openSlideActionMenu(editor, reference);
   const choice = slideMoveCommands[command];
   const direct = await observeSlideMoveLabel(editor, choice, reference);
   if (direct) return direct;
-  // Other versions of the same top menu group the commands in this submenu.
-  await editor.click(await markedSlideMenuItem(editor, moveSlideSubmenu, reference));
+  // This click opens a submenu. Leave the signed mark for the specific
+  // command that can move a slide, after checking the focused selection.
+  const submenu = await editor.localized(moveSlideSubmenu, 'menuitem');
+  if (submenu.frame.documentReference !== reference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  await editor.click(submenu);
   const nested = await observeSlideMoveLabel(editor, choice, reference);
   if (!nested) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   return nested;
@@ -9571,7 +9596,9 @@ async function moveCreatedSlideFirst(editor, order, slideId, orderedItems) {
   editor.stage = 'slide_reorder_selection';
   const reference = await selectSlideForMenu(editor, order, slideId, orderedItems);
   editor.stage = 'slide_reorder_menu';
-  const action = await openMoveSlideFirst(editor, reference);
+  const label = await openSlideMove(editor, reference, 'first');
+  await verifySlideSelection(editor, order, slideId, reference, orderedItems);
+  const action = await markedSlideMenuItem(editor, [label], reference);
   editor.stage = 'slide_reorder_readback';
   let browser;
   try { await editor.click(action); } catch (error) { browser = error?.browser; }
@@ -9579,7 +9606,8 @@ async function moveCreatedSlideFirst(editor, order, slideId, orderedItems) {
   try {
     for (const wait of [0, 250, 750]) {
       if (wait) await delay(wait);
-      const observed = await readVerifiedSlideOrder(editor, orderedItems);
+      const observed = await sampleSlideOrderAfterInput(editor, orderedItems);
+      if (!observed) continue;
       if (observed.total === expected.length && observed.slideIds.every((id, index) => id === expected[index])) return observed;
       if (!sameSlideStack(observed, order)) break;
     }
@@ -9675,15 +9703,8 @@ async function duplicateBatchSlide(editor, before, id, orderedItems) {
   try {
     for (const wait of [0, 250, 750]) {
       if (wait) await delay(wait);
-      let current;
-      try { current = await readVerifiedSlideOrder(editor, orderedItems); }
-      catch (error) {
-        // The filmstrip and URL can briefly disagree after one click.
-        // Wait for a coherent observation of this document without input.
-        if (error.code === 'EDITORS_TARGET_UNVERIFIED') continue;
-        throw error;
-      }
-      if (sameSlideStack(current, order)) continue;
+      const current = await sampleSlideOrderAfterInput(editor, orderedItems);
+      if (!current || sameSlideStack(current, order)) continue;
       const objectId = current.slideIds[insertionIndex];
       if (current.total !== order.total + 1 || !objectId || order.slideIds.includes(objectId)
         || order.slideIds.some((previous, index) => previous !== current.slideIds[index < insertionIndex ? index : index + 1])) break;
@@ -9766,8 +9787,8 @@ async function moveOneSlide(editor, before, { from, to, command }, id, orderedIt
   try {
     for (const wait of [0, 250, 750]) {
       if (wait) await delay(wait);
-      const observed = await readVerifiedSlideOrder(editor, orderedItems);
-      if (sameSlideStack(observed, order)) continue;
+      const observed = await sampleSlideOrderAfterInput(editor, orderedItems);
+      if (!observed || sameSlideStack(observed, order)) continue;
       if (!isDeepStrictEqual(observed.slideIds, expectedOrder)) break;
       editor.stage = 'slide_move_readback';
       const snapshot = await readSlideBatchSnapshot(editor, observed, orderedItems, before);
@@ -10899,7 +10920,7 @@ export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
   temporaryDownloads = false, internalDriveText = false, pdfFormDownload = true, controlMatchEnabled = false,
   selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
-  nativeSheetMenu = true, moveDispatchDeadline = Infinity, filmstripScroll = false,
+  nativeSheetMenu = true, moveDispatchDeadline = Infinity, filmstripScroll = false, slideSelectionMarker = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
@@ -10907,6 +10928,7 @@ export async function executeWorkflow(name, spec, perform, {
   editor.temporaryDownloads = temporaryDownloads;
   editor.controlMatchEnabled = controlMatchEnabled;
   editor.moveDispatchDeadline = moveDispatchDeadline;
+  editor.slideSelectionMarker = slideSelectionMarker;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
   if (name === 'share-drive-file' || name === 'verify-drive-share') {
     return shareDriveFile(editor, spec, labelledButton, name === 'verify-drive-share');
