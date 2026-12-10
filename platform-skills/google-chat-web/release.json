@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "google-chat-web",
+    "version": "1.0.0",
+    "summary": "Чтение Google Chat и вкладки Chat в Gmail через отдельный браузер Трелио.",
+    "routingSummary": "Read Google Chat and its Gmail entry in the same dedicated Google account browser session."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": ["Войдите в Google в отдельном браузере Трелио. Google Chat и вкладка Chat в Gmail используют один выбранный профиль."],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.40.38",
+    "entrypoint": { "path": "trelio-google-chat.mjs", "interpreter": "node" },
+    "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
+    "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },
+    "files": [
+      { "source": "scripts/trelio-google-chat.mjs", "path": "trelio-google-chat.mjs", "mode": 493 },
+      { "source": "scripts/trelio-assistant-execution.json", "path": "trelio-assistant-execution.json", "mode": 420 },
+      { "source": "scripts/trelio-secret-setup.json", "path": "trelio-secret-setup.json", "mode": 420 }
+    ]
+  }
+}
