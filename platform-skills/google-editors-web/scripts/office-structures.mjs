@@ -1809,7 +1809,15 @@ export function exportedSlideCopyEvidenceInOrder(archive, expectedCount) {
       properties: exportedSlideProperties(read, file, xml),
       layout: exportedSlideLayout(read, file),
       notes: exportedSpeakerNotes(read, file),
-      elements: elements.map(byPosition),
+      elements: elements.map(element => {
+        const projected = byPosition(element);
+        // Google derives this name from the local object ID and an export
+        // page number. Check the original ID before classifying it. Keep
+        // the name itself for callers that compare the full projection.
+        const generatedName = /^Google Shape;([1-9]\d*);p[1-9]\d*$/u.exec(element.name ?? '');
+        if (generatedName?.[1] === element.exportId) projected.generatedName = true;
+        return projected;
+      }),
       tables: drawingTables(xml, new Map(slideTableFrames(tree, tree.contentOffset))).map(byPosition),
     };
   });

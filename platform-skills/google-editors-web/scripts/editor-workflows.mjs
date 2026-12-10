@@ -9364,6 +9364,25 @@ async function sampleSlideOrderAfterInput(editor, orderedItems) {
   }
 }
 
+async function reopenSlideOrder(editor, orderedItems) {
+  const deck = new URL(editor.navigationUrl ?? editor.url);
+  deck.hash = '';
+  await editor.navigate(deck.href, { knownEditor: true });
+  return readVerifiedSlideOrder(editor, orderedItems);
+}
+
+async function readReorderedSlideOrder(editor, before, orderedItems) {
+  for (const wait of [0, 250, 750]) {
+    if (wait) await delay(wait);
+    const observed = await sampleSlideOrderAfterInput(editor, orderedItems);
+    if (observed && !sameSlideStack(observed, before)) return observed;
+  }
+  // The open editor can leave the order unverifiable after Google saves
+  // a move. Reopen the original deck after the in-place reads failed to
+  // witness a change. The caller still needs the exact expected order.
+  return reopenSlideOrder(editor, orderedItems);
+}
+
 const filmstripMatch = { role: 'scrollport', className: 'punch-filmstrip-scroll', descendantClass: 'punch-filmstrip-thumbnails' };
 
 async function observeFilmstrip(editor, reference) {
@@ -9604,13 +9623,8 @@ async function moveCreatedSlideFirst(editor, order, slideId, orderedItems) {
   try { await editor.click(action); } catch (error) { browser = error?.browser; }
   const expected = [slideId, ...order.slideIds.filter(id => id !== slideId)];
   try {
-    for (const wait of [0, 250, 750]) {
-      if (wait) await delay(wait);
-      const observed = await sampleSlideOrderAfterInput(editor, orderedItems);
-      if (!observed) continue;
-      if (observed.total === expected.length && observed.slideIds.every((id, index) => id === expected[index])) return observed;
-      if (!sameSlideStack(observed, order)) break;
-    }
+    const observed = await readReorderedSlideOrder(editor, order, orderedItems);
+    if (isDeepStrictEqual(observed.slideIds, expected)) return observed;
   } catch (error) { browser ??= error?.browser; }
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_reorder_readback', 'unknown', browser);
 }
@@ -9687,7 +9701,7 @@ function duplicatedSlideContent(slide) {
     if (element.kind !== 'table') return element;
     // Google assigns a different PPTX shape name to the cloned table.
     // Its alt text, geometry, cells and parent position are still evidence.
-    const { name: _pptxName, ...content } = element;
+    const { name: _pptxName, generatedName: _generatedName, ...content } = element;
     return content;
   }) };
 }
@@ -9766,6 +9780,17 @@ function planSlideMoves(ids, { slideObjectIds, insertionIndex }) {
   return { moves, changed: moves.some(move => move.command), position: insertionIndex - leftCount };
 }
 
+function movedSlideContent(slide) {
+  return { ...slide, elements: slide.elements.map(element => {
+    if (!element.generatedName) return element;
+    // Reordering a deck changes the two numbers Google writes into an
+    // exported object name. Keep the classification so replacing that name
+    // with an arbitrary name still fails. All other fields stay in the check.
+    const { name: _pptxName, ...content } = element;
+    return content;
+  }) };
+}
+
 async function moveOneSlide(editor, before, { from, to, command }, id, orderedItems, guardBudget) {
   const { order, copies } = before;
   editor.stage = 'slide_move_selection';
@@ -9780,20 +9805,27 @@ async function moveOneSlide(editor, before, { from, to, command }, id, orderedIt
   const expectedOrder = [...order.slideIds], expectedCopies = [...copies];
   moveSlideItem(expectedOrder, from, to);
   moveSlideItem(expectedCopies, from, to);
+  const expectedContent = expectedCopies.map(movedSlideContent);
   if (guardBudget) requireSlideMoveBudget(editor);
   editor.stage = 'slide_move_readback';
   let browser;
   try { await editor.click(action); } catch (error) { browser = error?.browser; }
   try {
-    for (const wait of [0, 250, 750]) {
-      if (wait) await delay(wait);
-      const observed = await sampleSlideOrderAfterInput(editor, orderedItems);
-      if (!observed || sameSlideStack(observed, order)) continue;
+    let observed = await readReorderedSlideOrder(editor, order, orderedItems);
+    for (const freshExport of [false, true]) {
+      if (freshExport) observed = await reopenSlideOrder(editor, orderedItems);
       if (!isDeepStrictEqual(observed.slideIds, expectedOrder)) break;
       editor.stage = 'slide_move_readback';
-      const snapshot = await readSlideBatchSnapshot(editor, observed, orderedItems, before);
-      if (isDeepStrictEqual(snapshot.copies, expectedCopies)) return snapshot;
-      break;
+      try {
+        const snapshot = await readSlideBatchSnapshot(editor, observed, orderedItems, before);
+        if (isDeepStrictEqual(snapshot.copies.map(movedSlideContent), expectedContent)) return snapshot;
+        break;
+      } catch (error) {
+        // The baseline already proved that PPTX is available for this
+        // file. Recover one unavailable export via fresh exact read-back
+        // without repeating the move or accepting a different projection.
+        if (freshExport || error?.code !== 'EDITORS_EXPORT_UNAVAILABLE') throw error;
+      }
     }
   } catch (error) { browser ??= error?.browser; }
   // Once the button may have moved the slide, resolve only by read-back.

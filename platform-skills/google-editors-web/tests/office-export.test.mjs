@@ -3734,7 +3734,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     singleSlide = false, unavailableMove = false, unavailableAfterCreate = false, changedPreviousOrder = false,
     thirdSlide = false, deleteConflict, copyConflict, keepCopySourceSelected = false, delayedCopyReference = false, changedSelectionAfterOpening = false,
     fiveSlides = false, nestedMoveMenu = false, moveConflict, moveConflictAt = 1, unavailableAfterMoves,
-    wrongMoveShortcut = false, focusRequired = false, delayedMoveReference = false } = {}) {
+    wrongMoveShortcut = false, focusRequired = false, delayedMoveReference = false, requiresFreshDeck = false,
+    unavailableMoveExport = false, generatedObjectNames = false } = {}) {
     const stack = ['first', 'second', 'third', 'fourth', 'fifth'].slice(0, singleSlide ? 1 : fiveSlides ? 5 : thirdSlide ? 3 : 2);
     const states = new Map([['first', true], ['second', false], ['third', true]]);
     const backgrounds = new Map([['first', '102030'], ['second', '405060'], ['third', '708090']]);
@@ -3742,11 +3743,12 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     const texts = new Map([['first', 'First'], ['second', 'Second 📊'], ['third', 'Third']]);
     const notes = new Map([['second', 'Speaker notes']]);
     const tableTexts = new Map([['second', 'Table cell']]);
-    const tableNames = new Map([['second', 'Table']]);
+    const tableNames = new Map([['second', moveConflict === 'lookalike-name' ? 'Google Shape;999;p13' : 'Table']]);
     const toggles = [], insertions = [], moves = [], moveCommands = [], submenus = [], exportedOrders = [];
-    const deletions = [], copies = [], dismissed = [], focuses = [], counts = { downloads: 0, menus: 0 };
+    const deletions = [], copies = [], dismissed = [], focuses = [], freshReadbacks = [], exportRefusals = [];
+    const counts = { downloads: 0, menus: 0 };
     let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, marked, oldStates, referencePending;
-    let filmstripFocused = false;
+    let filmstripFocused = false, awaitingReopen = false, refusePendingExport = false;
     const english = locale === 'en';
     const slideMenu = english ? 'Slide' : 'Слайд';
     const newSlide = english ? 'New slide (Ctrl+M)' : 'Новый слайд (Ctrl+M)';
@@ -3766,7 +3768,13 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     const identity = () => ({ state: 'ready', sessionId: 'slide-visibility-session', documentReference: link(selected) });
     async function perform({ operation, args, referenceRoutes }) {
       if (operation === 'navigate') {
-        selected = new URL(args.url).hash.slice('#slide=id.'.length);
+        const address = new URL(args.url);
+        if (awaitingReopen && !address.hash) {
+          assert.equal(args.url, presentationUrl);
+          freshReadbacks.push(selected);
+          awaitingReopen = false;
+        }
+        selected = address.hash ? address.hash.slice('#slide=id.'.length) : selected;
         assert.ok(stack.includes(selected));
         page = 'editor';
         filmstripFocused = false;
@@ -3779,7 +3787,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           assert.ok(referenceRoutes.some(route => route.selector === 'slide'
             && route.orderedItems?.selectionMarkerPath?.[0].className === 'punch-filmstrip-thumbnail-drag-overlay'));
           const { offset } = args;
-          const documentReference = referencePending ? link(stack.find(id => id !== selected)) : link(selected);
+          const documentReference = referencePending || awaitingReopen
+            ? link(stack.find(id => id !== selected)) : link(selected);
           referencePending = false;
           return { ...identity(), documentReference, frameId, nextOffset: offset + 1 < stack.length ? offset + 1 : null,
             orderedItems: { ids: [stack[offset]], offset, total: stack.length, selectedId: selected,
@@ -3857,7 +3866,11 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
             if (changedPreviousOrder) stack.reverse();
             stack.splice(to, 0, selected);
             referencePending = delayedMoveReference;
+            awaitingReopen = requiresFreshDeck;
+            refusePendingExport = unavailableMoveExport;
             if (conflict === 'text') texts.set(stack.find(id => id !== selected), 'Different');
+            if (conflict === 'name') tableNames.set('second', 'Changed custom name');
+            if (conflict === 'lookalike-name') tableNames.set('second', 'Google Shape;999;p14');
           }
           page = 'editor';
           filmstripFocused = false;
@@ -3915,14 +3928,19 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
       }
       assert.equal(operation, 'download-attachment');
       assert.equal(page, 'download');
-      exportedOrders.push([...stack]);
       page = 'editor';
+      if (refusePendingExport) {
+        refusePendingExport = false;
+        exportRefusals.push(selected);
+        return { ...identity(), state: 'error', reason: 'attachment_unsupported' };
+      }
+      exportedOrders.push([...stack]);
       const pptxStates = oldStates ?? states;
       oldStates = undefined;
       const rel = (id, type, target) => `<Relationship Id="${id}" Type="ooxml/${type}" Target="${target}"/>`;
       const wrap = entries => '<Relationships>' + entries.join('') + '</Relationships>';
       const tree = '<p:cSld><p:spTree/></p:cSld>';
-      const shape = (text, id, type = 'title') => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Text"/>`
+      const shape = (text, id, type = 'title', name = 'Text') => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/>`
         + `<p:nvPr><p:ph type="${type}"/></p:nvPr></p:nvSpPr>`
         + `<p:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`;
       const table = (text, id, name) => `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="${name}"/></p:nvGraphicFramePr>`
@@ -3951,9 +3969,14 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           files['ppt/notesSlides/' + note] = '<p:notes><p:cSld><p:spTree>'
             + shape(notesText, 2, 'body') + '</p:spTree></p:cSld></p:notes>';
         }
+        // The native export renumbers both names when a page moves. The
+        // generated-looking name with a different object ID is custom data.
+        const generatedName = exportId => `Google Shape;${exportId};p${i + 13}`;
+        const shapeName = generatedObjectNames ? generatedName(i + 2) : undefined;
+        const tableName = generatedObjectNames ? generatedName(i + 10) : tableNames.get(id);
         files[`ppt/slides/${part}`] = `<p:sld show="${invalidExport && i === 0 ? 'unknown' : Number(!pptxStates.get(id))}">`
-          + '<p:cSld>' + background + '<p:spTree>' + (content ? shape(content, i + 2) : '')
-          + (tableText ? table(tableText, i + 10, tableNames.get(id)) : '') + '</p:spTree></p:cSld></p:sld>';
+          + '<p:cSld>' + background + '<p:spTree>' + (content ? shape(content, i + 2, 'title', shapeName) : '')
+          + (tableText ? table(tableText, i + 10, tableName) : '') + '</p:spTree></p:cSld></p:sld>';
         files[`ppt/slides/_rels/${part}.rels`] = wrap(relationships);
       }
       for (const n of [1, 2]) {
@@ -3968,7 +3991,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
     }
     host.useBrowser(perform);
-    return { stack, toggles, insertions, moves, moveCommands, submenus, exportedOrders, deletions, copies, dismissed, focuses, counts, states };
+    return { stack, toggles, insertions, moves, moveCommands, submenus, exportedOrders, deletions, copies, dismissed,
+      focuses, freshReadbacks, exportRefusals, counts, states };
   }
   for (const locale of ['ru', 'en']) {
     const browser = fixture({ locale, lostReply: true, delayedPublication: locale === 'ru' });
@@ -4233,7 +4257,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     assert.equal((await run({ ...input, requests: [reposition('second', 0)] })).code, code);
     assert.deepEqual(browser.moves, []);
   }
-  for (const options of [{ changedPreviousOrder: true }, { moveConflict: 'text' }, { moveConflict: 'unchanged' }]) {
+  for (const options of [{ changedPreviousOrder: true }, ...['text', 'name', 'lookalike-name', 'unchanged'].map(moveConflict => ({ moveConflict }))]) {
     const browser = fixture({ ...options, thirdSlide: true, lostReply: true });
     const result = await run({ ...input, requests: [step('first', false), reposition('second', 0), remove('third')] });
     assert.equal(result.code, 'EDITORS_ACTION_UNKNOWN');
@@ -4245,7 +4269,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     assert.deepEqual(browser.moves, ['second']);
     assert.deepEqual(browser.deletions, []);
   }
-  const compound = fixture({ fiveSlides: true, nestedMoveMenu: true, lostReply: true });
+  const compound = fixture({ fiveSlides: true, nestedMoveMenu: true, lostReply: true, delayedMoveReference: true });
   const middle = await run({ ...input, requests: [reposition('first', 4), reposition('fifth', 1)] });
   assert.deepEqual(middle.batch, { requested: 2, verified: 2, steps: [
     { kind: 'updateSlidesPosition', objectId: 'first', position: 3, url: link('first'), changed: true },
@@ -4261,7 +4285,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     ['second', 'third', 'fifth', 'fourth', 'first'],
     ['second', 'fifth', 'third', 'fourth', 'first'],
   ]);
-  const group = fixture({ fiveSlides: true, nestedMoveMenu: true, lostReply: true, focusRequired: true, delayedMoveReference: true });
+  const group = fixture({ fiveSlides: true, nestedMoveMenu: true, lostReply: true, focusRequired: true, requiresFreshDeck: true,
+    unavailableMoveExport: true, generatedObjectNames: true });
   const moved = await run({ ...input, requests: [
     repositionGroup(['first', 'fifth'], 3), step('first', false), repositionGroup(['first', 'fifth'], 3),
   ] });
@@ -4273,6 +4298,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   assert.deepEqual(group.stack, ['second', 'third', 'first', 'fifth', 'fourth']);
   assert.deepEqual(group.moves, ['first', 'first', 'fifth']);
   assert.deepEqual(group.focuses, group.moves);
+  assert.deepEqual(group.freshReadbacks, group.moves);
+  assert.deepEqual(group.exportRefusals, group.moves);
   assert.deepEqual(group.moveCommands, ['down', 'down', 'up']);
 
   const stoppedGroup = fixture({ fiveSlides: true, unavailableAfterMoves: 2 });
