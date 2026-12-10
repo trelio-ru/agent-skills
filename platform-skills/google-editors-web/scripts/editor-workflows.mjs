@@ -120,7 +120,8 @@ const downloadFormats = {
   tsv: { kind: 'spreadsheets', mime: 'text/tab-separated-values', label: /(?:TSV|табуляци)/iu,
     query: [['Tab', 'current sheet'], ['Формат', 'текущий лист', 'табуляци']] },
   xlsx: { kind: 'spreadsheets', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', label: /XLSX/iu, query: ['Microsoft', 'Microsoft'] },
-  txt: { kind: 'document', mime: 'text/plain', label: /(?:TXT|plaintext)/iu, query: ['Plain', 'Текст в формате'] },
+  txt: { kinds: ['document', 'presentation'], mime: 'text/plain', label: /(?:TXT|plaintext)/iu,
+    query: ['Plain', ['Текст в формате', 'Обычный текст']] },
   md: { kind: 'document', mime: 'text/markdown', label: /(?:Markdown|\(\.?md\))/iu, query: ['.md', '.md'] },
   // The text style name groups TXT and RTF in Russian, where the shortcut
   // breaks the RTF token into separate rendered text fragments.
@@ -5949,7 +5950,10 @@ async function download(editor, format,
   { inlineCsv = false, consumeInternally = false, documentTabScope = 'current', pngThumbnail, svgThumbnail } = {}) {
   const control = await openDownloadControl(editor, format);
   const source = editor.url;
-  const temporaryMimeType = consumeInternally && editor.temporaryDownloads ? downloadFormats[format].mime : null;
+  const slidesTxt = format === 'txt' && editor.spec.kind === 'presentation';
+  // Slides can send its native TXT export as an opaque attachment. Use the
+  // normal file receipt so both MIME forms can be verified by the skill.
+  const temporaryMimeType = consumeInternally && editor.temporaryDownloads && !slidesTxt ? downloadFormats[format].mime : null;
   const request = ({ frame, item }) => editor.perform('download-attachment', {
     frameId: frame.frameId, x: item.x, y: item.y, ...(inlineCsv ? { inlineMimeType: 'text/csv' } : {}),
     ...(temporaryMimeType && { temporaryMimeType }),
@@ -5988,7 +5992,8 @@ async function download(editor, format,
   const expectedKind = derivative ? 'trelio.browser-png-file/v1'
     : inlineCsv ? 'trelio.browser-inline-text/v1' : 'trelio.browser-file/v1';
   const expectedMime = derivative ? 'image/png' : downloadFormats[format].mime;
-  if (editor.url !== source || receipt.kind !== expectedKind || receipt.mimeType !== expectedMime
+  const opaqueSlidesTxt = slidesTxt && receipt.mimeType === 'application/octet-stream';
+  if (editor.url !== source || receipt.kind !== expectedKind || receipt.mimeType !== expectedMime && !opaqueSlidesTxt
       || inlineCsv && (receipt.reason !== 'none' || typeof receipt.text !== 'string' || !receipt.text.isWellFormed())) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
@@ -7300,7 +7305,27 @@ async function exportFile(editor, pdfFormDownload) {
   editor.stage = 'export_menu';
   const documentTabScope = editor.spec.requireWholeDocument && editor.spec.kind === 'document'
     ? 'all' : editor.spec.documentTabScope;
-  return download(editor, format, { documentTabScope, consumeInternally: editor.spec.inlineBase64 === true });
+  const inline = editor.spec.inlineBase64 === true;
+  const receipt = await download(editor, format, { documentTabScope, consumeInternally: inline });
+  const opaqueText = receipt.mimeType === 'application/octet-stream';
+  if (inline) return inlineDriveFile(editor, receipt, { opaqueText });
+  if (!opaqueText) return receipt;
+  try {
+    // The exact menu choice proved the requested format. Check the original
+    // bytes before assigning text/plain to Google's generic download MIME.
+    const bytes = await readExportBytes(receipt, receipt.mimeType, editor.sessionId, 20 * 1024 * 1024,
+      { allowEmpty: true, retainFile: true });
+    verifyExportedPlainText(bytes);
+    return { ...receipt, mimeType: 'text/plain' };
+  } catch {
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
+}
+
+function verifyExportedPlainText(bytes) {
+  if (new TextDecoder('utf-8', { fatal: true }).decode(bytes).includes('\0')) {
+    throw new Error('EDITORS_EXPORT_UNVERIFIED');
+  }
 }
 
 async function exportDocumentText(editor, documentTabScope = 'current') {
@@ -8565,14 +8590,17 @@ async function readDriveOriginalText(editor, receipt) {
 // 28 KiB encodes as 38,232 ASCII bytes and leaves room for the result fields
 // and JSON wrapping under the interactive skill_run limit of 40,000 bytes.
 const maxInlineFetchBytes = 28 * 1024;
-async function inlineDriveFile(editor, receipt) {
+async function inlineDriveFile(editor, receipt, { opaqueText = false } = {}) {
   const stage = 'drive_inline_file';
   if (receipt.sizeBytes > maxInlineFetchBytes) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
   if (typeof receipt.mimeType !== 'string') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
   let bytes;
-  try { bytes = await readExportBytes(receipt, receipt.mimeType, editor.sessionId, maxInlineFetchBytes, { allowEmpty: true }); }
+  try {
+    bytes = await readExportBytes(receipt, receipt.mimeType, editor.sessionId, maxInlineFetchBytes, { allowEmpty: true });
+    if (opaqueText) verifyExportedPlainText(bytes);
+  }
   catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage); }
-  return { representation: 'raw_file_base64', id: editor.spec.id, mimeType: receipt.mimeType,
+  return { representation: 'raw_file_base64', id: editor.spec.id, mimeType: opaqueText ? 'text/plain' : receipt.mimeType,
     sizeBytes: bytes.length, sha256: receipt.sha256, dataBase64: bytes.toString('base64') };
 }
 
@@ -11249,8 +11277,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
   if (name === 'export-file') {
-    const receipt = await exportFile(editor, pdfFormDownload);
-    return spec.inlineBase64 ? inlineDriveFile(editor, receipt) : receipt;
+    return exportFile(editor, pdfFormDownload);
   }
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);
   if (name === 'import-office-file' && spec.nativeImport) return importNativeOfficeFile(editor, spec);

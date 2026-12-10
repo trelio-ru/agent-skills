@@ -435,6 +435,67 @@ test('editor exports resolve Drive IDs and MIME types without losing the source 
   }
 });
 
+test('Slides TXT uses the native export and verifies opaque UTF-8 before delivery', async t => {
+  const command = 'export-file';
+  const id = 'synthetic_deck_1234';
+  const url = `https://docs.google.com/presentation/d/${id}/edit#slide=id.g123`;
+  const mime = 'text/plain';
+  const directory = await mkdtemp(join(tmpdir(), 'editor-slides-txt-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const attachments = join(directory, 'attachments-by-extension');
+  await mkdir(attachments);
+  const filePath = join(attachments, '52018cb8-bd66-478c-9fb5-6009af4f84cc.txt');
+  const plain = Buffer.from('Premier\u2028Первый слайд\nLast slide');
+  const run = async ({ russian = true, opaque = true, byId = false, inline = false, changedFile = false,
+    data = plain, wrongHash = false } = {}) => {
+    let clicks = 0, downloads = 0;
+    await writeFile(filePath, data);
+    const labels = russian ? ['Файл', 'Скачать ►', 'Обычный текст (. t xt)']
+      : ['File', 'Download', 'Plain text (.txt)'];
+    const frame = { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'fresh',
+      title: 'Fixture - Google ' + (russian ? 'Презентации' : 'Slides'), documentReference: url,
+      controls: [], text: '', nextOffset: null, scanLimited: false, nextControlsOffset: null };
+    const spec = inline
+      ? parseCommand(['fetch-drive-file', '--spec', JSON.stringify({ url, download_raw_file: true, raw_export_mime_type: mime })]).spec
+      : parseWorkflow(command, JSON.stringify({ ...(byId ? { id } : { url }), mime_type: mime }));
+    return executeWorkflow(command, spec, async (op, args) => {
+      if (op === 'navigate') {
+        assert.equal(args.url, byId ? `https://drive.google.com/open?id=${id}` : url);
+        return frame;
+      }
+      if (op === 'click') { assert.equal(args.x, ++clicks); return frame; }
+      if (op === 'download-attachment') {
+        assert.equal(++downloads, 1);
+        assert.equal(clicks, 2);
+        assert.equal(args.x, 3);
+        assert.equal(Object.hasOwn(args, 'temporaryMimeType'), false);
+        return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', filePath,
+          mimeType: opaque ? 'application/octet-stream' : mime, sizeBytes: data.length,
+          sha256: createHash('sha256').update(wrongHash ? Buffer.alloc(0) : data).digest('hex'),
+          expiresAt: Date.now() + 60_000 };
+      }
+      assert.equal(op, 'read-text');
+      const label = labels[clicks];
+      return { ...frame, controls: label?.toLowerCase().includes(args.controlQuery?.toLowerCase() ?? '')
+        ? [{ label, role: 'menuitem', x: clicks + 1, y: 1 }] : [],
+      documentReference: changedFile && downloads ? url.replace(id, 'synthetic_other_1234') : url };
+    }, { temporaryDownloads: true });
+  };
+  assert.equal((await run({ byId: true })).mimeType, mime);
+  assert.deepEqual(await readFile(filePath), plain, 'explicit export keeps the verified receipt');
+  assert.equal((await run({ russian: false, opaque: false })).mimeType, mime);
+  const inline = await run({ inline: true });
+  assert.deepEqual(inline, { representation: 'raw_file_base64', id, mimeType: mime, sizeBytes: plain.length,
+    sha256: createHash('sha256').update(plain).digest('hex'), dataBase64: plain.toString('base64') });
+  await assert.rejects(readFile(filePath), { code: 'ENOENT' });
+  await assert.rejects(run({ wrongHash: true }), { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run({ data: Buffer.from([255, 254]) }), { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run({ inline: true, data: Buffer.from([65, 0, 66]) }), { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run({ changedFile: true }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  assert.throws(() => parseWorkflow(command, JSON.stringify({ url, mime_type: mime, documentTabScope: 'all' })),
+    { code: 'EDITORS_SPEC_INVALID' });
+});
+
 test('Google Docs advances the native tab export dialog only with verified scope', async t => {
   const command = 'export-file';
   const url = docUrl + '?tab=t.selected';
@@ -3696,8 +3757,8 @@ test('Slides keep the slide position only for navigation and support whole-deck 
   assert.equal(spec.navigationUrl, presentationUrl + '?resourcekey=0-synthetic#slide=id.g123');
   assert.equal(parser('create-presentation', { title: 'Release notes' }).kind, 'presentation');
   assert.equal(parser('rename-file', { url: presentationUrl, newTitle: 'Release notes' }).kind, 'presentation');
-  for (const format of ['pptx', 'pdf']) assert.equal(parser('export-file', { url: share, format }).format, format);
-  for (const format of ['csv', 'xlsx', 'docx', 'txt']) {
+  for (const format of ['pptx', 'pdf', 'txt']) assert.equal(parser('export-file', { url: share, format }).format, format);
+  for (const format of ['csv', 'xlsx', 'docx']) {
     assert.throws(() => parser('export-file', { url: share, format }), /EDITORS_SPEC_INVALID/u);
   }
   assert.throws(() => parser('read-presentation', { url: docUrl }), /EDITORS_TARGET_INVALID/u);

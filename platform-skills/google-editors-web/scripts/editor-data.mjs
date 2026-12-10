@@ -96,11 +96,11 @@ async function releaseInternalExport(path, opened) {
   } catch { /* Cleanup does not invalidate already verified contents. */ }
 }
 
-/** Consume only a fresh file receipt from the current host call. A local path
+/** Read only a fresh file receipt from the current host call. A local path
  * from a command argument never becomes an export. Check length and digest on
  * the same open regular file before interpreting any bytes. */
 export async function readExportBytes(receipt, mimeType, sessionId, maximumBytes = MAX_TEXT_EXPORT_BYTES,
-  { allowEmpty = mimeType === 'text/csv', expectedKind = 'trelio.browser-file/v1' } = {}) {
+  { allowEmpty = mimeType === 'text/csv', expectedKind = 'trelio.browser-file/v1', retainFile = false } = {}) {
   if (receipt?.kind !== expectedKind || receipt.state !== 'ready'
       || typeof sessionId !== 'string' || receipt.sessionId !== sessionId || receipt.mimeType !== mimeType
       || !Number.isSafeInteger(receipt.expiresAt) || receipt.expiresAt <= Date.now()
@@ -124,9 +124,9 @@ export async function readExportBytes(receipt, mimeType, sessionId, maximumBytes
     if (offset !== receipt.sizeBytes || createHash('sha256').update(original).digest('hex') !== receipt.sha256) {
       throw new Error('EDITORS_EXPORT_UNVERIFIED');
     }
-    // Only the internal readers call this helper. Explicit exports return
-    // the original receipt to their caller and retain the whole file.
-    verified = stat;
+    // Internal reads release verified artifacts. An explicit export that
+    // validates a generic MIME still needs the file in its public receipt.
+    if (!retainFile) verified = stat;
     return original;
   } finally {
     await file.close();
