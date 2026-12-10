@@ -3663,6 +3663,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   const remove = objectId => ({ deleteObject: { objectId } });
   const duplicate = (objectId, objectIds) => ({ duplicateObject: { objectId, objectIds } });
   const reposition = (objectId, insertionIndex) => ({ updateSlidesPosition: { slideObjectIds: [objectId], insertionIndex } });
+  const repositionGroup = (slideObjectIds, insertionIndex) => ({ updateSlidesPosition: { slideObjectIds, insertionIndex } });
   const input = { presentation_id: presentationId, presentation_url: link('second'),
     requests: [step('second', true), step('second', true), step('first')] };
   const fakeHost = join(directory, 'protected-host.mjs');
@@ -3706,8 +3707,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     'EDITORS_UI_UNSUPPORTED');
   assert.equal((await run({ ...input, requests: [duplicate('second', [])] })).code, 'EDITORS_SPEC_INVALID');
   assert.equal((await run({ ...input, requests: [reposition('second', -1)] })).code, 'EDITORS_SPEC_INVALID');
-  assert.equal((await run({ ...input, requests: [{ updateSlidesPosition: { slideObjectIds: ['first', 'second'],
-    insertionIndex: 0 } }] })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await run({ ...input, requests: [repositionGroup(['first', 'first'], 0)] })).code, 'EDITORS_SPEC_INVALID');
   assert.equal((await run({ ...input, requests: [{ updateSlideProperties: { ...step('first').updateSlideProperties, fields: '*' } }] })).code,
     'EDITORS_UI_UNSUPPORTED');
 
@@ -4162,7 +4162,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     assert.deepEqual(browser.insertions, [{ anchor: 'second', id: 'new-1' }]);
   }
   for (const [invalid, code] of [[reposition('first', 6), 'EDITORS_RANGE_INVALID'],
-    [reposition('some-object', 0), 'EDITORS_TARGET_UNVERIFIED']]) {
+    [reposition('some-object', 0), 'EDITORS_TARGET_UNVERIFIED'],
+    [repositionGroup(['fifth', 'first'], 3), 'EDITORS_SPEC_INVALID']]) {
     const browser = fixture({ fiveSlides: true });
     const result = await run({ ...input, requests: [step('first', false), invalid] });
     assert.equal(result.code, code);
@@ -4203,6 +4204,28 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     ['second', 'third', 'fifth', 'fourth', 'first'],
     ['second', 'fifth', 'third', 'fourth', 'first'],
   ]);
+  const group = fixture({ fiveSlides: true, nestedMoveMenu: true, lostReply: true });
+  const moved = await run({ ...input, requests: [
+    repositionGroup(['first', 'fifth'], 3), step('first', false), repositionGroup(['first', 'fifth'], 3),
+  ] });
+  assert.deepEqual(moved.batch, { requested: 3, verified: 3, steps: [
+    { kind: 'updateSlidesPosition', slideObjectIds: ['first', 'fifth'], position: 2, changed: true },
+    { kind: 'updateSlideProperties', objectId: 'first', isSkipped: false, changed: true, url: link('first') },
+    { kind: 'updateSlidesPosition', slideObjectIds: ['first', 'fifth'], position: 2, changed: false },
+  ] });
+  assert.deepEqual(group.stack, ['second', 'third', 'first', 'fifth', 'fourth']);
+  assert.deepEqual(group.moves, ['first', 'first', 'fifth']);
+  assert.deepEqual(group.moveCommands, ['down', 'down', 'up']);
+
+  const stoppedGroup = fixture({ fiveSlides: true, unavailableAfterMoves: 2 });
+  const interruptedGroup = await run({ ...input, requests: [repositionGroup(['first', 'fifth'], 3), remove('second')] });
+  assert.equal(interruptedGroup.outcome, 'partial');
+  assert.equal(interruptedGroup.reference, link('fifth'));
+  assert.deepEqual(interruptedGroup.batch, { requested: 2, verified: 0, stoppedAt: 1, stepOutcome: 'partial', steps: [],
+    moveProgress: { completedMoves: 1, lastVerified: { objectId: 'first', position: 2 } } });
+  assert.deepEqual(stoppedGroup.stack, ['second', 'third', 'first', 'fourth', 'fifth']);
+  assert.deepEqual(stoppedGroup.deletions, []);
+
   for (const options of [{ moveConflict: 'text', moveConflictAt: 2 }, { moveConflict: 'unchanged', moveConflictAt: 2 },
     { unavailableAfterMoves: 1 }]) {
     const browser = fixture({ ...options, fiveSlides: true, lostReply: true });

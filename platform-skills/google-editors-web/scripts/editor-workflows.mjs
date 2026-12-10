@@ -1560,11 +1560,11 @@ function parseSlideDuplication(request) {
 function parseSlideMove(request) {
   if (!batchRecord(request, ['slideObjectIds', 'insertionIndex']) || !batchIndex(request.insertionIndex)
     || !Array.isArray(request.slideObjectIds) || !request.slideObjectIds.length
-    || request.slideObjectIds.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(id))) {
+    || request.slideObjectIds.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(id))
+    || new Set(request.slideObjectIds).size !== request.slideObjectIds.length) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  if (request.slideObjectIds.length !== 1) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_move_plan');
-  return { objectId: request.slideObjectIds[0], insertionIndex: request.insertionIndex };
+  return { slideObjectIds: request.slideObjectIds, insertionIndex: request.insertionIndex };
 }
 
 function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, requests,
@@ -9633,7 +9633,37 @@ function requireSlideMoveBudget(editor) {
   }
 }
 
-async function moveOneSlide(editor, before, { from, to, command }, id, orderedItems, compound) {
+function planSlideMoves(ids, { slideObjectIds, insertionIndex }) {
+  const stage = 'slide_move_plan';
+  if (insertionIndex > ids.length) throw new EditorFailure('EDITORS_RANGE_INVALID', stage);
+  const positions = slideObjectIds.map(id => ids.indexOf(id));
+  if (positions.includes(-1)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage);
+  if (positions.some((position, index) => index > 0 && position < positions[index - 1])) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID', stage);
+  }
+  // The insertion index describes a boundary in the original order. Pack
+  // slides from the left backwards against it and from the right forwards.
+  // Each leg stays on its side of the boundary. This preserves the order of
+  // both the selected slides and their neighbors while moving only selected IDs.
+  const leftCount = positions.filter(position => position < insertionIndex).length;
+  const moves = [];
+  function planOne(id, to) {
+    const from = ids.indexOf(id);
+    const command = from === to ? null : to === 0 ? 'first' : to === ids.length - 1 ? 'last' : to < from ? 'up' : 'down';
+    const compound = (command === 'up' || command === 'down') && Math.abs(from - to) > 1;
+    moves.push({ id, from, to, command, compound });
+    moveSlideItem(ids, from, to);
+  }
+  for (let index = leftCount - 1; index >= 0; index--) {
+    planOne(slideObjectIds[index], insertionIndex - leftCount + index);
+  }
+  for (let index = leftCount; index < slideObjectIds.length; index++) {
+    planOne(slideObjectIds[index], insertionIndex - leftCount + index);
+  }
+  return { moves, changed: moves.some(move => move.command), position: insertionIndex - leftCount };
+}
+
+async function moveOneSlide(editor, before, { from, to, command }, id, orderedItems, guardBudget) {
   const { order, copies } = before;
   editor.stage = 'slide_move_selection';
   if (order.slideIds[from] !== id) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
@@ -9647,7 +9677,7 @@ async function moveOneSlide(editor, before, { from, to, command }, id, orderedIt
   const expectedOrder = [...order.slideIds], expectedCopies = [...copies];
   moveSlideItem(expectedOrder, from, to);
   moveSlideItem(expectedCopies, from, to);
-  if (compound) requireSlideMoveBudget(editor);
+  if (guardBudget) requireSlideMoveBudget(editor);
   editor.stage = 'slide_move_readback';
   let browser;
   try { await editor.click(action); } catch (error) { browser = error?.browser; }
@@ -9667,17 +9697,17 @@ async function moveOneSlide(editor, before, { from, to, command }, id, orderedIt
   throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'slide_move_readback', 'unknown', browser), { reference });
 }
 
-async function moveBatchSlide(editor, before, { from, to, command, compound }, id, orderedItems) {
+async function moveBatchSlide(editor, before, { id, from, to, command, compound }, orderedItems, guardBudget) {
   const url = `${editor.url}#slide=id.${id}`;
   const result = { objectId: id, url, position: to, changed: command !== null };
   let position = from, snapshot = before;
   try {
     while (position !== to) {
-      if (compound) requireSlideMoveBudget(editor);
+      if (guardBudget) requireSlideMoveBudget(editor);
       const next = compound ? position + Math.sign(to - position) : to;
       // A verified adjacent move hands its own full observed order and PPTX
       // to the next click. Never continue from a predicted or unknown state.
-      snapshot = await moveOneSlide(editor, snapshot, { from: position, to: next, command }, id, orderedItems, compound);
+      snapshot = await moveOneSlide(editor, snapshot, { from: position, to: next, command }, id, orderedItems, guardBudget);
       position = next;
     }
   } catch (error) {
@@ -9688,6 +9718,29 @@ async function moveBatchSlide(editor, before, { from, to, command, compound }, i
     });
   }
   return { snapshot, result };
+}
+
+async function moveBatchSlides(editor, snapshot, plan, step, orderedItems, guardBudget) {
+  if (plan.moves.length === 1) return moveBatchSlide(editor, snapshot, plan.moves[0], orderedItems, guardBudget);
+  let completedMoves = 0;
+  let lastVerified;
+  for (const move of plan.moves) {
+    if (!move.command) continue;
+    try {
+      const { snapshot: observed, result } = await moveBatchSlide(editor, snapshot, move, orderedItems, guardBudget);
+      snapshot = observed;
+      lastVerified = { objectId: result.objectId, position: result.position };
+      completedMoves++;
+    } catch (error) {
+      if (!completedMoves) throw error;
+      const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
+      throw Object.assign(new EditorFailure(cause.code, cause.stage, cause.outcome === 'unknown' ? 'unknown' : 'partial', cause.browser), {
+        reference: cause.reference ?? `${editor.url}#slide=id.${move.id}`,
+        moveProgress: { completedMoves, lastVerified, ...(cause.moveProgress && { current: cause.moveProgress }) },
+      });
+    }
+  }
+  return { snapshot, result: { slideObjectIds: step.slideObjectIds, position: plan.position, changed: plan.changed } };
 }
 
 async function createBatchSlide(editor, before, position, orderedItems) {
@@ -9752,11 +9805,19 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       ids.splice(position, 0, null);
       return position;
     }
+    if (step.kind === 'updateSlidesPosition') {
+      let plan;
+      try { plan = planSlideMoves(ids, step); } catch (error) { throw failure(error, index); }
+      if (plan.changed && !editor.controlMatchEnabled) {
+        throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'slide_move_plan'), index);
+      }
+      movePlans.set(index, plan);
+      return null;
+    }
     const position = ids.indexOf(step.objectId);
     const deletion = step.kind === 'deleteObject';
     const duplicate = step.kind === 'duplicateObject';
-    const moving = step.kind === 'updateSlidesPosition';
-    const stage = moving ? 'slide_move_plan' : deletion ? 'slide_delete_plan' : duplicate ? 'slide_duplicate_plan' : 'slide_skip_plan';
+    const stage = deletion ? 'slide_delete_plan' : duplicate ? 'slide_duplicate_plan' : 'slide_skip_plan';
     if (position === -1) throw failure(new EditorFailure('EDITORS_TARGET_UNVERIFIED', stage), index);
     if (deletion) {
       if (ids.length === 1) throw failure(new EditorFailure('EDITORS_UI_UNSUPPORTED', stage), index);
@@ -9765,21 +9826,11 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
     } else if (duplicate) {
       if (!editor.controlMatchEnabled) throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage), index);
       ids.splice(position + 1, 0, null);
-    } else if (moving) {
-      if (step.insertionIndex > ids.length) throw failure(new EditorFailure('EDITORS_RANGE_INVALID', stage), index);
-      // The connector measures the destination against the order before
-      // removal. The editor's command uses the resulting index instead.
-      const to = step.insertionIndex - Number(position < step.insertionIndex);
-      const command = position === to ? null : to === 0 ? 'first' : to === ids.length - 1 ? 'last'
-        : to < position ? 'up' : 'down';
-      if (command && !editor.controlMatchEnabled) throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage), index);
-      const compound = (command === 'up' || command === 'down') && Math.abs(position - to) > 1;
-      movePlans.set(index, { from: position, to, command, compound });
-      moveSlideItem(ids, position, to);
     }
     return position;
   });
-  const hasCompoundMoves = [...movePlans.values()].some(move => move.compound);
+  const hasCompoundMoves = [...movePlans.values()].some(plan =>
+    plan.moves.some(move => move.compound) || plan.moves.filter(move => move.command).length > 1);
   editor.stage = hasInsertions ? 'slide_insert_layout' : hasMoves ? 'slide_move_plan'
     : hasCopies ? 'slide_duplicate_plan' : hasDeletions ? 'slide_delete_plan' : 'slide_skip_plan';
   let snapshot;
@@ -9802,9 +9853,10 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       if (planLayouts) planLayouts.splice(position + 1, 0, planLayouts[position]);
       planStates.splice(position + 1, 0, planStates[position]);
     } else if (step.kind === 'updateSlidesPosition') {
-      const { to } = movePlans.get(index);
-      if (planLayouts) moveSlideItem(planLayouts, position, to);
-      moveSlideItem(planStates, position, to);
+      for (const { from, to } of movePlans.get(index).moves) {
+        if (planLayouts) moveSlideItem(planLayouts, from, to);
+        moveSlideItem(planStates, from, to);
+      }
     } else {
       if (planStates[position] !== step.isSkipped && !editor.controlMatchEnabled) {
         throw failure(new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'slide_skip_menu'), index);
@@ -9823,8 +9875,8 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       const movePlan = movePlans.get(index);
       // Compound movements guard each click. Keep the same remaining
       // budget before starting a sibling operation that would change data.
-      if (hasCompoundMoves && (movePlan ? movePlan.command && !movePlan.compound
-        : step.kind !== 'updateSlideProperties' || snapshot.states[position] !== step.isSkipped)) requireSlideMoveBudget(editor);
+      if (hasCompoundMoves && !movePlan
+        && (step.kind !== 'updateSlideProperties' || snapshot.states[position] !== step.isSkipped)) requireSlideMoveBudget(editor);
       let result;
       if (step.kind === 'createSlide') {
         ({ snapshot, result } = await createBatchSlide(editor, snapshot, position, orderedItems));
@@ -9834,7 +9886,7 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       } else if (step.kind === 'duplicateObject') {
         ({ snapshot, result } = await duplicateBatchSlide(editor, snapshot, step.objectId, orderedItems));
       } else if (step.kind === 'updateSlidesPosition') {
-        ({ snapshot, result } = await moveBatchSlide(editor, snapshot, movePlan, step.objectId, orderedItems));
+        ({ snapshot, result } = await moveBatchSlides(editor, snapshot, movePlan, step, orderedItems, hasCompoundMoves));
       } else {
         const { objectId, isSkipped } = step;
         const changed = snapshot.states[position] !== isSkipped;
