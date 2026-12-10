@@ -3358,6 +3358,7 @@ test('one-sheet copy uses the active gid and renames only the copied tab', async
   }
   let url = sheetUrl, stage = 'book', copyTitle = 'Untitled spreadsheet', input;
   let frameId, serial = 0, actions, createClicks = 0, writes = 0, showFocusedField = true;
+  let useNameBox = false, refuseAddressClick = false, addressValue = 'A1', addressWrites = 0, addressTarget = source;
   const frame = (args = {}) => {
     frameId = String(++serial);
     actions = new Map();
@@ -3368,9 +3369,15 @@ test('one-sheet copy uses the active gid and renames only the copied tab', async
       if (action) actions.set(x, action);
     };
     if (stage === 'book') {
-      control('button', url === copy ? sheets.copy : sheets.source, () => { if (url !== copy) url = source; });
+      if (useNameBox && url !== source && url !== copy) {
+        control('textbox', 'Sheet address', () => {
+          if (refuseAddressClick) return { state: 'error', reason: 'stale_frame' };
+          stage = 'address';
+        });
+      } else control('button', url === copy ? sheets.copy : sheets.source, () => { if (url !== copy) url = source; });
       if (url === copy) control('textbox', 'Rename', () => { stage = 'titleInput'; });
     }
+    if (stage === 'address') control('textbox', 'Sheet address');
     if (stage === 'tabMenu' && url === source) control('menuitem', 'Copy to… ►', () => { stage = 'destination'; });
     if (stage === 'destination') control('menuitem', 'New spreadsheet', () => {
       createClicks++;
@@ -3385,7 +3392,8 @@ test('one-sheet copy uses the active gid and renames only the copied tab', async
       documentReference: url, title: `${url === copy ? copyTitle : 'Source'} - Google Sheets`,
       text: stage === 'created' ? 'Open the copied sheet' : '', scanLimited: false, nextControlsOffset: null,
       controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
-      fieldChecks: args.checks?.map(field => ({ id: field.id, state: field.values[0] === input ? 'matches' : 'different' })) };
+      fieldChecks: args.checks?.map(field => ({ id: field.id,
+        state: field.values[0] === (field.id === 'sheet_navigation_address' ? addressValue : input) ? 'matches' : 'different' })) };
   };
   const perform = async (operation, args) => {
     if (operation === 'navigate') {
@@ -3400,12 +3408,23 @@ test('one-sheet copy uses the active gid and renames only the copied tab', async
         assert.ok(url === source || url === copy);
         stage = 'tabMenu';
       } else if (operation === 'type-text') {
-        writes++;
-        assert.ok(url === copy && ['titleInput', 'tabInput'].includes(stage));
-        input = args.text;
+        if (stage === 'address') {
+          assert.equal(args.text, "'Second O''Brien'!A1");
+          addressWrites++;
+          addressValue = args.text;
+        } else {
+          writes++;
+          assert.ok(url === copy && ['titleInput', 'tabInput'].includes(stage));
+          input = args.text;
+        }
       } else if (args.key === 'Enter') {
         if (stage === 'tabInput') sheets.copy = input;
         else if (stage === 'titleInput') copyTitle = input;
+        else if (stage === 'address') {
+          assert.equal(addressValue, "'Second O''Brien'!A1");
+          url = addressTarget;
+          addressValue = 'A1';
+        }
         else assert.fail(`save outside a name field: ${stage}`);
         stage = 'book';
       } else assert.equal(args.key, 'Control+A');
@@ -3429,6 +3448,36 @@ test('one-sheet copy uses the active gid and renames only the copied tab', async
   assert.equal(sheets.copy, sheets.source);
   assert.throws(() => parser(command, { url: docUrl, sheet: sheets.source, newTitle: 'New book' }), /EDITORS_TARGET_INVALID/u);
   assert.throws(() => parser(command, { url: source, sheet: sheets.source, newTitle: 'New book', newSheetName: ' ' }), /EDITORS_SPEC_INVALID/u);
+
+  const resetCopy = () => {
+    url = sheetUrl;
+    stage = 'book';
+    sheets.source = sheets.copy = "Second O'Brien";
+    copyTitle = 'Untitled spreadsheet';
+    showFocusedField = true;
+    useNameBox = true;
+  };
+  resetCopy();
+  const byName = parser(command, { ...native, source_sheet_name: sheets.source });
+  assert.deepEqual(await executeWorkflow(command, byName, perform, { platform: 'linux' }), {
+    outcome: 'verified', id: 'synthetic_single_copy', kind: 'spreadsheets', url: copy, title: 'New book', sheet: 'New tab',
+  });
+  assert.equal(addressWrites, 1);
+  assert.equal(createClicks, 3);
+
+  resetCopy();
+  refuseAddressClick = true;
+  await assert.rejects(executeWorkflow(command, byName, perform, { platform: 'linux' }),
+    { code: 'EDITORS_BROWSER_UNAVAILABLE', outcome: 'not_dispatched' });
+  assert.equal(addressWrites, 1, 'a retired frame must prevent typing');
+  assert.equal(createClicks, 3);
+
+  resetCopy();
+  refuseAddressClick = false;
+  addressTarget = source.replace(native.spreadsheet_id, 'different_workbook_01');
+  await assert.rejects(executeWorkflow(command, byName, perform, { platform: 'linux' }),
+    { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
+  assert.equal(createClicks, 3, 'an address navigation to another workbook must not copy');
 });
 
 test('existing-sheet copy confirms the picker URL, then finds the new gid beside the original tabs', async t => {

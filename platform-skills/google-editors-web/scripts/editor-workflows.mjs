@@ -3598,6 +3598,10 @@ async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {})
   }
   await editor.click(target);
   const selected = await editor.observe({ controlQuery: sheet }, { allowNewSheet: true });
+  return verifiedSheetSelection(editor, sheet, selected);
+}
+
+function verifiedSheetSelection(editor, sheet, selected) {
   const opened = new URL(selected.documentReference);
   const tabs = selected.controls.filter(item => ['button', 'option'].includes(item.role) && item.label === sheet);
   // An already-active tab has no gid transition. Accept that case only if
@@ -3608,6 +3612,20 @@ async function selectSheet(editor, sheet, { allowMissingMenuItem = false } = {})
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
   }
   return { sheet, url: opened.href };
+}
+
+async function selectSheetByAddress(editor, sheet) {
+  // A quoted sheet-qualified cell can navigate but cannot be a new named
+  // range. Escape apostrophes per Sheets A1 syntax before typing anything.
+  const address = `'${sheet.replaceAll("'", "''")}'!A1`;
+  const check = await editor.setField(UI.sheetNameBox, address, 'sheet_navigation_address');
+  const filled = await editor.observe({ checks: [check] });
+  if (!matchedField(filled, check)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  await editor.call('key', { frameId: filled.frameId, key: 'Enter' });
+  const cell = { ...check, values: ['A1'] };
+  const selected = await editor.observe({ controlQuery: sheet, checks: [cell] }, { allowNewSheet: true });
+  if (!matchedField(selected, cell)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  return verifiedSheetSelection(editor, sheet, selected);
 }
 
 // The clipboard representation is Google Sheets' HTML table format. Keep
@@ -3645,7 +3663,8 @@ async function selectExactSheet(editor, spec) {
     await editor.click(tab);
     url = (await editor.observe({ controlQuery: spec.sheet }, { allowNewSheet: true })).documentReference;
   } else {
-    ({ url } = await selectSheet(editor, spec.sheet));
+    const listed = await selectSheet(editor, spec.sheet, { allowMissingMenuItem: true });
+    ({ url } = listed ?? await selectSheetByAddress(editor, spec.sheet));
   }
   if (new URL(spec.url).hash && url !== spec.url) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   editor.url = url;
