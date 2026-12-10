@@ -49,7 +49,8 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     emptyClipboard = 0, copyLabel = 'Make a copy', existing = false,
     sourceParent = folder, missingSource = false, misleadingLink = false, otherSession = false,
     nested = false, wrongLocation = false, locationHidden = false, locationSession = false, searchShortcut = false,
-    russianLocationMenu = false, rootListUnavailable = false, renameBlocked = false, lostRenameReply = false } = {}) {
+    russianLocationMenu = false, rootListUnavailable = false, rootListIncomplete = false,
+    renameBlocked = false, lostRenameReply = false } = {}) {
     let url = original, selected, menu = false, copyClicks = 0, downloads = 0, info = false, locationOpened = false;
     let panel, details, rename, renamed = copyTitle;
     const trace = { moves: [], names: [], locations: 0, clipboardMisses: 0, destinationVerified: false };
@@ -242,7 +243,9 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         ...(otherSession && url === root || locationSession && locationOpened ? { sessionId: 'another-private-session' } : {}),
         ...(args.embeddedControlPath ? { embeddedControlPath: args.embeddedControlPath } : {}),
         ...(args.embeddedTextPath ? { embeddedTextPath: args.embeddedTextPath } : {}),
-        ...(args.controlView === 'rows' ? { rowViewport: { rowCount: rowsHere().length, top: 0, remaining: 0, height: 100 } } : {}),
+        ...(args.controlView === 'rows' ? {
+          rowViewport: { rowCount: rowsHere().length + Number(url === root && rootListIncomplete), top: 0, remaining: 0, height: 100 },
+        } : {}),
       };
     }
     return { identifiers, locationReads, clickCount: () => copyClicks, downloadCount: () => downloads, trace, perform, rows, destinationRows,
@@ -323,8 +326,11 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     { options: { otherSession: true }, error: 'EDITORS_SESSION_CHANGED' },
     { options: { nested: true, sourceParent: folder } },
     { options: { nested: true, sourceParent: folder, russianLocationMenu: true, rootListUnavailable: true } },
+    { options: { nested: true, sourceParent: folder, rootListIncomplete: true } },
     { input: { sourceFolderUrl: 'root' }, options: { nested: true, sourceParent: folder, rootListUnavailable: true },
       error: 'EDITORS_UI_UNSUPPORTED' },
+    { input: { sourceFolderUrl: 'root' }, options: { nested: true, sourceParent: folder, rootListIncomplete: true },
+      error: 'EDITORS_TARGET_UNVERIFIED' },
     { input: { new_title: newTitle, parent_folder: folderId }, options: { named: true, nested: true, sourceParent: folder } },
     { input: { new_title: newTitle, parent_folder: acrossId }, options: { named: true, nested: true, cross: true, sourceParent: folder } },
     { input: { parent_folder: 'root' }, options: { nested: true, sourceParent: folder }, error: 'EDITORS_TARGET_UNVERIFIED' },

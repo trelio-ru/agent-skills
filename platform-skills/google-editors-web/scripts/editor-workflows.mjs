@@ -8728,9 +8728,11 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
   try {
     source = await readSource(spec.sourceFolder);
   } catch (error) {
-    // When My Drive cannot expose its list, the default root is still only
-    // a guess. Discover the parent of the exact source through Drive's menu.
-    if (spec.sourceFolderUrl !== undefined || error.code !== 'EDITORS_UI_UNSUPPORTED' || error.stage !== 'drive_rows') throw error;
+    // My Drive is only a starting point when the caller supplied no
+    // source folder. An incomplete list gives no evidence about the file.
+    // Discover its parent through the menu for the exact ID before copying.
+    if (spec.sourceFolderUrl !== undefined || error.stage !== 'drive_rows'
+      || !['EDITORS_UI_UNSUPPORTED', 'EDITORS_TARGET_UNVERIFIED'].includes(error.code)) throw error;
   }
   if (!source?.selected && spec.sourceFolderUrl === undefined) {
     // The root picker cannot move an ordinary file from a named folder.
