@@ -2509,6 +2509,7 @@ class Editor {
     this.navigationUrl = spec.navigationUrl;
     this.platform = platform;
     this.directRead = directRead;
+    this.restoreReadTargetAfterDownload = directRead;
     this.sessionId = null;
     this.stage = 'preflight';
   }
@@ -6022,18 +6023,27 @@ async function download(editor, format,
     throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
   }
   const receipt = editor.acceptReady('download-attachment', result);
-  await editor.observe();
-  // Compare canonical identities from the control and the read-back.
-  // If a selector was previously absent, it cannot silently change here.
   const derivative = pngThumbnail !== undefined || svgThumbnail !== undefined;
   const expectedKind = derivative ? 'trelio.browser-png-file/v1'
     : inlineCsv ? 'trelio.browser-inline-text/v1' : 'trelio.browser-file/v1';
   const expectedMime = derivative ? 'image/png' : downloadFormats[format].mime;
   const opaqueSlidesTxt = slidesTxt && receipt.mimeType === 'application/octet-stream';
-  if (editor.url !== source || receipt.kind !== expectedKind || receipt.mimeType !== expectedMime && !opaqueSlidesTxt
+  if (receipt.kind !== expectedKind || receipt.mimeType !== expectedMime && !opaqueSlidesTxt
       || inlineCsv && (receipt.reason !== 'none' || typeof receipt.text !== 'string' || !receipt.text.isWellFormed())) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
+  try { await editor.observe(); }
+  catch (error) {
+    // Chromium can retain a blocked download redirect on the original tab
+    // after giving us the completed receipt. A read-only workflow can
+    // reopen the verified source in the same session and attest it again.
+    // Never follow the redirect, repeat the download, or interrupt a write.
+    if (!editor.restoreReadTargetAfterDownload || error?.browser?.reason !== 'navigation_origin_mismatch') throw error;
+    await editor.navigate(source, { knownEditor: true });
+  }
+  // Compare canonical identities from the control and the read-back.
+  // If a selector was previously absent, it cannot silently change here.
+  if (editor.url !== source) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   return receipt;
 }
 
@@ -11271,6 +11281,9 @@ export async function executeWorkflow(name, spec, perform, {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const directRead = directDocumentReads.includes(name);
   const editor = new Editor(perform, spec, platform, directRead);
+  // These personal-session range reads share the same recovery as direct
+  // reads without extending the separately admitted guest command list.
+  editor.restoreReadTargetAfterDownload ||= ['read-sheet-range', 'find-sheet-rows', 'search-sheet-rows'].includes(name);
   editor.temporaryDownloads = temporaryDownloads;
   editor.controlMatchEnabled = controlMatchEnabled;
   editor.moveDispatchDeadline = moveDispatchDeadline;

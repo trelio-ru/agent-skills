@@ -127,8 +127,8 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
   await writeFile(hiddenFirstPath, hiddenFirst);
   const command = 'read-sheet-range';
   const execute = (args, { showSelected = true, changeAfter = false, changeAfterCsv = false, actions = [],
-    firstHidden = false, revealAt } = {}) => {
-    let view = 'editor', serial = 0, address = url, active = 'Current', revealed = false;
+    firstHidden = false, revealAt, blockRedirectAfter } = {}) => {
+    let view = 'editor', serial = 0, address = url, active = 'Current', revealed = false, redirectBlocked = false;
     const identity = () => ({ state: 'ready', reason: 'none', sessionId: 'native-test', documentReference: address });
     const controls = {
       editor: [{ label: 'File', role: 'menuitem', x: 1 }, { label: 'All sheets', role: 'button', x: 4 }],
@@ -138,7 +138,17 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
       tabs: [{ label: 'First', role: 'menuitem', x: 5 }],
     };
     const perform = async (op, params) => {
-      if (op === 'navigate') return identity();
+      if (op === 'navigate') {
+        if (redirectBlocked) {
+          assert.equal(params.url, address, 'reopen the selected source tab');
+          actions.push('reopen:' + active);
+          redirectBlocked = false;
+        }
+        return identity();
+      }
+      if (op === 'read-text' && redirectBlocked) {
+        return { ...identity(), state: 'error', reason: 'navigation_origin_mismatch', documentReference: undefined };
+      }
       if (op === 'read-text') return { ...identity(), frameId: String(++serial), kind: 'trelio.browser-text/v1',
         title: 'Book - Google Sheets', scanLimited: false, nextControlsOffset: null,
         controls: [...(view === 'tabs' && revealAt !== undefined && !revealed
@@ -180,6 +190,7 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
         actions.push('csv:' + active);
         view = 'editor';
         if (changeAfterCsv) address = url.replace('gid=99', 'gid=25');
+        redirectBlocked = blockRedirectAfter === 'csv';
         return { ...identity(), kind: 'trelio.browser-inline-text/v1', mimeType: 'text/csv',
           text: active === 'First' ? '\n99\n' : 'header,ignore,extra\n"007","a\nb",,far-right\n\n0\n,,\n' };
       }
@@ -188,6 +199,7 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
       actions.push('xlsx');
       view = 'editor';
       if (changeAfter) address = url.replace('gid=99', 'gid=40');
+      redirectBlocked = blockRedirectAfter === 'xlsx';
       const archive = firstHidden ? hiddenFirst : bytes;
       return { ...identity(), kind: 'trelio.browser-file/v1', filePath: firstHidden ? hiddenFirstPath : filePath,
         sizeBytes: archive.length, expiresAt: Date.now() + 60_000, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -237,6 +249,16 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
     sheet: 'First', range: "'First'", representation: 'displayed_values', values: [[''], ['99']],
   });
   assert.deepEqual(displayedActions, ['xlsx', 'select:First', 'csv:First']);
+  const recoveredCsv = [];
+  assert.deepEqual(await execute({ url, range: "'First'" }, { actions: recoveredCsv, blockRedirectAfter: 'csv' }), {
+    sheet: 'First', range: "'First'", representation: 'displayed_values', values: [[''], ['99']],
+  });
+  assert.deepEqual(recoveredCsv, ['xlsx', 'select:First', 'csv:First', 'reopen:First']);
+  const recoveredXlsx = [];
+  assert.deepEqual(await execute({ ...named, value_render_option: 'UNFORMATTED_VALUE' }, {
+    actions: recoveredXlsx, blockRedirectAfter: 'xlsx',
+  }), { sheet: 'Current', range: 'A2:E2', representation: 'xlsx_values', values: [[7, 10, '001', '', false]] });
+  assert.deepEqual(recoveredXlsx, ['xlsx', 'reopen:Current']);
   assert.deepEqual(await execute({ url, range: 'First', sheet_name: 'First' }), {
     sheet: 'First', range: 'First', resolvedRange: 'A2', representation: 'displayed_values', values: [['99']],
   });
@@ -559,13 +581,13 @@ test('Sheets connector batches bind the native gid and stop after verified write
   t.after(() => rm(directory, { recursive: true, force: true }));
   for (const mode of ['ok', 'concurrent_before', 'concurrent_after', 'inside_style_changed',
     'wrong_gid', 'wrong_second_gid', 'merged_target', 'bulk_ok', 'bulk_tail_changed',
-    'bulk_prior_changed', 'bulk_neighbor_changed', 'bulk_readback_offline']) await t.test(mode, async () => {
+    'bulk_prior_changed', 'bulk_neighbor_changed', 'bulk_readback_offline', 'bulk_readback_redirect_blocked']) await t.test(mode, async () => {
     const bulk = mode.startsWith('bulk_');
     const identity = { state: 'ready', sessionId: 'ordered-batch-owner',
       documentReference: mode === 'wrong_gid' ? url.replace('=0', '=4') : url };
     const nameBox = 'Sheet address', button = 'Bold (Ctrl+B)';
     let serial = 0, frameId, menu = 'editor', address = 'A1', selected = 'A1', downloads = 0;
-    let pastes = 0, clicks = 0, external = false;
+    let pastes = 0, clicks = 0, external = false, afterPasteDownloads = 0;
     let pastedRows;
     const filePath = join(directory, mode + '.xlsx');
     const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
@@ -576,10 +598,15 @@ test('Sheets connector batches bind the native gid and stop after verified write
     };
     const perform = async (op, args) => {
       if (op === 'navigate') {
+        if (mode === 'bulk_readback_redirect_blocked') assert.equal(afterPasteDownloads, 0,
+          'receipt recovery must not reopen an editor after the batch writes');
         assert.ok(args.url === url || mode === 'wrong_second_gid' && args.url === url.replace('=0', '=44'));
         return identity;
       }
       if (op === 'read-text') {
+        if (afterPasteDownloads && mode === 'bulk_readback_redirect_blocked') {
+          return { ...identity, state: 'error', reason: 'navigation_origin_mismatch', documentReference: undefined };
+        }
         if (pastedRows && mode === 'bulk_readback_offline') {
           return { ...identity, state: 'error', reason: 'document_blocked',
             documentDiagnostic: { stage: 'response_rejected', frame: 'main', networkError: true } };
@@ -630,6 +657,7 @@ test('Sheets connector batches bind the native gid and stop after verified write
       assert.equal(menu, 'download');
       menu = 'editor';
       downloads++;
+      if (pastedRows) afterPasteDownloads++;
       if (mode === 'concurrent_before' && downloads === 4) external = true;
       const neighborChanged = mode === 'concurrent_after' && pastes >= 2 || mode === 'bulk_neighbor_changed' && pastedRows;
       const neighbor = neighborChanged ? 31 : 30;
@@ -683,10 +711,14 @@ test('Sheets connector batches bind the native gid and stop after verified write
             operation: 'read-text', reason: 'document_blocked',
             detail: { stage: 'response_rejected', frame: 'main', networkError: true },
           });
+          if (mode === 'bulk_readback_redirect_blocked') assert.deepEqual(error.browser, {
+            operation: 'read-text', reason: 'navigation_origin_mismatch',
+          });
           return true;
         });
       }
       assert.equal(pastes, 1);
+      if (mode === 'bulk_readback_redirect_blocked') assert.equal(afterPasteDownloads, 1);
       assert.deepEqual(pastedRows, bulkRows);
     } else if (mode === 'ok') {
       assert.deepEqual((await result).batch, { requested: 3, verified: 3, applied: 3, steps: [
@@ -5581,6 +5613,7 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
   });
   let menu = 0, downloads = 0, gid = 8;
   let changeGidAfterCsv = false, workbookAfterCsv, extraCsvValue = false;
+  let blockRedirectAfterCsv = false, redirectBlocked = false;
   const nav = [];
   const csvReads = [];
   const ready = () => ({ state: 'ready', reason: 'none', sessionId: 'native-cell-mask', documentReference: url + '#gid=' + gid,
@@ -5588,8 +5621,14 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
   const label = () => gid === 8 ? "O'Reilly" : 'Adjacent';
   host.setBrowser(async ({ operation, args, referenceRoutes }) => {
     assert.ok(referenceRoutes.some(route => route.selector === 'gid'));
-    if (operation === 'navigate') { nav.push(args.url); gid = 8; return ready(); }
+    if (operation === 'navigate') {
+      nav.push(args.url);
+      gid = Number(new URLSearchParams(new URL(args.url).hash.slice(1)).get('gid') ?? 8);
+      redirectBlocked = false;
+      return ready();
+    }
     if (operation === 'read-text') {
+      if (redirectBlocked) return { ...ready(), documentReference: undefined, state: 'error', reason: 'navigation_origin_mismatch' };
       const controls = [[{ label: 'File', role: 'menuitem', x: 10 },
         { label: 'All sheets', role: 'button', x: 20 }, { label: label(), role: 'option', selected: true }],
       [{ label: 'Download', role: 'menuitem', x: 11 }],
@@ -5621,6 +5660,7 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
       csvReads.push(gid);
       const text = gid === 8 ? '\n,"5,00",FALSE,001\n,7,1\n,,2\n' : (extraCsvValue ? 'unexpected' : '') + '\n,10.00\n';
       if (changeGidAfterCsv) gid = gid === 8 ? 99 : 8;
+      redirectBlocked = blockRedirectAfterCsv;
       return { ...ready(), kind: 'trelio.browser-inline-text/v1', mimeType: 'text/csv', text };
     }
     assert.equal(args.x, 12);
@@ -5690,6 +5730,15 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
   changeGidAfterCsv = true;
   assert.equal((await run(formatted)).code, 'EDITORS_TARGET_UNVERIFIED');
   changeGidAfterCsv = false;
+  const navBeforeRedirect = nav.length;
+  const csvBeforeRedirect = csvReads.length;
+  blockRedirectAfterCsv = true;
+  assert.deepEqual((await run({ ...formatted, ranges: ['Adjacent!B2'] })).items, [
+    { rangeIndex: 1, sheet: 'Adjacent', range: 'B2', cell: 'B2', formattedValue: '10.00', effectiveValue: { numberValue: 10 } },
+  ]);
+  blockRedirectAfterCsv = false;
+  assert.deepEqual(nav.slice(navBeforeRedirect), [url + '#gid=8', url + '#gid=99']);
+  assert.deepEqual(csvReads.slice(csvBeforeRedirect), [99], 'recover the same native tab after the receipt without downloading CSV again');
   csvReads.length = 0;
   workbookAfterCsv = changedArchive;
   assert.equal((await run(formatted)).code, 'EDITORS_EXPORT_UNVERIFIED');
