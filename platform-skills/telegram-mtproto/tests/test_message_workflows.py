@@ -640,6 +640,18 @@ class MessageWorkflowsTests(unittest.TestCase):
 
 
 class RequestPolicyTests(unittest.TestCase):
+    def test_channel_creation_disables_transport_reconnect_and_rpc_retries(self):
+        constructor = mock.Mock()
+        identity = M.Identity("company", "member", "connection")
+        with mock.patch.object(M, "require_app_credentials", return_value=(12345, "synthetic", False)), \
+             mock.patch.object(M, "session_path", return_value=pathlib.Path("unused.session")), \
+             mock.patch.object(M, "import_telethon", return_value=(constructor, None, None)):
+            M.build_client(NS(command="channel-create"), identity)
+            self.assertEqual(constructor.call_args.kwargs["request_retries"], 0)
+            self.assertFalse(constructor.call_args.kwargs["auto_reconnect"])
+            M.build_client(NS(command="channel-create-status"), identity)
+            self.assertNotIn("auto_reconnect", constructor.call_args.kwargs)
+
     def test_mutations_and_transcription_disable_implicit_rpc_resubmission(self):
         constructor = mock.Mock()
         identity = M.Identity("company", "member", "connection")

@@ -1876,6 +1876,12 @@ def build_client(args: argparse.Namespace, identity: Identity):
         # re-submit after a lost reply. Read-only previews use the same client.
         request_policy = {"receive_updates": False, "request_retries": 0,
                           "flood_sleep_threshold": 0, "raise_last_call_error": True}
+    if getattr(args, "command", None) == "channel-create":
+        # Telethon's transport reconnect requeues outstanding RPCs on a
+        # fresh MTProto session independently of request_retries. Creation
+        # has no provider idempotency key. End the invocation on a broken
+        # connection and let the existing durable receipt govern recovery.
+        request_policy["auto_reconnect"] = False
     if getattr(args, "send_as", None) is not None or getattr(args, "quote_text", None) is not None:
         request_policy["receive_updates"] = False
     return TelegramClient(
