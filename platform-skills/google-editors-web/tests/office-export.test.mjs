@@ -5052,6 +5052,19 @@ test('connector presentation fields return only projected evidence from the exac
   const transformed = colorWith('<a:alpha val="65000"/><a:tint val="50000"/>');
   fixture({ firstBackground: transformed, secondBackground: noFill });
   assert.equal((await run(backgroundInput)).code, 'EDITORS_UI_UNSUPPORTED');
+  const stateOnly = { ...backgroundInput, fields: 'slides(objectId,pageProperties/pageBackgroundFill/propertyState)' };
+  const themed = '<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>';
+  const picture = '<a:blipFill><a:blip r:embed="image"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>';
+  for (const firstBackground of [themed, transformed]) {
+    fixture({ firstBackground, secondBackground: picture });
+    assert.deepEqual(await run(stateOnly), { schemaVersion: 1, state: 'ready', slides: [
+      { objectId: 'native-first', pageProperties: { pageBackgroundFill: { propertyState: 'RENDERED' } } },
+      { objectId: 'second', pageProperties: { pageBackgroundFill: { propertyState: 'RENDERED' } } },
+    ] });
+    assert.equal((await run(backgroundInput)).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  fixture({ firstBackground: '<a:unknownFill/>', secondBackground: picture });
+  assert.equal((await run(stateOnly)).code, 'EDITORS_UI_UNSUPPORTED');
   fixture({ firstBackground: colorWith('<a:alpha val="100001"/>'), secondBackground: noFill });
   assert.equal((await run(backgroundInput)).code, 'EDITORS_UI_UNSUPPORTED');
   fixture({ firstBackground: transformed, secondBackground: noFill });
