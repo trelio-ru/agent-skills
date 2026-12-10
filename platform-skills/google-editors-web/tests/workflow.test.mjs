@@ -6250,16 +6250,31 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   const requestedName = 'verified name.bin';
   let uploadedName = 'source (1).bin', chosenFile = file, ordinaryReference = copyUrl;
   let title = uploadedName, renameOpen = false, renameInput, renameSaves = 0, loseViewerAfterRename = false;
+  const priorId = 'existed_before_upload';
+  const newId = 'new_attachment_1234';
+  const competingId = 'competing_upload_01';
+  const shortcutId = 'shortcut_to_uploaded_file';
+  let ordered = false, ambiguousUpload = false, viewportTop = 0, orderedSelection, rowScrolls = 0;
+  const copiedId = id => id === shortcutId ? newId : id;
+  const orderedFiles = () => [[priorId, basename(chosenFile)], ['other_before_upload_1', 'unrelated'],
+    saved ? [shortcutId, uploadedName] : ['other_before_upload_2', 'unrelated again'],
+    ...(saved ? [[newId, uploadedName]] : []),
+    ...(saved && ambiguousUpload ? [[competingId, uploadedName]] : [])];
   let completing = 0;
   const reset = () => {
     page = 'folder';
     dialog = chosen = selected = saved = menuOpen = renameOpen = false;
     uploads = keeps = saves = completing = renameSaves = 0;
+    viewportTop = rowScrolls = 0;
+    orderedSelection = undefined;
     title = uploadedName;
     renameInput = undefined;
   };
   const frame = args => {
     let controls;
+    const files = ordered && page === 'folder' ? orderedFiles() : null;
+    const viewport = files && { rowCount: files.length, top: viewportTop,
+      remaining: Math.max(0, (files.length - 3) * 48 - viewportTop), height: 144 };
     if (page === 'file') controls = renameOpen
       ? [{ label: 'Cancel', role: 'button', x: 10, y: 1 }, { label: 'OK', role: 'button', x: 11, y: 1 }]
       : [{ label: 'Download', role: 'button', x: 7, y: 1 }, { label: 'Rename file ' + title, role: 'button', x: 12, y: 1 }];
@@ -6267,20 +6282,33 @@ test('Drive connector upload keeps both originals and checks a new ID against th
       { label: 'Keep both files', role: 'radio', x: 4, y: 1, checked: chosen && !discardKeep },
       { label: 'Upload', role: 'button', x: 5, y: 1 },
     ];
-    else if (args.controlView === 'rows') controls = [
+    else if (files && args.controlMatch) {
+      const { requiredSelection } = args.controlMatch;
+      const actualId = files[orderedSelection - 1][0];
+      assert.deepEqual(requiredSelection, { role: 'row', attribute: 'data-id', value: copiedId(actualId) });
+      controls = requiredSelection.value === actualId ? [{ label: 'Copy link', role: 'button', x: 9, y: 1 }] : [];
+    } else if (files && args.controlView === 'rows') {
+      const start = Math.floor(viewportTop / 48);
+      controls = files.slice(start, start + 3).map(([, label], index) => {
+        const rowIndex = start + index + 1;
+        return { label, rowIndex, role: 'row', selected: orderedSelection === rowIndex, x: 300 + rowIndex, y: 112 };
+      });
+      if (args.controlQuery) controls = controls.filter(row => row.label.includes(args.controlQuery));
+    } else if (args.controlView === 'rows') controls = [
       { label: basename(chosenFile), role: 'row', rowIndex: 1, selected: false, x: 8, y: 1 },
       ...(saved ? [{ label: uploadedName, role: 'row', rowIndex: 2, selected, x: 6, y: 1 }] : []),
     ];
     else controls = [...(destination === folderUrl ? [{ label: 'List', role: 'radio', checked: true, x: 1, y: 1 }] : []),
       { label: 'New', role: 'button', x: 2, y: 1 }, { label: 'File upload', role: 'menuitem', x: 3, y: 1 },
-      ...(selected ? [{ label: 'Copy link', role: 'button', x: 9, y: 1 }] : [])];
+      ...(selected || orderedSelection ? [{ label: 'Copy link', role: 'button', x: 9, y: 1 }] : [])];
     const identity = page === 'file' ? { documentReference: loseViewerAfterRename && renameSaves ? copyUrl.replace('1234', '9999') : copyUrl }
       : destination === myDrive ? { pageVerified: args.expectedPageUrl === myDrive && !(leavesRootAfterNew && menuOpen) }
         : { documentReference: wrongParent ? destination.replace('synthetic_folder_1234', 'different_parent_1234') : destination };
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'frame',
       title: (page === 'file' ? title : 'Folder') + ' – Google Drive', ...identity,
       nextControlsOffset: menuOpen && !args.controlQuery ? 40 : null, scanLimited: false,
-      text: renameOpen ? 'Rename\nCancel\nOK' : dialog ? `A file named "${basename(chosenFile)}" already exists.` : '', controls };
+      text: renameOpen ? 'Rename\nCancel\nOK' : dialog ? `A file named "${basename(chosenFile)}" already exists.` : '', controls,
+      ...(viewport && args.controlView === 'rows' && { rowViewport: viewport }) };
   };
   let readBacks = 0, navigations = 0;
   async function perform(op, args) {
@@ -6302,6 +6330,11 @@ test('Drive connector upload keeps both originals and checks a new ID against th
       if (args.x === 4) { chosen = true; keeps++; }
       if (args.x === 5) { assert.ok(chosen); completing = 2; saves++; }
       if (args.x === 6) selected = true;
+      if (args.y === 112) {
+        const visible = frame({ controlView: 'rows' }).controls.find(row => row.x === args.x);
+        assert.ok(visible, 'the row must be visible when selected');
+        orderedSelection = visible.rowIndex;
+      }
       if (args.x === 12) {
         assert.equal(page, 'file');
         assert.equal(args.expectedButtonLabel, 'Rename file ' + uploadedName);
@@ -6322,7 +6355,15 @@ test('Drive connector upload keeps both originals and checks a new ID against th
       if (op === 'type-text') renameInput = args.text;
       else assert.ok(['Control+A', 'Meta+A'].includes(args.key));
     }
-    if (op === 'capture-copy-link') return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: ordinaryReference };
+    if (op === 'scroll') {
+      const lower = Math.max(0, (orderedFiles().length - 3) * 48);
+      viewportTop = Math.max(0, Math.min(lower, viewportTop + args.deltaY));
+      rowScrolls++;
+    }
+    if (op === 'capture-copy-link') {
+      const url = ordered ? copyUrl.replace(newId, copiedId(orderedFiles()[orderedSelection - 1][0])) : ordinaryReference;
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url };
+    }
     if (op === 'download-attachment') {
       readBacks++;
       assert.equal(args.temporaryMimeType, null);
@@ -6342,6 +6383,8 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     `export const VISUAL_${feature}_API = 'trelio.visual-${feature.toLowerCase().replaceAll('_', '-')}/v${feature === 'TEMPORARY_DOWNLOAD' ? 2 : 1}';`).join('\n') + `
     let driver;
     export function useFixture(value) { driver = value; }
+    export let VISUAL_SELECTED_CONTROL_MATCH_API;
+    export function useOrderedRows() { VISUAL_SELECTED_CONTROL_MATCH_API = 'trelio.visual-selected-control-match/v1'; }
     export const runVisualSession = ({ operation, args }) => driver(operation, args);
     export async function readSkillInput(stream) { let text = ''; for await (const chunk of stream) text += chunk; return JSON.parse(text); }
   `);
@@ -6430,6 +6473,25 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   assert.equal(mismatch.outcome, 'unknown');
   assert.equal(mismatch.reference.url, copyUrl);
   assert.deepEqual([uploads, renameSaves], [1, 0]);
+
+  (await import(hostFile)).useOrderedRows();
+  ordered = true;
+  wrongBytes = false;
+  chosenFile = file;
+  uploadedName = basename(file);
+  reset();
+  const sameName = await upload({ file_uri: file });
+  assert.deepEqual(sameName, { schemaVersion: 1, state: 'ready', ...identity,
+    rowIndex: 4, name: uploadedName, outcome: 'verified' });
+  assert.ok(rowScrolls > 0, 'the new row is below the original viewport');
+  assert.deepEqual([uploads, keeps, saves], [1, 1, 1]);
+  reset();
+  ambiguousUpload = true;
+  const beforeAmbiguousRead = readBacks;
+  const ambiguous = await upload({ file_uri: file });
+  assert.equal(ambiguous.outcome, 'unknown');
+  assert.equal(readBacks, beforeAmbiguousRead, 'two new native IDs must never select an arbitrary download');
+  assert.deepEqual([uploads, keeps, saves], [1, 1, 1]);
 });
 
 test('Office imports accept a protected source path and an exact Drive folder', () => {

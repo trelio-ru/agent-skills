@@ -8995,9 +8995,9 @@ async function uploadDriveFileVersion(editor, spec) {
     { ...reference, versionOutcome: 'verified' }, { viewerOpen: true });
 }
 
-async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true) {
+async function uploadDriveFile(editor, opened, spec, { verifyOriginalBytes = true, orderedCandidates = false } = {}) {
   editor.stage = 'drive_upload_prepare';
-  await openDriveList(editor, opened, spec.collection);
+  if (!orderedCandidates) await openDriveList(editor, opened, spec.collection);
   const name = displayText(basename(spec.file));
   const base = name.replace(/\.[^.]+$/u, '') || name;
   const extension = name.slice(base.length);
@@ -9006,12 +9006,32 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
   // Drive can drop the extension during upload-time conversion. Include the
   // stem only for that mode so raw uploads still reconcile the original name.
   const copiesOfName = label => isCopyName(label, extension) || spec.nativeImport && isCopyName(label, '');
-  const visibleCandidates = async () => {
+  const readCandidates = async opened => {
+    if (orderedCandidates) {
+      // My Drive can create a file outside the current viewport, including
+      // another row with the same name. Traverse the native list in one
+      // pass and compare selected row IDs, not name or position deltas.
+      const stage = editor.stage;
+      const page = await driveOrderedPage(editor, opened, { ...spec, limit: Infinity }, { includeLinks: false });
+      const items = [];
+      const readReference = driveReferenceReader(editor);
+      for (const { name, rowIndex } of page.items) {
+        if (!copiesOfName(name)) continue;
+        const file = await readReference(name, rowIndex, page.rowCount);
+        // A shortcut's copied link can point at an existing original.
+        // Only a native row with the same ID counts toward this folder.
+        if (await matchSelectedDriveControl(editor, file.id, 'button', UI.driveCopyLink)) items.push(file);
+      }
+      editor.stage = stage;
+      return items;
+    }
     const frame = await editor.observe({ controlView: 'rows', controlQuery: base.slice(0, 120) });
     if (frame.scanLimited || frame.nextControlsOffset !== null) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
-    return frame.controls.filter(item => item.role === 'row' && item.rowIndex !== undefined && copiesOfName(item.label));
+    return frame.controls.filter(item => item.role === 'row' && item.rowIndex !== undefined && copiesOfName(item.label))
+      .map(({ label: name, rowIndex }) => ({ name, rowIndex }));
   };
-  const before = new Set((await visibleCandidates()).map(item => item.label));
+  const candidateKey = item => orderedCandidates ? item.id : item.name;
+  const before = new Set((await readCandidates(opened)).map(candidateKey));
   const create = await editor.localized(UI.driveNew, 'button');
   await editor.click(create);
   const uploadLabel = UI.driveUploadFile[Number(create.item.label === UI.driveNew[1])];
@@ -9062,10 +9082,11 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
         // Start observing transfer completion after its single confirmation.
         until = performance.now() + 22_000;
       } else {
-        const candidates = (await visibleCandidates()).filter(row => !before.has(row.label));
+        const candidates = (await readCandidates(current)).filter(row => !before.has(candidateKey(row)));
         if (candidates.length > 1) throw Error('ambiguous new file');
         if (candidates.length === 1) {
-          reference = await driveRowReference(editor, candidates[0].label, candidates[0].rowIndex);
+          const [candidate] = candidates;
+          reference = orderedCandidates ? candidate : await driveRowReference(editor, candidate.name, candidate.rowIndex);
           // A raw import may have a compatibility-editor link even for
           // older and OpenDocument extensions. The exact Drive viewer and
           // original byte comparison below prove format preservation.
@@ -9214,7 +9235,7 @@ async function convertUploadedOfficeFile(folder, original, spec) {
 }
 
 async function importOfficeFile(folder, opened, spec) {
-  const original = await uploadDriveFile(folder, opened, spec, false);
+  const original = await uploadDriveFile(folder, opened, spec, { verifyOriginalBytes: false });
   return convertUploadedOfficeFile(folder, original, spec);
 }
 
@@ -9230,7 +9251,7 @@ async function importNativeOfficeFile(folder, spec) {
 
   folder.pinSession(frame);
   const opened = await folder.reopen();
-  const reference = await uploadDriveFile(folder, opened, spec, false);
+  const reference = await uploadDriveFile(folder, opened, spec, { verifyOriginalBytes: false });
   const format = officeImport[spec.nativeImport];
   const { kind, mimeType, idField, urlField } = format;
   let title = reference.name;
@@ -11238,7 +11259,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') return readSheetRange(editor, spec, name === 'find-sheet-rows');
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
   if (name === 'upload-drive-file' || name === 'import-office-file' && spec.keepSourceFileType) {
-    return uploadDriveFile(editor, opened, spec);
+    return uploadDriveFile(editor, opened, spec, { orderedCandidates: driveCollectionControls && selectedControlMatch });
   }
   if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
   if (name === 'search-drive' && (spec.searchMimeType || spec.hydrationSeconds !== undefined)) {
