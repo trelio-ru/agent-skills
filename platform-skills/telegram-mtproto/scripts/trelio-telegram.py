@@ -1627,6 +1627,15 @@ def import_community_tools():
     return COMMUNITY_TOOLS_MODULE
 
 
+def import_channel_setup():
+    """Load channel setup from the same signed package in isolated Python."""
+    source = Path(__file__).resolve().with_name("channel_setup.py")
+    spec = importlib.util.spec_from_file_location("trelio_telegram_channel_setup", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def import_authoring_tools():
     """Load the closed signed sibling without SDK/storage access at import."""
     global AUTHORING_TOOLS_MODULE
@@ -8007,6 +8016,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     import_channel_tools().add_parsers(commands, positive_message_id)
     import_community_tools().add_parsers(commands, positive_message_id)
+    import_channel_setup().add_parsers(commands, text_delivery_id)
     import_authoring_tools().add_parsers(commands, positive_message_id)
     import_interaction_tools().add_parsers(commands, positive_message_id)
     import_conversation_tools().add_parsers(commands, positive_message_id)

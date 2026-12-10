@@ -12,9 +12,10 @@ from datetime import datetime
 
 VERSION = "2.15.0"
 READS = {"topics", "topic-read", "poll", "pins", "message-stats", "public-forwards", "invites", "join-requests"}
+CHANNEL_SETUP = {"channel-create", "channel-create-status"}
 MEMBERSHIP = {"group-create", "member-add"}
-MUTATIONS = {"topic-send", "react", "poll-create", "poll-vote", "poll-close", "pin", "unpin", "invite-create", "join-request"} | MEMBERSHIP
-COMMANDS = READS | MUTATIONS
+MUTATIONS = {"topic-send", "react", "poll-create", "poll-vote", "poll-close", "pin", "unpin", "invite-create", "join-request", "channel-create"} | MEMBERSHIP
+COMMANDS = READS | MUTATIONS | CHANNEL_SETUP
 MAX_PAGE = 30
 
 
@@ -37,7 +38,7 @@ def add_parsers(commands, positive_id):
             raise argparse.ArgumentTypeError("Offset must fit a nonnegative int32")
         return number
 
-    for name in sorted(COMMANDS):
+    for name in sorted(COMMANDS - CHANNEL_SETUP):
         p = commands.add_parser(name, help="Bounded Telegram " + name + " workflow")
         if name != "group-create":
             p.add_argument("--chat", required=True)
@@ -808,8 +809,12 @@ async def run(args, identity, r):
     failure, dispatched = None, False
     try:
         await r.ensure_authorized(client)
-        entity = None if args.command == 'group-create' else await r.resolve_entity(client, args.chat)
         f, t, u, markdown = api()
+        if args.command in CHANNEL_SETUP:
+            result = await r.import_channel_setup().execute(client, args, identity, r, r.import_community_tools(), f, t, u)
+            dispatched = args.command == "channel-create" and args.confirm and result.get("created", False)
+            return {"securityBoundary": "chat-only", **result}
+        entity = None if args.command == 'group-create' else await r.resolve_entity(client, args.chat)
         if args.command in MEMBERSHIP:
             result = await membership(client, entity, args, identity, r, f, t, u)
             dispatched = not args.dry_run
@@ -832,7 +837,13 @@ async def run(args, identity, r):
             await client.disconnect()
         except Exception as error:
             if failure is None:
+                details = None
+                if dispatched and args.command in {"group-create", "channel-create"}:
+                    details = {"automaticRetryAllowed": False}
+                    if args.command == "channel-create":
+                        details.update(operationId=args.operation_id, createdChatId=result["channelId"])
+                    else:
+                        details["createdChatId"] = result["chatId"]
                 raise r.TelegramRuntimeError("Telegram cleanup failed; verify the exact action before retrying.",
                          code="TELEGRAM_ACTION_OUTCOME_UNKNOWN" if dispatched else None,
-                         details={"automaticRetryAllowed": False, "createdChatId": result["chatId"]}
-                         if dispatched and args.command == 'group-create' else None) from error
+                         details=details) from error

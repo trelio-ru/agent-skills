@@ -233,6 +233,13 @@ Inbox reads сохраняют общий лимит и partial coverage; cloud 
 Личная unread mark не отменяет receipts. Safe diagnostics не выводят provider text
 и не ослабляют unknown outcome/no-replay; новые parser leaves не открывают task ACL.
 
+Telegram `channel-create` отделяет one-use approval от долговечной квитанции.
+UUID исходного поручения и native channel ID сохраняются в выбранном аккаунте.
+Повтор настройки использует тот же ID, создание без native подтверждения не
+повторяется. Публичный username назначается после подготовки канала. Пригласительная
+ссылка возвращается по явному запросу и не сохраняется в квитанции.
+Контракт — [создание каналов](docs/telegram-mtproto-message-workflows.md#создание-и-настройка-канала).
+
 Telegram `group-create`/`member-add` используют прежний one-use journal, native
 creation evidence и exact membership read-back; missing invitees не разрешают
 повтор создания. Local account remove сохраняет session lock/tombstone и не

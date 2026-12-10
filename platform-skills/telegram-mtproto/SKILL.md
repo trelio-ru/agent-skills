@@ -1,6 +1,6 @@
 ---
 name: telegram-mtproto
-description: Remove saved local connections; create basic groups and add selected people to groups and supergroups; read unread mentions/reactions and cloud drafts; manage personal folders, dialog pins and explicit read state; diagnose safe failures; quote exact original passages, send reviewed long-text series, archive chats and change personal mute deadlines; read personal profiles and linked channels, inspect chat permissions, choose the displayed sender and delete one personally authored message with explicit scope; manage Telegram cloud drafts, silent delivery, link previews, media replacement, forum topics and invite lifecycles; work with reactions, polls, pins and join requests; read and search chats, posts, threads and albums; count subscribers and inspect channel analytics, post views, forwards, comments and reactions; send albums, forward originals, reply, transcribe voice messages and manage scheduled delivery through Trelio's signed personal MTProto runtime. Use for Telegram correspondence, files, audiences, resumable archive-scoped period exports and dialog inventories, login, and local send-policy setup when this catalog transport is selected.
+description: Remove saved local connections; create and configure private/public broadcast channels and basic groups; add selected people to groups and supergroups; read unread mentions/reactions and cloud drafts; manage personal folders, dialog pins and explicit read state; diagnose safe failures; quote exact original passages, send reviewed long-text series, archive chats and change personal mute deadlines; read personal profiles and linked channels, inspect chat permissions, choose the displayed sender and delete one personally authored message with explicit scope; manage Telegram cloud drafts, silent delivery, link previews, media replacement, forum topics and invite lifecycles; work with reactions, polls, pins and join requests; read and search chats, posts, threads and albums; count subscribers and inspect channel analytics, post views, forwards, comments and reactions; send albums, forward originals, reply, transcribe voice messages and manage scheduled delivery through Trelio's signed personal MTProto runtime. Use for Telegram correspondence, files, audiences, resumable archive-scoped period exports and dialog inventories, login, and local send-policy setup when this catalog transport is selected.
 metadata:
   catalog_title: "Telegram"
   catalog_description: "Поиск, чтение, вложения и управляемая отправка сообщений через личную MTProto-сессию."
@@ -55,6 +55,15 @@ account comment, `--confirm`, preview/hash или успешное выполн�
 `--confirm --approval-hash HASH` при прямом поручении пользователя.
 Полный обязательный контракт находится в part-09.md. Возможности есть в основном
 MTProto-навыке; отказ конкретного вызова не означает отсутствия этих команд.
+
+## Создание и настройка канала
+
+`channel-create --operation-id UUID --title НАЗВАНИЕ` создаёт закрытый канал.
+Публичный канал требует `--visibility public --username @ИМЯ`. Описание, аватар
+и ссылка для закрытого канала опциональны. Перед записью нужен обычный
+`--dry-run` и одноразовый `--confirm --approval-hash HASH` по прямому поручению.
+Сохраняй исходный UUID для `channel-create-status` и продолжения без дублей.
+Полный обязательный сценарий в [part-10.md](scripts/instruction-guides/part-10.md).
 
 ## Личные аккаунты
 

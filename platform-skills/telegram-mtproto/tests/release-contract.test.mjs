@@ -70,7 +70,7 @@ assert locks == ["runtime-build-constraints.txt", "runtime-requirements.txt"]
 test("Telegram MTProto release preserves privacy, search, scheduled-message, edit and Markdown contracts", async () => {
   assert.match(skillInstructions, /members --chat ID_OR_USERNAME/u);
   for (const source of [skillInstructions, connectionDocs]) {
-    for (const command of ["channel-stats", "send-album", "forward", "commentsCount", "groupedId", "TELEGRAM_BULK_DELIVERY_UNKNOWN", "topic-send", "poll-create", "poll-vote", "join-request", "message-stats", "TELEGRAM_ACTION_OUTCOME_UNKNOWN", "draft-save", "draft-clear", "invite-edit", "invite-revoke", "topic-create", "topic-rename", "topic-close", "topic-reopen", "edit-media", "group-create", "member-add", "--silent", "--no-link-preview", "chat-info", "send-as", "delete --chat", "--scope", "from_id"]) {
+    for (const command of ["channel-stats", "send-album", "forward", "commentsCount", "groupedId", "TELEGRAM_BULK_DELIVERY_UNKNOWN", "topic-send", "poll-create", "poll-vote", "join-request", "message-stats", "TELEGRAM_ACTION_OUTCOME_UNKNOWN", "draft-save", "draft-clear", "invite-edit", "invite-revoke", "topic-create", "topic-rename", "topic-close", "topic-reopen", "edit-media", "group-create", "member-add", "channel-create", "channel-create-status", "--silent", "--no-link-preview", "chat-info", "send-as", "delete --chat", "--scope", "from_id"]) {
       assert.ok(source.includes(command), `Missing delivered channel contract: ${command}`);
     }
   }
@@ -147,7 +147,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
       assert.ok(source.includes(field), `Missing delivered Telegram profile contract: ${field}`);
     }
   }
-  assert.equal(releaseManifest.release.version, "2.19.4");
+  assert.equal(releaseManifest.release.version, "2.20.0");
   // Publication binds this reviewed source summary to the immutable release;
   // the catalog title/description must not become an inferred routing fallback.
   assert.match(releaseManifest.release.routingSummary, /^[\x20-\x7e]{12,180}$/u);
@@ -155,7 +155,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
   assert.equal(Object.hasOwn(releaseManifest.release, "state"), false);
   // Catalog and executable versions advance independently. The common host's
   // original-audio admission starts at runtime 2.17.0.
-  assert.equal(releaseManifest.runtime.version, "2.20.4");
+  assert.equal(releaseManifest.runtime.version, "2.21.0");
   for (const source of [skillInstructions, connectionDocs]) {
     assert.match(source, /send --confirm --delivery-id UUID/u);
     assert.match(source, /deliveryReceipt/u);
@@ -165,6 +165,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
   assert.deepEqual(JSON.parse(await readFile(new URL('scripts/trelio-source-media.json',skillRoot),'utf8')),
     {schemaVersion:1,protocol:'source-original-audio/v1',maximumBytes:20*1024*1024});
   assert.ok(releaseManifest.runtime.files.some(file => file.path === "conversation_tools.py"));
+  assert.ok(releaseManifest.runtime.files.some(file => file.path === "channel_setup.py"));
   for (const source of [skillInstructions, connectionDocs]) {
     for (const feature of ["--quote-text", "--quote-offset", "send-series", "chat-settings", "archive --chat", "unmute", "muteInherited", "TELEGRAM_SERIES_DELIVERY_UNKNOWN", "confirmedParts", "uncertainPart", "notAttemptedParts"]) {
       assert.ok(source.includes(feature), `Missing conversation contract: ${feature}`);
