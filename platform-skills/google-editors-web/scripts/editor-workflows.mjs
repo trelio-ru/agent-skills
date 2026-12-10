@@ -1953,29 +1953,30 @@ export function parseWorkflow(name, raw) {
     const hydration = fetchText && itemType == null && cursor == null ? { hydrationSeconds: fetchTtl ?? 10 } : {};
     if (hydration.hydrationSeconds < 0) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const filters = apiFilter == null ? { terms: [] } : nativeDriveSearchFilters(apiFilter);
+    const collectionMimeType = filters?.mimeType ?? (itemType === 'folder' ? driveFolderMime : undefined);
+    const incompatibleCollectionType = itemType != null && itemType !== driveMimeSearchTypes.get(collectionMimeType);
     if (filters?.sharedWithMe) {
       // Google defines this predicate by membership in the Shared with me
       // collection. A search chip for a particular recipient is different:
       // it can also match files that the active account owns.
-      const searchMimeType = filters.mimeType ?? (itemType === 'folder' ? driveFolderMime : undefined);
-      const nativeType = driveMimeSearchTypes.get(searchMimeType);
-      if (query?.trim() || viewed || filters.parent || filters.terms.length
-        || itemType != null && itemType !== nativeType) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
+      if (query?.trim() || viewed || filters.parent || filters.terms.length || incompatibleCollectionType) {
+        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
+      }
       if (cursor != null && (typeof cursor !== 'string' || !pageCursorPattern.test(cursor))) {
         throw new EditorFailure('EDITORS_SPEC_INVALID');
       }
       return { kind: 'drive-shared-with-me', url: sharedWithMePage, collection: true, connectorPage: true,
-        limit, cursor: cursor ?? undefined, ...(searchMimeType && { searchMimeType }), ...hydration };
+        limit, cursor: cursor ?? undefined, ...(collectionMimeType && { searchMimeType: collectionMimeType }), ...hydration };
     }
     if (filters?.parent) {
       // A folder's native list constrains membership to its direct children.
       // Only a positively verified file type can be combined with this list.
-      if (query?.trim() || itemType != null || viewed || filters.terms.length) {
+      if (query?.trim() || viewed || filters.terms.length || incompatibleCollectionType) {
         throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
       }
       return { ...parseWorkflow('list-drive-folder-page', JSON.stringify({
         url: copyFolderAddress(filters.parent).url, page_size: limit, page_token: cursor ?? null,
-      })), ...(filters.mimeType && { searchMimeType: filters.mimeType }), ...hydration };
+      })), ...(collectionMimeType && { searchMimeType: collectionMimeType }), ...hydration };
     }
     const nativeType = driveMimeSearchTypes.get(filters?.mimeType);
     if (!filters || viewed || nativeType && itemType != null && itemType !== nativeType) {

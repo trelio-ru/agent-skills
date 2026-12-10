@@ -3845,7 +3845,8 @@ test('the materialized Drive connector search translates supported filters and p
   const packaged = await materializeEditors(directory);
   const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE'];
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
+    'SELECTED_CONTROL_MATCH'];
   await writeFile(new URL(hostUrl), features.map(name =>
     `export const VISUAL_${name}_API = 'trelio.visual-${name.toLowerCase().replaceAll('_', '-')}/v1';`).join('\n') + `
       let perform;
@@ -3860,6 +3861,8 @@ test('the materialized Drive connector search translates supported filters and p
   const committedSharedUrl = sharedUrl.replace('/drive/', '/drive/u/0/');
   let url, selected, sessionId = 'private', verified = true, requestedFolder;
   let sharedListing = committedSharedUrl, sharedRows = refs;
+  const selectedReference = () => new URL(url).pathname.startsWith('/drive/folders/') && selected === 2
+    ? childFolderUrl : refs[selected - 1];
   host.useFixture(async ({ operation, args }) => {
     if (operation === 'navigate') {
       url = args.url;
@@ -3872,16 +3875,20 @@ test('the materialized Drive connector search translates supported filters and p
     } else if (operation === 'capture-copy-link') {
       assert.equal(args.x, 90);
       assert.ok(selected);
-      const folderPage = new URL(url).pathname.startsWith('/drive/folders/');
-      copied.push(folderPage && selected === 2 ? childFolderUrl : refs[selected - 1]);
+      copied.push(selectedReference());
       return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: copied.at(-1) };
     } else assert.equal(operation, 'read-text', 'a metadata page never downloads or hydrates result contents');
     const rows = args.controlView === 'rows';
     const entries = url === sharedListing ? sharedRows : refs;
+    if (args.controlMatch) {
+      assert.equal(args.expectedPageUrl, url);
+      assert.equal(args.controlMatch.requiredSelection.attribute, 'data-id');
+      assert.ok(new URL(selectedReference()).pathname.split('/').includes(args.controlMatch.requiredSelection.value));
+    }
     const controls = rows ? entries.map((_, index) => ({
       role: 'row', label: 'Same display name', rowIndex: index + 1,
       selected: selected === index + 1, x: index + 1, y: 30,
-    })) : [{ role: 'radio', label: 'List', checked: true, x: 85, y: 10 },
+    })) : [...(args.controlMatch ? [] : [{ role: 'radio', label: 'List', checked: true, x: 85, y: 10 }]),
       { role: 'button', label: 'Copy link', x: 90, y: 10 }];
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, frameId: 'native',
       pageVerified: verified && args.expectedPageUrl === url,
@@ -3954,8 +3961,19 @@ test('the materialized Drive connector search translates supported filters and p
   const rootParent = await run({ ...parentSearch, special_filter_query_str: "'root' in parents" });
   assert.equal(rootParent.url, 'https://drive.google.com/drive/my-drive');
   assert.deepEqual((await run({ ...parentSearch, best_effort_fetch: true })).items.map(item => item.textFetch), ['host_required']);
+  const typedParent = { ...parentSearch, item_type: 'folder', best_effort_fetch: true };
+  const foldersFirstPage = await run(typedParent);
+  assert.deepEqual(foldersFirstPage.items, []);
+  assert.ok(foldersFirstPage.next_page_token);
+  const foldersSecondPage = await run({ ...typedParent, page_token: foldersFirstPage.next_page_token });
+  assert.deepEqual(foldersSecondPage.items.map(item => [item.url, item.mimeType, item.textFetch]),
+    [[childFolderUrl, 'application/vnd.google-apps.folder', undefined]]);
+  assert.equal((await run({ ...parentSearch, page_token: foldersFirstPage.next_page_token })).code,
+    'EDITORS_TARGET_UNVERIFIED');
+  const rootFolders = await run({ ...typedParent, topn: 3, special_filter_query_str: "'root' in parents" });
+  assert.deepEqual(rootFolders.items.map(item => [item.url, item.textFetch]), [[folderUrl, undefined]]);
   const beforeBadParent = requestedQueries.length;
-  for (const extra of [{ query }, { item_type: 'folder' },
+  for (const extra of [{ query }, { item_type: 'document' },
     { special_filter_query_str: "'synthetic_folder_1234' in parents and starred = true" }]) {
     assert.equal((await run({ ...parentSearch, ...extra })).code, 'EDITORS_UI_UNSUPPORTED');
   }
@@ -4111,6 +4129,14 @@ test('packed Drive MIME searches verify each exact file in its own properties pa
     if (mime === 'document') {
       const typed = await run({ ...input, topn: 2, item_type: 'document', best_effort_fetch: true });
       assert.deepEqual(typed.items.map(row => [row.id, row.textFetch]), [[files[1].id, undefined]]);
+      const typedInFolder = { topn: 1, item_type: 'document', best_effort_fetch: true,
+        special_filter_query_str: `'synthetic_folder_1234' in parents and mimeType = '${mimeType}'` };
+      const officePage = await run(typedInFolder);
+      assert.equal(officePage.url, folderUrl);
+      assert.deepEqual(officePage.items, [], 'the typed folder route still excludes Office originals');
+      assert.ok(officePage.next_page_token);
+      const nativePage = await run({ ...typedInFolder, page_token: officePage.next_page_token });
+      assert.deepEqual(nativePage.items.map(row => [row.id, row.mimeType, row.textFetch]), [[files[1].id, mimeType, undefined]]);
     }
     const noTimeForText = await run({ ...input, topn: 2, best_effort_fetch: true, fetch_ttl: 0 });
     assert.deepEqual(noTimeForText.items.map(row => [row.id, row.textFetch]), [[files[1].id, 'deadline']]);
