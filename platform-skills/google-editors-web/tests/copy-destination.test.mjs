@@ -47,7 +47,8 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     loseOriginal = false, changeAccess = false, lostReply = false, wrongBytes = false, shiftSelection = false,
     emptyClipboard = 0, copyLabel = 'Make a copy', existing = false,
     sourceParent = folder, missingSource = false, misleadingLink = false, otherSession = false,
-    nested = false, wrongLocation = false, locationHidden = false, locationSession = false, searchShortcut = false } = {}) {
+    nested = false, wrongLocation = false, locationHidden = false, locationSession = false, searchShortcut = false,
+    russianLocationMenu = false, rootListUnavailable = false } = {}) {
     let url = original, selected, menu = false, copyClicks = 0, downloads = 0, info = false, locationOpened = false;
     let panel, details, rename, renamed = copyTitle;
     const trace = { moves: [], names: [], locations: 0, clipboardMisses: 0, destinationVerified: false };
@@ -173,7 +174,10 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         const { role, labels, requiredSelection } = args.controlMatch;
         assert.deepEqual(requiredSelection, { role: 'row', attribute: 'data-id', value: sourceId });
         if (url === search.href) {
-          const label = info ? 'Show file location' : menu ? 'File information' : 'More actions';
+          const menuLabels = russianLocationMenu
+            ? ['Другие действия', 'Информация о файле', 'Показать путь к файлу']
+            : ['More actions', 'File information', 'Show file location'];
+          const label = menuLabels[info ? 2 : menu ? 1 : 0];
           assert.ok(labels.includes(label));
           controls = selected !== requiredSelection.value || info && locationHidden ? []
             : [control(role, label, info ? 93 : menu ? 92 : 91)];
@@ -211,6 +215,9 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       } else if ([across, sourceParent, root, search.href].includes(url)) {
         controls = selected ? [control('button', 'Copy link', 20)] : [];
         if (url === across) controls.push(control('button', details ? 'Hide details' : 'View details', 40));
+        if (url === root && rootListUnavailable) {
+          controls.push(control('radio', 'List', 30), control('radio', 'List', 31));
+        }
       } else if (rename) {
         text = 'Rename';
         controls = [control('button', 'OK', 71), control('button', 'Cancel', 72)];
@@ -289,6 +296,9 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     { options: { missingSource: true, misleadingLink: true }, error: 'EDITORS_UI_UNSUPPORTED' },
     { options: { otherSession: true }, error: 'EDITORS_SESSION_CHANGED' },
     { options: { nested: true, sourceParent: folder } },
+    { options: { nested: true, sourceParent: folder, russianLocationMenu: true, rootListUnavailable: true } },
+    { input: { sourceFolderUrl: 'root' }, options: { nested: true, sourceParent: folder, rootListUnavailable: true },
+      error: 'EDITORS_UI_UNSUPPORTED' },
     { input: { new_title: newTitle, parent_folder: folderId }, options: { named: true, nested: true, sourceParent: folder } },
     { input: { new_title: newTitle, parent_folder: acrossId }, options: { named: true, nested: true, cross: true, sourceParent: folder } },
     { input: { parent_folder: 'root' }, options: { nested: true, sourceParent: folder }, error: 'EDITORS_TARGET_UNVERIFIED' },

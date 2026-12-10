@@ -8496,7 +8496,9 @@ async function locateOrdinaryDriveCopyParent(viewer, opened) {
   for (const [role, labels] of [
     ['button', driveFileVersionControls.more],
     ['menuitem', driveFileVersionControls.info],
-    ['menuitem', ['Show file location']],
+    // Google uses «Показать путь к файлу» for this navigation command.
+    // The pinned row ensures this menu belongs to the exact source file.
+    ['menuitem', ['Show file location', 'Показать путь к файлу']],
   ]) {
     const action = await matchSelectedDriveControl(list, viewer.spec.id, role, labels);
     if (!action) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
@@ -8539,8 +8541,15 @@ async function copyOrdinaryDriveFile(viewer, spec, driveCollectionControls, sele
     const before = new Set((await driveCopiesInFolder(folder, name => candidateNames.has(name), spec.kind)).map(file => file.id));
     return { folder, before, selected: await findDriveChild(folder, spec, title) };
   };
-  let source = await readSource(spec.sourceFolder);
-  if (!source.selected && spec.sourceFolderUrl === undefined) {
+  let source;
+  try {
+    source = await readSource(spec.sourceFolder);
+  } catch (error) {
+    // When My Drive cannot expose its list, the default root is still only
+    // a guess. Discover the parent of the exact source through Drive's menu.
+    if (spec.sourceFolderUrl !== undefined || error.code !== 'EDITORS_UI_UNSUPPORTED' || error.stage !== 'drive_rows') throw error;
+  }
+  if (!source?.selected && spec.sourceFolderUrl === undefined) {
     // The root picker cannot move an ordinary file from a named folder.
     // Reject that destination before finding or copying a nested source.
     if (spec.destination === 'my_drive' || ['root', myDrive].includes(spec.destinationFolderUrl)) {
