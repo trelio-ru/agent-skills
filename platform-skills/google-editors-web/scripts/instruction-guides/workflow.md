@@ -63,6 +63,8 @@
 `read-presentation {url}` — текст PPTX или видимый текст, `view: "current"` —
 PNG. Продолжение по `offset`. Слайд сверяй визуально.
 `read-presentation-outline {presentation_url}` — заголовки и ссылки слайдов.
+`read-presentation-text {presentation_id?, presentation_url?}` — весь текст
+с ID слайдов, страницы по `nextOffset`.
 `read-presentation-structure` принимает `presentation_id` или `presentation_url`
 и `fields: "presentationId,title,pageSize,slides(objectId,pageType)"`.
 Маска `slides(objectId,slideProperties(isSkipped))` читает пропуск из PPTX.

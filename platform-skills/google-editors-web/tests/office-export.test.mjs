@@ -4586,7 +4586,7 @@ test('native slide links map to PPTX positions only while the browser order is u
   assert.deepEqual(orderedOffsets, []);
 });
 
-test('connector presentation tables and outline read the whole deck from a pinned slide URL', async t => {
+test('connector presentation tables, outline and text read the whole deck from a pinned slide URL', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editors-presentation-tables-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'tables.pptx');
@@ -4629,7 +4629,7 @@ test('connector presentation tables and outline read the whole deck from a pinne
     let top = selectedReference === selectedUrl ? 120 : 0, complete = !virtualized, sawTop = top === 0;
     const offsets = [], navigated = [], wheels = [];
     async function perform(operation, args) {
-      const identity = { state: 'ready', sessionId: 'connector-slides', documentReference: wrongFile
+      const identity = { state: 'ready', sessionId: 'connector-slides', title: 'Synthetic slide deck - Google Slides', documentReference: wrongFile
         ? 'https://docs.google.com/presentation/d/synthetic_different_deck/edit#slide=id.second'
         : moveSelection && wheels.length ? firstUrl : selectedReference };
       if (operation === 'navigate') {
@@ -4737,12 +4737,13 @@ test('connector presentation tables and outline read the whole deck from a pinne
     export function runVisualSession({ operation, args }) { return run(operation, args); }
   `);
   const host = await import(adapter);
-  const runOutline = async (browser, spec) => {
+  const runConnector = async (nativeCommand, browser, spec) => {
     host.useFixture(browser.perform);
-    return runEditors([outlineCommand, '--spec', JSON.stringify(spec)], {
+    return runEditors([nativeCommand, '--spec', JSON.stringify(spec)], {
       TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: adapter.href,
     });
   };
+  const runOutline = (browser, spec) => runConnector(outlineCommand, browser, spec);
   const expectedOutline = { schemaVersion: 1, state: 'ready', representation: 'pptx_export', nextOffset: null,
     items: [{ slide: 1, slideId: 'first', url: firstUrl, title: 'Same title' },
       { slide: 2, slideId: 'second', url: selectedUrl, title: 'Same title' }] };
@@ -4784,6 +4785,27 @@ test('connector presentation tables and outline read the whole deck from a pinne
   const mismatched = await runOutline(reordered, outlineInput);
   assert.equal(mismatched.code, 'EDITORS_EXPORT_UNVERIFIED');
   assert.equal(mismatched.items, undefined);
+
+  const textCommand = 'read-presentation-text';
+  const presentationId = 'synthetic_deck_1234';
+  const runText = (browser, spec) => runConnector(textCommand, browser, spec);
+  const parseText = spec => parseCommand([textCommand, '--spec', JSON.stringify(spec)]);
+  for (const invalid of [{}, { presentation_url: null }, { presentation_id: [] }, { ...input, offset: -1 },
+    { ...input, presentation_id: 'synthetic_other_deck' }, { ...input, slide_object_id: 'second' }]) {
+    assert.throws(() => parseText(invalid), /^Error: EDITORS_(?:SPEC|TARGET)_INVALID$/u);
+  }
+  const both = fixture();
+  const firstText = await runText(both, { ...input, presentation_id: presentationId });
+  const expectedText = 'Same title\n' + text;
+  assert.deepEqual(firstText, { schemaVersion: 1, state: 'ready', representation: 'pptx_export',
+    presentationId, presentation_url: presentationUrl, title: 'Synthetic slide deck',
+    slides: [{ objectId: 'first', slideNumber: 1, text: expectedText }], nextOffset: 1 });
+  assert.deepEqual(both.navigated, [input.presentation_url]);
+  const raw = fixture();
+  assert.deepEqual(await runText(raw, { presentation_id: presentationId, offset: firstText.nextOffset }),
+    { ...firstText, slides: [{ objectId: 'second', slideNumber: 2, text: expectedText }], nextOffset: null });
+  assert.deepEqual(raw.navigated, [presentationUrl]);
+  assert.equal((await runText(fixture({ changeOrder: true }), input)).code, 'EDITORS_EXPORT_UNVERIFIED');
 });
 
 test('connector presentation fields return only projected evidence from the exact file and native filmstrip', async t => {

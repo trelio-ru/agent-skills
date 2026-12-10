@@ -99,6 +99,7 @@ const commands = Object.freeze({
   ...Object.fromEntries(workflowCommands.map(name => [name, { spec: 'string' }])),
   ...Object.fromEntries(privateInputCommands.map(name => [name, { inputStdin: 'json' }])),
   'read-presentation-outline': { spec: 'string' },
+  'read-presentation-text': { spec: 'string' },
   'list-drive-folder': { spec: 'string' },
   'fetch-drive-file': { spec: 'string' },
   'read-drive-profile': {},
@@ -193,7 +194,7 @@ export function parseCommand(argv) {
     if (!isAbsolute(file) || file.length > 4096) throw new EditorFailure('EDITORS_COMMAND_INVALID');
     return { operation, browserOperation: 'upload-files', args: { ...control, files: [file] } };
   }
-  if (operation === 'read-presentation-outline') {
+  if (operation === 'read-presentation-outline' || operation === 'read-presentation-text') {
     return { operation: 'read-presentation-structure', spec: parseWorkflow(operation, args.spec) };
   }
   if (operation === 'list-drive-folder') {

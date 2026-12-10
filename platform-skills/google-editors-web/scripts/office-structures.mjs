@@ -1853,6 +1853,10 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
       continue;
     }
     const paragraphs = [...xml.matchAll(/<a:p(?=[\s>])[^<>]*>([\s\S]*?)<\/a:p>/gu)].map(match => slideText(match[1]));
+    if (view === 'text') {
+      yield { slide: position, text: paragraphs.join('\n') };
+      continue;
+    }
     const title = exportedSlideTitle(read, file, xml) ?? paragraphs.find(line => line.trim()) ?? '';
     const header = { slide: position, title };
     if (view === 'outline') yield header;

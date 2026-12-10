@@ -1891,6 +1891,18 @@ export function parseWorkflow(name, raw) {
       || offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return exactPresentationDeck(connectorPresentationSource(url), 'outline', offset);
   }
+  if (name === 'read-presentation-text') {
+    const { presentation_id: id, presentation_url: url, offset, ...extra } = spec;
+    if (Object.keys(extra).length || id != null && (typeof id !== 'string' || !nativeFileId.test(id))
+      || url != null && typeof url !== 'string' || offset !== undefined && !batchIndex(offset)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    const reference = url ?? id;
+    if (reference == null) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    const deck = exactPresentationDeck(connectorPresentationSource(reference), 'text', offset);
+    if (id != null && deck.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return deck;
+  }
   if (name === 'read-presentation-structure' && Object.hasOwn(spec, 'slide_object_id')) return parseConnectorSlide(spec);
   if (name === 'read-presentation-structure' && (Object.hasOwn(spec, 'fields') || Object.hasOwn(spec, 'presentation_id'))) {
     return parseConnectorPresentation(spec);
@@ -10072,19 +10084,21 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
     ? 'native_slide_order_and_pptx_blank_layout_and_skip_states' : 'native_slide_order_and_pptx_skip_states', batch };
 }
 
+function confirmedPresentationTitle(editor, opened) {
+  const title = visibleEditorTitle(opened.title, 'presentation');
+  // The host title is the rendered editor caption. A missing product
+  // suffix or a caption at the host's character cap cannot establish it.
+  if (!title || title === opened.title || opened.title.length >= 240) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  return title;
+}
+
 async function readConnectorPresentation(editor, spec, opened, orderedItems, filmstripScroll) {
   const selected = new Set(spec.presentationFields);
   const result = {};
   if (selected.has('presentationId')) result.presentationId = spec.id;
-  if (selected.has('title')) {
-    const title = visibleEditorTitle(opened.title, 'presentation');
-    // The host title is the rendered editor caption. A missing product
-    // suffix or a caption at the host's character cap cannot establish it.
-    if (!title || title === opened.title || opened.title.length >= 240) {
-      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-    }
-    result.title = title;
-  }
+  if (selected.has('title')) result.title = confirmedPresentationTitle(editor, opened);
   const includePageSize = spec.presentationFields.some(field => field.startsWith('pageSize.'));
   const includeSkipStates = selected.has('slides.slideProperties.isSkipped');
   const requireArchive = includePageSize || includeSkipStates;
@@ -10120,7 +10134,8 @@ async function readConnectorPresentation(editor, spec, opened, orderedItems, fil
   return result;
 }
 
-async function readPresentationStructure(editor, spec, orderedItems, filmstripScroll) {
+async function readPresentationStructure(editor, spec, orderedItems, filmstripScroll, opened) {
+  const textTitle = spec.view === 'text' ? confirmedPresentationTitle(editor, opened) : undefined;
   const representation = { representation: 'pptx_export', ...(['elements', 'tables', 'page'].includes(spec.view) && { coordinateUnit: 'emu' }) };
   const resultPage = (archive, items) => ({
     ...representation,
@@ -10149,6 +10164,17 @@ async function readPresentationStructure(editor, spec, orderedItems, filmstripSc
       ...(isSkipped !== null && { slideProperties: { isSkipped } }), pageSize, exportedBackground: background };
   }
   const items = exportedPresentationStructure(archive, position, spec.view, order.total);
+  if (spec.view === 'text') {
+    // The selected slide pins navigation only. Pair each exported text in
+    // the whole deck with the native identity at the same verified position.
+    function* slideTexts() {
+      for (const { slide, text } of items) {
+        yield { objectId: slideIds[slide - 1], slideNumber: slide, text };
+      }
+    }
+    const { items: slides, nextOffset } = pageExport(slideTexts(), spec.offset);
+    return { ...representation, presentationId: spec.id, presentation_url: spec.url, title: textTitle, slides, nextOffset };
+  }
   function* withGoogleIds() {
     for (const item of items) {
       const slideId = slideIds[item.slide - 1];
@@ -10790,7 +10816,7 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
   }
   if (name === 'read-presentation-structure') return spec.presentationFields
     ? readConnectorPresentation(editor, spec, opened, orderedItemsEnabled, filmstripScroll)
-    : readPresentationStructure(editor, spec, orderedItemsEnabled, filmstripScroll);
+    : readPresentationStructure(editor, spec, orderedItemsEnabled, filmstripScroll, opened);
   if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec, opened);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   const allTabs = spec.documentTabScope === 'all';

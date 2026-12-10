@@ -1264,6 +1264,9 @@ reference сверяет файл целиком. Позиция слайда и
 Координаты PPTX в EMU локальны для родителя. `exportId` относится к PPTX.
 `read-presentation-outline {presentation_url}` принимает ссылку или нативный ID
 и читает заголовки всего файла. Якорь ссылки фиксирует выделение.
+`read-presentation-text` принимает `presentation_id` или `presentation_url` и
+возвращает текст всех слайдов с нативными ID в порядке презентации. Якорь
+сверяет открытый слайд. `nextOffset` считает слайды.
 Маска `fields` для `read-presentation-structure` берёт `presentationId` и
 видимое имя из проверки файла, ID страниц из ленты, `pageSize` из PPTX.
 Для `slides.slideProperties.isSkipped` связывай `show` из штатного PPTX
