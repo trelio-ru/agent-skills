@@ -734,23 +734,39 @@ const sheetFontControls = {
   strikethrough: { field: 'strike', labels: ['Зачеркнутый', 'Зачёркнутый', 'Strikethrough'] },
 };
 const sheetFontFields = Object.keys(sheetFontControls);
-const sheetHorizontalAlignmentLabels = {
-  LEFT: ['Left', 'Align left', 'По левому краю'],
-  CENTER: ['Center', 'Align center', 'По центру'],
-  RIGHT: ['Right', 'Align right', 'По правому краю'],
+const sheetAlignmentControls = {
+  horizontal: {
+    field: 'horizontalAlignment',
+    toolbar: ['Horizontal align', 'Горизонтальное выравнивание', 'Выравнивание по горизонтали'],
+    choices: {
+      LEFT: ['Left', 'Align left', 'По левому краю'],
+      CENTER: ['Center', 'Align center', 'По центру'],
+      RIGHT: ['Right', 'Align right', 'По правому краю'],
+    },
+  },
+  vertical: {
+    field: 'verticalAlignment',
+    toolbar: ['Vertical align', 'Вертикальное выравнивание', 'Выравнивание по вертикали'],
+    choices: {
+      TOP: ['Top', 'Align top', 'По верхнему краю'],
+      MIDDLE: ['Middle', 'Align middle', 'По центру', 'По середине'],
+      BOTTOM: ['Bottom', 'Align bottom', 'По нижнему краю'],
+    },
+  },
 };
 
-function parseSheetBatchHorizontalAlignment(link, { cell, range }) {
+function parseSheetBatchAlignment(link, { cell, range }, axis) {
   const { sheetId, row, column, bottom, right } = batchGridRange(range);
+  const { field, choices } = sheetAlignmentControls[axis];
   const { userEnteredFormat } = cell ?? {};
-  const alignment = userEnteredFormat?.horizontalAlignment;
-  if (!batchRecord(cell, ['userEnteredFormat']) || !batchRecord(userEnteredFormat, ['horizontalAlignment'])
-    || typeof alignment !== 'string' || !Object.hasOwn(sheetHorizontalAlignmentLabels, alignment)) {
+  const alignment = userEnteredFormat?.[field];
+  if (!batchRecord(cell, ['userEnteredFormat']) || !batchRecord(userEnteredFormat, [field])
+    || typeof alignment !== 'string' || !Object.hasOwn(choices, alignment)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   const address = sheetBatchRange({ startRow: row + 1, endRow: bottom, startColumn: column + 1, endColumn: right });
   return { action: 'repeatCell', sheetId, command: 'align-sheet-range', spec: {
-    ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), bounds: parseRange(address), address, alignment,
+    ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), bounds: parseRange(address), address, axis, alignment,
   } };
 }
 
@@ -1096,10 +1112,9 @@ function parseSheetBatch(spec) {
     let target, command, input, clearMissing;
     if (action === 'repeatCell') {
       if (!batchRecord(params, ['range', 'cell', 'fields'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
-      if (typeof params.fields === 'string'
-        && /^userEnteredFormat(?:\.horizontalAlignment|\(\s*horizontalAlignment\s*\))$/u.test(params.fields.trim())) {
-        return parseSheetBatchHorizontalAlignment(link, params);
-      }
+      const alignmentMask = typeof params.fields === 'string'
+        && /^userEnteredFormat(?:\.(horizontal|vertical)Alignment|\(\s*(horizontal|vertical)Alignment\s*\))$/u.exec(params.fields.trim());
+      if (alignmentMask) return parseSheetBatchAlignment(link, params, alignmentMask[1] ?? alignmentMask[2]);
       target = batchGridRange(params.range);
       command = 'format-sheet-range';
       input = repeatSheetTextFormat(params);
@@ -4889,24 +4904,26 @@ async function formatSheetRange(editor, spec) {
   return { ...result, outcome: changes.length ? 'verified' : 'unchanged' };
 }
 
-function workbookHasHorizontalAlignment(archive, { address, bounds, sheet, alignment }) {
+function workbookHasAlignment(archive, { address, bounds, sheet, axis, alignment }) {
   const selected = exportedSheetCellRanges(archive, [{ sheet, range: address }], {
     cellFields: new Set(['userEnteredFormat']),
   });
+  const { field } = sheetAlignmentControls[axis];
   let matches = 0;
-  for (const cell of selected) if (cell.userEnteredFormat?.horizontalAlignment === alignment) matches++;
+  for (const cell of selected) if (cell.userEnteredFormat?.[field] === alignment) matches++;
   return matches === (bounds.endRow - bounds.startRow + 1) * (bounds.endColumn - bounds.startColumn + 1);
 }
 
-async function sheetHorizontalAlignmentAction(editor, spec) {
+async function sheetAlignmentAction(editor, spec) {
   const { check } = await selectSheetWriteAddress(editor, spec.address, 'sheet_alignment');
   editor.stage = 'sheet_alignment_input';
   // The Format menu combines horizontal and vertical alignment and can
-  // expose two Center items. Open only the horizontal toolbar popup.
-  const toolbar = await editor.localized(['Horizontal align', 'Горизонтальное выравнивание', 'Выравнивание по горизонтали'], 'button');
+  // expose two Center items. Open only the toolbar popup for this axis.
+  const control = sheetAlignmentControls[spec.axis];
+  const toolbar = await editor.localized(control.toolbar, 'button');
   await editor.call('click', { frameId: toolbar.frame.frameId, x: toolbar.item.x, y: toolbar.item.y,
     expectedButtonLabel: toolbar.item.label });
-  const labels = sheetHorizontalAlignmentLabels[spec.alignment];
+  const labels = control.choices[spec.alignment];
   for (const query of labels) {
     const frame = await editor.observe({ controlQuery: query, checks: [check] });
     if (!matchedField(frame, check) || frame.scanLimited || frame.nextControlsOffset !== null) {
@@ -4929,18 +4946,18 @@ async function alignSheetRange(editor, spec) {
   }
   checkUnmergedSheetRange(before, spec, editor.stage);
   const reference = { sheet: spec.sheet, url: editor.url, range: spec.address };
-  const proof = { horizontalAlignmentRange: { sheet: spec.sheet, bounds: spec.bounds } };
+  const proof = { alignmentRange: { sheet: spec.sheet, bounds: spec.bounds, axis: spec.axis } };
   let expected;
   try {
     // The target may be a mix of existing alignment, default text layout
     // and blank cells. Verify explicit alignment per cell, never its pixels.
-    if (workbookHasHorizontalAlignment(before, spec)) return { ...reference, outcome: 'unchanged' };
+    if (workbookHasAlignment(before, spec)) return { ...reference, outcome: 'unchanged' };
     expected = sheetPropertySnapshot(before, editor.stage, proof);
   } catch (error) {
     if (error instanceof EditorFailure) throw error;
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
-  const action = await sheetHorizontalAlignmentAction(editor, spec);
+  const action = await sheetAlignmentAction(editor, spec);
   editor.stage = 'sheet_alignment_readback';
   let dispatchFailure;
   try {
@@ -4949,7 +4966,7 @@ async function alignSheetRange(editor, spec) {
       ...(item.role === 'button' && { expectedButtonLabel: item.label }) }); }
     catch (error) { dispatchFailure = error; }
     const after = await sheetReadbackAfterWrite(editor);
-    if (workbookHasHorizontalAlignment(after, spec) && sheetPropertySnapshot(after, editor.stage, proof) === expected) {
+    if (workbookHasAlignment(after, spec) && sheetPropertySnapshot(after, editor.stage, proof) === expected) {
       rememberSheetBatchState(after, spec, editor.stage);
       return { ...reference, outcome: 'verified' };
     }
@@ -6390,7 +6407,7 @@ function sheetDeletionSnapshot(archive, stage, deletions) {
 }
 
 function sheetPropertySnapshot(archive, stage, {
-  rename, hide, freeze, deletions, compareContentAfterMove = false, horizontalAlignmentRange, scope,
+  rename, hide, freeze, deletions, compareContentAfterMove = false, alignmentRange, scope,
 } = {}) {
   const hash = createHash('sha256');
   const record = value => hash.update(JSON.stringify(value) + '\n');
@@ -6440,13 +6457,14 @@ function sheetPropertySnapshot(archive, stage, {
     const { error, value, note, hyperlink, format, numberFormat, numberFormatId } = item;
     let style = format;
     let number = numberFormat ?? numberFormatId;
-    if (sheet === horizontalAlignmentRange?.sheet && sheetRangesIntersect(parseRange(cell), horizontalAlignmentRange.bounds)) {
+    if (sheet === alignmentRange?.sheet && sheetRangesIntersect(parseRange(cell), alignmentRange.bounds)) {
       // The requested alignment is checked separately. XLSX can materialize
       // a previously absent blank cell solely to store that alignment and
       // the default numeric style. Do not equate any other new style with
-      // absence or discard vertical alignment, wrapping and other formats.
+      // absence or discard alignment on the other axis, wrapping or other formats.
       const { alignment, ...otherStyle } = format ?? {};
-      const { horizontal, ...otherAlignment } = alignment ?? {};
+      const otherAlignment = { ...alignment };
+      delete otherAlignment[alignmentRange.axis];
       if (Object.keys(otherAlignment).length) otherStyle.alignment = otherAlignment;
       style = Object.keys(otherStyle).length ? otherStyle : undefined;
       if (number === 0) number = undefined;

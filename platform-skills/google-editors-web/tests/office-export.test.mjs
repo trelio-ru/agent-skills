@@ -1090,7 +1090,7 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
   assert.deepEqual(unverified.applied, ['italic', 'underline']);
 });
 
-test('the packaged Sheets horizontal alignment verifies each cell without repeating an uncertain click', async t => {
+test('the packaged Sheets alignment verifies each axis without repeating an uncertain click', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-alignment-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
@@ -1123,28 +1123,39 @@ test('the packaged Sheets horizontal alignment verifies each cell without repeat
   const id = 'synthetic_alignment_1234';
   const url = `https://docs.google.com/spreadsheets/d/${id}/edit#gid=99`;
   const mask = 'userEnteredFormat.horizontalAlignment';
-  const request = (alignment, fields = mask, extra = {}) => ({ repeatCell: {
+  const alignmentRequest = (field, alignment, fields, extra) => ({ repeatCell: {
     range: { sheetId: 99, startRowIndex: 1, endRowIndex: 3, startColumnIndex: 1, endColumnIndex: 2 }, fields,
-    cell: { userEnteredFormat: { horizontalAlignment: alignment, ...extra } },
+    cell: { userEnteredFormat: { [field]: alignment, ...extra } },
   } });
+  const request = (alignment, fields = mask, extra) => alignmentRequest('horizontalAlignment', alignment, fields, extra);
+  const verticalMask = 'userEnteredFormat.verticalAlignment';
+  const verticalRequest = (alignment, fields = verticalMask, extra) => alignmentRequest('verticalAlignment', alignment, fields, extra);
   const run = (...requests) => runPackaged(['batch-update-spreadsheet', '--input-stdin'], env,
     Readable.from([JSON.stringify({ spreadsheet_id: id, requests })]));
   host.useFixture(() => assert.fail('invalid request reached the browser'));
   for (const invalid of [request(['LEFT']), request('HORIZONTAL_ALIGN_UNSPECIFIED'), request('RIGHT', 'userEnteredFormat'),
-    request('RIGHT', mask, { verticalAlignment: 'TOP' }), request('RIGHT', mask + ',userEnteredFormat.textFormat.bold')]) {
+    request('RIGHT', mask, { verticalAlignment: 'TOP' }), request('RIGHT', mask + ',userEnteredFormat.textFormat.bold'),
+    verticalRequest('CENTER'), verticalRequest('TOP', mask), verticalRequest('BOTTOM', verticalMask, { horizontalAlignment: 'LEFT' })]) {
     assert.equal((await run(invalid)).code, 'EDITORS_SPEC_INVALID');
   }
   host.useFixture(() => assert.fail('unlabelled host reached the browser'), false);
   assert.equal((await run(request('CENTER'))).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
 
-  function fixture({ russian, lost, partial, wrongSelection, wrongGid, changedNeighbor, changedVertical, changedRule, ambiguous } = {}) {
-    const offsets = { left: 1, center: 2, right: 3 };
-    const labels = russian ? ['По левому краю', 'По центру', 'По правому краю'] : ['Left', 'Center', 'Right'];
+  function fixture({ russian, vertical, lost, partial, wrongSelection, wrongGid, changedNeighbor, changedOtherAlignment,
+    changedRule, ambiguous } = {}) {
+    const axis = vertical ? 'vertical' : 'horizontal';
+    const otherAxis = vertical ? 'horizontal' : 'vertical';
+    const values = vertical ? ['top', 'center', 'bottom'] : ['left', 'center', 'right'];
+    const labels = vertical
+      ? russian ? ['По верхнему краю', 'По центру', 'По нижнему краю'] : ['Top', 'Middle', 'Bottom']
+      : russian ? ['По левому краю', 'По центру', 'По правому краю'] : ['Left', 'Center', 'Right'];
     const horizontal = russian ? 'Горизонтальное выравнивание' : 'Horizontal align';
+    const verticalLabel = russian ? 'Вертикальное выравнивание' : 'Vertical align';
+    const toolbar = vertical ? verticalLabel : horizontal;
     const identity = { state: 'ready', sessionId: 'native-alignment-test', documentReference: url };
     const clicks = [];
     let panel = 'editor', address = 'A1', selected, serial = 0, downloads = 0;
-    let first = 'left', second;
+    let first = values[0], second;
     const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
     host.useFixture(async ({ operation, args }) => {
       if (operation === 'navigate') {
@@ -1154,7 +1165,7 @@ test('the packaged Sheets horizontal alignment verifies each cell without repeat
       }
       if (operation === 'read-text') {
         const editor = [control('File', 'menuitem', 0), control('Rows', 'option', 1, { selected: true }),
-          control('Sheet address', 'textbox', 2), control(horizontal, 'button', 3), control('Vertical align', 'button', 4)];
+          control('Sheet address', 'textbox', 2), control(horizontal, 'button', 3), control(verticalLabel, 'button', 4)];
         const controls = {
           editor, file: [control('Download ►', 'menuitem', 5)], download: [control('Microsoft Excel (.xlsx)', 'menuitem', 6)],
           alignment: labels.map((label, index) => control(label, index === 1 ? 'button' : 'menuitem', 7 + index)),
@@ -1174,15 +1185,16 @@ test('the packaged Sheets horizontal alignment verifies each cell without repeat
           assert.equal(panel, 'alignment');
           assert.equal(selected, 'B2:B3');
           assert.equal(args.expectedButtonLabel, args.x === 8 ? labels[1] : undefined);
-          first = Object.keys(offsets)[args.x - 7];
+          first = values[args.x - 7];
           if (!partial) second = first;
           clicks.push(first);
           panel = 'editor';
           return lost ? { ...identity, state: 'error', reason: 'response_lost' } : identity;
         }
-        assert.notEqual(args.x, 4, 'the vertical picker is never used');
-        if (args.x === 3) assert.equal(args.expectedButtonLabel, horizontal);
-        panel = { 0: 'file', 2: 'editor', 3: 'alignment', 5: 'download' }[args.x];
+        assert.notEqual(args.x, vertical ? 3 : 4, 'the picker for the other axis is never used');
+        const toolbarX = vertical ? 4 : 3;
+        if (args.x === toolbarX) assert.equal(args.expectedButtonLabel, toolbar);
+        panel = { 0: 'file', 2: 'editor', [toolbarX]: 'alignment', 5: 'download' }[args.x];
         assert.ok(panel);
         return identity;
       }
@@ -1196,18 +1208,18 @@ test('the packaged Sheets horizontal alignment verifies each cell without repeat
       assert.equal(panel, 'download');
       panel = 'editor';
       downloads++;
-      const xf = (alignment, vertical = '') => '<xf numFmtId="0"><alignment horizontal="' + alignment + '"' + vertical + '/></xf>';
-      const styles = Object.keys(offsets).map(alignment => xf(alignment));
-      const vertical = changedVertical && clicks.length ? 'bottom' : 'top';
-      const styledFormula = offsets[first] + styles.length;
-      const blank = second ? `<row r="3"><c r="B3" s="${offsets[second]}"/></row>` : '';
+      const xf = (alignment, other = '') => `<xf numFmtId="0"><alignment ${axis}="${alignment}"${other}/></xf>`;
+      const styles = values.map(alignment => xf(alignment));
+      const other = changedOtherAlignment && clicks.length ? 'center' : vertical ? 'left' : 'top';
+      const styledFormula = values.indexOf(first) + 1 + styles.length;
+      const blank = second ? `<row r="3"><c r="B3" s="${values.indexOf(second) + 1}"/></row>` : '';
       const rule = '<dataValidations><dataValidation type="whole" operator="greaterThan" sqref="B3"><formula1>'
         + (changedRule && clicks.length ? '1' : '0') + '</formula1></dataValidation></dataValidations>';
       const bytes = fixtureArchive({
         'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="rows"/><sheet name="Neighbor" r:id="other"/></sheets></workbook>',
         'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rows" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
         'xl/styles.xml': '<styleSheet><cellXfs><xf numFmtId="0"/>' + styles.join('')
-          + Object.keys(offsets).map(alignment => xf(alignment, ` vertical="${vertical}"`)).join('') + '</cellXfs></styleSheet>',
+          + values.map(alignment => xf(alignment, ` ${otherAxis}="${other}"`)).join('') + '</cellXfs></styleSheet>',
         'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row r="2"><c r="A2"><v>7</v></c><c r="B2" s="${styledFormula}"><f>A2+3</f><v>10</v></c></row>${blank}</sheetData>${rule}</worksheet>`,
         'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="1"><c r="A1"><v>'
           + (changedNeighbor && clicks.length ? '43' : '42') + '</v></c></row></sheetData></worksheet>',
@@ -1236,7 +1248,7 @@ test('the packaged Sheets horizontal alignment verifies each cell without repeat
     assert.equal((await run(request('CENTER'))).outcome, 'not_dispatched');
     assert.deepEqual(browser.clicks, []);
   }
-  for (const options of [{ partial: true, lost: true }, { changedNeighbor: true }, { changedVertical: true }, { changedRule: true }]) {
+  for (const options of [{ partial: true, lost: true }, { changedNeighbor: true }, { changedOtherAlignment: true }, { changedRule: true }]) {
     const browser = fixture(options);
     const stopped = await run(request('RIGHT'), request('LEFT'));
     assert.equal(stopped.code, 'EDITORS_ACTION_UNKNOWN', JSON.stringify(stopped));
@@ -1244,6 +1256,20 @@ test('the packaged Sheets horizontal alignment verifies each cell without repeat
     assert.equal(stopped.batch.stoppedAt, 1);
     assert.deepEqual(browser.clicks, ['right']);
   }
+  const verticalRussian = fixture({ vertical: true, russian: true, lost: true });
+  const verticalResult = await run(verticalRequest('MIDDLE', 'userEnteredFormat(verticalAlignment)'),
+    verticalRequest('MIDDLE'), verticalRequest('BOTTOM'), verticalRequest('TOP'));
+  assert.equal(verticalResult.state, 'ready', JSON.stringify(verticalResult));
+  assert.deepEqual(verticalResult.batch.steps.map(({ outcome }) => outcome), ['verified', 'unchanged', 'verified', 'verified']);
+  assert.deepEqual(verticalRussian.clicks, ['center', 'bottom', 'top']);
+  const verticalEnglish = fixture({ vertical: true });
+  assert.equal((await run(verticalRequest('BOTTOM'))).batch?.verified, 1);
+  assert.deepEqual(verticalEnglish.clicks, ['bottom']);
+  const changedHorizontal = fixture({ vertical: true, changedOtherAlignment: true });
+  const stopped = await run(verticalRequest('BOTTOM'), verticalRequest('TOP'));
+  assert.equal(stopped.code, 'EDITORS_ACTION_UNKNOWN', JSON.stringify(stopped));
+  assert.equal(stopped.batch.stoppedAt, 1);
+  assert.deepEqual(changedHorizontal.clicks, ['bottom']);
 });
 
 test('the packaged Sheets freeze step verifies each selected pane and preserves both worksheets', async t => {
