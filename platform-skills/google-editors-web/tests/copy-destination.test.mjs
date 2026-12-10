@@ -439,7 +439,8 @@ test('native copy destinations accept exact folder links, native IDs and My Driv
   }
 });
 
-function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrongReadback, stagingFault, afterPicker } = {}) {
+function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrongReadback, stagingFault, afterPicker,
+  rootReadbackUnavailable, shortcutOnly } = {}) {
   const type = kind[command];
   const original = editorUrl(type, sourceId), copied = editorUrl(type, copyId), other = editorUrl(type, otherId);
   const viewer = 'https://drive.google.com/file/d/' + copyId + '/view';
@@ -448,10 +449,15 @@ function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrong
     documentDiagnostic: { stage: 'browser_error_page' } });
   let url = original, view = 'editor', selected, details = false, focus, submitted, stored, copiedInRoot = false, copiedInFolder = false;
   let usesMyDrive = false, fullDeck = false, panel = null, selectedFolder = null, frameId = 0, actions;
-  const trace = { rootPicker: [], staging: [], copies: 0, renamed: [], moves: [], captured: [], confirms: 0, searches: 0 };
+  const trace = { rootPicker: [], staging: [], copies: 0, renamed: [], moves: [], captured: [], confirms: 0, searches: 0,
+    postMoveRootReads: 0, selectedCopies: [] };
 
   function observe(args = {}) {
     if (view === 'popup') return popupFailure();
+    if (url === root && copiedInFolder && rootReadbackUnavailable) {
+      trace.postMoveRootReads++;
+      return { state: 'error', sessionId: 'private-copy-owner', reason: 'stale_frame' };
+    }
     if (args.embeddedControlPath && !panel) {
       // The chooser disappears when a separate access decision replaces it.
       return { state: 'error', sessionId: 'private-copy-owner', reason: 'stale_frame' };
@@ -486,6 +492,15 @@ function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrong
         for (const [index, [link, label]] of rows.entries()) {
           add('row', label, () => { selected = link; }, { rowIndex: index + 1, selected: selected === link });
         }
+      } else if (args.controlMatch?.requiredSelection) {
+        assert.equal(url, folder);
+        assert.equal(args.expectedPageUrl, folder);
+        assert.deepEqual(args.controlMatch.requiredSelection, { role: 'row', attribute: 'data-id', value: copyId });
+        trace.selectedCopies.push(selected);
+        controls.length = 0;
+        actions.clear();
+        // A shortcut can copy the same URL while its native row has another ID.
+        if (selected === copied && !shortcutOnly) add('button', 'Copy link', () => {});
       } else if (selected) add('button', 'Copy link', () => {});
     } else if (url === viewer) {
       rendered = stored + ' - Google Drive';
@@ -715,6 +730,29 @@ test('copy and template placement retain the exact ID even with an existing same
     assert.deepEqual(trace.moves, destinationFolderUrl === 'root' ? [] : [{ from: viewer, idOfDestination: folderId }]);
     assert.equal(trace.confirms, 0, 'placement never approves a separate sharing change');
   });
+});
+
+test('a new template copy proves its sole parent from the actual row even when My Drive cannot be enumerated', async () => {
+  const command = 'create-presentation-from-template';
+  for (const { selectedControlMatch, shortcutOnly, verified } of [
+    { selectedControlMatch: true, shortcutOnly: false, verified: true },
+    { selectedControlMatch: true, shortcutOnly: true, verified: false },
+    { selectedControlMatch: false, shortcutOnly: false, verified: false },
+  ]) {
+    const { original, copied, perform, trace } = copyFixture(command, { rootReadbackUnavailable: true, shortcutOnly });
+    const spec = parse(command, { template_presentation_url: original, template_presentation_id: sourceId, title, parent_folder_id: folderId });
+    const run = executeWorkflow(command, spec, perform, { driveCollectionControls: true, driveRootPicker: true, selectedControlMatch });
+    if (verified) {
+      assert.deepEqual(await run, { outcome: 'verified', kind: 'presentation', id: copyId, url: copied, title, destinationFolderUrl: folder });
+    } else {
+      await assert.rejects(run, { code: 'EDITORS_ACTION_UNKNOWN', outcome: 'unknown', stage: 'copy_destination_readback', reference: copied });
+    }
+    assert.deepEqual(trace.selectedCopies, selectedControlMatch ? [copied] : []);
+    assert.equal(trace.postMoveRootReads > 0, !selectedControlMatch);
+    assert.equal(trace.copies, 1);
+    assert.equal(trace.moves.length, 1);
+    assert.equal(trace.confirms, 0);
+  }
 });
 
 test('native copy arguments preserve optional defaults and reject conflicting source or destination locators', () => {

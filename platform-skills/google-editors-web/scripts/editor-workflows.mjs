@@ -3421,7 +3421,7 @@ async function moveDriveFile(editor, spec) {
   }
 }
 
-async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination) {
+async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination, { verifyNewCopyParent = false } = {}) {
   const result = { outcome: 'verified', kind: initial.kind, id: spec.id, url: initial.url, name: initial.name,
     sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
   const originalFolder = new Editor(editor.perform, spec.sourceFolder, editor.platform);
@@ -3480,8 +3480,11 @@ async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDe
       if (performance.now() >= until) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
       await delay(250);
     }
-    if (await findDriveChild(destination, { id: spec.id }, initial.name)
-      && !await findDriveChild(originalFolder, { id: spec.id }, initial.name)) return result;
+    const placed = await findDriveChild(destination, { id: spec.id }, initial.name, { requireNativeRow: verifyNewCopyParent });
+    // A freshly created Drive file has one parent. A signed native row ID
+    // in the exact destination proves that parent and excludes shortcuts
+    // whose Copy link would otherwise resolve to the file still in My Drive.
+    if (placed && (verifyNewCopyParent || !await findDriveChild(originalFolder, { id: spec.id }, initial.name))) return result;
   } catch (error) {
     if (error.browser?.reason === 'panel_input_not_dispatched') throw error;
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error instanceof EditorFailure ? error.browser : undefined);
@@ -4925,7 +4928,7 @@ async function verifyCreatedEditorInDriveFolder(folder, created, wantedTitle) {
   if (!await findDriveChild(folder, created, wantedTitle)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', folder.stage);
 }
 
-async function findDriveChild(folder, target, wantedTitle) {
+async function findDriveChild(folder, target, wantedTitle, { requireNativeRow = false } = {}) {
   const opened = await folder.reopen();
   const readReference = driveReferenceReader(folder);
   const label = displayText(wantedTitle);
@@ -4939,7 +4942,9 @@ async function findDriveChild(folder, target, wantedTitle) {
       // Titles can collide. Only the exact native link of a row in this
       // folder establishes placement, even after the name has been saved.
       const item = await readReference(name, rowIndex, page.rowCount);
-      if (item.id === target.id && (!target.kind || item.kind === target.kind)) return item;
+      if (item.id !== target.id || target.kind && item.kind !== target.kind) continue;
+      if (requireNativeRow && !await matchSelectedDriveControl(folder, item.id, 'button', UI.driveCopyLink)) continue;
+      return item;
     }
     cursor = page.nextCursor;
   } while (cursor);
@@ -5074,7 +5079,7 @@ async function findEditorCopy(editor, temporaryTitle) {
   throw new EditorFailure('EDITORS_ACTION_UNKNOWN', 'copy_search', 'unknown');
 }
 
-async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive, { preparedDestination, driveRootPicker } = {}) {
+async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive, { preparedDestination, driveRootPicker, selectedControlMatch } = {}) {
   const revisionCopy = command === 'copy-file-revision';
   let stagingDialog;
   if (revisionCopy) {
@@ -5170,7 +5175,7 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
         const viewer = new Editor(editor.perform, driveMetadataSpec(copied, newTitle), editor.platform);
         viewer.sessionId = editor.sessionId;
         await moveDriveFileFromVerifiedSource(viewer, { ...viewer.spec, sourceFolder, destinationFolder: spec.destinationFolder },
-          { kind: copied.kind, url: copied.url, name: newTitle }, preparedDestination);
+          { kind: copied.kind, url: copied.url, name: newTitle }, preparedDestination, { verifyNewCopyParent: selectedControlMatch });
       } else {
         const root = new Editor(editor.perform, sourceFolder, editor.platform);
         root.sessionId = editor.sessionId;
@@ -11003,7 +11008,8 @@ export async function executeWorkflow(name, spec, perform, {
     const preparedDestination = spec.destinationFolder && !spec.destinationFolder.collection
       ? await prepareDriveMoveDestination(editor, spec.destinationFolder) : undefined;
     return copyEditorFile(editor, spec, await editor.openExactEditor(name !== 'copy-document'), name,
-      Boolean(spec.destinationFolder) || spec.kind === 'spreadsheets' && driveCollectionControls, { preparedDestination, driveRootPicker });
+      Boolean(spec.destinationFolder) || spec.kind === 'spreadsheets' && driveCollectionControls,
+      { preparedDestination, driveRootPicker, selectedControlMatch });
   }
   if (name === 'copy-file-revision') return copyEditorFile(editor, spec, null, name, driveCollectionControls);
   if (name === 'duplicate-sheet-in-new-spreadsheet') return duplicateSheetInNewSpreadsheet(editor, spec);
