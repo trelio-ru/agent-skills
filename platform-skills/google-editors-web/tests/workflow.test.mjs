@@ -5795,7 +5795,7 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
     `);
   const host = await import(hostUrl);
   const navigated = [];
-  let url, size = '7 bytes', type = 'Binary', redirect = false, panelReads = 0;
+  let url, size = '7 bytes', type = 'Binary', redirect = false, panelReads = 0, trashed = false;
   host.useFixture(async ({ operation, args, referenceRoutes }) => {
     if (operation === 'navigate') {
       navigated.push(args.url);
@@ -5808,15 +5808,15 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
       assert.equal(panel, '/odp/embed');
       assert.ok(referenceRoutes.some(route => route.readPanelPaths?.includes(panel)));
     }
-    const controls = folder && args.controlQuery === 'details' ? [
-      { role: 'button', label: 'Hide details', x: 40, y: 10 },
-    ] : [];
+    const controls = folder && args.controlQuery === 'details'
+      ? [{ role: 'button', label: 'Hide details', x: 40, y: 10 }]
+      : !folder && !trashed ? [{ role: 'menuitem', label: 'File', x: 25, y: 10 }] : [];
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'native',
       title: 'Fixture - Google Drive', documentReference: url, nextControlsOffset: null, scanLimited: false,
       nextOffset: null, controls, ...(panel ? { embeddedTextPath: panel,
         text: [folder ? 'Folder details' : 'File details', 'Type', folder ? 'Google Drive folder' : type,
           'Size', size, 'Owner', 'Fixture account', 'Location', 'Fixture parent'].join('\n') }
-        : { text: folder ? 'Fixture\nDetails\nActivity' : '' }) };
+        : { text: folder ? 'Fixture\nDetails\nActivity' : trashed ? 'This file is in the trash.' : '' }) };
   });
   const run = spec => packaged.runEditors([command, '--spec', JSON.stringify(spec)], {
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
@@ -5843,13 +5843,24 @@ test('the materialized Drive metadata CLI projects only selected evidence from t
   type = 'Microsoft Excel';
   size = '19\u202f024 байта';
   assert.deepEqual(await run({ fileId: bookUrl, fields: 'id,mimeType,size' }), { ...ready, id, size: '19024' });
+  assert.deepEqual(await run({ fileId: id, fields: 'trashed,size' }), { ...ready, trashed: false, size: '19024' });
+  const readsBeforeTrash = panelReads;
+  const visitsBeforeTrash = navigated.length;
+  trashed = true;
+  assert.deepEqual(await run({ fileId: id, fields: 'id,name,webViewLink,trashed' }),
+    { ...ready, id, name: 'Fixture', webViewLink: viewer, trashed: true });
+  assert.deepEqual(await run({ fileId: bookUrl, fields: 'webViewLink,trashed' }),
+    { ...ready, webViewLink: bookUrl.split('#')[0], trashed: true });
+  assert.equal(panelReads, readsBeforeTrash, 'the native trash banner supplies the result without reading Details');
+  assert.deepEqual(navigated.slice(visitsBeforeTrash), [opener, viewer], 'reuse the confirmed viewer for each projection');
+  trashed = false;
   size = '1,234,567 bytes';
   assert.deepEqual(await run({ fileId: viewer, fields: 'size' }), { ...ready, size: '1234567' });
   size = '1,234 567 bytes';
   assert.deepEqual(await run({ fileId: viewer, fields: 'size' }), ready);
   const reads = panelReads;
   redirect = true;
-  assert.equal((await run({ fileId: id, fields: 'name' })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal((await run({ fileId: id, fields: 'name,trashed' })).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal(panelReads, reads, 'a shortcut redirect cannot read target metadata as the original ID');
   const traversed = navigated.length;
   for (const extra of [{ fields: '*' }, { fields: 'id,permissions' }, { fields: 'owners(displayName)' },

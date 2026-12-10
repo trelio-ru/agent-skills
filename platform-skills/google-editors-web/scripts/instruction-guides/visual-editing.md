@@ -40,7 +40,7 @@
 
 `read-drive-metadata {url}` или `{fileId,fields?}` читает точный объект.
 Панель Google даёт тип, размер, местоположение, владельца и даты.
-Маска `id,name,webViewLink,size,mimeType,parents` выбирает поля.
+Маска `id,name,webViewLink,size,mimeType,parents,trashed` выбирает поля.
 `size` — точные байты строкой. `parents` сверяет ID файла в папке,
 открытой через «Показать путь к файлу». Нужен ID папки. При смене ID
 возвращается `EDITORS_TARGET_UNVERIFIED`. Невидимые свойства опускаются.

@@ -244,7 +244,7 @@ function driveMetadataSpec(link, title) {
   return { ...editorLink(viewer.href, 'drive-file'), ...options, metadataTarget: { kind: link.kind, url: original.href } };
 }
 
-const driveMetadataFields = ['id', 'name', 'webViewLink', 'size', 'mimeType', 'parents'];
+const driveMetadataFields = ['id', 'name', 'webViewLink', 'size', 'mimeType', 'parents', 'trashed'];
 
 const nativeDriveMimeByType = new Map([
   ...Object.values(officeImport).flatMap(({ types, mimeType }) => types.map(label => [label, mimeType])),
@@ -3048,7 +3048,7 @@ async function readDriveMetadata(editor, opened) {
   throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
-async function observeDriveMetadata(editor, driveFolderDetails) {
+async function resolveDriveMetadataViewer(editor) {
   let opened;
   if (editor.spec.openByDriveId) {
     editor.stage = 'drive_metadata_target';
@@ -3061,21 +3061,34 @@ async function observeDriveMetadata(editor, driveFolderDetails) {
     if (!exact.spec.metadataTarget) opened = exact.verifyTarget(observed);
     editor = exact;
   }
+  return { editor, opened };
+}
+
+async function readDrivePropertiesAtViewer(editor, opened, driveFolderDetails) {
   const folder = editor.spec.kind === 'drive-folder';
   if (folder && !driveFolderDetails) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
   // The folder pane checks its loaded title together with the page. A file
   // has an exact viewer title as soon as the viewer can be read.
   opened ??= await editor.reopen();
-  return { editor, metadata: await readDriveMetadata(editor, folder ? opened : editor.verifyTitle(opened)) };
+  return readDriveMetadata(editor, folder ? opened : editor.verifyTitle(opened));
 }
 
 async function openDriveMetadata(editor, driveFolderDetails) {
-  return (await observeDriveMetadata(editor, driveFolderDetails)).metadata;
+  const viewer = await resolveDriveMetadataViewer(editor);
+  return readDrivePropertiesAtViewer(viewer.editor, viewer.opened, driveFolderDetails);
 }
 
 async function readDriveFileMetadata(editor, driveFolderDetails, driveCollectionControls, selectedControlMatch) {
-  const { editor: viewer, metadata } = await observeDriveMetadata(editor, driveFolderDetails);
-  if (!editor.spec.metadataFields) return metadata;
+  const fields = editor.spec.metadataFields;
+  if (!fields) return openDriveMetadata(editor, driveFolderDetails);
+  const { editor: viewer, opened } = await resolveDriveMetadataViewer(editor);
+  const trash = fields.includes('trashed') && viewer.spec.kind === 'drive-file'
+    ? await readDriveViewerTrashState(viewer, opened) : null;
+  // The viewer already proves identity, name and trash state. For that
+  // projection, opening Details can fail on a file that is in the Trash.
+  const metadata = trash && fields.every(field => ['id', 'name', 'webViewLink', 'trashed'].includes(field))
+    ? { id: viewer.spec.id, name: trash.title, url: viewer.spec.metadataTarget?.url ?? viewer.url, properties: {} }
+    : await readDrivePropertiesAtViewer(viewer, trash?.frame ?? opened, driveFolderDetails);
   const { id, url: webViewLink, name, properties: { sizeBytes, typeDisplay } } = metadata;
   // The Files schema uses a decimal byte string. Rounded display sizes
   // and a folder's apparent storage usage must not become an exact size.
@@ -3083,8 +3096,9 @@ async function readDriveFileMetadata(editor, driveFolderDetails, driveCollection
   // exact Drive details panel's native type, not the editor URL or filename.
   const mimeType = nativeDriveMimeByType.get(typeDisplay);
   const visible = { id, webViewLink, ...(name ? { name } : {}), ...(mimeType && { mimeType }),
-    ...(metadata.kind !== 'drive-folder' && sizeBytes !== undefined ? { size: String(sizeBytes) } : {}) };
-  if (editor.spec.metadataFields.includes('parents') && viewer.spec.kind === 'drive-file') {
+    ...(metadata.kind !== 'drive-folder' && sizeBytes !== undefined ? { size: String(sizeBytes) } : {}),
+    ...(trash && { trashed: trash.trashed }) };
+  if (fields.includes('parents') && viewer.spec.kind === 'drive-file') {
     const stage = 'drive_metadata_parent';
     if (!driveCollectionControls || !selectedControlMatch) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', stage);
@@ -3101,7 +3115,7 @@ async function readDriveFileMetadata(editor, driveFolderDetails, driveCollection
     }
     visible.parents = [parent.id];
   }
-  return Object.fromEntries(editor.spec.metadataFields.filter(field => Object.hasOwn(visible, field))
+  return Object.fromEntries(fields.filter(field => Object.hasOwn(visible, field))
     .map(field => [field, visible[field]]));
 }
 
@@ -8357,14 +8371,14 @@ function driveViewerShowsTrash(frame, title) {
 const driveTrashButtonLabels = ['Отправить в корзину', 'Переместить в корзину', 'Move to trash', 'Move to bin']
   .flatMap(label => [label, `${label} Delete`]);
 
-async function readDriveViewerTrashState(viewer) {
+async function readDriveViewerTrashState(viewer, initial) {
   // The committed viewer address can arrive before either its File menu or
   // its read-only Trash banner. Wait for one of those two resolved states.
-  const opened = viewer.verifyTitle(await waitForDriveObservation(viewer, await viewer.reopen(), view =>
+  const opened = viewer.verifyTitle(await waitForDriveObservation(viewer, initial ?? await viewer.reopen(), view =>
     driveViewerShowsTrash(view, visibleEditorTitle(view.title, 'drive-file'))
     || view.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label))));
   const title = visibleEditorTitle(opened.title, 'drive-file');
-  return { title, trashed: driveViewerShowsTrash(opened, title) };
+  return { title, trashed: driveViewerShowsTrash(opened, title), frame: opened };
 }
 
 function selectedDriveControl(id, role, labels) {

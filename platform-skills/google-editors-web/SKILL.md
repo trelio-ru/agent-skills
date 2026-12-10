@@ -92,7 +92,7 @@ metadata:
 - `read-drive-metadata` — `{url}` или `{fileId,fields?}` для ID/ссылки.
   `view: "access"` сверяет «Доступно только вам». `general_access` читает режим диалога.
   `share-drive-file` и `verify-drive-share` используют приватный stdin с точным адресом.
-  `view: "trash"` сверяет ID в личной Корзине. `sizeBytes` — точный размер в байтах.
+  `fields: "trashed"` — статус. `view: "trash"` — ID в Корзине. `sizeBytes` — байты.
 - `read-drive-profile`: имя и адрес текущего аккаунта.
 - `rename-file` принимает `{url, newTitle, title?}` или `{fileId, name}`.
   ID сверяется до ввода и после сохранения. При `unknown` перечитай тот же файл.
