@@ -251,6 +251,11 @@ const nativeDriveMimeByType = new Map([
   ...['Google Drive folder', 'Папка на Google Диске'].map(label => [label, 'application/vnd.google-apps.folder']),
 ]);
 
+const driveOriginalSizeTypes = new Set([
+  'Plain text', 'Обычный текст', 'PDF', 'Microsoft Word', 'Microsoft Excel', 'Microsoft PowerPoint',
+]);
+const roundedDriveSize = /^\d+(?:[.,]\d+)?\s+(?:[KMGT]B|[КМГТ]Б)$/iu;
+
 function nativeSlideAnchor(source) {
   const anchors = new URL(source).hash.slice(1);
   const values = new URLSearchParams(anchors).getAll('slide');
@@ -3096,7 +3101,22 @@ async function openDriveMetadata(editor, driveFolderDetails) {
   return readDrivePropertiesAtViewer(viewer.editor, viewer.opened, driveFolderDetails);
 }
 
-async function readDriveFileMetadata(editor, driveFolderDetails, driveCollectionControls, selectedControlMatch) {
+async function readDriveOriginalSize(viewer) {
+  let receipt;
+  try { receipt = await downloadDriveOriginal(viewer, true); }
+  catch (error) {
+    // Missing downloads and size limits leave this optional projection
+    // unavailable. A target or session failure invalidates the observation.
+    if (['EDITORS_EXPORT_UNAVAILABLE', 'EDITORS_EXPORT_UNVERIFIED', 'EDITORS_RESULT_TOO_LARGE'].includes(error?.code)) return undefined;
+    throw error;
+  }
+  try {
+    const bytes = await readExportBytes(receipt, receipt.mimeType, viewer.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
+    return bytes.length;
+  } catch { return undefined; }
+}
+
+async function readDriveFileMetadata(editor, driveFolderDetails, driveCollectionControls, selectedControlMatch, temporaryDriveOriginal) {
   const fields = editor.spec.metadataFields;
   if (!fields) return openDriveMetadata(editor, driveFolderDetails);
   const { editor: viewer, opened } = await resolveDriveMetadataViewer(editor);
@@ -3107,12 +3127,19 @@ async function readDriveFileMetadata(editor, driveFolderDetails, driveCollection
   const metadata = trash && fields.every(field => ['id', 'name', 'webViewLink', 'trashed'].includes(field))
     ? { id: viewer.spec.id, name: trash.title, url: viewer.spec.metadataTarget?.url ?? viewer.url, properties: {} }
     : await readDrivePropertiesAtViewer(viewer, trash?.frame ?? opened, driveFolderDetails);
-  const { id, url: webViewLink, name, properties: { sizeBytes, typeDisplay } } = metadata;
-  // The Files schema uses a decimal byte string. Rounded display sizes
-  // and a folder's apparent storage usage must not become an exact size.
+  const { id, url: webViewLink, name, properties: { typeDisplay } } = metadata;
   // A compatibility-editor URL can belong to an Office original. Use the
   // exact Drive details panel's native type, not the editor URL or filename.
   const mimeType = nativeDriveMimeByType.get(typeDisplay);
+  let sizeBytes = metadata.properties.sizeBytes;
+  // The Files schema uses decimal bytes. If the panel cannot prove that
+  // count for an uploaded file, consume the original in temporary storage.
+  // A native editor's exported format has a different byte count.
+  if (sizeBytes === undefined && fields.includes('size') && temporaryDriveOriginal
+    && metadata.kind !== 'drive-folder' && driveOriginalSizeTypes.has(typeDisplay)
+    && roundedDriveSize.test(metadata.properties.sizeDisplay ?? '')) {
+    sizeBytes = await readDriveOriginalSize(viewer);
+  }
   const visible = { id, webViewLink, ...(name ? { name } : {}), ...(mimeType && { mimeType }),
     ...(metadata.kind !== 'drive-folder' && sizeBytes !== undefined ? { size: String(sizeBytes) } : {}),
     ...(trash && { trashed: trash.trashed }) };
@@ -11140,7 +11167,7 @@ async function readDriveSearchText(source, url, ordinaryFile) {
   return readDirectDocument(operation, file, spec, false, opened);
 }
 
-async function readDriveViewerText(editor, current, internalDriveText) {
+async function readDriveViewerText(editor, current, temporaryDriveOriginal) {
   // The viewer URL alone cannot tell an ordinary original from an editor
   // file. Let Drive open that ID normally. Its committed reference, not its
   // label or extension, decides which reader can use the current frame.
@@ -11168,7 +11195,7 @@ async function readDriveViewerText(editor, current, internalDriveText) {
   if (link.kind === 'drive-file') {
     // Text fetch consumes a temporary original. Never leave a retained
     // attachment when the host cannot supply an owner-bound receipt.
-    if (!internalDriveText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'drive_original_text');
+    if (!temporaryDriveOriginal) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'drive_original_text');
     return readDriveOriginalText(file, await downloadDriveOriginal(file, true));
   }
   return readDirectDocument(operation, file, spec, false, verified);
@@ -11198,7 +11225,7 @@ async function filterDriveSearchMime(editor, items, navigationLinks, expected) {
   return matched;
 }
 
-async function readDriveSearchPage(editor, opened, spec, internalDriveText) {
+async function readDriveSearchPage(editor, opened, spec, temporaryDriveOriginal) {
   const navigationLinks = new Map();
   const page = await driveOrderedPage(editor, opened, spec, { navigationLinks });
   if (spec.searchMimeType) {
@@ -11219,7 +11246,7 @@ async function readDriveSearchPage(editor, opened, spec, internalDriveText) {
       row.textFetch = 'unsupported_type';
       continue;
     }
-    if (ordinaryFile ? !internalDriveText : !editor.temporaryDownloads) {
+    if (ordinaryFile ? !temporaryDriveOriginal : !editor.temporaryDownloads) {
       row.textFetch = 'host_required';
       continue;
     }
@@ -11256,7 +11283,7 @@ async function readDriveSearchPage(editor, opened, spec, internalDriveText) {
 
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
-  temporaryDownloads = false, internalDriveText = false, pdfFormDownload = true, controlMatchEnabled = false,
+  temporaryDownloads = false, temporaryDriveOriginal = false, pdfFormDownload = true, controlMatchEnabled = false,
   selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
   nativeSheetMenu = true, moveDispatchDeadline = Infinity, filmstripScroll = false, slideSelectionMarker = false,
 } = {}) {
@@ -11333,7 +11360,7 @@ export async function executeWorkflow(name, spec, perform, {
     if (current?.state !== 'ready' && current?.state !== 'preparing' && current?.reason !== 'session_closed') {
       editor.acceptReady('read-text', current);
     }
-    if (spec.readOriginalText) return readDriveViewerText(editor, current, internalDriveText);
+    if (spec.readOriginalText) return readDriveViewerText(editor, current, temporaryDriveOriginal);
     if (current?.state === 'ready' && current.documentReference === editor.url) {
       editor.verifyTitle(editor.verifyTarget(editor.acceptReady('read-text', current)));
     } else {
@@ -11345,7 +11372,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'read-drive-metadata') {
     if (spec.view === 'access') return readVisibleDriveAccess(editor);
     if (spec.view === 'general_access') return readDriveGeneralAccess(editor, labelledButton);
-    return readDriveFileMetadata(editor, driveFolderDetails, driveCollectionControls, selectedControlMatch);
+    return readDriveFileMetadata(editor, driveFolderDetails, driveCollectionControls, selectedControlMatch, temporaryDriveOriginal);
   }
   if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
   if (name === 'export-file') {
@@ -11362,7 +11389,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
   if (name === 'search-drive' && (spec.searchMimeType || spec.hydrationSeconds !== undefined)) {
-    return readDriveSearchPage(editor, opened, spec, internalDriveText);
+    return readDriveSearchPage(editor, opened, spec, temporaryDriveOriginal);
   }
   if (name === 'list-drive-folder-page' || driveCollectionCommands.includes(name) || spec.collection) {
     return driveOrderedPage(editor, opened, spec);
