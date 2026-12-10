@@ -20,10 +20,17 @@ const EDITORS = 'https://docs.google.com';
 const DRIVE = 'https://drive.google.com';
 const myDrive = DRIVE + '/drive/my-drive';
 const driveTrash = DRIVE + '/drive/trash';
+const driveSettings = DRIVE + '/drive/settings';
 const officeImport = Object.freeze({
-  docx: { kind: 'document', convert: ['Save as Google Docs', 'Сохранить как документ Google'], types: ['Google Docs', 'Google Документы'] },
-  xlsx: { kind: 'spreadsheets', convert: ['Save as Google Sheets', 'Сохранить как таблицу Google'], types: ['Google Sheets', 'Google Таблицы'] },
-  pptx: { kind: 'presentation', convert: ['Save as Google Slides', 'Сохранить как презентацию Google'], types: ['Google Slides', 'Google Презентации'] },
+  docx: { kind: 'document', mode: 'native_google_docs', idField: 'documentId', urlField: 'document_url',
+    mimeType: 'application/vnd.google-apps.document', extensions: /\.(?:docx?|odt|rtf|html?|txt)$/iu,
+    convert: ['Save as Google Docs', 'Сохранить как документ Google'], types: ['Google Docs', 'Google Документы'] },
+  xlsx: { kind: 'spreadsheets', mode: 'native_google_sheets', idField: 'spreadsheetId', urlField: 'spreadsheet_url',
+    mimeType: 'application/vnd.google-apps.spreadsheet', extensions: /\.(?:xlsx?|ods|csv|tsv)$/iu,
+    convert: ['Save as Google Sheets', 'Сохранить как таблицу Google'], types: ['Google Sheets', 'Google Таблицы'] },
+  pptx: { kind: 'presentation', mode: 'native_google_slides', idField: 'presentationId', urlField: 'presentation_url',
+    mimeType: 'application/vnd.google-apps.presentation', extensions: /\.(?:pptx?|odp)$/iu,
+    convert: ['Save as Google Slides', 'Сохранить как презентацию Google'], types: ['Google Slides', 'Google Презентации'] },
 });
 const officeFormat = name => /\.(docx|xlsx|pptx)$/iu.exec(name)?.[1]?.toLowerCase();
 export const drivePropertiesPath = '/odp/embed';
@@ -64,6 +71,9 @@ const UI = Object.freeze({
   driveCopyLink: ['Copy link', 'Копировать ссылку'],
   driveProperties: ['File details', 'Details', 'Свойства'],
   driveUploadFile: ['File upload', 'Загрузить файл'],
+  driveConvertUploads: ['Convert uploads to Google Docs editor format',
+    'Convert uploaded files to Google Docs editor format',
+    'Преобразовывать загруженные файлы в формат для редактора Google Документов'],
   driveKeepBoth: ['Keep both files', 'Keep both', 'Сохранить оба файла'],
   driveUploadConfirm: ['Upload', 'Загрузить'],
   copy: ['Make a copy', 'Создать копию'],
@@ -236,9 +246,7 @@ function driveMetadataSpec(link, title) {
 const driveMetadataFields = ['id', 'name', 'webViewLink', 'size', 'mimeType'];
 
 const nativeDriveMimeByType = new Map([
-  ...officeImport.docx.types.map(label => [label, 'application/vnd.google-apps.document']),
-  ...officeImport.xlsx.types.map(label => [label, 'application/vnd.google-apps.spreadsheet']),
-  ...officeImport.pptx.types.map(label => [label, 'application/vnd.google-apps.presentation']),
+  ...Object.values(officeImport).flatMap(({ types, mimeType }) => types.map(label => [label, mimeType])),
   ...['Google Drive folder', 'Папка на Google Диске'].map(label => [label, 'application/vnd.google-apps.folder']),
 ]);
 
@@ -1728,22 +1736,18 @@ export function parseWorkflow(name, raw) {
   }
   if (name === 'import-office-file' && Object.hasOwn(spec, 'source_file')) {
     const { source_file: file, parent_folder_id: parent, title, upload_mode: mode, ...extra } = spec;
-    if (Object.keys(extra).length || typeof file !== 'string'
-      || !/\.(?:docx?|odt|rtf|html?|txt|xlsx?|ods|csv|tsv|pptx?|odp)$/iu.test(basename(file))
+    const format = typeof file === 'string' && Object.keys(officeImport).find(key => officeImport[key].extensions.test(basename(file)));
+    if (Object.keys(extra).length || !format
       || parent != null && (typeof parent !== 'string' || parent !== 'root' && !nativeFileId.test(parent))) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
-    // Keep-mode has one result: the original bytes with the requested
-    // title (or filename stem). The existing Save-as path creates a second
-    // file, so an implicit native import cannot fall through to that path.
-    if (mode === undefined || ['native_google_docs', 'native_google_sheets', 'native_google_slides'].includes(mode)) {
-      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'office_import_mode');
-    }
-    if (mode !== 'keep_source_file_type') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const keepSourceFileType = mode === 'keep_source_file_type';
+    if (!keepSourceFileType && mode !== undefined && mode !== officeImport[format].mode) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const folder = copyFolderAddress(parent ?? 'root');
-    return { ...parseWorkflow('upload-drive-file', JSON.stringify({
-      url: folder.url, file, newTitle: title ?? basename(file).replace(/\.[^.]+$/u, ''),
-    })), keepSourceFileType: true };
+    const newTitle = title ?? basename(file).replace(/\.[^.]+$/u, '');
+    if (!keepSourceFileType && !validNewTitle(newTitle, officeImport[format].kind)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+    const upload = parseWorkflow('upload-drive-file', JSON.stringify({ url: folder.url, file, newTitle }));
+    return { ...upload, ...(keepSourceFileType ? { keepSourceFileType } : { nativeImport: format }) };
   }
   if (name === 'upload-drive-file-version' && (Object.hasOwn(spec, 'fileId') || Object.hasOwn(spec, 'file_uri'))) {
     // The existing version chooser replaces bytes only. Null connector
@@ -2595,7 +2599,7 @@ class Editor {
   }
 
   async observeNavigation(frame) {
-    if (['drive-shared-drives', 'drive-shared-with-me', 'drive-trash'].includes(this.spec.kind)) {
+    if (['drive-shared-drives', 'drive-shared-with-me', 'drive-trash', 'drive-settings'].includes(this.spec.kind)) {
       // These collections can commit with the first account slot in the
       // address. Pin row observations to the actual verified public route.
       const actual = frame?.pageUrl ?? (await this.call('read-text', { includeControls: false })).pageUrl;
@@ -8920,8 +8924,11 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
   const name = displayText(basename(spec.file));
   const base = name.replace(/\.[^.]+$/u, '') || name;
   const extension = name.slice(base.length);
-  const copiesOfName = label => label === name || label.startsWith(base + ' (') && label.endsWith(')' + extension)
-    && /^[1-9]\d*$/u.test(label.slice(base.length + 2, label.length - extension.length - 1));
+  const isCopyName = (label, suffix) => label === base + suffix || label.startsWith(base + ' (') && label.endsWith(')' + suffix)
+    && /^[1-9]\d*$/u.test(label.slice(base.length + 2, label.length - suffix.length - 1));
+  // Drive can drop the extension during upload-time conversion. Include the
+  // stem only for that mode so raw uploads still reconcile the original name.
+  const copiesOfName = label => isCopyName(label, extension) || spec.nativeImport && isCopyName(label, '');
   const visibleCandidates = async () => {
     const frame = await editor.observe({ controlView: 'rows', controlQuery: base.slice(0, 120) });
     if (frame.scanLimited || frame.nextControlsOffset !== null) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
@@ -8985,7 +8992,7 @@ async function uploadDriveFile(editor, opened, spec, verifyOriginalBytes = true)
           // A raw import may have a compatibility-editor link even for
           // older and OpenDocument extensions. The exact Drive viewer and
           // original byte comparison below prove format preservation.
-          const compatibilityKind = officeImport[officeFormat(name)]?.kind;
+          const compatibilityKind = officeImport[spec.nativeImport ?? officeFormat(name)]?.kind;
           if (reference.kind !== 'drive-file' && reference.kind !== compatibilityKind
             && !(spec.keepSourceFileType && Object.values(officeImport).some(({ kind }) => kind === reference.kind))) {
             throw Error('original not available for verification');
@@ -9048,8 +9055,22 @@ async function driveCopiesInFolder(folder, matches, kind) {
   return candidates;
 }
 
+async function verifiedNativeOfficeFile(editor, reference, { kind, mimeType }) {
+  const target = editorLink(reference.kind === kind ? reference.url : `${EDITORS}/${kind}/d/${reference.id}/edit`, kind);
+  const inspection = new Editor(editor.perform, driveMetadataSpec(target), editor.platform);
+  inspection.sessionId = editor.sessionId;
+  // Drive gives compatibility-mode originals editor URLs too. Only the
+  // exact file's native type in its Properties pane proves conversion.
+  const details = await openDriveMetadata(inspection, true);
+  if (nativeDriveMimeByType.get(details.properties.typeDisplay) !== mimeType) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  return target;
+}
+
 async function convertUploadedOfficeFile(folder, original, spec) {
-  const { kind, convert, types } = officeImport[spec.format];
+  const format = officeImport[spec.format];
+  const { kind, convert } = format;
   // Drive's Save-as command leaves the verified uploaded original in this
   // folder. The new native file normally gets the filename without its
   // extension, including any suffix assigned by Drive during upload.
@@ -9094,12 +9115,7 @@ async function convertUploadedOfficeFile(folder, original, spec) {
       .filter(file => file.id !== original.id && !before.has(file.id) && (!candidate || candidate.id === file.id));
     if (found.length !== 1) throw new EditorFailure('EDITORS_ACTION_UNKNOWN', source.stage, 'unknown');
     [converted] = found;
-    // Both an Office original and a native Google file can advertise an
-    // editor URL. The new ID and the Drive type must both confirm conversion.
-    const inspection = new Editor(folder.perform, driveMetadataSpec(editorLink(converted.url, kind)), folder.platform);
-    inspection.sessionId = source.sessionId;
-    const details = await openDriveMetadata(inspection, true);
-    if (!types.includes(details.properties.typeDisplay)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', source.stage);
+    await verifiedNativeOfficeFile(source, converted, format);
     if (spec.newTitle !== undefined && spec.newTitle !== title) {
       source.stage = 'office_conversion_rename';
       const target = new Editor(folder.perform, { ...editorLink(converted.url, kind), title }, folder.platform);
@@ -9123,6 +9139,41 @@ async function convertUploadedOfficeFile(folder, original, spec) {
 async function importOfficeFile(folder, opened, spec) {
   const original = await uploadDriveFile(folder, opened, spec, false);
   return convertUploadedOfficeFile(folder, original, spec);
+}
+
+async function importNativeOfficeFile(folder, spec) {
+  // Drive's upload preference creates one native file. Save-as creates a
+  // second file. Read the preference on the same personal session and do
+  // not change an account-wide setting for an individual import.
+  const settings = new Editor(folder.perform, { kind: 'drive-settings', url: driveSettings, collection: true }, folder.platform);
+  settings.stage = 'office_import_mode';
+  const frame = await settings.reopen();
+  const { item } = await settings.localized(UI.driveConvertUploads, 'checkbox', true, frame);
+  if (item?.checked !== true) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', settings.stage);
+
+  folder.pinSession(frame);
+  const opened = await folder.reopen();
+  const reference = await uploadDriveFile(folder, opened, spec, false);
+  const format = officeImport[spec.nativeImport];
+  const { kind, mimeType, idField, urlField } = format;
+  let title = reference.name;
+  try {
+    folder.stage = 'office_import_format';
+    const target = await verifiedNativeOfficeFile(folder, reference, format);
+    if (title !== spec.newTitle) {
+      folder.stage = 'office_import_rename';
+      const editor = new Editor(folder.perform, { ...target, title }, folder.platform);
+      editor.sessionId = folder.sessionId;
+      editor.verifyTitle(await editor.reopen());
+      title = (await renameFile(editor, spec.newTitle)).title;
+    }
+    return { kind, id: reference.id, fileId: reference.id, [idField]: reference.id, url: target.url, [urlField]: target.url,
+      title, mimeType, converted: true, success: true, parentId: spec.id ?? null, parentUrl: spec.url, outcome: 'verified' };
+  } catch (error) {
+    // The chooser has accepted the file. Preserve the observed ID even if
+    // native format or the new title could not be verified afterwards.
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', folder.stage, 'unknown', error?.browser), { reference });
+  }
 }
 
 async function convertOfficeFile(folder, spec) {
@@ -11104,6 +11155,7 @@ export async function executeWorkflow(name, spec, perform, {
     return spec.inlineBase64 ? inlineDriveFile(editor, receipt) : receipt;
   }
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);
+  if (name === 'import-office-file' && spec.nativeImport) return importNativeOfficeFile(editor, spec);
   const opened = editor.verifyTitle(await editor.reopen());
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') return readSheetRange(editor, spec, name === 'find-sheet-rows');

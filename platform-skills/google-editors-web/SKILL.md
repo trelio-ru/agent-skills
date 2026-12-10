@@ -110,10 +110,9 @@ metadata:
   `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`. Результат — новый gid.
 - `upload-drive-file` через `parameters.skillInput` принимает `{url,file,newTitle?}`
   или `{file_uri,file_name?,parent_folder_id?}`. Имя задаётся после сверки байтов нового ID.
-  `import-office-file {url,file,newTitle?}` преобразует DOCX, XLSX, PPTX
-  и сохраняет оригинал. `upload_mode:"keep_source_file_type"` с
-  `{source_file,parent_folder_id?,title?}` загружает оригинал. При `unknown`
-  перечитай папку.
+  `import-office-file {source_file,parent_folder_id?,title?}` — загрузка
+  с автоконвертацией Диска. `upload_mode:"keep_source_file_type"` — оригинал.
+  `{url,file,newTitle?}` — DOCX, XLSX, PPTX с копией. При `unknown` перечитай папку.
   `convert-office-file {url, originalUrl, originalName, newTitle?}`
   преобразует уже загруженный оригинал без новой загрузки.
 - `export-file` всех вкладок Docs — `documentTabScope: "all"`.

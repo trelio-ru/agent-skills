@@ -6354,7 +6354,7 @@ test('Office imports accept a protected source path and an exact Drive folder', 
   assert.throws(() => parser('convert-office-file', { ...saved, originalUrl: sheetUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
-test('connector keep-source import derives the filename stem and refuses native conversion before upload', () => {
+test('connector import derives the title and selects the matching native mode or preserves the source', () => {
   const operation = 'import-office-file', mode = 'keep_source_file_type';
   const source = resolve('This.file.XLSX');
   const args = { source_file: source, upload_mode: mode };
@@ -6366,14 +6366,119 @@ test('connector keep-source import derives the filename stem and refuses native 
   assert.deepEqual(parser(operation, { ...args, title: 'Pinned name', parent_folder_id: parent }),
     { ...parser('upload-drive-file', { url: `https://drive.google.com/drive/folders/${parent}`, file: source, newTitle: 'Pinned name' }),
       keepSourceFileType: true });
-  for (const upload_mode of [undefined, 'native_google_docs', 'native_google_sheets', 'native_google_slides']) {
-    assert.throws(() => parser(operation, { ...args, upload_mode }), { code: 'EDITORS_UI_UNSUPPORTED', stage: 'office_import_mode' });
+  for (const upload_mode of [undefined, 'native_google_sheets']) {
+    assert.deepEqual(parser(operation, { ...args, upload_mode }), {
+      kind: 'drive-folder', url: 'https://drive.google.com/drive/my-drive', file: source,
+      collection: true, newTitle: 'This.file', nativeImport: 'xlsx',
+    });
   }
-  for (const patch of [{ upload_mode: 'ignored' }, { source_file: 'relative.ods' },
+  for (const patch of [{ upload_mode: 'ignored' }, { upload_mode: 'native_google_docs' },
+    { upload_mode: 'native_google_slides' }, { source_file: 'relative.ods' },
     { source_file: resolve('source.pdf') }, { parent_folder_id: docUrl },
     { url: folderUrl }, { title: '' }, { title: 3 }]) {
     assert.throws(() => parser(operation, { ...args, ...patch }), /EDITORS_SPEC_INVALID/u);
   }
+});
+
+test('native imports confirm the existing conversion preference, then verify the one new native file', async () => {
+  const command = 'import-office-file', fileId = 'synthetic_imported_1234';
+  const settings = 'https://drive.google.com/drive/settings';
+  const root = 'https://drive.google.com/drive/my-drive';
+  const viewer = `https://drive.google.com/file/d/${fileId}/view`;
+  const tests = [
+    { extension: 'docx', kind: 'document', type: 'Google Docs', id: 'documentId', link: 'document_url', mime: 'document' },
+    { extension: 'xlsx', kind: 'spreadsheets', type: 'Google Sheets', id: 'spreadsheetId', link: 'spreadsheet_url', mime: 'spreadsheet' },
+    { extension: 'pptx', kind: 'presentation', type: 'Google Slides', id: 'presentationId', link: 'presentation_url', mime: 'presentation' },
+  ];
+  function fixture(format, { enabled = true, wrongSettings = false, originalType = false, useRoot = false, title } = {}) {
+    const folder = useRoot ? root : folderUrl;
+    const editor = `https://docs.google.com/${format.kind}/d/${fileId}/edit`;
+    const input = { source_file: resolve(`original.${format.extension}`), title,
+      ...(useRoot ? {} : { parent_folder_id: 'synthetic_folder_1234' }) };
+    const spec = parser(command, input);
+    const visited = [];
+    let page, uploads = 0, selected = false, readType = 0, currentTitle = 'original';
+    const sessionId = 'private-import';
+    const success = { state: 'ready', sessionId };
+    const control = (label, role, x, fields = {}) => ({ label, role, x, y: 1, ...fields });
+    const frame = args => {
+      const { controlView, embeddedTextPath, expectedPageUrl } = args;
+      const settingsFrame = page === settings;
+      const fileFrame = page === viewer;
+      const editorFrame = page === editor;
+      const collectionPage = settingsFrame || page === root;
+      const controls = settingsFrame ? [control('Convert uploads to Google Docs editor format', 'checkbox', 7, { checked: enabled })]
+        : fileFrame ? []
+        : editorFrame ? [control('Rename', 'textbox', 6), control('Document status: Saved to Drive', 'button', 8)]
+        : controlView === 'rows' ? uploads ? [control('original', 'row', 3, { rowIndex: 1, selected })] : []
+        : [control('List', 'radio', 1, { checked: true }), control('New', 'button', 2), control('File upload', 'menuitem', 4),
+          ...(selected ? [control('Copy link', 'button', 5)] : [])];
+      return { ...success, kind: 'trelio.browser-text/v1', frameId: 'native-import',
+        title: `${currentTitle} – ${editorFrame ? format.type : 'Google Drive'}`,
+        pageUrl: settingsFrame && wrongSettings ? root : page,
+        ...(collectionPage ? { pageVerified: expectedPageUrl === page && !wrongSettings } : { documentReference: page }),
+        scanLimited: false, nextControlsOffset: null, nextOffset: null, controls,
+        fieldChecks: (args.checks ?? []).map(check => ({ id: check.id, state: check.values.includes(currentTitle) ? 'matches' : 'different' })),
+        ...(embeddedTextPath ? { embeddedTextPath, text: `File details\nType\n${originalType ? 'Office document' : format.type}` } : { text: '' }) };
+    };
+    const perform = async (operation, args) => {
+      if (operation === 'navigate') {
+        assert.ok([settings, folder, viewer, editor].includes(args.url));
+        page = args.url;
+        visited.push(page);
+      } else if (operation === 'click') {
+        assert.ok(page === folder ? [2, 3].includes(args.x) : page === editor && args.x === 6,
+          'no clicks in settings or Office conversion');
+        if (args.x === 3) selected = true;
+      } else if (operation === 'upload-files-with-receipt') {
+        assert.equal(page, folder);
+        assert.deepEqual(args.files, [input.source_file]);
+        assert.equal(args.x, 4);
+        assert.equal(++uploads, 1);
+        return { ...success, kind: 'trelio.browser-upload-receipt/v1', files: [{ sizeBytes: 120, sha256: 'a'.repeat(64) }] };
+      } else if (operation === 'capture-copy-link') {
+        assert.equal(selected, true);
+        return { ...success, kind: 'trelio.browser-copied-reference/v1', url: editor };
+      } else if (operation === 'type-text') {
+        assert.equal(page, editor);
+        assert.equal(readType, 1, 'rename only after confirming the native MIME');
+        currentTitle = args.text;
+      } else if (operation === 'key') {
+        assert.equal(page, editor);
+        assert.ok(['Control+A', 'Meta+A', 'Enter'].includes(args.key));
+      } else {
+        assert.equal(operation, 'read-text');
+        if (args.embeddedTextPath) { assert.equal(page, viewer); readType++; }
+      }
+      return frame(args);
+    };
+    return { run: () => executeWorkflow(command, spec, perform), editor, folder, visited,
+      observed: () => ({ uploads, readType }) };
+  }
+  for (const format of tests) {
+    const f = fixture(format, { useRoot: format.kind === 'document' });
+    const { editor, folder } = f;
+    assert.deepEqual(await f.run(), { kind: format.kind, id: fileId, fileId, [format.id]: fileId, url: editor, [format.link]: editor,
+      title: 'original', mimeType: 'application/vnd.google-apps.' + format.mime, converted: true, success: true,
+      parentId: folder === root ? null : 'synthetic_folder_1234', parentUrl: folder, outcome: 'verified' });
+    assert.deepEqual(f.visited, [settings, folder, viewer]);
+    assert.deepEqual(f.observed(), { uploads: 1, readType: 1 });
+  }
+  const renamed = fixture(tests[0], { title: 'Checked title' });
+  const renamedResult = await renamed.run();
+  assert.equal(renamedResult.title, 'Checked title');
+  assert.equal(renamedResult.url, renamed.editor);
+  assert.deepEqual(renamed.visited, [settings, folderUrl, viewer, renamed.editor, renamed.editor]);
+  for (const [options, code] of [[{ enabled: false }, 'EDITORS_UI_UNSUPPORTED'], [{ wrongSettings: true }, 'EDITORS_TARGET_UNVERIFIED']]) {
+    const f = fixture(tests[0], options);
+    await assert.rejects(f.run(), { code, stage: 'office_import_mode', outcome: 'not_dispatched' });
+    assert.deepEqual(f.visited, [settings]);
+    assert.deepEqual(f.observed(), { uploads: 0, readType: 0 });
+  }
+  const raw = fixture(tests[0], { originalType: true });
+  await assert.rejects(raw.run(), { stage: 'office_import_format', outcome: 'unknown', reference: { kind: 'document', id: fileId,
+    url: raw.editor, name: 'original', rowIndex: 1 } });
+  assert.deepEqual(raw.observed(), { uploads: 1, readType: 1 });
 });
 
 
