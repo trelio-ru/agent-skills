@@ -16,8 +16,10 @@ test("Dodo Knowledge Base binds the Russian endpoint and public client to read-o
       clientId: "knowledgebase_mcp",
       scopes: ["knowledgebase:mcp", "offline_access", "openid"],
     },
-    // The live Russian catalogue was read after Dodo IS sign-in. A future
-    // release must review every additional name before changing this list.
+    // Schema v4 requires each listed tool to be present. The provider has
+    // returned this catalogue without preview_content. Search and article
+    // reads work through search_content and get_content, so preview is not
+    // required for admission.
     allowedTools: [
       "current_user",
       "get_announcements",
@@ -26,7 +28,6 @@ test("Dodo Knowledge Base binds the Russian endpoint and public client to read-o
       "get_space_content",
       "get_space_tree",
       "get_spaces",
-      "preview_content",
       "search_content",
       "search_in_content",
     ],

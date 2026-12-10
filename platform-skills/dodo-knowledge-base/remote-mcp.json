@@ -5,7 +5,7 @@
     "catalogSlug": "dodo-knowledge-base",
     "catalogVisibility": "platform",
     "marketplaceCategory": "knowledge",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "title": "База знаний Додо",
     "description": "Поиск и чтение статей, объявлений и разделов российской Базы знаний Додо с личной учёткой Dodo IS.",
     "routingSummary": "Search and read articles, announcements, and spaces in the Russian Dodo Knowledge Base using the caller's Dodo IS access.",
@@ -20,7 +20,7 @@
       "новости Додо",
       "knowledgebase.dodois.io"
     ],
-    "summary": "Поиск и чтение в российской Базе знаний Додо через официальный MCP и личную учётку Dodo IS."
+    "summary": "Подключение Базы знаний Додо работает, когда сервер не предлагает предпросмотр статей."
   },
   "remoteMcp": {
     "schemaVersion": 4,
@@ -41,7 +41,6 @@
       "get_space_content",
       "get_space_tree",
       "get_spaces",
-      "preview_content",
       "search_content",
       "search_in_content"
     ],
