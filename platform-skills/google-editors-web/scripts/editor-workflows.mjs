@@ -1283,6 +1283,27 @@ function parseSheetCommentBatch({ url, id, comments, replies, resolutions, ...re
 const sheetCellReadOptions = ['includeAnnotations', 'includeValidation', 'includeFormatting'];
 const invalidSheetCellOptions = spec => sheetCellReadOptions.some(key => Object.hasOwn(spec, key) && typeof spec[key] !== 'boolean');
 
+// Keep the connector's mask over the fields our exports can actually prove.
+// The same parser handles grouped selectors and dotted/slash paths in Docs
+// and Slides. Expanding parents here lets a whole field subsume any narrower
+// selection regardless of which one came first in the request.
+const rgbFields = prefix => ['red', 'green', 'blue'].map(channel => prefix + '.rgbColor.' + channel);
+const sheetFormatFields = [
+  'horizontalAlignment', 'verticalAlignment', 'wrapStrategy', 'numberFormat.type', 'numberFormat.pattern',
+  ...['fontFamily', 'fontSize', 'bold', 'italic', 'strikethrough', 'underline'].map(key => 'textFormat.' + key),
+  ...rgbFields('textFormat.foregroundColorStyle'), ...rgbFields('backgroundColorStyle'),
+  ...['top', 'bottom', 'left', 'right'].flatMap(side => [
+    'borders.' + side + '.style', ...rgbFields('borders.' + side + '.colorStyle'),
+  ]),
+];
+const sheetValueFields = ['numberValue', 'boolValue', 'stringValue'];
+const sheetCellObjects = {
+  userEnteredValue: [...sheetValueFields, 'formulaValue'], effectiveValue: sheetValueFields,
+  userEnteredFormat: sheetFormatFields, effectiveFormat: sheetFormatFields,
+};
+const sheetCellLeaves = ['note', 'hyperlink', 'formattedValue',
+  ...Object.entries(sheetCellObjects).flatMap(([key, fields]) => fields.map(field => key + '.' + field))];
+
 function parseSheetCellRanges(spec) {
   const { url, title, ranges, offset, spreadsheet_id: id, spreadsheet_url: spreadsheetUrl, cell_fields: mask,
     includeAnnotations, includeValidation, includeFormatting } = spec;
@@ -1294,21 +1315,19 @@ function parseSheetCellRanges(spec) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   const link = spreadsheetLink(id, url ?? spreadsheetUrl);
-  let cellFields;
+  let cellFields, cellPaths;
   // The omitted mask uses connector defaults for the connector call shape.
   // A legacy URL or any explicit legacy option still selects the XLSX result.
   const legacyOptions = sheetCellReadOptions.some(key => Object.hasOwn(spec, key));
   if (Object.hasOwn(spec, 'cell_fields') || (!legacyOptions && (id != null || spreadsheetUrl != null))) {
     // Accept the fields that the native exports can substantiate. Silently
     // ignoring another field would return a successful but incomplete result.
-    const defaults = ['userEnteredValue', 'userEnteredFormat'];
-    const supported = [...defaults, 'note', 'hyperlink', 'effectiveValue', 'formattedValue'];
-    const fields = mask == null ? defaults
-      : typeof mask === 'string' ? mask.split(',').map(field => field.trim()) : [];
-    if (!fields.length || fields.some(field => !supported.includes(field))) {
-      throw new EditorFailure('EDITORS_SPEC_INVALID');
-    }
-    cellFields = new Set(fields);
+    const paths = parseResponseFields(mask ?? 'userEnteredValue,userEnteredFormat', sheetCellLeaves,
+      { expandable: Object.keys(sheetCellObjects), unsupportedCode: 'EDITORS_SPEC_INVALID' });
+    // Root names select evidence (e.g. a CSV only for formattedValue).
+    // Leaf paths filter the sparse cell before it counts toward a page.
+    cellFields = new Set(paths.map(path => path.split('.')[0]));
+    cellPaths = new Set(paths);
     useSpreadsheetTabNavigation(link);
   }
   const targets = ranges.map(value => {
@@ -1319,7 +1338,7 @@ function parseSheetCellRanges(spec) {
     return qualified;
   });
   return { ...link, title, ranges: targets, offset, includeAnnotations, includeValidation, includeFormatting,
-    ...(cellFields && { cellFields }) };
+    ...(cellFields && { cellFields, cellPaths }) };
 }
 
 function parseSheetSearchSpec(spec) {
@@ -11060,7 +11079,8 @@ function sheetCellReadFingerprint(archive, ranges, cellFields) {
   // unrelated edits while rejecting observable changes to the paired cells.
   // Keep the unprojected values and styles that can affect CSV display, and
   // restrict annotations to the fields requested alongside that display.
-  const options = { includeFormatting: true, annotationFields: cellFields };
+  const options = { includeFormatting: true, annotationFields: cellFields,
+    includeEffectiveFormat: cellFields?.has('effectiveFormat') };
   for (const cell of exportedSheetCellRanges(archive, ranges, options)) hash.update(JSON.stringify(cell) + '\n');
   return hash.digest('hex');
 }
@@ -11121,7 +11141,7 @@ async function readOfficeStructure(name, editor, spec, opened) {
     const { includeAnnotations, includeValidation, includeFormatting, cellFields } = spec;
     // The mask controls both the native evidence needed and the fields
     // returned. Legacy flags still apply to requests without a mask.
-    const options = cellFields ? { cellFields } : { includeAnnotations, includeValidation, includeFormatting };
+    const options = cellFields ? { cellFields, cellPaths: spec.cellPaths } : { includeAnnotations, includeValidation, includeFormatting };
     if (spec.ranges) {
       if (cellFields?.has('formattedValue')) {
         const paired = await readSheetCellDisplay(editor, spec, archive);

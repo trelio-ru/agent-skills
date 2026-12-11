@@ -418,7 +418,19 @@ function sheetLiteralValue(value) {
   if (typeof value === 'number') return { numberValue: value };
 }
 
-function selectedCellData(item, fields, displayed) {
+function maskedCellObject(value, paths, prefix) {
+  // Walk only the data actually present in this cell. A numeric selection
+  // skips string literals and an empty subtree must not create a page item.
+  // In particular, zero RGB channels and false boolean values are evidence.
+  if (!paths) return value;
+  return definedProperties(Object.entries(value).map(([field, entry]) => {
+    const path = prefix + '.' + field;
+    return [field, typeof entry === 'object' ? maskedCellObject(entry, paths, path)
+      : paths.has(path) ? entry : undefined];
+  }));
+}
+
+function selectedCellData(item, fields, displayed, paths) {
   const { cell, note, hyperlink, formula, error, value, userEnteredFormat } = item;
   const result = { cell };
   if (displayed !== undefined) result.formattedValue = displayed;
@@ -430,6 +442,7 @@ function selectedCellData(item, fields, displayed) {
     result.hyperlink = hyperlink.target;
   }
   if (fields.has('userEnteredFormat') && userEnteredFormat) result.userEnteredFormat = userEnteredFormat;
+  if (fields.has('effectiveFormat') && item.effectiveFormat) result.effectiveFormat = item.effectiveFormat;
   if (fields.has('userEnteredValue')) {
     if (typeof formula === 'string') result.userEnteredValue = { formulaValue: formula };
     // An unresolved shared expression or an error cache cannot establish
@@ -448,6 +461,12 @@ function selectedCellData(item, fields, displayed) {
     }
     const effective = sheetLiteralValue(value);
     if (effective !== undefined) result.effectiveValue = effective;
+  }
+  for (const [field, value] of Object.entries(result)) {
+    if (typeof value !== 'object') continue;
+    const selected = maskedCellObject(value, paths, field);
+    if (selected) result[field] = selected;
+    else delete result[field];
   }
   return Object.keys(result).length > 1 ? result : undefined;
 }
@@ -475,7 +494,7 @@ export function* exportedSheetCellRanges(archive, ranges, options) {
       const formatted = displayed?.get(item.cell);
       if (formatted !== undefined) remainingDisplayedValues--;
       const selected = options?.cellFields ? selectedCellData(item, options.cellFields,
-        formatted ?? (displayed && item.hasDisplayedValue ? '' : undefined)) : item;
+        formatted ?? (displayed && item.hasDisplayedValue ? '' : undefined), options.cellPaths) : item;
       if (!selected) continue;
       hasItems = true;
       yield { ...position, ...selected };
@@ -555,6 +574,13 @@ function* conditionalGroups(worksheet) {
   }
 }
 
+function conditionalRanges(group) {
+  const references = (group.name === 'x14:conditionalFormatting'
+    ? textOf(first(group.inner, 'xm:sqref')) : group.attributes.sqref)?.trim();
+  if (!references) invalid();
+  return references.split(/\s+/u);
+}
+
 function conditionalColorScale(element, prefix) {
   if (!element) return undefined;
   const thresholds = nodes(element.inner, `${prefix}cfvo`).map(threshold => {
@@ -586,9 +612,7 @@ export function* exportedWorkbookFormatRules(archive, sheetName) {
     for (const group of conditionalGroups(worksheet)) {
       const extended = group.name === 'x14:conditionalFormatting';
       const prefix = extended ? 'x14:' : '';
-      const references = (extended ? textOf(first(group.inner, 'xm:sqref')) : group.attributes.sqref)?.trim();
-      if (!references) invalid();
-      const ranges = references.split(/\s+/u);
+      const ranges = conditionalRanges(group);
       for (const rule of nodes(group.inner, `${prefix}cfRule`)) {
         // Expose the stored rule and formatting, never its calculated result.
         // OOXML differential style indices and theme colors stay export-local.
@@ -698,12 +722,15 @@ function xlsxFormatting(stylesheet, records, formatCodes) {
     if (!inheritedFormats.has(record)) inheritedFormats.set(record, projection(record, false));
     return inheritedFormats.get(record);
   }
+  function baseRecord(record) {
+    baseRecords ??= nodes(first(styleParts, 'cellStyleXfs')?.inner ?? '', 'xf');
+    const { xfId } = record.attributes;
+    return xfId === undefined ? records[0] : referenced(baseRecords, xfId);
+  }
   function entered(index, formula, rowStyle, columnStyle) {
     const record = records[index];
     if (index <= 0 || !record) return undefined;
-    baseRecords ??= nodes(first(styleParts, 'cellStyleXfs')?.inner ?? '', 'xf');
-    const { xfId } = record.attributes;
-    const base = xfId === undefined ? records[0] : referenced(baseRecords, xfId);
+    const base = baseRecord(record);
     if (!base) return undefined;
     if (!enteredFormats.has(record)) enteredFormats.set(record, projection(record, true));
     const overrides = sheetFormatOverrides(enteredFormats.get(record),
@@ -713,7 +740,32 @@ function xlsxFormatting(stylesheet, records, formatCodes) {
     if (formula && overrides) delete overrides.numberFormat;
     return overrides && Object.keys(overrides).length ? overrides : undefined;
   }
-  return { style, entered };
+  const effectiveFormats = new Map();
+  function effective(index) {
+    if (index === 0) return undefined;
+    if (effectiveFormats.has(index)) return effectiveFormats.get(index);
+    const record = records[index];
+    if (!record) throw Error('EDITORS_EXPORT_UNVERIFIED');
+    // Unlike direct overrides, the rendered XF retains the number format
+    // chosen for a formula result. A disabled component uses its base XF.
+    // Compare with the workbook default only, since formatting applied to a
+    // row/column also affects what a user sees in a cell.
+    const base = baseRecord(record);
+    if (!base) throw Error('EDITORS_EXPORT_UNVERIFIED');
+    // Resolve the IDs before conversion. An explicit zero can clear a named
+    // style's fill or number pattern and then project to no visible property.
+    // Merging two already converted objects would resurrect the cleared value.
+    const attributes = { ...record.attributes };
+    for (const [id, flag] of [['fontId', 'applyFont'], ['fillId', 'applyFill'],
+      ['borderId', 'applyBorder'], ['numFmtId', 'applyNumberFormat']]) {
+      if (attributes[id] === undefined || explicitFalse(attributes[flag])) attributes[id] = base.attributes[id];
+    }
+    const inner = explicitFalse(attributes.applyAlignment) || !first(record.inner, 'alignment') ? base.inner : record.inner;
+    const format = sheetFormatOverrides(projection({ attributes, inner }, false), [inheritedFormat(records[0])]);
+    effectiveFormats.set(index, format);
+    return format;
+  }
+  return { style, entered, effective };
 }
 
 function arrayFormulaFollowers(rows, bounds) {
@@ -754,19 +806,30 @@ function worksheetColumnStyles(worksheet, { startColumn, endColumn }) {
 
 function* sheetCells(read, part, worksheet, range, {
   includeAnnotations = false, includeValidation = false, includeFormatting = false, cellFields, displayedRanges,
-  annotationFields = cellFields, ...rangeOptions
+  annotationFields = cellFields, includeEffectiveFormat = cellFields?.has('effectiveFormat'), ...rangeOptions
 } = {}) {
   const bounds = parseRange(range, rangeOptions);
+  if (includeEffectiveFormat) {
+    // The export records the rules, not which ones won. A rule outside the
+    // selected rectangle cannot affect this read. Check both XLSX encodings.
+    for (const group of conditionalGroups(worksheet)) {
+      if (conditionalRanges(group).some(reference => worksheetIntersection(reference, bounds))) {
+        throw Error('EDITORS_EXPORT_UNVERIFIED');
+      }
+    }
+  }
   const includeNotes = annotationFields ? annotationFields.has('note') : includeAnnotations;
   const includeHyperlinks = annotationFields ? annotationFields.has('hyperlink') : includeAnnotations;
   const annotations = includeNotes || includeHyperlinks
-    ? worksheetCellAnnotations(read, part, worksheet, bounds, { includeNotes, includeHyperlinks }) : undefined;
+    ? worksheetCellAnnotations(read, part, worksheet, bounds, { includeNotes, includeHyperlinks })
+    : includeEffectiveFormat ? new Map() : undefined;
   const annotatedEntries = annotations ? [] : undefined;
   const includeValues = !cellFields || cellFields.has('userEnteredValue');
   const includeEffective = cellFields?.has('effectiveValue');
   const includeDisplay = displayedRanges !== undefined;
   const includeEnteredFormat = cellFields?.has('userEnteredFormat');
-  const columnStyles = includeEnteredFormat ? worksheetColumnStyles(worksheet, bounds) : undefined;
+  const columnStyles = includeEnteredFormat || includeEffectiveFormat ? worksheetColumnStyles(worksheet, bounds) : undefined;
+  const rowStyles = includeEffectiveFormat ? new Map() : undefined;
   const strings = new Map();
   let stringTable;
   let styles, formatting;
@@ -776,8 +839,13 @@ function* sheetCells(read, part, worksheet, range, {
     if (!strings.has(index)) strings.set(index, flatText(stringTable[index].inner, 't', {}));
     return strings.get(index);
   }
-  function styleAt(index, formula, rowStyle, columnStyle) {
-    if (!read.has('xl/styles.xml')) return undefined;
+  function applyStyle(entry, index, formula, rowStyle, columnStyle) {
+    const visibleIndex = index ?? rowStyle ?? columnStyle;
+    if (visibleIndex === undefined) return;
+    if (!read.has('xl/styles.xml')) {
+      if (includeEffectiveFormat && visibleIndex !== 0) throw Error('EDITORS_EXPORT_UNVERIFIED');
+      return;
+    }
     if (!styles) {
       const root = first(read('xl/styles.xml'), 'styleSheet');
       const formats = new Map(nodes(first(root?.inner ?? '', 'numFmts')?.inner ?? '', 'numFmt')
@@ -787,25 +855,35 @@ function* sheetCells(read, part, worksheet, range, {
         const numberFormatId = integer(attributes.numFmtId);
         return { numberFormatId, ...(formats.has(numberFormatId) ? { numberFormat: formats.get(numberFormatId) } : {}) };
       });
-      if (includeFormatting || includeEnteredFormat) formatting = xlsxFormatting(root, records, formats);
+      if (includeFormatting || includeEnteredFormat || includeEffectiveFormat) formatting = xlsxFormatting(root, records, formats);
     }
-    if (includeEnteredFormat) return formatting.entered(index, formula, rowStyle, columnStyle);
-    const style = styles[index];
-    const format = style && formatting?.style(index);
-    return format ? { ...style, format } : style;
+    if (includeEffectiveFormat) {
+      const format = formatting.effective(visibleIndex);
+      if (format) entry.effectiveFormat = format;
+    }
+    if (index === undefined) return;
+    if (includeEnteredFormat) {
+      const format = formatting.entered(index, formula, rowStyle, columnStyle);
+      if (format) entry.userEnteredFormat = format;
+    } else if (!cellFields && styles[index]) {
+      Object.assign(entry, styles[index]);
+      const format = includeFormatting && formatting.style(index);
+      if (format) entry.format = format;
+    }
   }
   const seen = new Set();
   const rows = first(worksheet.inner, 'sheetData')?.inner ?? '';
   const readFormula = worksheetFormulaReader(rows);
   // An annotation-only mask can use comments and hyperlink relationships
   // directly, including addresses with no worksheet cell record.
-  const includeCellRecords = includeValues || includeEffective || includeDisplay || includeEnteredFormat;
+  const includeCellRecords = includeValues || includeEffective || includeDisplay || includeEnteredFormat || includeEffectiveFormat;
   const followers = cellFields && includeCellRecords ? arrayFormulaFollowers(rows, bounds) : undefined;
   for (const row of includeCellRecords ? nodes(rows, 'row') : []) {
     const rowIndex = integer(row.attributes.r);
     if (rowIndex && (rowIndex < bounds.startRow || rowIndex > bounds.endRow)) continue;
-    const rowStyle = includeEnteredFormat && ['1', 'true'].includes(row.attributes.customFormat)
+    const rowStyle = columnStyles && ['1', 'true'].includes(row.attributes.customFormat)
       ? integer(row.attributes.s, -1) : undefined;
+    if (rowStyle !== undefined) rowStyles?.set(rowIndex, rowStyle);
     for (const cell of nodes(row.inner, 'c')) {
       const address = cell.attributes.r;
       const { startRow, startColumn } = parseRange(address);
@@ -848,18 +926,27 @@ function* sheetCells(read, part, worksheet, range, {
           }
         } else if (type === 'str' && raw) entry.value = '';
       }
-      if (cell.attributes.s !== undefined) {
-        if (includeEnteredFormat) {
-          const format = styleAt(integer(cell.attributes.s, -1), formula || follower, rowStyle, columnStyles.get(startColumn));
-          if (format) entry.userEnteredFormat = format;
-        } else if (!cellFields) {
-          const format = styleAt(integer(cell.attributes.s));
-          if (format) Object.assign(entry, format);
-        }
+      if (includeEffectiveFormat || cell.attributes.s !== undefined && (includeEnteredFormat || !cellFields)) {
+        const index = cell.attributes.s === undefined ? undefined : integer(cell.attributes.s, -1);
+        applyStyle(entry, index, formula || follower, rowStyle, columnStyles?.get(startColumn));
       }
       if (Object.keys(entry).length === 1) continue;
       if (annotatedEntries) annotatedEntries.push({ row: startRow, column: startColumn, entry });
       else yield entry;
+    }
+  }
+  if (includeEffectiveFormat && (columnStyles.size || rowStyles.size)) {
+    // A formatted row or column can cover blanks without <c> records. Only
+    // expand within this bounded request, merging with notes at the same
+    // address. An explicit cell style (including style 0) already took priority.
+    for (let row = bounds.startRow; row <= bounds.endRow; row++) {
+      for (let column = bounds.startColumn; column <= bounds.endColumn; column++) {
+        const address = lettersForColumn(column) + row;
+        if (seen.has(address)) continue;
+        const entry = annotations.get(address) ?? {};
+        applyStyle(entry, undefined, undefined, rowStyles.get(row), columnStyles.get(column));
+        if (entry.effectiveFormat) annotations.set(address, entry);
+      }
     }
   }
   if (annotatedEntries) {

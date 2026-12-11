@@ -5727,6 +5727,8 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
     parts['xl/worksheets/sheet2.xml'].replace('<v>10</v>', '<v>12</v>') });
   const changedHyperlinkArchive = fixtureArchive({ ...parts, 'xl/worksheets/_rels/sheet1.xml.rels':
     parts['xl/worksheets/_rels/sheet1.xml.rels'].replace('https://example.test/guide', 'https://example.test/updated') });
+  const changedColumnArchive = fixtureArchive({ ...parts, 'xl/worksheets/sheet1.xml':
+    parts['xl/worksheets/sheet1.xml'].replace('max="5" style="1"', 'max="5" style="2"') });
   const filePath = join(directory, 'fixture.xlsx');
   await writeFile(filePath, archive);
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE'];
@@ -5920,6 +5922,53 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
     ? { ...item, userEnteredFormat: formatByCell.get(item.cell) } : item);
   assert.deepEqual(await run({ ...input, cell_fields: 'userEnteredFormat, note, userEnteredValue' }),
     { ...envelope, rangeCount: 3, items: combined });
+  const partial = { ...input, cell_fields: 'userEnteredValue(formulaValue,boolValue),effectiveValue/numberValue,'
+    + 'userEnteredFormat(textFormat.bold,backgroundColorStyle(rgbColor(green)),borders/bottom/style)' };
+  const partialItems = [
+    { cell: 'B2', userEnteredValue: { formulaValue: '=A2+1' }, effectiveValue: { numberValue: 5 }, userEnteredFormat: bold },
+    { cell: 'C2', userEnteredValue: { boolValue: false } },
+    { cell: 'B3', effectiveValue: { numberValue: 7 } },
+    { cell: 'C3', userEnteredValue: { formulaValue: '=TRANSPOSE({1,2})' }, effectiveValue: { numberValue: 1 } },
+    { cell: 'C4', effectiveValue: { numberValue: 2 }, userEnteredFormat: bold },
+    { cell: 'D4', userEnteredFormat: { textFormat: { bold: true }, backgroundColorStyle: { rgbColor: { green: 0 } },
+      borders: { bottom: { style: 'SOLID' } } } },
+  ].map(item => ({ rangeIndex: 1, sheet: "O'Reilly", range: 'B2:D4', ...item })).concat([
+    { rangeIndex: 2, sheet: 'Adjacent', range: 'B2', cell: 'B2', effectiveValue: { numberValue: 10 } },
+    { rangeIndex: 3, sheet: 'Adjacent', range: 'A1', empty: true },
+  ]);
+  assert.deepEqual((await run(partial)).items, partialItems);
+  assert.deepEqual((await run({ ...partial, offset: 2 })).items, partialItems.slice(2),
+    'a cell containing only omitted leaves consumes no offset');
+  for (const cell_fields of ['userEnteredFormat(textFormat)', 'userEnteredFormat.textFormat(bold),userEnteredFormat/textFormat']) {
+    assert.deepEqual((await run({ ...input, ranges: ["'O''Reilly'!D4", "'O''Reilly'!B5"], cell_fields })).items
+      .map(item => item.userEnteredFormat), [bold, { textFormat: { italic: true } }]);
+  }
+  const visible = { ...input, ranges: ["'O''Reilly'!B2"],
+    cell_fields: 'formattedValue,userEnteredValue,effectiveFormat(textFormat,numberFormat)' };
+  csvReads.length = 0;
+  assert.deepEqual((await run(visible)).items, [{
+    rangeIndex: 1, sheet: "O'Reilly", range: 'B2', cell: 'B2', formattedValue: '5,00',
+    userEnteredValue: { formulaValue: '=A2+1' }, effectiveFormat: { ...bold, numberFormat: { type: 'DATE' } },
+  }], 'the displayed formula can have a number format that is not proven to have been entered');
+  assert.deepEqual(csvReads, [8]);
+  const inherited = { ...input, ranges: ["'O''Reilly'!D4:E5", "'O''Reilly'!B6", "'O''Reilly'!E6"],
+    cell_fields: 'effectiveFormat,userEnteredFormat.horizontalAlignment,note' };
+  assert.deepEqual((await run(inherited)).items.map(({ cell, effectiveFormat, userEnteredFormat, note, empty }) =>
+    [cell, effectiveFormat, userEnteredFormat, note, empty]), [
+    ['D4', styled, { horizontalAlignment: 'CENTER' }, 'Note on empty cell', undefined],
+    ['E4', styled, undefined, undefined, undefined],
+    ['D5', styled, undefined, undefined, undefined],
+    ['E5', styled, undefined, undefined, undefined],
+    [undefined, undefined, undefined, undefined, true],
+    ['E6', styled, undefined, undefined, undefined],
+  ]);
+  assert.equal((await run({ ...inherited, ranges: ["'O''Reilly'!D2"] })).code, 'EDITORS_EXPORT_UNVERIFIED',
+    'a conditional rule cannot be resolved by copying the cell style');
+  csvReads.length = 0;
+  workbookAfterCsv = changedColumnArchive;
+  assert.equal((await run({ ...visible, ranges: ["'O''Reilly'!E6"] })).code, 'EDITORS_EXPORT_UNVERIFIED',
+    'the inherited format of an unstored cell changed between exports');
+  workbookAfterCsv = undefined;
   const defaultItems = combined.flatMap(({ note, ...item }) =>
     item.userEnteredValue || item.userEnteredFormat || item.empty ? [item] : []);
   const defaultResult = { ...envelope, rangeCount: 3, items: defaultItems };
@@ -5932,7 +5981,8 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
     assert.equal((await run({ ...input, ranges: ['Adjacent!' + cell] })).code, 'EDITORS_EXPORT_UNVERIFIED');
   }
   const beforeInvalid = nav.length;
-  for (const cell_fields of ['', 'note,', 'format', 'userEnteredFormat(textFormat)', ['note']]) {
+  for (const cell_fields of ['', 'note,', 'format', 'userEnteredFormat(textFormat()', 'effectiveFormat(textFormat(noSuchField))',
+    'effectiveFormat(borders(right(colorStyle(rgbColor(blue,)))))', 'effectiveValue.formulaValue', 'note(stringValue)', ['note']]) {
     assert.equal((await run({ ...input, cell_fields })).code, 'EDITORS_SPEC_INVALID');
   }
   assert.equal((await run({ ...input, spreadsheet_id: 'synthetic_wrong_cells_book' })).code, 'EDITORS_TARGET_INVALID');
@@ -5944,6 +5994,32 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
     { rangeIndex: 2, sheet: "O'Reilly", range: 'D2', cell: 'D2', value: '001' },
   ] });
   assert.deepEqual(await run({ spreadsheet_id: id, ranges: ["'O''Reilly'!B2", "'O''Reilly'!D2"], includeAnnotations: true }), legacy);
+});
+
+test('Sheets effective format resolves resets and inherited styles before projecting an XLSX range', () => {
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Styles" r:id="main"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/styles.xml': '<styleSheet><fonts><font/><font><b/></font></fonts>'
+      + '<cellStyleXfs><xf numFmtId="0" fontId="0"/><xf numFmtId="9" fontId="1"/></cellStyleXfs>'
+      + '<cellXfs><xf xfId="0" numFmtId="0" fontId="0"/><xf xfId="1" numFmtId="0" fontId="0"/>'
+      + '<xf xfId="1" numFmtId="0" applyNumberFormat="0" fontId="0" applyFont="false"/>'
+      + '<xf xfId="0" fontId="1"/></cellXfs></styleSheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><cols><col min="2" max="4" style="3"/></cols><sheetData>'
+      + '<row r="1" s="2" customFormat="true"><c r="A1" s="1"/><c r="B1" s="0"/><c r="C1"/></row>'
+      + '<row r="2"><c r="A2" s="99"/></row></sheetData>'
+      + '<extLst><ext><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="expression"/>'
+      + '<xm:sqref>F2 G3:H4</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst></worksheet>',
+  });
+  const read = range => [...exportedSheetCellRanges(archive, [{ sheet: 'Styles', range }],
+    { cellFields: new Set(['effectiveFormat']) })];
+  const inherited = { numberFormat: { type: 'PERCENT' }, textFormat: { bold: true } };
+  assert.deepEqual(read('A1:D1').map(({ cell, effectiveFormat }) => [cell, effectiveFormat]),
+    [['C1', inherited], ['D1', inherited]], 'the row supplies stored and unstored cells unless a cell resets it');
+  assert.deepEqual(read('B2')[0].effectiveFormat, { textFormat: { bold: true } });
+  for (const range of ['A2', 'F2', 'H4:I5']) {
+    assert.throws(() => read(range), /EDITORS_EXPORT_UNVERIFIED/u);
+  }
 });
 
 test('XLSX cell formatting preserves selected style records, theme colors and explicit overrides', () => {

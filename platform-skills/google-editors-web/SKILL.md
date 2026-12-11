@@ -56,13 +56,13 @@ metadata:
 - `read-workbook-structure` — `spreadsheet_id`/`spreadsheet_url`, `charts_only`, `include_conditional_format_rules`.
   `includeSheetIds` — ссылки видимых листов, `limit` — размер страницы,
   `view: "named-ranges"` — имена из XLSX.
-- `read-workbook-format-rules`: условные форматы.
-- `read-workbook-charts`: диаграммы и их вкладки. `exportId` локален.
-  В обеих командах `sheet` фильтрует лист.
-- `read-sheet-cells`: `sheet` + `range` или `ranges` с листами.
-  `cell_fields`: `userEnteredValue,userEnteredFormat` по умолчанию, также
-  `note,effectiveValue,formattedValue,hyperlink` (внешний адрес из XLSX-связи ячейки).
-  Флаги: `includeAnnotations`, `includeValidation`, `includeFormatting`.
+- `read-workbook-format-rules` — условные правила, `read-workbook-charts` —
+  диаграммы и их вкладки. `exportId` локален. Фильтр обеих команд — `sheet`.
+- `read-sheet-cells` — `sheet` + `range` или `ranges` с именами листов.
+  Для `ranges` базовая маска `cell_fields` — `userEnteredValue,userEnteredFormat`.
+  Также `note,effectiveValue,formattedValue,hyperlink` (внешняя ссылка XLSX),
+  `effectiveFormat(textFormat,numberFormat)` без условных правил.
+  Флаги — `includeAnnotations`, `includeValidation`, `includeFormatting`.
 - `read-document-structure` по `url` и `tabId?` читает DOCX.
   `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
   С `document_id`/`document_url` доступны `tables` и `text`
@@ -82,8 +82,7 @@ metadata:
   Один `presentation_url` — все таблицы. Добавь `slide_object_id` для одной страницы.
   `nextOffset` считает слайды или объекты выбранной страницы. Для текста и таблиц
   одного слайда задай `view: "slides"`.
-- Передавай `nextOffset` в `spec.offset` с теми же аргументами.
-  После изменения файла начни чтение заново.
+- `nextOffset` → `spec.offset` при тех же аргументах. После правок читай заново.
 - Для обзора папки или `root` используй `list-drive-folder-page {url,limit}`.
   Для одной ссылки вызови `resolve-drive-folder-item {url,name,rowIndex}`.
   `list-drive-folder {url,top_k?}` копирует ссылки по одной.
