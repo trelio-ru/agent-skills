@@ -109,6 +109,7 @@ const commands = Object.freeze({
   'list-drive-folder': { spec: 'string' },
   'fetch-drive-file': { spec: 'string' },
   'read-drive-profile': {},
+  'list-shared-drives': { spec: 'string?' },
 });
 
 const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'open-manual', 'ready', 'status', 'wait', 'close', 'disconnect',
@@ -215,6 +216,12 @@ export function parseCommand(argv) {
     return { operation: 'list-drive-folder-page', spec: parseWorkflow(operation, args.spec) };
   }
   if (operation === 'fetch-drive-file') return parseDriveFetch(args.spec);
+  // The connector asks for every accessible drive without arguments.
+  // An explicit --spec still requests a page in one catalogue, including
+  // --spec '{}' for the first visible page. Its cursor never spans views.
+  if (operation === 'list-shared-drives' && args.spec === undefined) {
+    return { operation, spec: { ...parseWorkflow(operation, '{}'), allCatalogues: true } };
+  }
   if (workflowCommands.includes(operation)) return { operation, spec: parseWorkflow(operation, args.spec ?? '{}') };
   return { operation, browserOperation: operation, args };
 }

@@ -49,7 +49,7 @@ metadata:
 
 ## Файлы и папки
 
-Передавай точный URL в JSON. Выгружай в той же сессии.
+Точный URL — в JSON. Выгрузка в той же сессии.
 
 - `read-sheet-range` — `A:C`, `2:7`, `A5:B`, R1C1, имя диапазона или вкладка в кавычках.
   A1/R1C1 без имени и gid для `spreadsheet_id`/`spreadsheet_url` — первый видимый лист.
@@ -84,14 +84,14 @@ metadata:
   `nextOffset` считает слайды или объекты выбранной страницы. Для текста и таблиц
   одного слайда задай `view: "slides"`.
 - `nextOffset` → `spec.offset` при тех же аргументах. После правок читай заново.
-- Папка или `root` — `list-drive-folder-page {url,limit}`. Одна ссылка —
-  `resolve-drive-folder-item {url,name,rowIndex}`. Для проверки самого объекта
-  в папке замени `rowIndex` на `fileId`. Ссылки по одной — `list-drive-folder {url,top_k?}`.
-- `search-drive` (`item_type: folder|document|image`), `recent-drive-files`,
-  `list-shared-drives`: ID и ссылки.
-  `special_filter_query_str` — точный MIME Docs, Sheets, Slides и/или
-  `sharedWithMe` («Доступные мне»). `nextCursor` → `cursor` в той же сессии и области.
-- `download-drive-original`: квитанция оригинала по `/file/d/…/view`.
+- Папка или `root` — `list-drive-folder-page {url,limit}`, ссылки — `list-drive-folder {url,top_k?}`.
+  `resolve-drive-folder-item {url,name,rowIndex}` даёт ссылку. Для сверки объекта вместо `rowIndex` задай `fileId`.
+- `search-drive` (`item_type: folder|document|image`), `recent-drive-files`.
+  `special_filter_query_str` — точный MIME Docs, Sheets, Slides и/или `sharedWithMe`.
+- `list-shared-drives` — все общие диски, включая скрытые (`hidden: true`).
+  Страница — `--spec` с `visibility` (`visible|hidden`), `limit`, `cursor`.
+- `nextCursor` → `cursor` в той же сессии и области.
+- `download-drive-original` — квитанция по `/file/d/…/view`.
 - `fetch-drive-file {url}`: текст Docs/Sheets/Slides/TXT или до 100 потомков.
   Sheets: указанный gid или все видимые листы, значения XLSX с адресами.
   `download_raw_file: true`: Base64 до 28 КиБ, `include_base64: false` — квитанция.
@@ -100,10 +100,10 @@ metadata:
   `view: "access"` сверяет «Доступно только вам». `general_access` читает режим диалога.
   `share-drive-file` и `verify-drive-share` используют приватный stdin с точным адресом.
   `fields: "trashed"` — статус. `view: "trash"` — ID в Корзине. `sizeBytes` — байты.
-- `read-drive-profile`: имя и адрес текущего аккаунта.
-- `rename-file` и `move-drive-file` — по ID или ссылке, сверка по `guides`.
-- `trash-drive-file {url, folderUrl?}` отправляет точный файл в Корзину.
-- `create-file` — `{mime_type, title, parent_folder_id?}`. В папке сверяет новый ID.
+- `read-drive-profile` — имя и адрес аккаунта.
+- `rename-file`, `move-drive-file` — ID или ссылка, сверка по `guides`.
+- В Корзину — `trash-drive-file {url, folderUrl?}`.
+- `create-file {mime_type, title, parent_folder_id?}` сверяет новый ID в папке.
 - `copy-file {url, new_title?, parent_folder?}`. Папка файла — `sourceFolderUrl` или «Показать путь к файлу».
 - `create-presentation-from-template` — `template_presentation_id`/`template_presentation_url`,
   `title?`, `parent_folder_id?`. При `unknown` сверь `reference` и обе папки.

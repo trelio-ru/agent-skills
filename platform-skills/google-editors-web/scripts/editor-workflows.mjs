@@ -8470,12 +8470,13 @@ async function openHiddenSharedDrives(editor) {
   for (;;) {
     if (observed.pageUrl) {
       const { origin, pathname, search, hash } = new URL(observed.pageUrl);
-      // The hidden catalogue has its own public Drive route. A different
-      // account slot, a file route or a filtered page is not that catalogue.
-      if (origin !== DRIVE || !/^\/drive(?:\/u\/0)?\/[a-z][a-z-]+\/?$/u.test(pathname) || search || hash) {
+      // The visible list also contains the hidden-list label. Only the
+      // two catalogue routes can occur during this transition. In particular
+      // a redirect to My Drive must never turn folders into shared drives.
+      if (origin !== DRIVE || !/^\/drive(?:\/u\/0)?\/shared-drives(?:-hidden)?\/?$/u.test(pathname) || search || hash) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
       }
-      if (!/\/shared-drives\/?$/u.test(pathname)
+      if (/\/shared-drives-hidden\/?$/u.test(pathname)
         && observed.text?.split('\n').some(line => UI.hiddenSharedDrives.includes(displayText(line)))) {
         const hidden = new Editor(editor.perform, {
           ...editor.spec, kind: 'drive-hidden-shared-drives', url: observed.pageUrl,
@@ -8494,24 +8495,32 @@ async function openHiddenSharedDrives(editor) {
 
 async function listSharedDrives(editor) {
   editor.stage = 'drive_shared_drives';
-  let catalogue = editor, opened = await editor.reopen();
-  const visibility = editor.spec.visibility ?? 'visible';
-  if (visibility === 'hidden') ({ catalogue, opened } = await openHiddenSharedDrives(editor));
-  // Cursor identity includes the resolved catalogue URL. A visible cursor
-  // cannot continue a hidden list, even when both pages use the same names.
-  const { items, rowCount, nextCursor } = await driveOrderedPage(catalogue, opened, catalogue.spec, { includeLinks: false });
+  const opened = await editor.reopen();
+  const { allCatalogues, visibility = 'visible' } = editor.spec;
   const drives = [];
   const ids = new Set();
-  for (const [index, item] of items.entries()) {
-    // Opening a drive leaves the listing. Return to the verified catalogue
-    // and reselect by position and name only when another row remains.
-    if (index > 0) await catalogue.reopen();
-    const drive = await openSharedDrive(catalogue, item, rowCount);
-    if (ids.has(drive.id)) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', catalogue.stage);
-    ids.add(drive.id);
-    drives.push(drive);
+  for (const view of allCatalogues ? ['visible', 'hidden'] : [visibility]) {
+    // Enter leaves the catalogue on the last drive's root. An empty
+    // visible list already has the control that opens the hidden section.
+    if (drives.length) await editor.reopen();
+    const hidden = view === 'hidden';
+    const { catalogue, opened: frame } = hidden ? await openHiddenSharedDrives(editor) : { catalogue: editor, opened };
+    // The full listing traverses each native viewport once to inventory
+    // its rows. Explicit page requests retain their URL-bound cursor.
+    const spec = allCatalogues ? { ...catalogue.spec, limit: Infinity } : catalogue.spec;
+    const { items, rowCount, nextCursor } = await driveOrderedPage(catalogue, frame, spec, { includeLinks: false });
+    for (const [index, item] of items.entries()) {
+      if (index > 0) await catalogue.reopen();
+      const drive = await openSharedDrive(catalogue, item, rowCount);
+      // Moving a drive between sections while reading can expose the same
+      // ID twice with contradictory visibility. Equal names are valid.
+      if (ids.has(drive.id)) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', catalogue.stage);
+      ids.add(drive.id);
+      drives.push(allCatalogues ? { ...drive, hidden } : drive);
+    }
+    if (!allCatalogues) return { drives, rowCount, nextCursor, visibility };
   }
-  return { drives, rowCount, nextCursor, visibility };
+  return { drives };
 }
 
 function driveViewerShowsTrash(frame, title) {

@@ -917,18 +917,23 @@ test('the packaged shared drive list reads the independently verified hidden cat
   const host = await import(hostUrl);
   const command = 'list-shared-drives';
   const visible = 'https://drive.google.com/drive/shared-drives';
-  // This is a fixture route rather than a canonical path the provider knows.
-  const hidden = 'https://drive.google.com/drive/u/0/fixture-hidden-drives';
+  const hidden = 'https://drive.google.com/drive/u/0/shared-drives-hidden';
   const target = id => 'https://drive.google.com/drive/folders/' + id;
   const name = 'Same title';
   const ids = ['synthetic_hidden_drive_1', 'synthetic_hidden_drive_2'];
+  const visibleIds = ids.map(value => value + '_visible');
   const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl };
   const run = (spec, environment = env) => packaged.runEditors([command, '--spec', JSON.stringify(spec)], environment);
+  const listAll = () => packaged.runEditors([command], env);
 
   function fixture({ title = 'Скрытые общие диски', destination = hidden, available = ids,
-    cold = false, missing = false, pageVerified = true, navigationRoles = ['link'], emptyWithoutGrid = false } = {}) {
+    visibleRows = visibleIds, cold = false, missing = false, pageVerified = true, navigationRoles = ['link'],
+    emptyWithoutGrid = false, changeSession = false } = {}) {
     let active, pending, selected, focusedFrame, latestFrame, sequence = 0;
-    const followed = [], reads = [], opened = [], navigated = [];
+    const followed = [], reads = [], opened = [], navigated = [], scrolls = [];
+    const viewportRows = 10, rowHeight = 30;
+    const currentRows = () => active === hidden ? available : visibleRows;
+    let start = 0;
     host.useFixture(async ({ operation, args, semanticControls, presentation }) => {
       assert.equal(semanticControls, true);
       assert.equal(presentation, 'hidden');
@@ -940,6 +945,7 @@ test('the packaged shared drive list reads the independently verified hidden cat
         assert.ok([visible, hidden].includes(args.url));
         navigated.push(args.url);
         active = args.url;
+        start = 0;
         selected = undefined;
         return { ...frame, pageUrl: active };
       }
@@ -948,26 +954,35 @@ test('the packaged shared drive list reads the independently verified hidden cat
         assert.equal(operation, navigationRoles[0] === 'button' ? 'click' : 'follow-link');
         assert.deepEqual(args, { frameId: latestFrame, x: 90, y: 1 });
         followed.push(destination);
+        start = 0;
         if (cold) {
           pending = destination;
           return { ...frame, text: title, pageUrl: visible };
         }
         active = destination;
-        return { ...frame, text: title, pageUrl: active };
+        return { ...frame, text: title, pageUrl: active, sessionId: changeSession ? 'another' : frame.sessionId };
+      }
+      if (operation === 'scroll') {
+        // The list is virtualized. Inventory ends near the bottom and
+        // selecting the first recorded drive requires scrolling back up.
+        assert.equal(args.frameId, latestFrame);
+        scrolls.push(args.deltaY);
+        start = Math.max(0, Math.min(currentRows().length - viewportRows, start + Math.round(args.deltaY / rowHeight)));
+        return frame;
       }
       if (operation === 'click') {
         // After navigation only row selection is allowed. The adjacent
         // Unhide control must never be actuated.
         assert.ok(active === visible || active === hidden);
         assert.equal(args.frameId, latestFrame);
-        assert.ok(args.x >= 1 && args.x <= 2 && args.y === 1);
+        assert.ok(args.x > start && args.x <= Math.min(start + viewportRows, currentRows().length) && args.y === 1);
         selected = args.x;
         return frame;
       }
       if (operation === 'key') {
         assert.equal(args.key, 'Enter');
         assert.equal(args.frameId, focusedFrame);
-        const id = (active === hidden ? available : ids.map(value => value + '_visible'))[selected - 1];
+        const id = currentRows()[selected - 1];
         opened.push(id);
         active = target(id);
         return { ...frame, title: name + ' - Google Drive', documentReference: active };
@@ -993,15 +1008,16 @@ test('the packaged shared drive list reads the independently verified hidden cat
       }
       if (emptyWithoutGrid) return { ...frame, pageVerified: active === visible || pageVerified };
       if (selected !== undefined) focusedFrame = frame.frameId;
-      const rows = active === hidden ? available : ids;
+      const rows = currentRows();
       return { ...frame, pageVerified: active === visible || pageVerified,
-        rowViewport: { rowCount: rows.length, top: 0, remaining: 0, height: 300 },
-        controls: rows.map((_, index) => {
-          const row = index + 1;
+        rowViewport: { rowCount: rows.length, top: start * rowHeight, height: viewportRows * rowHeight,
+          remaining: Math.max(0, rows.length - start - viewportRows) * rowHeight },
+        controls: rows.slice(start, start + viewportRows).map((_, index) => {
+          const row = start + index + 1;
           return { role: 'row', label: name, rowIndex: row, selected: row === selected, x: row, y: 1 };
         }) };
     });
-    return { followed, reads, opened, navigated };
+    return { followed, reads, opened, navigated, scrolls };
   }
   const recognized = fixture();
   const page = await run({ visibility: 'hidden' });
@@ -1038,6 +1054,46 @@ test('the packaged shared drive list reads the independently verified hidden cat
   assert.deepEqual(empty.followed, [buttonDestination]);
   assert.deepEqual(empty.opened, []);
   assert.equal((await run({ visibility: 'visible', cursor: ordinary.nextCursor })).code, 'EDITORS_TARGET_UNVERIFIED');
+
+  // The argument-free connector has no continuation token. A result must
+  // cover both sections, including rows beyond the ordinary 20-row page.
+  const many = Array.from({ length: 21 }, (_, i) => 'synthetic_visible_drive_' + i);
+  const combined = fixture({ visibleRows: many, navigationRoles: ['button'] });
+  const allIds = [...many, ...ids];
+  assert.deepEqual(await listAll(), { schemaVersion: 1, state: 'ready',
+    drives: allIds.map(id => ({ id, name, url: target(id), hidden: ids.includes(id) })) });
+  assert.deepEqual(combined.opened, allIds);
+  assert.ok(combined.scrolls.some(delta => delta > 0) && combined.scrolls.some(delta => delta < 0));
+  assert.deepEqual(combined.followed, [hidden]);
+  assert.deepEqual(combined.navigated, [...Array(many.length + 1).fill(visible), hidden]);
+  const paged = fixture({ visibleRows: many });
+  const bounded = await run({});
+  assert.equal(bounded.visibility, 'visible');
+  assert.equal(bounded.drives.length, 20);
+  assert.ok(bounded.nextCursor);
+  assert.deepEqual(paged.followed, []);
+  const onlyHidden = fixture({ visibleRows: [], cold: true });
+  assert.deepEqual((await listAll()).drives.map(item => item.id), ids);
+  assert.deepEqual(onlyHidden.navigated, [visible, hidden]);
+  const neither = fixture({ navigationRoles: ['button'], destination: buttonDestination, emptyWithoutGrid: true });
+  assert.deepEqual(await listAll(), { schemaVersion: 1, state: 'ready', drives: [] });
+  assert.deepEqual(neither.navigated, [visible]);
+  assert.deepEqual(neither.followed, [buttonDestination]);
+  for (const [options, code] of [
+    [{ available: [visibleIds[0]] }, 'EDITORS_TARGET_AMBIGUOUS'],
+    [{ pageVerified: false }, 'EDITORS_TARGET_UNVERIFIED'],
+    [{ destination: visible.replace('shared-drives', 'my-drive') }, 'EDITORS_TARGET_UNVERIFIED'],
+    [{ changeSession: true }, 'EDITORS_SESSION_CHANGED'],
+    [{ missing: true }, 'EDITORS_UI_UNSUPPORTED'],
+  ]) {
+    const failed = fixture(options);
+    const result = await listAll();
+    assert.equal(result.code, code);
+    assert.equal(result.drives, undefined, 'no partial success when the second catalogue cannot be reconciled');
+    assert.deepEqual(failed.opened.slice(0, visibleIds.length), visibleIds);
+  }
+  assert.equal((await packaged.runEditors([command], { ...env, TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
+    'EDITORS_GUEST_READ_ONLY');
   const ambiguous = fixture({ navigationRoles: ['link', 'button'] });
   assert.equal((await run({ visibility: 'hidden' })).code, 'EDITORS_UI_UNSUPPORTED');
   assert.deepEqual(ambiguous.followed, []);
