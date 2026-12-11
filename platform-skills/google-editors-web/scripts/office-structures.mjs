@@ -1639,7 +1639,7 @@ export function* exportedDocumentHeadersFooters(archive) {
   }
 }
 
-function drawingTables(xml, frames) {
+function drawingTables(xml, frames, { flatCells = false } = {}) {
   const tables = [];
   for (const match of xml.matchAll(/<a:tbl(?=[\s>])[^<>]*>([\s\S]*?)<\/a:tbl>/dgu)) {
     const body = match[1];
@@ -1651,6 +1651,23 @@ function drawingTables(xml, frames) {
         ...(drawingBoolean(cell.attributes.hMerge) === true ? { horizontalContinuation: true } : {}),
         ...(drawingBoolean(cell.attributes.vMerge) === true ? { verticalContinuation: true } : {}) };
     }));
+    if (flatCells) {
+      // DrawingML retains each grid slot in a merged region. Only the
+      // anchor contributes a cell, and skipped slots retain their positions.
+      const grid = first(body, 'a:tblGrid');
+      const columnCount = nodes(grid?.inner ?? '', 'a:gridCol').length;
+      if (!columnCount || rows.some(row => row.length !== columnCount)) invalid();
+      const cells = [];
+      for (const [index, row] of rows.entries()) {
+        for (const cell of row) {
+          if (!cell.horizontalContinuation && !cell.verticalContinuation) {
+            cells.push({ rowNumber: index + 1, columnNumber: cell.column, text: cell.text });
+          }
+        }
+      }
+      tables.push({ rowCount: rows.length, columnCount, cells });
+      continue;
+    }
     const result = { rows };
     if (frames) {
       // Join only to the same XML node. Text, table order and names do not
@@ -2087,6 +2104,12 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
   const read = openOfficeParts(archive);
   for (const { slide: position, file } of presentationSlideParts(read, slide, expectedCount)) {
     const xml = read(file);
+    if (view === 'table-cells') {
+      for (const table of drawingTables(xml, undefined, { flatCells: true })) {
+        yield { slideNumber: position, ...table };
+      }
+      continue;
+    }
     if (view === 'elements') {
       yield* exportedSlideElements(slideShapeTree(xml, 'p:sld'), position);
       continue;

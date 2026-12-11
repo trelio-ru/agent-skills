@@ -4806,11 +4806,11 @@ test('connector presentation tables, outline and text read the whole deck from a
     + `<a:graphic><a:graphicData><a:tbl><a:tblGrid><a:gridCol w="${width}"/></a:tblGrid><a:tr h="60">`
     + `<a:tc><a:txBody><a:p><a:r><a:t>${body}</a:t></a:r></a:p></a:txBody></a:tc>`
     + '</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>';
-  const deckBytes = body => fixtureArchive({
+  const deckBytes = (body, firstSlide = slide(-15, 75, body)) => fixtureArchive({
     'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="early"/><p:sldId r:id="late"/></p:sldIdLst></p:presentation>',
     'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
       + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
-    'ppt/slides/slide2.xml': slide(-15, 75, body),
+    'ppt/slides/slide2.xml': firstSlide,
     'ppt/slides/slide1.xml': slide(90, 120, body),
   });
   const defaultBytes = deckBytes(text);
@@ -4934,6 +4934,44 @@ test('connector presentation tables, outline and text read the whole deck from a
   const changed = fixture({ changeOrder: true });
   await assert.rejects(changed.run(input), { code: 'EDITORS_EXPORT_UNVERIFIED', stage: 'document_read' });
   assert.equal(changed.downloads(), 1);
+
+  const flatInput = { ...input, view: 'table-cells' };
+  const flattened = fixture();
+  const flatPage = await flattened.run(flatInput);
+  const flatTable = (slideNumber, slideObjectId) => ({
+    rowCount: 1, columnCount: 1, slideNumber, slideObjectId,
+    cells: [{ rowNumber: 1, columnNumber: 1, text }],
+  });
+  assert.deepEqual(flatPage, { representation: 'pptx_export',
+    presentationId: 'synthetic_deck_1234', presentation_url: presentationUrl, title: 'Synthetic slide deck',
+    tables: [flatTable(1, 'first')], nextOffset: 1 });
+  assert.equal(flattened.downloads(), 1);
+  assert.deepEqual(flattened.offsets, [0, 1, 0]);
+  assert.deepEqual(await fixture().run({ ...flatInput, offset: flatPage.nextOffset }), {
+    ...flatPage, tables: [flatTable(2, 'second')], nextOffset: null,
+  });
+  await assert.rejects(fixture({ changeOrder: true }).run(flatInput),
+    { code: 'EDITORS_EXPORT_UNVERIFIED', stage: 'document_read' });
+
+  // One 2x2 merge inside a larger grid leaves an empty ordinary cell to
+  // its right and a nonempty one immediately below that cell.
+  const tableXml = '<a:tbl><a:tblGrid><a:gridCol/><a:gridCol/><a:gridCol/></a:tblGrid>'
+    + '<a:tr><a:tc gridSpan="2" rowSpan="2"><a:txBody><a:p><a:r><a:t>Объединено 🧪</a:t></a:r></a:p></a:txBody></a:tc>'
+    + '<a:tc hMerge="1" rowSpan="2"/><a:tc/></a:tr>'
+    + '<a:tr><a:tc vMerge="1" gridSpan="2"/><a:tc hMerge="1" vMerge="1"/>'
+    + '<a:tc><a:txBody><a:p><a:r><a:t>R2C3</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl>';
+  const mergedSlide = slide(-15, 75, '').replace(/<a:tbl>.*<\/a:tbl>/u, tableXml);
+  const mergedDeck = await fixture({ bytes: deckBytes('Second slide', mergedSlide) }).run(flatInput);
+  assert.deepEqual(mergedDeck.tables[0], {
+    rowCount: 2, columnCount: 3, slideNumber: 1, slideObjectId: 'first',
+    cells: [
+      { rowNumber: 1, columnNumber: 1, text: 'Объединено 🧪' },
+      { rowNumber: 1, columnNumber: 3, text: '' },
+      { rowNumber: 2, columnNumber: 3, text: 'R2C3' },
+    ],
+  });
+  assert.equal(mergedDeck.tables[1].cells[0].text, 'Second slide');
+  assert.equal(mergedDeck.nextOffset, null);
 
   const outlineCommand = 'read-presentation-outline';
   const outlineInput = { presentation_url: input.presentation_url };

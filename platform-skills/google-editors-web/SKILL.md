@@ -79,9 +79,9 @@ metadata:
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,
   `includePageSize` — EMU, `exportId` — в PPTX.
   `presentation_id` без маски или `presentation_url` с `fields: null` — страницы с объектами.
-  Один `presentation_url` — все таблицы. Добавь `slide_object_id` для одной страницы.
-  `nextOffset` считает слайды или объекты выбранной страницы. Для текста и таблиц
-  одного слайда задай `view: "slides"`.
+  `presentation_url` — все таблицы. `view: "table-cells"` даёт плоские ячейки
+  и смещение по таблицам. `slide_object_id` — одна страница, `view: "slides"` —
+  её текст и таблицы. Обычно `nextOffset` считает слайды или объекты страницы.
 - `nextOffset` → `spec.offset` при тех же аргументах. После правок читай заново.
 - Папка или `root` — `list-drive-folder-page {url,limit}`, ссылки — `list-drive-folder {url,top_k?}`.
   `resolve-drive-folder-item {url,name,rowIndex}` даёт ссылку. Для сверки объекта вместо `rowIndex` задай `fileId`.
