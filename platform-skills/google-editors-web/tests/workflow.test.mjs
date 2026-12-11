@@ -2611,6 +2611,40 @@ test('viewer without Download returns the visible page and can scroll the same d
   assert.equal(fake.views.length, 5);
 });
 
+test('a stale document screenshot resamples the exact tab without replaying the scroll', async t => {
+  const command = 'read-document-section';
+  const url = docUrl + '?tab=t.preview';
+  const spec = parseWorkflow(command, JSON.stringify({ url, view: 'next' }));
+  for (const [mode, code, captures] of [
+    ['recovered', undefined, 2],
+    ['changed tab', 'EDITORS_TARGET_UNVERIFIED', 1],
+    ['changed session', 'EDITORS_SESSION_CHANGED', 1],
+    ['still stale', 'EDITORS_BROWSER_UNAVAILABLE', 2],
+  ]) {
+    const viewer = await docsFixture(t, { targetReference: url, openedReference: url });
+    let attempts = 0;
+    const perform = async (operation, args) => {
+      const observed = await viewer.perform(operation, args);
+      if (operation === 'screenshot' && (++attempts === 1 || mode === 'still stale')) {
+        return { state: 'error', reason: 'stale_frame',
+          sessionId: mode === 'changed session' ? 'different-viewer' : observed.sessionId };
+      }
+      if (operation === 'read-text' && attempts && mode === 'changed tab') {
+        return { ...observed, documentReference: docUrl + '?tab=t.other' };
+      }
+      return observed;
+    };
+    const result = executeWorkflow(command, spec, perform);
+    if (code) {
+      await assert.rejects(result, { code, stage: 'document_view', ...(mode === 'still stale'
+        && { browser: { operation: 'screenshot', reason: 'stale_frame' } }) });
+    } else assert.equal((await result).kind, 'trelio.visual-browser/v1');
+    assert.equal(attempts, captures);
+    assert.deepEqual(viewer.views, [520, ...Array(captures).fill('screenshot')]);
+    assert.equal(viewer.state().navigations, 0);
+  }
+});
+
 test('a document that lacks TXT still opens visually and a long TXT returns a continuation', async t => {
   const read = (command, input, fake) => executeWorkflow(command,
     parseWorkflow(command, JSON.stringify({ url: docUrl, ...input })), fake.perform);

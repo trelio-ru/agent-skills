@@ -7621,7 +7621,16 @@ async function visibleDocumentPage(editor, view) {
     // A stale gesture may already have moved the viewport. Capture its
     // current position and verify the target below without scrolling twice.
   }
-  const capture = await editor.call('screenshot', {});
+  let shot = await editor.perform('screenshot', {});
+  if (shot?.state === 'error' && shot.reason === 'stale_frame') {
+    // The viewer may replace the frame while it finishes rendering.
+    // Renew the observation of the exact tab before retrying only capture.
+    // A scroll gesture may already have moved the viewport.
+    editor.pinSession(shot);
+    await editor.observe();
+    shot = await editor.perform('screenshot', {});
+  }
+  const capture = editor.acceptReady('screenshot', shot);
   if (capture.kind !== 'trelio.visual-browser/v1' || !capture.image) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   // The image protocol has no document URL. Check the same viewer and
   // session after capture before returning the host's unchanged raster.
