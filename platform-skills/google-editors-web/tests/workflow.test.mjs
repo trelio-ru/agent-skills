@@ -170,11 +170,18 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   const host = await import(hostUrl);
   const first = docUrl + '?tab=t.0', nested = docUrl + '?tab=t.nested';
   const makeBrowser = async ({ collapsed = false, wrongSelection = false, reorder = false, foreign = false, notice = false,
-    firstText = 'A😀\nOne', nestedText = '😀\nOther' } = {}) => {
-    const fixtures = new Map(await Promise.all([[first, firstText], [nested, nestedText]].map(async ([url, initial]) => [
-      url, await docsFixture(t, { initial, targetReference: url, openedReference: url, internalText: true,
-        exportDocx: value => plainWordFixture(value) }),
-    ])));
+    firstText = 'A😀\nOne', nestedText = '😀\nOther', withTable } = {}) => {
+    const fixtures = new Map(await Promise.all([[first, firstText], [nested, nestedText]].map(async ([url, initial]) => {
+      const fixture = await docsFixture(t, {
+        initial: url === withTable ? initial + '\n😀' : initial,
+        targetReference: url, openedReference: url, internalText: true,
+        exportDocx: value => url === withTable ? fixtureArchive({ 'word/document.xml': '<w:document><w:body>'
+          + value.split('\n').slice(0, -1).map(line => '<w:p>' + wordRunFixture(line) + '</w:p>').join('')
+          + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>😀</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>' })
+          : plainWordFixture(value),
+      });
+      return [url, fixture];
+    })));
     let active = first, reads = 0, dismissals = 0;
     const nav = [];
     host.useFixture(async ({ operation, args, referenceRoutes }) => {
@@ -307,6 +314,19 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   assert.equal(browser.reads(), 2, 'still verify tab order after stopping at the first match');
   await makeBrowser({ reorder: true });
   assert.equal((await run('find-exported-document-range', { text_to_find: '😀', instance: 1 })).code, 'EDITORS_TARGET_UNVERIFIED');
+
+  browser = await makeBrowser({ withTable: nested });
+  const secondMatch = await run('find-exported-document-range', { text_to_find: '😀', instance: 2 });
+  assert.deepEqual(secondMatch.resolvedRange, { tabId: 't.nested', startIndex: 1, endIndex: 3, matchedText: '😀' });
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+  assert.equal(browser.reads(), 2);
+
+  // A missing second occurrence in the verified prefix can't exclude a
+  // match in the trailing table. Don't skip it and return from another tab.
+  browser = await makeBrowser({ withTable: first });
+  assert.equal((await run('find-exported-document-range', { text_to_find: '😀', instance: 2 })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.deepEqual(browser.nav, [docUrl]);
+  assert.deepEqual(browser.states().map(state => state.exports), [1, 0]);
 
   browser = await makeBrowser();
   const matches = await run('find-exported-document-range', { text_to_find: '😀', offset: 1 });

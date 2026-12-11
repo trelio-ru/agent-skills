@@ -3,7 +3,7 @@ import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, p
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentParagraphStyleReader, exportedDocumentSections,
   exportedDocumentStructure, exportedDocumentTextRuns,
-  exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize,
+  exportedDocumentParagraphPrefix, exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize,
   exportedPresentationSlideCount, exportedPresentationStructure,
   exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideCopyEvidenceInOrder, exportedPresentationPages,
   exportedSlidePropertiesInOrder, exportedSlideSkipStates,
@@ -11000,13 +11000,24 @@ function plainDocumentBody(editor, paragraphs, exportedText) {
   return docxText + '\n';
 }
 
-async function verifiedDocumentIndexBody(editor, archive) {
+async function verifiedDocumentIndexBody(editor, archive, { requiredPrefixEnd } = {}) {
   // A list label or expanded tab in the TXT changes its length. Return
   // native coordinates only when the exact tab's two projections agree
   // on the actual text, including tabs and paragraph terminators.
-  const layout = exportedPlainDocumentLayout(archive, { readBodyIndices: true });
-  if (!layout) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  const { paragraphs: layout, complete } = exportedDocumentParagraphPrefix(archive, { readBodyIndices: true });
+  if (!layout.length) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   const paragraphs = layout.map(paragraph => paragraph.text);
+  if (!complete) {
+    const body = paragraphs.join('\n') + '\n';
+    // The requested occurrence must fit in complete paragraphs before the
+    // unknown block. A miss cannot establish the count or skip this tab.
+    const end = requiredPrefixEnd?.(body);
+    if (end === undefined) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    const prefix = body.slice(0, end);
+    const exportedText = (await exportDocumentText(editor)).replaceAll('\r\n', '\n');
+    if (!exportedText.startsWith(prefix)) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    return { layout, paragraphs, body: prefix };
+  }
   return { layout, paragraphs, body: plainDocumentBody(editor, paragraphs, await exportDocumentText(editor)) };
 }
 
@@ -11117,9 +11128,17 @@ function projectDocumentRange(spec, evidence, page) {
 async function readNativeDocumentIndices(editor, spec, opened) {
   const page = createExportPage(spec.offset);
   let occurrences = 0, foundParagraph = false;
+  const requiredPrefixEnd = spec.nativeIndices && spec.instance !== undefined && !spec.offset ? body => {
+    let remaining = spec.instance - occurrences;
+    for (const { endIndex } of nativeDocumentMatches(body, spec.search)) {
+      // Verify through the end of the matched paragraph. Text and extra
+      // blank lines beyond this boundary cannot change the returned range.
+      if (--remaining === 0) return body.indexOf('\n', endIndex - 2) + 1;
+    }
+  } : undefined;
   const readTab = async evidence => {
     const archive = await officeExport(editor, 'docx');
-    const { layout, paragraphs, body } = await verifiedDocumentIndexBody(editor, archive);
+    const { layout, paragraphs, body } = await verifiedDocumentIndexBody(editor, archive, { requiredPrefixEnd });
     // Each tab starts at index 1. Only the result cursor and the requested
     // occurrence span tabs. A full page still goes through selection restore
     // and the ordered-tree check in visitDocumentTabs.

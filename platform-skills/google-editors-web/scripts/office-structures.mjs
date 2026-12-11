@@ -1225,58 +1225,80 @@ export function exportedPlainDocumentParagraphs(archive, options) {
 
 // A positional edit needs the complete plain paragraph sequence. A dropped
 // table, field, drawing or tracked edit could shift the provider's indices.
-export function exportedPlainDocumentLayout(archive, { readBodyIndices = false } = {}) {
+export function exportedPlainDocumentLayout(archive, options) {
+  const { paragraphs, complete } = exportedDocumentParagraphPrefix(archive, options);
+  return complete && paragraphs.length ? paragraphs : null;
+}
+
+export function exportedDocumentParagraphPrefix(archive, { readBodyIndices = false } = {}) {
   const blocks = children(documentBody(openOfficeParts(archive)));
   if (blocks.at(-1)?.name === 'w:sectPr') blocks.pop();
-  if (!blocks.length) return null;
   const controlCharacters = readBodyIndices ? /[\u0000-\u0008\u000a-\u001f\u007f]/u : /[\u0000-\u001f\u007f]/u;
   const paragraphs = [];
-  for (const paragraph of blocks) {
-    if (paragraph.name !== 'w:p') return null;
-    const runs = children(paragraph.inner);
-    const paragraphProperties = runs[0]?.name === 'w:pPr' ? runs.shift().inner : '';
-    const properties = children(paragraphProperties);
-    if (properties.some(property => ['w:sectPr', 'w:pPrChange'].includes(property.name))) return null;
-    const numbering = properties.filter(property => property.name === 'w:numPr');
-    let isListItem;
-    for (const property of numbering) {
-      // List level and numbering are paragraph formatting rather than
-      // text. Keep tracked list changes out, and accept a plain list
-      // marker only for a read corroborated by the same tab's TXT.
-      if (!readBodyIndices) return null;
-      const settings = children(property.inner);
-      if (settings.some(node => !['w:ilvl', 'w:numId'].includes(node.name))) return null;
-      // An explicit zero cancels inherited numbering. With no unique
-      // direct ID the style may supply it, so leave membership unknown.
-      const ids = settings.filter(node => node.name === 'w:numId');
-      const id = ids[0]?.attributes['w:val'];
-      if (numbering.length === 1 && ids.length === 1 && /^\d+$/u.test(id)) isListItem = !/^0+$/u.test(id);
-    }
-    const chunks = [];
-    for (const run of runs) {
-      if (run.name !== 'w:r') return null;
-      const content = children(run.inner);
-      const properties = content[0]?.name === 'w:rPr' ? content.shift().inner : '';
-      if (children(properties).some(property => ['w:vanish', 'w:specVanish', 'w:webHidden', 'w:rPrChange'].includes(property.name))) return null;
-      let text = '';
-      for (const token of content) {
-        if (readBodyIndices && token.name === 'w:tab' && token.inner === '') text += '\t';
-        else if (token.name === 'w:t' && !token.inner.includes('<')) text += textOf(token);
-        else return null;
-      }
-      if (!text) continue;
-      // Word can rewrite run boundaries during an export. Adjacent runs
-      // with the same direct properties represent a single styled span.
-      const last = chunks.at(-1);
-      if (last?.properties === properties) last.text += text;
-      else chunks.push({ text, properties });
-    }
-    const text = chunks.map(chunk => chunk.text).join('');
-    // A soft line break would look like a paragraph separator in TXT.
-    if (!text.isWellFormed() || controlCharacters.test(text)) return null;
-    paragraphs.push({ text, properties: paragraphProperties, chunks, ...(isListItem !== undefined && { isListItem }) });
+  for (const block of blocks) {
+    const paragraph = plainDocumentParagraph(block, readBodyIndices, controlCharacters);
+    // Stop at the first unmodelled block even if later paragraphs are plain.
+    // The positions of any text after that block can no longer be proved.
+    if (!paragraph) return { paragraphs, complete: false };
+    paragraphs.push(paragraph);
   }
-  return paragraphs;
+  return { paragraphs, complete: true };
+}
+
+function plainDocumentParagraph(paragraph, readBodyIndices, controlCharacters) {
+  if (paragraph.name !== 'w:p') return null;
+  const runs = children(paragraph.inner);
+  const paragraphProperties = runs[0]?.name === 'w:pPr' ? runs.shift().inner : '';
+  const properties = children(paragraphProperties);
+  if (properties.some(property => ['w:sectPr', 'w:pPrChange'].includes(property.name))) return null;
+  const numbering = properties.filter(property => property.name === 'w:numPr');
+  let isListItem;
+  for (const property of numbering) {
+    // List level and numbering are paragraph formatting rather than
+    // text. Keep tracked list changes out, and accept a plain list
+    // marker only for a read corroborated by the same tab's TXT.
+    if (!readBodyIndices) return null;
+    const settings = children(property.inner);
+    if (settings.some(node => !['w:ilvl', 'w:numId'].includes(node.name))) return null;
+    // An explicit zero cancels inherited numbering. With no unique
+    // direct ID the style may supply it, so leave membership unknown.
+    const ids = settings.filter(node => node.name === 'w:numId');
+    const id = ids[0]?.attributes['w:val'];
+    if (numbering.length === 1 && ids.length === 1 && /^\d+$/u.test(id)) isListItem = !/^0+$/u.test(id);
+  }
+  const chunks = [];
+  for (let index = 0; index < runs.length; index++) {
+    const run = runs[index];
+    const end = runs[index + 1];
+    // Google exports a heading anchor as two adjacent empty markers. This
+    // pair spans zero characters, so it cannot change the read-only index.
+    if (readBodyIndices && run.name === 'w:bookmarkStart' && run.inner === ''
+      && end?.name === 'w:bookmarkEnd' && end.inner === ''
+      && run.attributes['w:id'] !== undefined && run.attributes['w:id'] === end.attributes['w:id']) {
+      index++;
+      continue;
+    }
+    if (run.name !== 'w:r') return null;
+    const content = children(run.inner);
+    const properties = content[0]?.name === 'w:rPr' ? content.shift().inner : '';
+    if (children(properties).some(property => ['w:vanish', 'w:specVanish', 'w:webHidden', 'w:rPrChange'].includes(property.name))) return null;
+    let text = '';
+    for (const token of content) {
+      if (readBodyIndices && token.name === 'w:tab' && token.inner === '') text += '\t';
+      else if (token.name === 'w:t' && !token.inner.includes('<')) text += textOf(token);
+      else return null;
+    }
+    if (!text) continue;
+    // Word can rewrite run boundaries during an export. Adjacent runs
+    // with the same direct properties represent a single styled span.
+    const last = chunks.at(-1);
+    if (last?.properties === properties) last.text += text;
+    else chunks.push({ text, properties });
+  }
+  const text = chunks.map(chunk => chunk.text).join('');
+  // A soft line break would look like a paragraph separator in TXT.
+  if (!text.isWellFormed() || controlCharacters.test(text)) return null;
+  return { text, properties: paragraphProperties, chunks, ...(isListItem !== undefined && { isListItem }) };
 }
 
 // Paragraph formatting and direct formatting of its terminating mark are

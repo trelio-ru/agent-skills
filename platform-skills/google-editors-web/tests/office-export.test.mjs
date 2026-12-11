@@ -6900,7 +6900,8 @@ test('an exact document tab supplies export ranges and verified native paragraph
   const filePath = join(directory, 'fixture.docx');
   const archive = fixtureArchive({
     'word/document.xml': '<w:document><w:body>'
-      + '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>l😀</w:t></w:r></w:p>'
+      + '<w:p><w:bookmarkStart w:id="0" w:name="heading"/><w:bookmarkEnd w:id="0"/>'
+      + '<w:r><w:rPr><w:b/></w:rPr><w:t>l😀</w:t></w:r></w:p>'
       + '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Table text does not shift the paragraph sequence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
       + '<w:p/><w:p><w:r><w:t>last</w:t><w:footnoteReference w:id="4"/></w:r></w:p>'
       + '<w:sectPr><w:headerReference w:type="default" r:id="header"/>'
@@ -7060,6 +7061,40 @@ test('an exact document tab supplies export ranges and verified native paragraph
   assert.deepEqual(await run(parseAlias({ ...aliased, text_to_find: 'l' }), find, plain),
     { ...resolved(1, 2, 'l'), items: nativeMatches });
   assert.deepEqual(await run(parseAlias({ ...aliased, instance: 2 }), find, plain), missing);
+
+  // The drawing/table can shift later native indices. An explicit occurrence
+  // fully before the table is still verifiable from the two export prefixes.
+  const mixed = { textArchive: archive, plainText: `l😀\r\n${tableText}\r\n\r\nlast\r\n` };
+  const exactFirst = parseAlias({ ...aliased, instance: 1 });
+  assert.deepEqual(await run(exactFirst, find, mixed), {
+    ...resolved(2, 4, '😀'), items: [{ startIndex: 2, endIndex: 4 }],
+  });
+  for (const query of [
+    parseAlias(aliased), parseAlias({ ...aliased, instance: 2 }),
+    parseAlias({ ...aliased, instance: 1, text_to_find: tableText }),
+    parseAlias({ ...aliased, instance: 1, text_to_find: '😀\nTable' }),
+    parseAlias({ ...aliased, instance: 1, text_to_find: 'last' }),
+  ]) {
+    await assert.rejects(run(query, find, mixed), { code: 'EDITORS_UI_UNSUPPORTED' });
+  }
+  const laterDifference = { plainText: 'l😀\n\nSecond 😀\nTable', textArchive: fixtureArchive({
+    'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>l😀</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:t>Second 😀</w:t></w:r></w:p><w:tbl/></w:body></w:document>',
+  }) };
+  assert.deepEqual(await run(exactFirst, find, laterDifference), {
+    ...resolved(2, 4, '😀'), items: [{ startIndex: 2, endIndex: 4 }],
+  });
+  await assert.rejects(run(parseAlias({ ...aliased, instance: 2 }), find, laterDifference),
+    { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run(exactFirst, find, { ...mixed, plainText: 'x' + mixed.plainText }),
+    { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run(exactFirst, find, { ...mixed, changeAfter: 2 }),
+    { code: 'EDITORS_TARGET_UNVERIFIED' });
+  const uncertainBookmark = fixtureArchive({ 'word/document.xml': '<w:document><w:body>'
+    + '<w:p><w:bookmarkStart w:id="0"/><w:bookmarkEnd w:id="2"/><w:r><w:t>l😀</w:t></w:r></w:p>'
+    + '</w:body></w:document>' });
+  await assert.rejects(run(exactFirst, find, { ...mixed, textArchive: uncertainBookmark }),
+    { code: 'EDITORS_UI_UNSUPPORTED' });
   assert.throws(() => parse({ search: 'x', connectorRange: true }, find), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parseAlias({ ...aliased, document_id: 'different_doc_id' }), { code: 'EDITORS_TARGET_INVALID' });
   assert.equal(parseAlias({ ...aliased, document_url: base, tab_id: null }).allDocumentTabs, true);
