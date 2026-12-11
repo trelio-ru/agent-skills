@@ -20,8 +20,9 @@
 загрузке вызови `wait`. Сверяй тип и папку одноимённых строк по свежему кадру.
 `search-drive` принимает `query`, `topn` (до 20), `page_token`. Продолжай
 `next_page_token` в той же сессии и запросе, даже если страница пуста.
-`item_type`: `folder`, `document`, `image`. API q: `starred=true`,
-`'me' in owners`, тип папки через `and`. Отдельное `'ID' in parents` без слов и фильтров открывает папку.
+`item_type`: `folder`, `document`, `image`. Условия q через `and`:
+`starred=true`, `'me' in owners`, MIME. `mimeType = 'application/pdf'`
+сверяет свойства. Отдельное `'ID' in parents` открывает папку.
 
 `read-drive-folder {url}` сверяет папку, даёт заголовок и видимый текст.
 Гость может закрыть только приветственный баннер в ней. Продолжай

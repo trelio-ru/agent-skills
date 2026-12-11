@@ -4748,11 +4748,15 @@ test('packed Drive MIME searches verify each exact file in its own properties pa
     `);
   const host = await import(hostUrl);
   const cases = [
-    { mime: 'document', route: 'document', category: 'document', officeType: 'Microsoft Word', nativeType: 'Google Docs' },
-    { mime: 'spreadsheet', route: 'spreadsheets', category: 'spreadsheet', officeType: 'Microsoft Excel', nativeType: 'Google Таблицы' },
-    { mime: 'presentation', route: 'presentation', category: 'presentation', officeType: 'Microsoft PowerPoint', nativeType: 'Google Slides' },
+    { mimeType: 'application/pdf', category: 'pdf', otherType: 'Microsoft Word', matchingType: 'PDF' },
+    { mimeType: 'application/vnd.google-apps.document', route: 'document', category: 'document',
+      otherType: 'Microsoft Word', matchingType: 'Google Docs' },
+    { mimeType: 'application/vnd.google-apps.spreadsheet', route: 'spreadsheets', category: 'spreadsheet',
+      otherType: 'Microsoft Excel', matchingType: 'Google Таблицы' },
+    { mimeType: 'application/vnd.google-apps.presentation', route: 'presentation', category: 'presentation',
+      otherType: 'Microsoft PowerPoint', matchingType: 'Google Slides' },
   ];
-  let url, selected, reportPanel, files;
+  let url, selected, reportPanel, files, title;
   const queries = [], panels = [], folders = [];
   const committedFolder = folderUrl.replace('/drive/folders/', '/drive/u/0/folders/');
   const sharedUrl = 'https://drive.google.com/drive/shared-with-me';
@@ -4788,14 +4792,14 @@ test('packed Drive MIME searches verify each exact file in its own properties pa
       assert.deepEqual(args.controlMatch.requiredSelection, { role: 'row', attribute: 'data-id', value: files[selected - 1].id });
       if (reportPanel !== 'foreign-row') controls = [{ role: 'button', label: 'Copy link', x: 90, y: 10 }];
     } else if (list) {
-      controls = files.map((_, index) => ({ role: 'row', label: 'Same title', rowIndex: index + 1,
+      controls = files.map((_, index) => ({ role: 'row', label: title, rowIndex: index + 1,
         selected: selected === index + 1, x: index + 1, y: 30 }));
     } else if (listPage()) {
       controls = [{ role: 'radio', label: 'List', checked: true, x: 85, y: 10 },
         { role: 'button', label: 'Copy link', x: 90, y: 10 }];
     }
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, frameId: 'native', documentReference: documentReference ?? url,
-      pageUrl: url, pageVerified: args.expectedPageUrl === url, title: 'Same title', text, controls,
+      pageUrl: url, pageVerified: args.expectedPageUrl === url, title, text, controls,
       nextOffset: null, scanLimited: false, nextControlsOffset: null,
       ...(args.embeddedTextPath && { embeddedTextPath: args.embeddedTextPath }),
       ...(list && { rowViewport: { top: 0, remaining: 0, rowCount: files.length, height: 100 } }) };
@@ -4803,25 +4807,26 @@ test('packed Drive MIME searches verify each exact file in its own properties pa
   const run = input => packaged.runEditors(['search-drive', '--spec', JSON.stringify(input)], {
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
   });
-  for (const { mime, route, category, officeType, nativeType } of cases) {
-    files = [officeType, nativeType].map((type, index) => {
-      const id = `synthetic_mime_${mime}_${index}`;
-      return { id, type, ref: `https://docs.google.com/${route}/d/${id}/edit`,
-        viewer: `https://drive.google.com/file/d/${id}/view` };
+  const parentTerm = "'synthetic_folder_1234' in parents";
+  for (const { mimeType, route, category, otherType, matchingType } of cases) {
+    title = category === 'pdf' ? 'Same title.pdf' : 'Same title';
+    files = [otherType, matchingType].map((type, index) => {
+      const id = `synthetic_mime_${category}_${index}`;
+      const viewer = `https://drive.google.com/file/d/${id}/view`;
+      return { id, type, ref: route ? `https://docs.google.com/${route}/d/${id}/edit` : viewer, viewer };
     });
-    const mimeType = 'application/vnd.google-apps.' + mime;
     const input = { topn: 1, query: 'Fixture', special_filter_query_str: `'me' in owners and mimeType = '${mimeType}'` };
     const first = await run(input);
     assert.equal(first.state, 'ready', JSON.stringify(first));
     assert.equal(queries.at(-1), `type:${category} owner:me Fixture`);
-    assert.deepEqual(first.items, [], 'an Office original can open in the native editor but does not match its MIME');
+    assert.deepEqual(first.items, [], 'a lookalike with a different native type does not match');
     assert.ok(first.next_page_token);
     const last = await run({ ...input, page_token: first.next_page_token });
     assert.equal(last.state, 'ready', JSON.stringify(last));
     assert.deepEqual(last.items.map(row => [row.id, row.mimeType, row.url]), [[files[1].id, mimeType, files[1].ref]]);
     assert.deepEqual(panels.slice(-2), files.map(file => file.id));
     assert.equal(last.next_page_token, null);
-    if (mime === 'document') {
+    if (category === 'document') {
       const typed = await run({ ...input, topn: 2, item_type: 'document', best_effort_fetch: true });
       assert.deepEqual(typed.items.map(row => [row.id, row.textFetch]), [[files[1].id, undefined]]);
       const typedInFolder = { topn: 1, item_type: 'document', best_effort_fetch: true,
@@ -4832,6 +4837,23 @@ test('packed Drive MIME searches verify each exact file in its own properties pa
       assert.ok(officePage.next_page_token);
       const nativePage = await run({ ...typedInFolder, page_token: officePage.next_page_token });
       assert.deepEqual(nativePage.items.map(row => [row.id, row.mimeType, row.textFetch]), [[files[1].id, mimeType, undefined]]);
+    }
+    if (category === 'pdf') {
+      // These collections have no PDF chip, so the exact properties have
+      // to exclude the same-name original in the first source page.
+      for (const [clause, kind] of [[parentTerm, 'drive-folder'], ['sharedWithMe', 'drive-shared-with-me']]) {
+        const collection = { topn: 1, special_filter_query_str: `${clause} and mimeType = '${mimeType}'` };
+        const firstPage = await run(collection);
+        assert.equal(firstPage.kind, kind);
+        if (kind === 'drive-folder') assert.equal(firstPage.url, folderUrl);
+        assert.deepEqual(firstPage.items, []);
+        assert.ok(firstPage.next_page_token);
+        const pdfPage = await run({ ...collection, page_token: firstPage.next_page_token });
+        assert.deepEqual(pdfPage.items.map(row => [row.id, row.mimeType]), [[files[1].id, mimeType]]);
+        assert.equal(pdfPage.next_page_token, null);
+      }
+      assert.equal((await run({ ...input, item_type: 'pdf' })).code, 'EDITORS_SPEC_INVALID');
+      assert.equal((await run({ ...input, item_type: 'document' })).code, 'EDITORS_UI_UNSUPPORTED');
     }
     const noTimeForText = await run({ ...input, topn: 2, best_effort_fetch: true, fetch_ttl: 0 });
     assert.deepEqual(noTimeForText.items.map(row => [row.id, row.textFetch]), [[files[1].id, 'deadline']]);
@@ -4849,7 +4871,6 @@ test('packed Drive MIME searches verify each exact file in its own properties pa
     }
     reportPanel = undefined;
   }
-  const parentTerm = "'synthetic_folder_1234' in parents";
   const inParent = { topn: 1, special_filter_query_str: parentTerm + " and mimeType = 'application/vnd.google-apps.presentation'" };
   const firstInParent = await run(inParent);
   assert.equal(firstInParent.state, 'ready', JSON.stringify(firstInParent));

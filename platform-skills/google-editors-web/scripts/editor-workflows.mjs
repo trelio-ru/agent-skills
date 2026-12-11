@@ -249,6 +249,7 @@ const driveMetadataFields = ['id', 'name', 'webViewLink', 'size', 'mimeType', 'p
 const nativeDriveMimeByType = new Map([
   ...Object.values(officeImport).flatMap(({ types, mimeType }) => types.map(label => [label, mimeType])),
   ...['Google Drive folder', 'Папка на Google Диске'].map(label => [label, 'application/vnd.google-apps.folder']),
+  ['PDF', 'application/pdf'],
 ]);
 
 function nativeSlideAnchor(source) {
@@ -653,6 +654,9 @@ const driveMimeSearchTypes = new Map([
   ['application/vnd.google-apps.document', 'document'],
   ['application/vnd.google-apps.spreadsheet', 'spreadsheet'],
   ['application/vnd.google-apps.presentation', 'presentation'],
+  // PDF has its own search chip. Like a native editor type, the chip
+  // narrows the candidates and the exact file's Details supplies the MIME.
+  ['application/pdf', 'pdf'],
 ]);
 const driveFolderMime = 'application/vnd.google-apps.folder';
 const sharedWithMePage = DRIVE + '/drive/shared-with-me';
@@ -2159,7 +2163,7 @@ export function parseWorkflow(name, raw) {
       }
     }
     const targetQuery = operators.length ? [...operators, query?.trim()].filter(Boolean).join(' ') : query;
-    // An explicit broad type remains metadata-only. Exact native MIME
+    // An explicit broad type remains metadata-only. Exact MIME
     // queries can hydrate only when the caller supplied no item type.
     return { ...parseWorkflow(name, JSON.stringify({ query: targetQuery, limit, cursor: cursor ?? undefined })),
       connectorPage: true, ...nameFilter, ...(searchItemType && { searchItemType }),
@@ -11947,9 +11951,9 @@ async function filterDriveSearchMime(editor, items, navigationLinks, expected) {
   const matched = [];
   for (const row of items) {
     if (row.kind === 'drive-folder') continue;
-    // Office originals can open in the same editor as native files. The
-    // selected row's URL pins the object, and its own Drive panel supplies
-    // the native type before this row can satisfy an exact MIME predicate.
+    // The selected row's URL pins the object, and its own Drive panel
+    // supplies the type. The URL can open an Office original in the same
+    // editor as a native file, and a filename extension can be misleading.
     const link = editorLink(navigationLinks.get(row.rowIndex));
     const file = new Editor(editor.perform, driveMetadataSpec(link), editor.platform);
     file.sessionId = editor.sessionId;
