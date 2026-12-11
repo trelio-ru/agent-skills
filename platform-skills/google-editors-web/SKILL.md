@@ -19,11 +19,14 @@ metadata:
 Явно выбранный аккаунт используй сразу. `document_id`/`document_url` без селектора
 читает все вкладки. `tab_id` выбирает одну. TXT и DOCX сверяют индексы простой вкладки.
 `read-document-section`: те же селекторы, `offset: nextOffset` и `limit`.
-`get-document`: `document_id`/`document_url`, `fields: "title,documentId"`.
-Маска `paragraphStyle` читает стили абзацев выбранной нативной вкладки.
-`tabs(tabProperties(tabId))` читает вкладку из ссылки или весь раскрытый список.
+`get-document` принимает `document_id` или `document_url` и `fields` —
+`title,documentId`, `tabs(tabProperties(tabId))` или маску тела с `paragraphStyle`.
+Одну вкладку задай ссылкой с `?tab=`. При сбое обхода или общей выгрузки
+открой `show-document-tabs`. Если на снимке видна вся панель с одной вкладкой
+без свёрнутых веток, сверь ID файла в `read-text` и читай по `documentReference`.
+В результате укажи область `current`.
 Без TXT листай видимые кадры через `view: "next"` или `"previous"`.
-После чтения или перед проверкой аккаунтов вызови `close --local-guest`.
+Гостевую сессию закрой через `close --local-guest` до проверки аккаунтов или в конце чтения.
 
 Открытая папка — `read-drive-folder`, презентация — `read-presentation`.
 Начни с `--local-guest` и точного `spec.url`. Поиск Диска требует личного аккаунта.
@@ -93,10 +96,7 @@ metadata:
   `share-drive-file` и `verify-drive-share` используют приватный stdin с точным адресом.
   `fields: "trashed"` — статус. `view: "trash"` — ID в Корзине. `sizeBytes` — байты.
 - `read-drive-profile`: имя и адрес текущего аккаунта.
-- `rename-file` принимает `{url, newTitle, title?}` или `{fileId, name}`.
-  ID сверяется до ввода и после сохранения. При `unknown` перечитай тот же файл.
-- `move-drive-file` — `{fileId, addParents, removeParents}` или
-  `{url, sourceFolderUrl, destinationFolderUrl}`. Источник — папка или `root`.
+- `rename-file` и `move-drive-file` — по ID или ссылке, сверка по `guides`.
 - `trash-drive-file {url, folderUrl?}` отправляет точный файл в Корзину.
 - `create-file` — `{mime_type, title, parent_folder_id?}`. В папке сверяет новый ID.
 - `copy-file {url, new_title?, parent_folder?}`. Папка файла — `sourceFolderUrl` или «Показать путь к файлу».
@@ -116,8 +116,7 @@ metadata:
 - `export-file` всех вкладок Docs — `documentTabScope: "all"`.
 - `export-slide-thumbnail` — `presentation_id`/`presentation_url`, `slide_object_id`,
   `thumbnail_size` (`SMALL`/`MEDIUM`/`LARGE`). `url` без размера — оригинал.
-- История версий и действия с ней описаны в `guides`.
-- `read-file-comments` — `url`, `id` или поля коннектора из `guides`.
+- История версий и `read-file-comments` — по `guides`.
 - `bulk-update-file-comments` для Sheets: `parameters.skillInput` с `url` или
   `id` и до 20 `comments:[{content,sheet_cell_range:"'Лист 1'!C7"}]`.
   Одна ячейка и одна строка до 512 символов. Сверка — `read-file-comments`.
