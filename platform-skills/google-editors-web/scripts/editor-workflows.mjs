@@ -1327,7 +1327,8 @@ function parseSheetSearchSpec(spec) {
   const target = sheetReadTarget(range, name);
   const { sheet } = target;
   range = target.range;
-  const { startRow, startColumn, endColumn } = parseRange(range, sheetSearchBounds);
+  const bounds = parseRange(range, sheetSearchBounds);
+  const { startRow, startColumn, endColumn } = bounds;
   // The connector defaults to physical row one when a header is requested.
   // A range that starts later can still match its first scanned row.
   const { include_header_row: includeHeader = false, header_row: headerRow = includeHeader ? 1 : startRow,
@@ -1352,7 +1353,7 @@ function parseSheetSearchSpec(spec) {
     projection = Array.from({ length: Math.min(width, maxColumns) }, (_, index) => index);
   }
   if (projection.some(index => index < 0 || index >= width)) throw new EditorFailure('EDITORS_RANGE_INVALID');
-  return { ...link, sheet, range, startRow, query, headerRow, includeHeader, maxMatches, projection,
+  return { ...link, sheet, range, bounds, query, headerRow, includeHeader, maxMatches, projection,
     columns: projection.map(index => lettersForColumn(startColumn + index)) };
 }
 
@@ -7306,22 +7307,41 @@ async function searchSheetRows(editor, spec) {
   const csv = await download(editor, 'csv', { inlineCsv: true });
   const values = sliceCsv(csv.text, spec.range, sheetSearchBounds);
   const query = spec.query.toLowerCase();
-  const rows = [];
-  let matchingRows = 0;
-  const project = (row, cells) => ({ row, values: spec.projection.map(index => cells[index]) });
-  const header = values[spec.headerRow === null ? -1 : spec.headerRow - spec.startRow];
-  if (spec.includeHeader && header) rows.push(project(spec.headerRow, header));
+  const { startRow } = spec.bounds;
+  // Scan every column even when the caller only wants a projection. Keep
+  // physical positions so sparse matches do not turn into page offsets.
+  const matches = [];
   for (const [offset, cells] of values.entries()) {
-    const row = spec.startRow + offset;
-    if (row === spec.headerRow || !cells.some(value => value.toLowerCase().includes(query))) continue;
-    // A match in a non-returned column still counts. The result limit only
-    // limits payload size, so keep counting through the end of the range.
-    matchingRows++;
-    if (matchingRows <= spec.maxMatches) rows.push(project(row, cells));
+    const row = startRow + offset;
+    if (row !== spec.headerRow && cells.some(value => value.toLowerCase().includes(query))) matches.push(row);
   }
+  const project = row => ({ row, values: spec.projection.map(index => values[row - startRow][index]) });
+  const includedHeaderRow = spec.includeHeader && spec.headerRow !== null && values[spec.headerRow - startRow]
+    ? spec.headerRow : null;
+  const rows = includedHeaderRow === null ? [] : [project(includedHeaderRow)];
   const result = { url: editor.url, sheet, range: spec.range, representation: 'displayed_values', columns: spec.columns,
-    includedHeaderRow: spec.includeHeader && header ? spec.headerRow : null, matchingRows, rows };
-  if (Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+    includedHeaderRow, matchingRows: matches.length, rows, next_page: null };
+  // Keep the original column bounds and resolved header, including null.
+  // Recomputing the default header on the next page would skip its first hit.
+  // A gid-only URL already pins the tab and needs no extra workbook export.
+  const sheetName = sheet === null ? null : `'${sheet.replaceAll("'", "''")}'`;
+  const size = value => Buffer.byteLength(JSON.stringify(value));
+  let bytes = size(result);
+  if (bytes > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+  for (let i = 0; i < matches.length && i < spec.maxMatches; i++) {
+    const item = project(matches[i]);
+    const next = i + 1 === matches.length ? null : { sheet_name: sheetName, header_row: spec.headerRow,
+      range: sheetBatchRange({ ...spec.bounds, startRow: matches[i + 1] }) };
+    // Account for the replacement cursor and the array separator. Commit both
+    // fields together, or keep the cursor pointing at this entire omitted row.
+    bytes += size(item) + (rows.length ? 1 : 0) + size(next) - size(result.next_page);
+    if (bytes > 14_000) {
+      if (!i) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+      break;
+    }
+    rows.push(item);
+    result.next_page = next;
+  }
   return result;
 }
 

@@ -25,10 +25,8 @@ metadata:
 Без TXT листай видимые кадры через `view: "next"` или `"previous"`.
 После чтения или перед проверкой аккаунтов вызови `close --local-guest`.
 
-Для открытой папки Диска начни с `read-drive-folder` и `--local-guest`, для открытой
-презентации — с `read-presentation` и тем же селектором. Передай точную ссылку в
-`spec.url`. При запросе доступа используй тот же порядок проверки привязанных
-аккаунтов. Для поиска по Диску нужен выбранный личный аккаунт.
+Открытая папка — `read-drive-folder`, презентация — `read-presentation`.
+Начни с `--local-guest` и точного `spec.url`. Поиск Диска требует личного аккаунта.
 
 При `EDITORS_DOCUMENT_ACCESS_REQUIRED` проверь `account list` компании.
 Читай ту же ссылку пассивно через `--local-account <UUID>` с `bound=true`,
@@ -109,8 +107,7 @@ metadata:
   `new_sheet_name?`. При `null` сохраняется имя вкладки.
 - `copy-sheet-to-spreadsheet` — `{url, sheetId?, destinationUrl}` или
   `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`. Результат — новый gid.
-- `upload-drive-file` через `parameters.skillInput` принимает `{url,file,newTitle?}`
-  или `{file_uri,file_name?,parent_folder_id?}`. Имя задаётся после сверки байтов нового ID.
+- `upload-drive-file` — защищённый ввод и сверка байтов по `guides`.
   `import-office-file {source_file,parent_folder_id?,title?}` — загрузка
   с автоконвертацией Диска. `upload_mode:"keep_source_file_type"` — оригинал.
   `{url,file,newTitle?}` — DOCX, XLSX, PPTX с копией. При `unknown` перечитай папку.
@@ -128,21 +125,23 @@ metadata:
   Родитель — ссылка, ID, `root` или `null` («Мой диск»). Результат — `parentUrl`, `url`.
   При `unknown` перечитай родителя без повтора.
 
-`parameters.skillInput`
+JSON передавай в `parameters.skillInput`. В `arguments` — команда без
+`--input-stdin`. Пример для `edit` — `["edit","insert-document-text"]`.
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
   `appendCells`, `updateCells`, `repeatCell` (`bold/italic/underline/strikethrough`),
   `insertDimension`, `appendDimension` (`ROWS`/`COLUMNS`), `addSheet`, `updateSheetProperties` (`title`, `hidden`, закрепление), `updateSpreadsheetProperties.title`,
   `mergeCells`, `unmergeCells`.
   Формулы и литералы совместимы. `start` сохраняет пропуски, `range` очищает.
-- `search-sheet-rows` — поля коннектора.
+- `search-sheet-rows` — повторяй запрос с полями из `next_page`, включая
+  `header_row`, пока `next_page` не станет `null`.
 - `replace-document-text-batch` — `replacements` или `requests` с
   `replaceAllText` либо позиционными `insertText`/`deleteContentRange` одной вкладки.
   Вставка в начале непустого абзаца требует проверяемого стиля.
-- `delete-document-range` — `{url, tabId?, range:{startIndex,endIndex}, expectedText}`.
+- `edit delete-document-range` — `{url, tabId?, range:{startIndex,endIndex}, expectedText}`.
   Один простой абзац, UTF-16 с 1.
   `tabId` или `?tab=` обязателен. При `unknown` перечитай вкладку.
-- `insert-document-text` — `{url, tabId?, index, anchor, text}`.
+- `edit insert-document-text` — `{url, tabId?, index, anchor, text}`.
   Точная вкладка и индекс UTF-16 с 1 сразу после уникального `anchor` одного стиля.
 - `write-sheet-range`: `{url, sheet, range, rows}`. Одна вставка строк, чисел
   и `true`/`false`. `""` очищает ячейку. Сверяются значения и типы.
-- `format-sheet-range`: `{url, sheet, range, bold}`. Однородный формат, сверка XLSX.
+- `edit format-sheet-range` — `{url, sheet, range, bold}`. Однородный формат, сверка XLSX.

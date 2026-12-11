@@ -1831,9 +1831,10 @@ async function documentInputCli(t, command = 'insert-document-text', { packaged 
   const moduleUrl = pathToFileURL(modulePath).href;
   const adapter = await import(moduleUrl);
   const commandRunner = packaged ? (await materializeEditors(join(directory, 'package'))).runEditors : runEditors;
+  const args = command === 'insert-document-text' ? ['edit', command] : [command];
   return (fixture, spec) => {
     adapter.bind(fixture.perform);
-    return commandRunner([command, '--input-stdin'], {
+    return commandRunner([...args, '--input-stdin'], {
       TRELIO_SKILL_ID: 'google-editors-web',
       TRELIO_VISUAL_SESSION_MODULE_URL: moduleUrl,
       TRELIO_BROWSER_SESSION_MODULE_URL: moduleUrl,
@@ -1917,8 +1918,8 @@ test('insert-document-text locates an exact UTF-16 point and preserves the DOCX 
   assert.deepEqual(result, { schemaVersion: 1, state: 'ready', outcome: 'verified', tabId, url,
     index: 18, insertedCodeUnits: 8, verification: 'fresh_text_and_docx_layout' });
   assert.deepEqual(fake.state(), { document: after, writes: 1, navigations: 0, exports: 4 });
-  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), /EDITORS_COMMAND_INVALID/u);
-  assert.equal((await runEditors([command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.throws(() => parseCommand(['edit', command, '--spec', JSON.stringify(input)]), /EDITORS_COMMAND_INVALID/u);
+  assert.equal((await runEditors(['edit', command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
   for (const invalid of [
     { ...input, tabId: undefined }, { ...input, url, tabId: 't.other' }, { ...input, index: 0 },
     { ...input, text: '' }, { ...input, text: 'new\nparagraph' }, { ...input, text: '\ue000' },
@@ -2236,9 +2237,9 @@ test('delete-document-range uses UTF-16 in one exact tab and verifies both nativ
   const neighbor = 'CUTME in another tab';
   const fake = await docsFixture(t, { initial, targetReference: url, openedReference: url, searchScope: 'All Tabs',
     neighbor, internalText: true, namedSearchScope: true, exportDocx: text => plainWordFixture(text) });
-  assert.equal(parseCommand([command, '--input-stdin']).inputStdin, true);
-  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), /EDITORS_COMMAND_INVALID/u);
-  assert.equal((await runEditors([command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.equal(parseCommand(['edit', command, '--input-stdin']).inputStdin, true);
+  assert.throws(() => parseCommand(['edit', command, '--spec', JSON.stringify(input)]), /EDITORS_COMMAND_INVALID/u);
+  assert.equal((await runEditors(['edit', command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
   const spec = parseWorkflow(command, JSON.stringify(input));
   assert.deepEqual(await executeWorkflow(command, spec, fake.perform, { temporaryDownloads: true }), {
     outcome: 'verified', tabId, url, range: input.range, deletedCodeUnits: 5, verification: 'fresh_text_and_docx_export',

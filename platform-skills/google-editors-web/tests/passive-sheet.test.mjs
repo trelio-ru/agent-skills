@@ -146,13 +146,22 @@ test('row search scans the whole rectangle and projects cells in requested order
     + '\n'.repeat(898) + 'unused,002,статус,конец\n';
   const input = parseWorkflow(command, JSON.stringify(base));
   const browser = sheetBrowser({ ...normal, csvText, targetAddress, targetSheet: "Test! O'Reilly" });
-  assert.deepEqual(await executeWorkflow(command, input, browser.perform), {
+  const page = await executeWorkflow(command, input, browser.perform);
+  assert.deepEqual(page, {
     url: targetAddress, sheet: "Test! O'Reilly", range: 'B2:D902', representation: 'displayed_values', columns: ['D','B'],
     includedHeaderRow: 2, matchingRows: 2, rows: [
       { row: 2, values: ['Примечание','Код'] }, { row: 3, values: ['A,B\r\nC','001'] },
     ],
+    next_page: { sheet_name: base.sheet_name, range: 'B902:D902', header_row: 2 },
   });
   assert.equal(browser.received(), 1);
+  const next = sheetBrowser({ ...normal, csvText, targetAddress, targetSheet: "Test! O'Reilly" });
+  const resumed = parseWorkflow(command, JSON.stringify({ ...base, ...page.next_page }));
+  assert.deepEqual(await executeWorkflow(command, resumed, next.perform), {
+    url: targetAddress, sheet: "Test! O'Reilly", range: 'B902:D902', representation: 'displayed_values', columns: ['D','B'],
+    includedHeaderRow: null, matchingRows: 1, rows: [{ row: 902, values: ['конец','002'] }], next_page: null,
+  });
+  assert.equal(next.received(), 1);
   const wrongTab = sheetBrowser({ ...normal, csvText, targetAddress, targetSheet: "Test! O'Reilly", changedAfter: url });
   await assert.rejects(executeWorkflow(command, input, wrongTab.perform), /EDITORS_TARGET_UNVERIFIED/);
 });
@@ -164,7 +173,7 @@ test('row search honors relative legacy projection, explicit bounds and the scan
   const parsed = parseWorkflow(name, JSON.stringify(bounded));
   assert.deepEqual(await executeWorkflow(name, parsed, sheetBrowser(normal).perform), {
     url, sheet: null, range: 'B1:B3', representation: 'displayed_values', columns: ['B'],
-    includedHeaderRow: null, matchingRows: 1, rows: [{ row: 2, values: ['12,4'] }],
+    includedHeaderRow: null, matchingRows: 1, rows: [{ row: 2, values: ['12,4'] }], next_page: null,
   });
   const bounds = { spreadsheet_url: 'synthetic_spreadsheet', range: 'A1:J5000', query: 'test' };
   assert.equal(parseWorkflow(name, JSON.stringify(bounds)).id, 'synthetic_spreadsheet');
@@ -176,6 +185,26 @@ test('row search honors relative legacy projection, explicit bounds and the scan
   ]) assert.throws(() => parseWorkflow(name, JSON.stringify(invalid)), new RegExp(code));
 });
 
+test('row search pages at UTF-8 boundaries without splitting or replaying a matching row', async () => {
+  const name = 'search-sheet-rows';
+  const base = { spreadsheet_url: url, range: 'A1:B6', query: 'needle', return_columns: ['B'], header_row: null };
+  const content = 'я'.repeat(4000);
+  const csvText = `needle,${content}\nskip,x\nNeedle,${content}\nskip,y\nneedle,last\n`;
+  const read = (input, text = csvText) => executeWorkflow(name, parseWorkflow(name, JSON.stringify(input)),
+    sheetBrowser({ ...normal, csvText: text }).perform);
+  const page = await read(base);
+  assert.equal(page.matchingRows, 3);
+  assert.deepEqual(page.rows, [{ row: 1, values: [content] }]);
+  assert.deepEqual(page.next_page, { sheet_name: null, range: 'A3:B6', header_row: null });
+  assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 14_000);
+  const next = await read({ ...base, ...page.next_page });
+  assert.deepEqual(next.rows, [{ row: 3, values: [content] }, { row: 5, values: ['last'] }]);
+  assert.equal(next.next_page, null);
+  assert.equal((await read(base, 'no matches')).next_page, null);
+  // Never return an empty page pointing back at the row that cannot fit.
+  await assert.rejects(read(base, 'needle,' + content.repeat(2)), /EDITORS_RESULT_TOO_LARGE/);
+});
+
 test('the packaged CLI exposes only declared passive commands and never returns the inline transfer or its other rows', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'trelio-editors-passive-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -185,7 +214,7 @@ test('the packaged CLI exposes only declared passive commands and never returns 
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, Buffer.from(item.contentBase64, 'base64'));
   }
-  const { runEditors } = await import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')));
+  const { runEditors, parseCommand } = await import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')));
   const descriptor = JSON.parse(await readFile(join(directory,'trelio-assistant-execution.json'),'utf8'));
   const catalog = await runEditors(['commands'], {});
   assert.equal(descriptor.schemaVersion, 3);
@@ -248,11 +277,44 @@ test('the packaged CLI exposes only declared passive commands and never returns 
       spreadsheet_url: url, range: 'A5:B8', query: 'needle', return_columns: ['B'], ...options,
     });
     assert.deepEqual(result, { schemaVersion: 1, state: 'ready', url, sheet: null, range: 'A5:B8',
-      representation: 'displayed_values', columns: ['B'], includedHeaderRow, matchingRows, rows }, JSON.stringify(options));
+      representation: 'displayed_values', columns: ['B'], includedHeaderRow, matchingRows, rows, next_page: null }, JSON.stringify(options));
+  }
+  for (const [range, options, header] of [
+    ['A4:B8', {}, 4], ['A5:B8', { include_header_row: true }, 1], ['A5:B8', { header_row: null }, null],
+  ]) {
+    const input = { spreadsheet_url: url, range, query: 'needle', return_columns: ['B'],
+      max_matching_rows: 1, ...options };
+    const read = extra => runEditors(search, { ...env(host), TRELIO_BROWSER_SESSION_MODULE_URL: pathToFileURL(inputModule).href },
+      { ...input, ...extra });
+    const page = await read({});
+    assert.deepEqual(page.next_page, { sheet_name: null, range: 'A7:B8', header_row: header });
+    const last = await read(page.next_page);
+    assert.deepEqual([...page.rows, ...last.rows], [first, second]);
+    assert.equal(last.next_page, null);
   }
   const comment = ['bulk-update-file-comments', '--input-stdin'];
   const commentInput = { url, comments: [{ content: 'synthetic comment', sheet_cell_range: 'Example!A2' }] };
   const signedInput = JSON.parse(await readFile(join(directory, 'trelio-skill-input.json'), 'utf8'));
+  // A single excess entry disables the entire input channel in the host.
+  // Exercise the shipped declaration, including commands outside task mode.
+  assert.equal(signedInput.schemaVersion, 1);
+  assert.ok(signedInput.commands.length <= 16);
+  assert.ok((await readFile(join(directory, 'trelio-skill-input.json'))).length <= 2048);
+  const inputs = Object.keys(catalog.commands).filter(key => catalog.commands[key].inputStdin === 'json');
+  assert.deepEqual(signedInput.commands.map(({ prefix, kind }) => {
+    assert.equal(kind, 'json');
+    assert.equal(prefix.length, 1);
+    return prefix[0];
+  }).sort(), inputs.sort());
+  assert.ok(!allowed.includes('edit'));
+  for (const subcommand of catalog.commands.edit.subcommands) {
+    assert.deepEqual(parseCommand(['edit', subcommand, '--input-stdin']), { operation: subcommand, inputStdin: true });
+    assert.throws(() => parseCommand([subcommand, '--spec', '{}']), /EDITORS_COMMAND_INVALID/);
+    assert.throws(() => parseCommand([subcommand, '--input-stdin']), /EDITORS_COMMAND_INVALID/);
+  }
+  for (const args of [['edit'], ['edit', 'share-drive-file'], ['edit', 'search-sheet-rows'], ['search-sheet-rows', 'insert-document-text']]) {
+    assert.throws(() => parseCommand([...args, '--input-stdin']), /EDITORS_COMMAND_INVALID/);
+  }
   assert.ok(signedInput.commands.some(({ prefix, kind }) => prefix.length === 1 && prefix[0] === comment[0] && kind === 'json'));
   assert.equal((await runEditors(comment, { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
   assert.equal((await runEditors(comment, env(oldHost), commentInput)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');

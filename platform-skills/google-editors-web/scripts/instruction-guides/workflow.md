@@ -74,7 +74,7 @@ PNG. Продолжение по `offset`. Слайд сверяй визуал�
 `export-file` — `pptx`, `odp`, `pdf` через меню Google.
 `export-slide-thumbnail` — PNG по `#slide=id.<objectId>` со сверкой ID.
 
-`insert-presentation-slides --input-stdin` принимает `{url,insertions}` либо
+`insert-presentation-slides` через `skillInput` принимает `{url,insertions}` либо
 `{presentation_id|presentation_url,requests:[{createSlide:{insertionIndex?}}]}`.
 До 20. Без индекса — в конец. `createSlide` принимает 0 при проверенном меню
 переноса, `BLANK` сверяется по PPTX. После `unknown` перечитай файл по ID из `batch`.
@@ -91,7 +91,7 @@ PNG. Продолжение по `offset`. Слайд сверяй визуал�
 
 `append-sheet-rows` добавляет прямоугольный блок текстовых ячеек после
 последней занятой строки одного листа. Сохрани выбранный личный аккаунт и
-передай `["append-sheet-rows", "--input-stdin"]` с отдельным
+передай `["append-sheet-rows"]` с отдельным
 `parameters.skillInput`: `{url, sheet, column?, rows}`. `url` может
 содержать точный gid, `sheet` — точное название, `column` — начальная
 колонка A1 (по умолчанию `A`), `rows` — прямоугольный массив строк.
@@ -104,16 +104,16 @@ PNG. Продолжение по `offset`. Слайд сверяй визуал�
 перечитай возвращённый `range` на том же gid. Повторный запуск может
 продублировать строки. Операция не загружает файлы на Диск.
 
-`insert-sheet-rows` и `insert-sheet-columns` с `--input-stdin` принимают
+`edit insert-sheet-rows` и `edit insert-sheet-columns` через `skillInput` принимают
 `{url, sheet, beforeRow, rowCount}` и `{url, sheet, beforeColumn, columnCount}`
 соответственно. Нумерация с единицы. Вставка перед позицией сверяется по XLSX
 всей книги. При неизвестном результате перечитай gid без повтора.
 
-`write-sheet-formula` — `{url,sheet,cell,formula}`.
-`write-sheet-formulas --input-stdin` — `{url,sheet,range,formulas}`.
+`edit write-sheet-formula` — `{url,sheet,cell,formula}`.
+`edit write-sheet-formulas` — `{url,sheet,range,formulas}`.
 `parameters.skillInput`, сверка по XLSX.
 
-`write-sheet-range --input-stdin` получает `{url,sheet,range,rows}` в
+`write-sheet-range` получает `{url,sheet,range,rows}` в
 `parameters.skillInput`. Прямоугольник A1 совпадает с размерами `rows`.
 Пустая строка очищает ячейку. Команда останавливается до вставки, если
 область пересекается с объединёнными ячейками. Итог сверяется по исходным

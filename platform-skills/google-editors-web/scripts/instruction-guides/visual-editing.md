@@ -134,7 +134,7 @@ ID книги. Переданный в ссылке gid должен совпа�
 `replace_dialog` готовит форму. `not_dispatched` означает, что клика не было.
 `readback` сверяет сохранение.
 
-`batch-update-presentation --input-stdin`: `presentation_url`/`presentation_id`,
+`batch-update-presentation` через `skillInput` — `presentation_url`/`presentation_id`,
 `requests`: `createSlide` и `updateSlideProperties:{objectId,fields:"isSkipped",slideProperties:{isSkipped}}`.
 `updateSlidesPosition`: ID по порядку, индекс до переноса.
 Сверяй `batch`, после `unknown` перечитай порядок.

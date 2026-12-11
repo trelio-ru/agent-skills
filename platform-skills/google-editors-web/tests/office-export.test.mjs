@@ -298,9 +298,9 @@ test('a Sheets formula is pasted once at the verified cell and checked as a form
   for (const change of [{ cell: 'B2:B2' }, { formula: 'A2+3' }, { formula: '= ' }, { formula: '=A2\n+3' }]) {
     assert.throws(() => parse(change), { code: 'EDITORS_SPEC_INVALID' });
   }
-  assert.throws(() => parseCommand([operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
-  assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
-  assert.equal((await runEditors([operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
+  assert.throws(() => parseCommand(['edit', operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal(parseCommand(['edit', operation, '--input-stdin']).inputStdin, true);
+  assert.equal((await runEditors(['edit', operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
     'EDITORS_GUEST_READ_ONLY');
 
   function fixture({ losePaste = false, changeAddress = false, literal = false, shared = false } = {}) {
@@ -398,9 +398,9 @@ test('the protected Sheets formula grid command checks every paste cell and the 
   const input = { url, sheet: 'Rows', range: '$b$2:$c$3',
     formulas: [['=A2+$A$1', '=B2+1'], ['=A3+$A$1', '=IF(B3<40,"a&b","")']] };
 
-  assert.throws(() => parseCommand([command, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
-  assert.equal(parseCommand([command, '--input-stdin']).inputStdin, true);
-  assert.equal((await runEditors([command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
+  assert.throws(() => parseCommand(['edit', command, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal(parseCommand(['edit', command, '--input-stdin']).inputStdin, true);
+  assert.equal((await runEditors(['edit', command, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
     'EDITORS_GUEST_READ_ONLY');
 
   const fakeHost = join(directory, 'protected-host.mjs');
@@ -418,7 +418,7 @@ test('the protected Sheets formula grid command checks every paste cell and the 
     `);
   const hostUrl = pathToFileURL(fakeHost);
   const host = await import(hostUrl.href);
-  const run = spec => runEditors([command, '--input-stdin'], {
+  const run = spec => runEditors(['edit', command, '--input-stdin'], {
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl.href,
     TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl.href,
   }, Readable.from([JSON.stringify(spec)]));
@@ -1058,8 +1058,8 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
   assert.throws(() => parseBatch({ italic: true, bold: true }, mask + '(italic,italic)'), { code: 'EDITORS_SPEC_INVALID' });
   assert.deepEqual(parseBatch({ italic: true, bold: false }, 'userEnteredFormat(textFormat(italic,bold))').steps[0].spec.font,
     { italic: true, bold: false });
-  assert.throws(() => parseCommand([operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
-  assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
+  assert.throws(() => parseCommand(['edit', operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal(parseCommand(['edit', operation, '--input-stdin']).inputStdin, true);
   assert.throws(() => parseWorkflow(operation, JSON.stringify({ ...input, bold: 'true' })), { code: 'EDITORS_SPEC_INVALID' });
 
   function fixture({ alreadyBold = false, initial = {}, changeNeighbor = false, missingItalic = false, mixedItalic = false,
@@ -2231,9 +2231,9 @@ test('a Sheets row insertion preserves literals and projects all workbook formul
   for (const change of [{ beforeRow: 0 }, { rowCount: -1 }, { rowCount: '2' }, { rowCount: 1.5 }]) {
     assert.throws(() => parse(change), { code: 'EDITORS_SPEC_INVALID' });
   }
-  assert.throws(() => parseCommand([operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
-  assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
-  assert.equal((await runEditors([operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
+  assert.throws(() => parseCommand(['edit', operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal(parseCommand(['edit', operation, '--input-stdin']).inputStdin, true);
+  assert.equal((await runEditors(['edit', operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
     'EDITORS_GUEST_READ_ONLY');
 
   function fixture({ loseClick = false, changeAddress = false, wrongControl = false, alterNeighbor = false,
@@ -3035,9 +3035,9 @@ test('a Sheets column insertion binds direction and width to the same selection 
     assert.throws(() => parse(change), { code: 'EDITORS_SPEC_INVALID' });
   }
   assert.throws(() => parse({ beforeColumn: 18_278 }), /EDITORS_RANGE_INVALID/u);
-  assert.throws(() => parseCommand([operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
-  assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
-  assert.equal((await runEditors([operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
+  assert.throws(() => parseCommand(['edit', operation, '--spec', JSON.stringify(input)]), { code: 'EDITORS_COMMAND_INVALID' });
+  assert.equal(parseCommand(['edit', operation, '--input-stdin']).inputStdin, true);
+  assert.equal((await runEditors(['edit', operation, '--input-stdin'], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code,
     'EDITORS_GUEST_READ_ONLY');
 
   function fixture({ lostReply, wrongDirection, wrongCount, wrongAddress, wrongGid, changedNeighbor, unchanged, russian, exportRefusals = 0 } = {}) {

@@ -82,9 +82,14 @@ signIn.searchParams.set('service', 'wise');
 signIn.searchParams.set('continue', startPages.spreadsheet);
 
 const clipboardCommands = ['append-sheet-rows', 'write-sheet-range'];
-const sheetAddressCommands = ['write-sheet-formula', 'write-sheet-formulas', 'insert-sheet-rows', 'insert-sheet-columns',
-  'format-sheet-range', 'bulk-update-file-comments', 'batch-update-spreadsheet'];
-const privateInputCommands = [...clipboardCommands, ...sheetAddressCommands, 'replace-document-text-batch', 'delete-document-range', 'insert-document-text', 'search-sheet-rows',
+const sheetEdits = ['write-sheet-formula', 'write-sheet-formulas', 'insert-sheet-rows', 'insert-sheet-columns', 'format-sheet-range'];
+const sheetAddressCommands = [...sheetEdits, 'bulk-update-file-comments', 'batch-update-spreadsheet'];
+// The host admits at most 16 signed stdin prefixes. Only these interactive
+// edits share one prefix. Keep task commands and read-only checks separate so
+// an allowed background read cannot dispatch a write via a second argument.
+const interactiveEdits = [...sheetEdits, 'delete-document-range', 'insert-document-text'];
+const privateInputCommands = [...clipboardCommands, 'bulk-update-file-comments', 'batch-update-spreadsheet',
+  'replace-document-text-batch', 'search-sheet-rows',
   'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides', 'batch-update-presentation',
   'share-drive-file', 'verify-drive-share', 'prepare-delete-file'];
 const commands = Object.freeze({
@@ -96,7 +101,8 @@ const commands = Object.freeze({
   key: { frameId: 'string', key: 'string' }, scroll: { frameId: 'string', x: 'integer', y: 'integer', deltaY: 'integer', deltaX: 'integer?' },
   'download-attachment': { frameId: 'string', x: 'integer', y: 'integer' },
   'upload-file': { frameId: 'string', x: 'integer', y: 'integer', file: 'string' },
-  ...Object.fromEntries(workflowCommands.map(name => [name, { spec: 'string' }])),
+  ...Object.fromEntries(workflowCommands.filter(name => !interactiveEdits.includes(name)).map(name => [name, { spec: 'string' }])),
+  edit: { subcommands: interactiveEdits, inputStdin: 'json' },
   ...Object.fromEntries(privateInputCommands.map(name => [name, { inputStdin: 'json' }])),
   'read-presentation-outline': { spec: 'string' },
   'read-presentation-text': { spec: 'string' },
@@ -131,6 +137,14 @@ const failure = (code, outcome = 'not_dispatched', stage = 'preflight') => ({
 
 export function parseCommand(argv) {
   const [operation, ...tokens] = argv;
+  if (operation === 'edit') {
+    // Dispatch only an explicit action name. The host supplies the last
+    // flag after verifying the signed marker and writes the JSON to stdin.
+    if (tokens.length !== 2 || !interactiveEdits.includes(tokens[0]) || tokens[1] !== '--input-stdin') {
+      throw new EditorFailure('EDITORS_COMMAND_INVALID');
+    }
+    return { operation: tokens[0], inputStdin: true };
+  }
   if (privateInputCommands.includes(operation)) {
     if (tokens.length !== 1 || tokens[0] !== '--input-stdin') throw new EditorFailure('EDITORS_COMMAND_INVALID');
     return { operation, inputStdin: true };
