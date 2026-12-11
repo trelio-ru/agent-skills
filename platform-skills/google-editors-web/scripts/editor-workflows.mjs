@@ -6271,7 +6271,7 @@ async function chooseSheetPrintOption(editor, caption, query, matches) {
   await editor.click(await editor.control(matches, 'option', query));
 }
 
-async function exportSheetPdf(editor, layout) {
+async function exportSheetPdf(editor, layout, { consumeInternally }) {
   editor.stage = 'sheet_pdf_settings';
   await editor.click(await openDownloadControl(editor, 'pdf'));
   const settings = frame => sheetPrintUi.find(labels => frame.text.split('\n').includes(labels.heading));
@@ -6306,8 +6306,10 @@ async function exportSheetPdf(editor, layout) {
   const [button] = exportButtons(frame);
   editor.stage = 'sheet_pdf_download';
   const source = editor.url;
+  // Both delivery modes use the same verified print button. Inline fetch asks
+  // Chromium for a launch-private receipt before that button can create a file.
   const receipt = await editor.call('download-attachment', { frameId: frame.frameId, x: button.x, y: button.y,
-    pdfFormDownload: true });
+    pdfFormDownload: true, ...(consumeInternally ? { temporaryMimeType: downloadFormats.pdf.mime } : {}) });
   await editor.observe();
   if (editor.url !== source || receipt.kind !== 'trelio.browser-file/v1' || receipt.mimeType !== downloadFormats.pdf.mime) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
@@ -7559,7 +7561,7 @@ async function searchSheetRows(editor, spec) {
   return { ...result, ...info };
 }
 
-async function exportFile(editor, pdfFormDownload) {
+async function exportFile(editor, { pdfFormDownload, temporaryPdfFormDownload }) {
   editor.stage = 'export_target';
   const opened = await editor.reopen();
   const { format, print_layout: layout } = editor.spec;
@@ -7577,12 +7579,13 @@ async function exportFile(editor, pdfFormDownload) {
     editor.verifyTarget(opened);
   }
   editor.verifyTitle(opened);
+  const inline = editor.spec.inlineBase64 === true;
   if (editor.spec.kind === 'spreadsheets' && format === 'pdf') {
-    // The worksheet print flow uses a separate host download mode. The
-    // temporary-file operation cannot be combined with that signed input.
-    if (editor.spec.inlineBase64) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-    if (!pdfFormDownload) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
-    return exportSheetPdf(editor, layout);
+    if (!pdfFormDownload || inline && !temporaryPdfFormDownload) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', editor.stage);
+    }
+    const receipt = await exportSheetPdf(editor, layout, { consumeInternally: inline });
+    return inline ? inlineDriveFile(editor, receipt) : receipt;
   }
   if (editor.spec.firstSheet) {
     editor.stage = `${format}_first_sheet`;
@@ -7591,7 +7594,6 @@ async function exportFile(editor, pdfFormDownload) {
   editor.stage = 'export_menu';
   const documentTabScope = editor.spec.requireWholeDocument && editor.spec.kind === 'document'
     ? 'all' : editor.spec.documentTabScope;
-  const inline = editor.spec.inlineBase64 === true;
   const receipt = await download(editor, format, { documentTabScope, consumeInternally: inline });
   const opaqueText = receipt.mimeType === 'application/octet-stream';
   if (inline) return inlineDriveFile(editor, receipt, { opaqueText });
@@ -11758,7 +11760,8 @@ async function readDriveSearchPage(editor, opened, spec, internalDriveText) {
 
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
-  temporaryDownloads = false, preparedAttachment = false, internalDriveText = false, pdfFormDownload = true, controlMatchEnabled = false,
+  temporaryDownloads = false, preparedAttachment = false, internalDriveText = false, pdfFormDownload = true,
+  temporaryPdfFormDownload = false, controlMatchEnabled = false,
   selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
   nativeSheetMenu = true, moveDispatchDeadline = Infinity, filmstripScroll = false, slideSelectionMarker = false,
 } = {}) {
@@ -11855,7 +11858,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'read-file-comments') return readFileCommentsFromTarget(editor, spec);
   if (name === 'export-file') {
-    return exportFile(editor, pdfFormDownload);
+    return exportFile(editor, { pdfFormDownload, temporaryPdfFormDownload });
   }
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);
   if (name === 'import-office-file' && spec.nativeImport) return importNativeOfficeFile(editor, spec);

@@ -311,6 +311,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const embeddedText = !guest && host.VISUAL_EMBEDDED_TEXT_API === 'trelio.visual-embedded-text/v1';
     const embeddedInput = !guest && host.VISUAL_EMBEDDED_CONTROL_INPUT_API === 'trelio.visual-embedded-control-input/v1';
     const pdfFormDownload = originalAttachment && host.VISUAL_PDF_FORM_DOWNLOAD_API === 'trelio.visual-pdf-form-download/v1';
+    const temporaryPdfFormDownload = pdfFormDownload
+      && host.VISUAL_TEMPORARY_PDF_FORM_DOWNLOAD_API === 'trelio.visual-temporary-pdf-form-download/v1';
     // The Drive preparation hop needs ordinary navigation to its authenticated
     // download origin. Guests keep their restricted navigation and use native
     // export receipts without that account-only preparation.
@@ -510,6 +512,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         ? performance.now() + (browserDeadline - Date.now()) - readbackReserve : Infinity;
       const result = await executeWorkflow(operation, parsed.spec, perform, {
         driveCollectionControls, driveFolderDetails, labelledButton, temporaryDownloads, pdfFormDownload,
+        temporaryPdfFormDownload,
         preparedAttachment, internalDriveText: temporaryOriginal && originalAttachment,
         controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, filmstripScroll,
         nativeSheetMenu: host.VISUAL_ALT_SHIFT_S_API === 'trelio.visual-alt-shift-s/v1',

@@ -1222,7 +1222,7 @@ test('the packaged shared drive list reads the independently verified hidden cat
   assert.deepEqual(invalid.navigated, []);
 });
 
-test('Sheets PDF exports the workbook with its verified native paper and orientation', async () => {
+test('Sheets PDF exports the verified whole workbook as a receipt or inline fetch bytes', async t => {
   const command = 'export-file';
   const input = { url: sheetUrl, format: 'pdf', print_layout: { paper_size: 'A5', orientation: 'portrait' } };
   const spec = parseWorkflow(command, JSON.stringify(input));
@@ -1233,10 +1233,21 @@ test('Sheets PDF exports the workbook with its verified native paper and orienta
   const state = { state: 'ready', sessionId: 'private', title: 'Fixture', documentReference: sheetUrl,
     scanLimited: false, nextControlsOffset: null };
   const control = (role, label, x, fields = {}) => ({ role, label, x, y: 1, ...fields });
-  let view = 'workbook', scope = 'Текущий лист', paper = 'A4 (21,0 x 29,7 см)', vertical = false;
+  const defaultPaper = 'A4 (21,0 x 29,7 см)';
+  let view, scope, paper, vertical;
+  let expectedPaper = 'А5 (14,8 x 21 см)', expectedVertical = true;
+  let expectedTemporaryMime;
+  let receipt = { ...state, kind: 'trelio.browser-file/v1', mimeType: 'application/pdf' };
   let downloads = 0;
-  const result = await executeWorkflow(command, spec, async (op, args) => {
-    if (op === 'navigate') return state;
+  const perform = async (op, args) => {
+    if (op === 'navigate') {
+      assert.equal(args.url, sheetUrl);
+      view = 'workbook';
+      scope = 'Текущий лист';
+      paper = defaultPaper;
+      vertical = false;
+      return state;
+    }
     if (op === 'click') {
       switch (args.x) {
         case 1: view = 'file'; break;
@@ -1253,10 +1264,11 @@ test('Sheets PDF exports the workbook with its verified native paper and orienta
     }
     if (op === 'download-attachment') {
       assert.deepEqual([args.x, args.pdfFormDownload, view, scope, paper, vertical],
-        [9, true, 'settings', 'Книга', 'А5 (14,8 x 21 см)', true]);
+        [9, true, 'settings', 'Книга', expectedPaper, expectedVertical]);
+      assert.equal(args.temporaryMimeType, expectedTemporaryMime);
       downloads++;
       view = 'workbook';
-      return { ...state, kind: 'trelio.browser-file/v1', mimeType: 'application/pdf' };
+      return receipt;
     }
     assert.equal(op, 'read-text');
     const controls = {
@@ -1271,9 +1283,48 @@ test('Sheets PDF exports the workbook with its verified native paper and orienta
     return { ...state, frameId: 'fresh', controls: controls.filter(item => !args.controlQuery
       || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())),
       text: view === 'settings' ? ['Настройки печати', 'Экспорт', 'Отмена', 'Экспорт', scope, 'Размер бумаги', paper].join('\n') : '' };
-  });
+  };
+  const result = await executeWorkflow(command, spec, perform);
   assert.equal(downloads, 1);
   assert.equal(result.mimeType, 'application/pdf');
+
+  const { directory, host, run } = await materializeFetchFixture(t, { pdfForms: true, temporaryPdfForms: true });
+  host.useFixture(({ operation, args }) => perform(operation, args));
+  expectedPaper = defaultPaper;
+  expectedVertical = false;
+  const attachments = join(directory, 'attachments-by-extension');
+  await mkdir(attachments);
+  const originalPath = join(attachments, '0f23015e-5372-4746-a2a8-88d5a0946215.pdf');
+  const launch = join(directory, 'launch', 'attachments-by-extension');
+  await mkdir(launch, { recursive: true });
+  const inlinePath = join(launch, '0f23015e-5372-4746-a2a8-88d5a0946216.pdf');
+  const bytes = Buffer.from('%PDF-1.4\n%%EOF\n');
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  await writeFile(originalPath, bytes, { mode: 0o600 });
+  receipt = { ...receipt, filePath: originalPath, sizeBytes: bytes.length, sha256, expiresAt: Date.now() + 60_000 };
+  const fetchPdf = { url: sheetUrl, download_raw_file: true, raw_export_mime_type: 'application/pdf' };
+  const original = await run({ ...fetchPdf, include_base64: false });
+  assert.equal(original.filePath, originalPath);
+  await writeFile(inlinePath, bytes, { mode: 0o600 });
+  receipt = { ...receipt, filePath: inlinePath };
+  expectedTemporaryMime = 'application/pdf';
+  const inline = await run(fetchPdf);
+  assert.deepEqual(inline, { schemaVersion: 1, state: 'ready', representation: 'raw_file_base64',
+    id: 'synthetic_sheet_1234', mimeType: 'application/pdf', sizeBytes: bytes.length, sha256,
+    dataBase64: bytes.toString('base64') });
+  assert.equal(downloads, 3, 'one native print download per request');
+  await assert.rejects(readFile(inlinePath), { code: 'ENOENT' });
+  assert.deepEqual(await readFile(originalPath), bytes);
+
+  const old = await materializeFetchFixture(t, { pdfForms: true });
+  const oldOperations = [];
+  old.host.useFixture(({ operation, args }) => {
+    oldOperations.push(operation);
+    return perform(operation, args);
+  });
+  assert.equal((await old.run(fetchPdf)).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  assert.deepEqual(oldOperations, ['navigate', 'read-text']);
+  assert.equal(downloads, 3);
 });
 
 test('Trash workflow uses the exact file viewer and leaves an already trashed file alone', async () => {
@@ -2708,7 +2759,7 @@ test('a Drive resource key survives navigation without becoming part of the edit
   assert.equal(result.text, 'first marker');
 });
 
-async function materializeFetchFixture(t, { driveScratch = true, nativeScratch = true } = {}) {
+async function materializeFetchFixture(t, { driveScratch = true, nativeScratch = true, pdfForms = false, temporaryPdfForms = false } = {}) {
   const command = 'fetch-drive-file';
   const directory = await mkdtemp(join(tmpdir(), 'editor-fetch-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -2718,6 +2769,8 @@ async function materializeFetchFixture(t, { driveScratch = true, nativeScratch =
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ATTACHMENT_FILE'];
   const temporaryDownloadVersion = driveScratch ? 2 : 1;
   if (driveScratch || nativeScratch) features.push('TEMPORARY_DOWNLOAD');
+  if (pdfForms) features.push('PDF_FORM_DOWNLOAD');
+  if (temporaryPdfForms) features.push('TEMPORARY_PDF_FORM_DOWNLOAD');
   await writeFile(new URL(hostUrl), features.map(name =>
     visualHostMarker(name, name === 'TEMPORARY_DOWNLOAD' ? temporaryDownloadVersion : undefined)).join('\n') + `
       let perform;
@@ -2992,7 +3045,7 @@ test('materialized raw fetch releases a whole verified inline download within th
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'sheets', documentReference: sheetUrl,
       title: 'Example – Google Sheets', controls: [], text: '' };
   });
-  assert.equal((await run({ url: sheetUrl, ...native, raw_export_mime_type: 'application/pdf' })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await run({ url: sheetUrl, ...native, raw_export_mime_type: 'application/pdf' })).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
 
   const old = await materializeFetchFixture(t, { driveScratch: false, nativeScratch: false });
   let reads = 0;
