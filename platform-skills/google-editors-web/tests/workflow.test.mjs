@@ -5674,7 +5674,8 @@ test('the materialized Drive folder CLI lists immediate children and keeps conne
   const packaged = await materializeEditors(directory);
   const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE'];
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
+    'SELECTED_CONTROL_MATCH'];
   await writeFile(new URL(hostUrl), features.map(name =>
     visualHostMarker(name)).join('\n') + `
       let perform;
@@ -5685,7 +5686,8 @@ test('the materialized Drive folder CLI lists immediate children and keeps conne
   const root = 'https://drive.google.com/drive/my-drive';
   const otherFolder = 'https://drive.google.com/drive/folders/synthetic_neighbor_folder';
   const refs = ['https://drive.google.com/file/d/synthetic_binary_file/view', docUrl];
-  const copied = [], visited = [];
+  const copied = [], visited = [], nativeChecks = [];
+  const rowIds = ['synthetic_binary_file', 'synthetic_document_1234'];
   let url, selected, sessionId = 'private', count = 2, redirect = false;
   host.useFixture(async ({ operation, args }) => {
     if (operation === 'navigate') {
@@ -5705,11 +5707,22 @@ test('the materialized Drive folder CLI lists immediate children and keeps conne
       if (url === root) assert.equal(args.expectedPageUrl, root);
     }
     const rows = args.controlView === 'rows';
-    const controls = rows ? refs.slice(0, count).map((_, index) => ({
+    let controls = rows ? refs.slice(0, count).map((_, index) => ({
       role: 'row', label: 'Same display name', rowIndex: index + 1, x: 10, y: (index + 1) * 10,
       selected: selected === index + 1,
     })) : [{ role: 'radio', label: 'List', checked: true, x: 2, y: 1 },
       { role: 'button', label: 'Copy link', x: 90, y: 9 }];
+    if (args.controlMatch) {
+      // Copy link may return a shortcut's destination. Only the original row
+      // satisfies the signed selection constraint on the exact folder page.
+      assert.equal(args.expectedPageUrl, url);
+      assert.equal(args.controlMatch.role, 'button');
+      assert.ok(args.controlMatch.labels.includes('Copy link'));
+      const { requiredSelection } = args.controlMatch;
+      assert.deepEqual(requiredSelection, { role: 'row', attribute: 'data-id', value: 'synthetic_document_1234' });
+      nativeChecks.push([url, selected]);
+      controls = rowIds[selected - 1] === requiredSelection.value ? controls.filter(c => c.label === 'Copy link') : [];
+    }
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, documentReference: url,
       ...(url === root ? { pageVerified: true } : {}), title: 'Folder – Google Drive',
       text: count ? '' : 'Drop files here', frameId: 'folder-frame', controls, nextControlsOffset: null,
@@ -5795,9 +5808,43 @@ test('the materialized Drive folder CLI lists immediate children and keeps conne
   assert.equal((await run({ ...single, name: 'Previous name' }, resolve)).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal((await run({ ...single, rowIndex: 4 }, resolve)).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal((await run(single, resolve, true)).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.equal(copied.length, beforeSlice + 2);
+  assert.deepEqual(nativeChecks, [], 'ordinary position lookup does not claim or need parent proof');
+  const lookup = { url: 'root', name: single.name, fileId: target.id };
+  const invalidAt = visited.length;
+  // A host that can copy links but cannot bind a selection to an ID must
+  // never turn a positional lookup into proof of direct membership.
+  const oldHost = pathToFileURL(join(directory, 'without-selection.mjs')).href;
+  await writeFile(new URL(oldHost), features.filter(name => name !== 'SELECTED_CONTROL_MATCH')
+    .map(name => visualHostMarker(name)).join('\n') + '\nexport function runVisualSession() { throw new Error("unexpected browser call"); }');
+  const unsupported = await packaged.runEditors([resolve, '--spec', JSON.stringify(lookup)], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: oldHost,
+  });
+  assert.equal(unsupported.code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  for (const invalid of [{ rowIndex: 2 }, { fileId: '' }, { fileId: docUrl }, { fileId: null }, { fileId: undefined }]) {
+    assert.equal((await run({ ...lookup, ...invalid }, resolve)).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.equal(visited.length, invalidAt);
+  // A shortcut and a native file have the same title AND clipboard URL.
+  // The actual child can move on the next visit to a named folder.
+  refs[0] = docUrl;
+  rowIds[0] = 'synthetic_shortcut_1234';
+  const direct = await run(lookup, resolve);
+  assert.deepEqual(direct, { ...target, verification: 'native_drive_row', parentUrl: root });
+  assert.deepEqual(nativeChecks, [[root, 1], [root, 2]]);
+  rowIds.reverse();
+  const named = await run({ ...lookup, url: folderUrl }, resolve);
+  assert.deepEqual(named, { ...direct, rowIndex: 1, parentUrl: folderUrl });
+  assert.deepEqual(nativeChecks.at(-1), [folderUrl, 1]);
+  rowIds[0] = 'synthetic_second_shortcut';
+  const shortcutOnly = await run(lookup, resolve);
+  assert.equal(shortcutOnly.code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(shortcutOnly.outcome, 'not_dispatched');
+  assert.equal(Object.hasOwn(shortcutOnly, 'parentUrl'), false);
+  assert.equal((await run(lookup, resolve, true)).code, 'EDITORS_GUEST_READ_ONLY');
   redirect = true;
   const beforeRedirect = copied.length;
-  assert.equal(beforeRedirect, beforeSlice + 2);
+  assert.equal((await run(lookup, resolve)).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal((await run(single, resolve)).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal((await run({ url: folderUrl }, list)).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal(copied.length, beforeRedirect, 'a different parent is rejected before resolving rows');

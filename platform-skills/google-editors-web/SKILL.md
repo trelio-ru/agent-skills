@@ -85,7 +85,8 @@ metadata:
   одного слайда задай `view: "slides"`.
 - `nextOffset` → `spec.offset` при тех же аргументах. После правок читай заново.
 - Папка или `root` — `list-drive-folder-page {url,limit}`. Одна ссылка —
-  `resolve-drive-folder-item {url,name,rowIndex}`, по одной — `list-drive-folder {url,top_k?}`.
+  `resolve-drive-folder-item {url,name,rowIndex}`. Для проверки самого объекта
+  в папке замени `rowIndex` на `fileId`. Ссылки по одной — `list-drive-folder {url,top_k?}`.
 - `search-drive` (`item_type: folder|document|image`), `recent-drive-files`,
   `list-shared-drives`: ID и ссылки.
   `special_filter_query_str` — точный MIME Docs, Sheets, Slides и/или

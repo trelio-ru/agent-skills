@@ -549,7 +549,7 @@ const fields = {
   'read-drive-folder': [],
   'list-drive-folder-items': ['offset'],
   'list-drive-folder-page': ['limit', 'cursor'],
-  'resolve-drive-folder-item': ['rowIndex', 'name'],
+  'resolve-drive-folder-item': ['name'],
   'download-drive-original': [],
   'read-drive-metadata': [],
   'trash-drive-file': ['folderUrl'],
@@ -2116,6 +2116,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-drive-folder' || name === 'list-drive-folder-items') optional.push('offset');
   if (['list-drive-folder-page', 'list-file-revisions'].includes(name)) optional.push('limit', 'cursor');
   if (name === 'list-drive-folder-page') optional.push('includeLinks', 'includeDetails');
+  if (name === 'resolve-drive-folder-item') optional.push('rowIndex', 'fileId');
   if (['upload-drive-file', 'import-office-file', 'convert-office-file'].includes(name)) optional.push('newTitle');
   if (name === 'find-sheet-rows') optional.push('sheet');
   const required = ['url', ...(visiblePage ? ['view'] : fields[name]).filter(key => !optional.includes(key))];
@@ -2217,10 +2218,15 @@ export function parseWorkflow(name, raw) {
   if (Object.hasOwn(spec, 'offset') && (!Number.isSafeInteger(spec.offset) || spec.offset < 0)) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  if (name === 'list-drive-folder-items' && spec.offset > 1200
-    || name === 'resolve-drive-folder-item' && (!Number.isSafeInteger(spec.rowIndex) || spec.rowIndex < 1
-      || spec.rowIndex > 99_999_999 || !literalText(spec.name, 120))) {
-    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'list-drive-folder-items' && spec.offset > 1200) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'resolve-drive-folder-item') {
+    // By position we resolve a previously unknown link. By ID we locate the
+    // actual child even if the order changed. Mixing them would silently
+    // ignore one of the caller's two different selection criteria.
+    const validSelector = Object.hasOwn(spec, 'fileId')
+      ? !Object.hasOwn(spec, 'rowIndex') && typeof spec.fileId === 'string' && nativeFileId.test(spec.fileId)
+      : Number.isSafeInteger(spec.rowIndex) && spec.rowIndex >= 1 && spec.rowIndex <= 99_999_999;
+    if (!validSelector || !literalText(spec.name, 120)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   if (name === 'list-drive-folder-page' && (Object.hasOwn(spec, 'limit')
     && (!positiveInteger(spec.limit) || spec.limit > driveFolderPageMaximum)
@@ -8306,6 +8312,14 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
 
 async function driveFolderRows(editor, opened, spec, resolveLink) {
   editor.stage = 'drive_rows';
+  if (resolveLink && spec.fileId) {
+    // Copy link on a shortcut can return the requested target in a completely
+    // different folder. Reuse the placement check from Move and Metadata:
+    // the selected row itself must carry that ID on this exact parent page.
+    const child = await findDriveChild(editor, { id: spec.fileId }, spec.name, { requireNativeRow: true, opened });
+    if (!child) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_folder_child');
+    return { ...child, parentUrl: editor.url, verification: 'native_drive_row' };
+  }
   if (resolveLink && spec.collection) {
     // Reopening My Drive can unload the batch that contained the requested
     // row. Let the usual names-only scan mount it and check the prefix on
