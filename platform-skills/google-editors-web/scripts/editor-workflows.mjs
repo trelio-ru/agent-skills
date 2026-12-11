@@ -2154,6 +2154,16 @@ export function parseWorkflow(name, raw) {
   const sharedDrives = name === 'list-shared-drives';
   if (sharedDrives || driveCollectionCommands.includes(name)) {
     const search = name === 'search-drive';
+    const recent = name === 'recent-drive-files';
+    if (recent && Object.hasOwn(spec, 'inspectRow')) {
+      const { inspectRow: row } = spec;
+      if (Object.keys(spec).length !== 1 || !batchRecord(row, ['id', 'name', 'rowIndex'])
+        || typeof row.id !== 'string' || !nativeFileId.test(row.id)
+        || !literalText(row.name, 300) || !row.name.trim() || !positiveInteger(row.rowIndex)) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      return { kind: 'drive-recent', url: DRIVE + '/drive/recent', collection: true, inspectRow: row };
+    }
     const fields = sharedDrives ? ['limit', 'cursor', 'visibility']
       : search ? ['query', 'limit', 'cursor', 'includeDetails'] : ['limit', 'cursor', 'includeDetails'];
     if (Object.keys(spec).some(key => !fields.includes(key))
@@ -3175,7 +3185,7 @@ function visibleDriveProperties(text, folder) {
 const showDriveDetails = /^(?:View details|Show details|Посмотреть сведения)(?: \([^\n]*\))?$/u;
 const hideDriveDetails = /^(?:Hide details|Скрыть сведения)(?: \([^\n]*\))?$/u;
 
-async function findDriveFolderDetails(editor) {
+async function findDriveDetailsToggle(editor) {
   const until = performance.now() + 6_000;
   do {
     for (const query of ['сведения', 'details']) {
@@ -3188,8 +3198,8 @@ async function findDriveFolderDetails(editor) {
   throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
-async function openDriveFolderDetails(editor) {
-  let toggle = await findDriveFolderDetails(editor);
+async function openDriveDetailsPanel(editor) {
+  let toggle = await findDriveDetailsToggle(editor);
   for (let attempt = 0; attempt < 2; attempt++) {
     if (hideDriveDetails.test(toggle.item.label)) return;
     const { frame, item } = toggle;
@@ -3199,12 +3209,15 @@ async function openDriveFolderDetails(editor) {
     if (clicked?.state === 'error' && clicked.reason === 'stale_frame') {
       editor.pinSession(clicked);
     } else {
-      const opened = editor.verifyTarget(editor.acceptReady('click', clicked));
-      if (opened.controls.some(item => item.role === 'button' && hideDriveDetails.test(item.label))) return;
+      const opened = editor.acceptReady('click', clicked);
+      // Collection clicks acknowledge the input. The following exact-page
+      // observation establishes that Recent still owns the open pane.
+      if (!editor.spec.collection && editor.verifyTarget(opened).controls
+        .some(item => item.role === 'button' && hideDriveDetails.test(item.label))) return;
     }
     // The label may be outside the default response page. Sample the live
     // toggle before retrying instead of turning an open pane back off.
-    toggle = await findDriveFolderDetails(editor);
+    toggle = await findDriveDetailsToggle(editor);
   }
   if (!hideDriveDetails.test(toggle.item.label)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
@@ -3276,7 +3289,7 @@ async function readDriveMetadata(editor, opened) {
   };
   let panel = folder ? null : await readPanel();
   if (folder) {
-    await openDriveFolderDetails(editor);
+    await openDriveDetailsPanel(editor);
   } else if (!panel && !/^(?:Панель свойств развернута\.|Details panel expanded\.?)$/mu.test(opened.text)) {
     await waitForDriveObservation(editor, opened, frame => frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)));
     const details = () => findLocalizedControl(editor, UI.driveProperties, 'menuitem', label =>
@@ -8575,6 +8588,22 @@ async function selectDriveRow(editor, name, rowIndex, expectedCount) {
   return { selectedFrame: await verifySelected(), verifySelected };
 }
 
+async function inspectRecentDriveRow(editor, opened, row) {
+  editor.stage = 'drive_recent_selection';
+  await openDriveList(editor, opened, true);
+  await selectDriveRow(editor, row.name, row.rowIndex);
+  // Two rows can have the same title, and Copy link on a shortcut can
+  // refer to another object. Bind the native selected row directly to the ID.
+  const selected = () => matchSelectedDriveControl(editor, row.id, 'button', UI.driveCopyLink);
+  if (!await selected()) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  editor.stage = 'drive_recent_details';
+  await openDriveDetailsPanel(editor);
+  // The pane is a handoff for visual inspection in the same session.
+  // Opening the spreadsheet or ordinary viewer would change its visit history.
+  if (!await selected()) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  return { kind: editor.spec.kind, item: row, representation: 'selected_row_details' };
+}
+
 async function driveRowReference(editor, name, rowIndex, expectedCount, navigationLinks, verifyNativeId = false) {
   const { verifySelected } = await selectDriveRow(editor, name, rowIndex, expectedCount);
   // The host binds the intercepted Copy Link result to the exact visible
@@ -12006,6 +12035,9 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
   if (name === 'search-drive' && (spec.searchMimeType || spec.hydrationSeconds !== undefined)) {
     return readDriveSearchPage(editor, opened, spec, internalDriveText);
+  }
+  if (name === 'recent-drive-files' && spec.inspectRow) {
+    return inspectRecentDriveRow(editor, opened, spec.inspectRow);
   }
   if (name === 'list-drive-folder-page' || driveCollectionCommands.includes(name)) {
     // Each link requires its own selection and Copy link in Chromium.

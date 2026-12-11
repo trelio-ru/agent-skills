@@ -398,6 +398,10 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const driveCollectionControls = exactDriveRows && captureCopyLink;
     const selectedControlMatch = host.VISUAL_SELECTED_CONTROL_MATCH_API === 'trelio.visual-selected-control-match/v1';
     if (parsed.spec?.searchMimeType && !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (parsed.spec?.inspectRow && (!selectedControlMatch
+      || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if ((operation === 'prepare-delete-file' || operation === 'read-drive-metadata' && parsed.spec.view === 'trash')
       && (!exactDriveRows || !selectedControlMatch)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');

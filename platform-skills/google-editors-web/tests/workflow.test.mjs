@@ -4305,6 +4305,66 @@ test('Recent and ordinary Drive search copy five links by default and distinguis
   assert.equal(connector.next_page_token, null);
 });
 
+test('Recent opens the details panel only for the exact selected file without opening that file', async () => {
+  const command = 'recent-drive-files';
+  const [first, second] = ['recent_file_01', 'recent_file_02'];
+  const name = 'Shared title';
+  const row = { id: second, name, rowIndex: 2 };
+  const pageUrl = 'https://drive.google.com/drive/recent';
+  const ids = [first, second];
+  let selected, expanded, loseSelection;
+  const toggles = [];
+  const run = inspectRow => executeWorkflow(command, parser(command, { inspectRow }), async (operation, args) => {
+    if (operation === 'navigate') {
+      assert.equal(args.url, pageUrl, 'no navigation to the file');
+      selected = null;
+    } else if (operation === 'click') {
+      if (args.x === 60) {
+        assert.equal(args.expectedButtonLabel, 'View details');
+        toggles.push(selected);
+        expanded = true;
+        if (loseSelection) selected = 1;
+      } else {
+        selected = args.x;
+      }
+    } else {
+      assert.equal(operation, 'read-text', 'no file open or clipboard action');
+    }
+
+    const frame = { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'native',
+      pageUrl, pageVerified: args.expectedPageUrl === pageUrl, text: '', controls: [],
+      scanLimited: false, nextControlsOffset: null };
+    if (args.controlView === 'rows') {
+      frame.rowViewport = { top: 0, remaining: 0, height: 100, rowCount: ids.length };
+      frame.controls = ids.map((_, index) => ({ role: 'row', label: name, rowIndex: index + 1,
+        selected: selected === index + 1, x: index + 1, y: 30 }));
+    } else if (args.controlMatch) {
+      assert.equal(args.expectedPageUrl, pageUrl);
+      assert.equal(args.controlMatch.requiredSelection.attribute, 'data-id');
+      if (ids[selected - 1] === args.controlMatch.requiredSelection.value) {
+        frame.controls = [{ role: 'button', label: 'Copy link', x: 90, y: 10 }];
+      }
+    } else {
+      frame.controls = [{ role: 'button', label: expanded ? 'Hide details' : 'View details', x: 60, y: 10 }];
+    }
+    return frame;
+  });
+
+  assert.throws(() => parser(command, { inspectRow: row, limit: 1 }), /EDITORS_SPEC_INVALID/u);
+  assert.throws(() => parser(command, { inspectRow: { ...row, rowIndex: 0 } }), /EDITORS_SPEC_INVALID/u);
+  await assert.rejects(run({ ...row, id: first }), /EDITORS_TARGET_UNVERIFIED/u);
+  assert.deepEqual(toggles, [], 'an identically named file cannot open the panel');
+  assert.deepEqual(await run(row), { kind: 'drive-recent', item: row, representation: 'selected_row_details' });
+  assert.equal(selected, 2);
+  assert.deepEqual(toggles, [2]);
+  assert.deepEqual((await run(row)).item, row);
+  assert.deepEqual(toggles, [2], 'an already open details panel stays open');
+
+  expanded = false;
+  loseSelection = true;
+  await assert.rejects(run(row), /EDITORS_TARGET_UNVERIFIED/u);
+});
+
 test('the materialized Drive connector search translates supported filters and preserves sparse native pages', async t => {
   const command = 'search-drive';
   const directory = await mkdtemp(join(tmpdir(), 'search-connector-cli-'));
