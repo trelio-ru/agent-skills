@@ -76,20 +76,18 @@ Google, `authors` — видимые имена, `authorsLimited` — усече
 При `unknown` сверь
 `reference` и обе папки. Вопрос Google о доступе решает пользователь.
 
-`list-drive-file-versions` открывает «Управление версиями» по ссылке
-просмотрщика или ID обычного файла. `folderUrl` ограничивает поиск папкой.
-Одноимённые строки различай по ID из штатной ссылки. Даты и авторы видны
-в написании Google. Используй `nextCursor` для того же файла в той же сессии.
+`list-drive-file-versions` открывает «Управление версиями» по ссылке или
+ID обычного файла. `folderUrl` ограничивает поиск. Сверяй ID по ссылке строки.
+Даты и авторы — из Google. `nextCursor` для того же файла и сессии.
 `fetch-drive-file-version` принимает `{url, revisionRef, folderUrl?, view?, offset?, limit?}`.
-`revisionRef` привязан к файлу, порядку истории и сессии.
-`view: "original"` выдаёт файл с SHA-256. По умолчанию `view: "text"`
-читает UTF-8 TXT/CSV с датой и автором из истории.
-При `drive_download_preload` Диск вернул служебную страницу без файла.
-Не повторяй клик. В новой сессии сверь историю по ID.
-`upload-drive-file-version` получает `{url, file, folderUrl?}` или
-`{fileId, file_uri, folderUrl?, name?}` через `parameters.skillInput`. Файл —
-абсолютный путь. Для нового файла вызови `upload-drive-file`. При `unknown`
-сверь историю и байты по тому же ID без повтора. Имя меняется после сверки байтов.
+`revisionRef` учитывает ID, порядок истории и сессию. `view: "original"`
+даёт файл с SHA-256, `"text"` (по умолчанию) — UTF-8 TXT/CSV с датой и
+автором. При `drive_download_preload` сверь историю по ID в новой сессии.
+`upload-drive-file-version`: `{url,file,folderUrl?}` или
+`{fileId,file_uri,folderUrl?,name?,addParents?,removeParents?}` через
+`parameters.skillInput`. Путь абсолютный. Для нового файла — `upload-drive-file`.
+Укажи обе папки для перемещения после сверки байтов. Затем меняется имя.
+При сбое сверь `reference`, историю и обе папки без повтора.
 
 Для пустого файла Docs, Sheets или Slides задай `folderUrl` и `title`
 при создании. Навык задаёт имя и сверяет новый ID в папке.

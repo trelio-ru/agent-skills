@@ -420,11 +420,14 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       || host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    const copyDestination = parsed.spec?.destinationFolder;
-    if (copyDestination && !driveCollectionControls) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    if ((operation === 'move-drive-file' || copyDestination && !copyDestination.collection)
+    const driveDestination = parsed.spec?.destinationFolder;
+    if (driveDestination && !driveCollectionControls) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if ((operation === 'move-drive-file' || driveDestination && !driveDestination.collection)
       && (!driveMovePicker || !embeddedText || !driveCollectionControls
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (operation === 'upload-drive-file-version' && driveDestination && !selectedControlMatch) {
+      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    }
     if ((driveCollectionCommands.includes(operation) || driveFileVersionCommands.includes(operation) && !parsed.spec?.folder)
       && !driveCollectionControls) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');

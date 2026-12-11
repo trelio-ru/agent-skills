@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
@@ -37,6 +38,8 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   const bytes = Buffer.from('exact source bytes'), checksum = createHash('sha256').update(bytes).digest('hex');
   const directory = await mkdtemp(join(tmpdir(), 'ordinary-drive-copy-'));
   t.after(() => rm(directory, { force: true, recursive: true }));
+  const replacement = join(directory, 'replacement.txt');
+  await writeFile(replacement, bytes);
   const spec = parse(command, { url: original, sourceFolderUrl: folderId, destinationFolderUrl: folder });
   assert.throws(() => parse(command, { url: original, sourceFolderUrl: null }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parse(command, { url: original, sourceFolderUrl: folderId, destinationFolderUrl: root }), /EDITORS_SPEC_INVALID/u);
@@ -51,10 +54,12 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     sourceParent = folder, missingSource = false, misleadingLink = false, otherSession = false,
     nested = false, wrongLocation = false, locationHidden = false, locationSession = false, searchShortcut = false,
     russianLocationMenu = false, rootListUnavailable = false, rootListIncomplete = false,
-    renameBlocked = false, lostRenameReply = false } = {}) {
+    renameBlocked = false, lostRenameReply = false, replaceVersion = false, shortcutVersionSource = false,
+    moveBlocked = false } = {}) {
     let url = original, selected, menu = false, copyClicks = 0, downloads = 0, info = false, locationOpened = false;
-    let panel, details, rename, renamed = copyTitle;
+    let panel, details, rename, renamed = copyTitle, versionMenu = 0, versionCount = 1;
     const trace = { moves: [], names: [], locations: 0, clipboardMisses: 0, destinationVerified: false };
+    const updateSteps = [];
     const identifiers = [], locationReads = [], rows = [[otherId, sourceTitle], ['old_drive_copy_01', copyTitle]];
     if (!missingSource) rows.splice(1, 0, [sourceId, sourceTitle]);
     if (existing) rows.push([copyId, copyTitle]);
@@ -75,10 +80,16 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         menu = false;
         info = false;
         selected = undefined;
+        versionMenu = 0;
         return ready();
       }
       if (op === 'click') {
         if (args.y === 100) selected = rowsHere()[args.x - 1][0];
+        else if (replaceVersion && args.x >= 95 && args.x <= 97) {
+          assert.equal(url, sourceParent);
+          assert.equal(selected, copyId);
+          assert.equal(args.x, 95 + versionMenu++);
+        }
         else if (args.x === 40) {
           assert.equal(url, across);
           details = true;
@@ -121,13 +132,20 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
             [...rows, ...destinationRows].find(([id]) => id === copyId)[1] = renamed;
             rename = false;
             if (lostRenameReply) return { ...ready(), state: 'error', reason: 'stale_frame' };
-          } else if (args.x === 80) panel = 'start';
+          } else if (args.x === 80) {
+            if (moveBlocked) return { ...ready(), state: 'error', reason: 'document_blocked' };
+            panel = 'start';
+          }
           else if (args.x === 81) panel = 'query';
           else if (args.x === 82) assert.equal(panel, 'query');
           else if (args.x === 83) panel = 'selected';
           else {
             assert.equal(args.x, 84, 'never approve a separate change of access');
             assert.equal(panel, 'selected');
+            if (replaceVersion) {
+              assert.deepEqual(updateSteps, ['upload', 'read-back']);
+              updateSteps.push('move');
+            }
             trace.moves.push([url, acrossId]);
             panel = changeAccess ? 'access' : undefined;
             if (!changeAccess && !wrongPlacement) {
@@ -162,8 +180,23 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         return { ...ready(), kind: 'trelio.browser-copied-reference/v1',
           url: viewer((misleadingLink || searchShortcut && url === search.href) && selected === otherId ? sourceId : selected) };
       }
+      if (op === 'upload-files-with-receipt') {
+        assert.ok(replaceVersion && trace.destinationVerified);
+        assert.equal(versionMenu, 3);
+        assert.equal(selected, copyId);
+        assert.equal(args.x, 98);
+        assert.deepEqual(args.files, [replacement]);
+        updateSteps.push('upload');
+        versionCount++;
+        return { ...ready(), kind: 'trelio.browser-upload-receipt/v1', files: [{ sizeBytes: bytes.length, sha256: checksum }] };
+      }
       if (op === 'download-attachment') {
         assert.equal(args.temporaryMimeType, null);
+        if (replaceVersion) {
+          assert.equal(url, copied);
+          assert.deepEqual(updateSteps, ['upload']);
+          updateSteps.push('read-back');
+        }
         const content = wrongBytes && url === copied ? Buffer.from('different source bytes') : bytes;
         const filePath = join(directory, `${wrongBytes}-${++downloads}.txt`);
         await writeFile(filePath, content);
@@ -176,7 +209,13 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
     function observe(args = {}) {
       let controls;
       let text = '';
-      if (args.controlMatch) {
+      if (args.controlMatch && replaceVersion) {
+        assert.ok([sourceParent, across].includes(url));
+        assert.equal(args.expectedPageUrl, url);
+        assert.deepEqual(args.controlMatch.requiredSelection, { role: 'row', attribute: 'data-id', value: copyId });
+        assert.ok(args.controlMatch.labels.includes('Copy link'));
+        controls = selected === copyId && !shortcutVersionSource ? [control('button', 'Copy link', 20)] : [];
+      } else if (args.controlMatch) {
         assert.equal(args.expectedPageUrl, url === search.href ? search.href : sourceParent);
         const { role, labels, requiredSelection } = args.controlMatch;
         assert.deepEqual(requiredSelection, { role: 'row', attribute: 'data-id', value: sourceId });
@@ -223,6 +262,14 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
           rowIndex: index + 1, selected: selected === id }));
       } else if ([across, sourceParent, root, search.href].includes(url)) {
         controls = selected ? [control('button', 'Copy link', 20)] : [];
+        if (replaceVersion && selected === copyId && url === sourceParent) {
+          const label = ['More actions', 'File information', 'Manage versions', 'Upload new version'][versionMenu];
+          controls.push(control(versionMenu === 0 || versionMenu === 3 ? 'button' : 'menuitem', label, 95 + versionMenu));
+          if (versionMenu === 3) {
+            const previous = versionCount > 1 ? '\nVersion 1\nOriginal.txt\n11:00\nEditor' : '';
+            text = 'Manage versions\nCurrent version\n' + copyTitle + '\n12:00\nEditor' + previous + '\nClose';
+          }
+        }
         if (url === across) controls.push(control('button', details ? 'Hide details' : 'View details', 40));
         if (url === root && rootListUnavailable) {
           controls.push(control('radio', 'List', 30), control('radio', 'List', 31));
@@ -249,7 +296,7 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
         } : {}),
       };
     }
-    return { identifiers, locationReads, clickCount: () => copyClicks, downloadCount: () => downloads, trace, perform, rows, destinationRows,
+    return { identifiers, locationReads, clickCount: () => copyClicks, downloadCount: () => downloads, trace, updateSteps, perform, rows, destinationRows,
       run: () => executeWorkflow(command, spec, perform, { driveCollectionControls: true, selectedControlMatch: true }) };
   }
   const once = fixture({ lostReply: true });
@@ -274,12 +321,17 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
   const hostUrl = pathToFileURL(join(directory, 'protected-browser.mjs')).href;
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE',
     'EMBEDDED_TEXT', 'EMBEDDED_CONTROL_INPUT', 'EMBEDDED_ITEM_ACTION', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS',
-    'SELECTED_CONTROL_MATCH', 'COPIED_REFERENCE', 'LABELLED_BUTTON', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD'];
+    'SELECTED_CONTROL_MATCH', 'COPIED_REFERENCE', 'LABELLED_BUTTON', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD', 'FILE_UPLOAD_RECEIPT'];
   await writeFile(new URL(hostUrl), markers.map(name =>
     visualHostMarker(name, name === 'TEMPORARY_DOWNLOAD' ? 2 : undefined)).join('\n') + `
     import assert from 'node:assert/strict';
     let perform;
     export function useFixture(value) { perform = value; }
+    export async function readSkillInput(stream) {
+      let text = '';
+      for await (const chunk of stream) text += chunk;
+      return JSON.parse(text);
+    }
     export function runVisualSession({ operation, args, referenceRoutes }) {
       const picker = referenceRoutes.find(route => route.prefix === '/file/d/');
       assert.deepEqual(picker.inputPanelPaths, ['/picker/minpick/main']);
@@ -461,6 +513,54 @@ test('ordinary Drive copy fences the source row and verifies a new ID and bytes 
       assert.ok(scenario.destinationRows.some(([id]) => id === copyId));
       assert.ok(!scenario.rows.some(([id]) => id === copyId));
     }
+  }
+  const update = input => packaged.runEditors(['upload-drive-file-version', '--input-stdin'], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"one-private-account"}',
+    TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl,
+  }, Readable.from([JSON.stringify(input)]));
+  const combined = { fileId: copyId, file_uri: replacement, addParents: acrossId, removeParents: folderId, name: newTitle };
+  const progress = { ...movedFile, versionOutcome: 'verified', sizeBytes: bytes.length, sha256: checksum };
+  for (const options of [{}, { sourceParent: root }, { wrongFolder: true }, { shortcutVersionSource: true },
+    { wrongBytes: true }, { moveBlocked: true }, { wrongPlacement: true }, { renameBlocked: true }]) {
+    const scenario = fixture({ cross: true, existing: true, replaceVersion: true, lostMoveReply: true, ...options });
+    host.useFixture(scenario.perform);
+    const fromRoot = options.sourceParent === root;
+    const input = fromRoot ? { ...combined, removeParents: 'root' } : combined;
+    const result = await update(input);
+    const reference = fromRoot ? { ...progress, sourceFolderUrl: root } : progress;
+    assert.equal(scenario.clickCount(), 0, 'replacement updates the same file without creating a copy');
+    assert.ok(scenario.rows.some(([id]) => id === 'old_drive_copy_01'));
+    assert.ok(scenario.destinationRows.some(([id]) => id === acrossNeighbor));
+    if (options.wrongFolder || options.shortcutVersionSource) {
+      assert.equal(result.outcome, 'not_dispatched', JSON.stringify(result));
+      assert.deepEqual(scenario.updateSteps, []);
+      assert.deepEqual(scenario.trace.names, []);
+    } else if (options.wrongBytes || options.moveBlocked) {
+      assert.equal(result.outcome, options.wrongBytes ? 'unknown' : 'partial', JSON.stringify(result));
+      if (options.moveBlocked) assert.deepEqual(result.reference, { ...reference, name: copyTitle, moveOutcome: 'not_dispatched' });
+      assert.deepEqual(scenario.updateSteps, ['upload', 'read-back']);
+      assert.deepEqual(scenario.trace.names, []);
+    } else {
+      assert.deepEqual(scenario.updateSteps, ['upload', 'read-back', 'move']);
+      assert.deepEqual(scenario.trace.moves, [[copied, acrossId]]);
+      if (options.wrongPlacement || options.renameBlocked) {
+        const moveOutcome = options.wrongPlacement ? 'unknown' : 'verified';
+        assert.equal(result.outcome, options.wrongPlacement ? 'unknown' : 'partial', JSON.stringify(result));
+        assert.deepEqual(result.reference, { ...reference, name: copyTitle, moveOutcome,
+          ...(options.renameBlocked && { targetTitle: newTitle }) });
+        assert.deepEqual(scenario.trace.names, []);
+      } else {
+        assert.deepEqual(result, { schemaVersion: 1, state: 'ready', ...reference,
+          name: newTitle, moveOutcome: 'verified', outcome: 'verified' });
+        assert.ok(scenario.destinationRows.some(([id, name]) => id === copyId && name === newTitle));
+        assert.ok(!scenario.rows.some(([id]) => id === copyId));
+        assert.deepEqual(scenario.trace.names, [newTitle]);
+      }
+    }
+  }
+  host.useFixture(() => assert.fail('conflicting parent locators must fail before Chromium'));
+  for (const invalid of [{ folderUrl: across }, { addParents: null }, { removeParents: null }, { mime_type: 'text/plain' }]) {
+    assert.equal((await update({ ...combined, ...invalid })).code, 'EDITORS_SPEC_INVALID');
   }
 });
 

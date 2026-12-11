@@ -1908,16 +1908,24 @@ export function parseWorkflow(name, raw) {
     return { ...upload, ...(keepSourceFileType ? { keepSourceFileType } : { nativeImport: format }) };
   }
   if (name === 'upload-drive-file-version' && (Object.hasOwn(spec, 'fileId') || Object.hasOwn(spec, 'file_uri'))) {
-    // The version chooser replaces bytes. The name belongs to a separate
-    // native dialog and is applied only after the byte read-back.
-    const { fileId, file_uri: file, folderUrl, name: newTitle, ...extra } = spec;
-    const inactiveFields = ['mime_type', 'addParents', 'removeParents'];
-    if (Object.entries(extra).some(([field, value]) => value !== null || !inactiveFields.includes(field))) {
+    const { fileId, file_uri: file, folderUrl, name: newTitle, mime_type: mime, addParents, removeParents, ...extra } = spec;
+    if (Object.keys(extra).length || mime != null) {
       throw new EditorFailure('EDITORS_SPEC_INVALID');
     }
     const link = typeof fileId === 'string' && !nativeFileId.test(fileId) ? driveOrEditorLink(fileId) : undefined;
-    spec = { url: link?.navigationUrl ?? link?.url ?? fileId, file, ...(folderUrl === undefined ? {} : { folderUrl }),
+    spec = { url: link?.navigationUrl ?? link?.url ?? fileId, file,
       ...(newTitle == null ? {} : { newTitle }) };
+    if (addParents != null || removeParents != null) {
+      // The version chooser and move picker operate on the same initial
+      // parent. Reject conflicting folder locators before any browser input.
+      const { sourceFolder, destinationFolder } = parseWorkflow('move-drive-file', JSON.stringify({ fileId, addParents, removeParents }));
+      if (folderUrl !== undefined && (typeof folderUrl !== 'string' || copyFolderAddress(folderUrl).url !== sourceFolder.url)) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      const upload = parseWorkflow(name, JSON.stringify(spec));
+      return { ...upload, folder: sourceFolder, sourceFolder, destinationFolder };
+    }
+    if (folderUrl !== undefined) spec.folderUrl = folderUrl;
   }
   if (name === 'copy-file' && ['new_title', 'parent_folder'].some(key => Object.hasOwn(spec, key))) {
     const { url, new_title: title, parent_folder: parent, sourceFolderUrl, ...extra } = spec;
@@ -3769,12 +3777,13 @@ async function renameAfterDriveMutation(editor, result, newTitle, reference, { v
   }
 }
 
-async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination, { verifyNewCopyParent = false } = {}) {
+async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDestination,
+  { verifyNewCopyParent = false, requireNativeRows = false } = {}) {
   const result = { outcome: 'verified', kind: initial.kind, id: spec.id, url: initial.url, name: initial.name,
     sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
   const originalFolder = new Editor(editor.perform, spec.sourceFolder, editor.platform);
   originalFolder.sessionId = editor.sessionId;
-  if (!await findDriveChild(originalFolder, { id: spec.id }, initial.name)) {
+  if (!await findDriveChild(originalFolder, { id: spec.id }, initial.name, { requireNativeRow: requireNativeRows })) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_move_source');
   }
   if (spec.sourceFolder.id === spec.destinationFolder.id) return { ...result, outcome: 'unchanged' };
@@ -3828,11 +3837,13 @@ async function moveDriveFileFromVerifiedSource(editor, spec, initial, preparedDe
       if (performance.now() >= until) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
       await delay(250);
     }
-    const placed = await findDriveChild(destination, { id: spec.id }, initial.name, { requireNativeRow: verifyNewCopyParent });
+    const placed = await findDriveChild(destination, { id: spec.id }, initial.name,
+      { requireNativeRow: verifyNewCopyParent || requireNativeRows });
     // A freshly created Drive file has one parent. A signed native row ID
     // in the exact destination proves that parent and excludes shortcuts
     // whose Copy link would otherwise resolve to the file still in My Drive.
-    if (placed && (verifyNewCopyParent || !await findDriveChild(originalFolder, { id: spec.id }, initial.name))) return result;
+    if (placed && (verifyNewCopyParent || !await findDriveChild(originalFolder, { id: spec.id }, initial.name,
+      { requireNativeRow: requireNativeRows }))) return result;
   } catch (error) {
     if (error.browser?.reason === 'panel_input_not_dispatched') throw error;
     throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error instanceof EditorFailure ? error.browser : undefined);
@@ -9003,14 +9014,14 @@ async function inlineDriveFile(editor, receipt, { opaqueText = false } = {}) {
     sizeBytes: bytes.length, sha256: receipt.sha256, dataBase64: bytes.toString('base64') };
 }
 
-async function selectDriveFileForAction(editor, initial) {
+async function selectDriveFileForAction(editor, initial, requireNativeRow = false) {
   editor.stage = 'drive_file_lookup';
   const opened = editor.verifyTitle(initial ? editor.verifyTarget(initial) : await editor.reopen());
   const name = visibleEditorTitle(opened.title, 'drive-file');
-  return { list: await selectDriveFileByName(editor, name, 'drive-file'), name };
+  return { list: await selectDriveFileByName(editor, name, 'drive-file', requireNativeRow), name };
 }
 
-async function selectDriveFileByName(editor, name, kind) {
+async function selectDriveFileByName(editor, name, kind, requireNativeRow = false) {
   editor.stage = 'drive_file_lookup';
   if (!name) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   // The viewer supplies a name for searching, not an identity. Files with
@@ -9027,7 +9038,8 @@ async function selectDriveFileByName(editor, name, kind) {
     for (const row of page.items) {
       if (row.name !== name) continue;
       const selected = await driveRowReference(list, name, row.rowIndex, page.rowCount);
-      if ((selected.kind === kind || selected.kind === 'drive-file') && selected.id === editor.spec.id) return list;
+      if ((selected.kind === kind || selected.kind === 'drive-file') && selected.id === editor.spec.id
+        && (!requireNativeRow || await matchSelectedDriveControl(list, selected.id, 'button', UI.driveCopyLink))) return list;
     }
     cursor = page.nextCursor;
   } while (cursor);
@@ -9250,8 +9262,8 @@ function driveVersionItems(body) {
   return result.length ? result : null;
 }
 
-async function openDriveFileVersionPanel(editor, initial) {
-  const { list, name } = await selectDriveFileForAction(editor, initial);
+async function openDriveFileVersionPanel(editor, initial, requireNativeRow = false) {
+  const { list, name } = await selectDriveFileForAction(editor, initial, requireNativeRow);
   list.stage = 'drive_file_versions';
   await list.click(await list.localized(driveFileVersionControls.more, 'button'));
   await list.click(await list.localized(driveFileVersionControls.info, 'menuitem'));
@@ -9378,7 +9390,12 @@ async function fetchDriveFileVersion(editor, spec) {
 }
 
 async function uploadDriveFileVersion(editor, spec) {
-  const { list, name } = await openDriveFileVersionPanel(editor);
+  const moveRequested = Boolean(spec.destinationFolder);
+  // Verify a different destination before committing the new version. The
+  // exact source is then checked by selecting its native row for the upload.
+  const destination = moveRequested && spec.sourceFolder.id !== spec.destinationFolder.id
+    ? await prepareDriveMoveDestination(editor, spec.destinationFolder) : undefined;
+  const { list, name } = await openDriveFileVersionPanel(editor, undefined, moveRequested);
   const before = await waitForDriveVersions(list, name);
   const count = before.versions.length;
   const choices = before.frame.controls.filter(control => control.role === 'button' && driveFileVersionControls.upload.includes(control.label));
@@ -9418,6 +9435,22 @@ async function uploadDriveFileVersion(editor, spec) {
   } catch (error) { throw unknown(list.stage, error.browser); }
   if (saved.sha256 !== expected.sha256 || saved.sizeBytes !== expected.sizeBytes) throw unknown(list.stage);
   const reference = { kind: 'drive-file', id: spec.id, name, url: spec.url, sizeBytes: saved.sizeBytes, sha256: saved.sha256 };
+  if (moveRequested) {
+    const progress = { ...reference, versionOutcome: 'verified',
+      sourceFolderUrl: spec.sourceFolder.url, destinationFolderUrl: spec.destinationFolder.url };
+    let moved;
+    try {
+      // A folder may change while Google saves the version. The move path
+      // checks membership again before the picker and reconciles each parent.
+      moved = await moveDriveFileFromVerifiedSource(editor, spec, reference, destination, { requireNativeRows: true });
+    } catch (error) {
+      const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage, 'unknown');
+      throw Object.assign(new EditorFailure(cause.code, cause.stage, cause.outcome === 'not_dispatched' ? 'partial' : cause.outcome, cause.browser),
+        { reference: { ...progress, moveOutcome: cause.outcome } });
+    }
+    const completed = { ...progress, moveOutcome: moved.outcome };
+    return renameAfterDriveMutation(editor, { ...completed, outcome: 'verified' }, spec.newTitle, completed);
+  }
   // Keep the original file ID and the confirmed bytes in the receipt even
   // if the subsequent title change is rejected by Drive.
   return renameAfterDriveMutation(editor, { ...reference, outcome: 'verified' }, spec.newTitle,
