@@ -1,7 +1,0 @@
-{
-  "schemaVersion": 1,
-  "companySetup": false,
-  "personalAccount": "required",
-  "authorization": "browser",
-  "connectionLabel": "Аккаунт Google в отдельном браузере Трелио"
-}

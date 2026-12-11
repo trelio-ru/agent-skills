@@ -1,4 +1,0 @@
-interface:
-  display_name: "Google Chat и чат в Gmail"
-  short_description: "Чтение чата в браузере Трелио"
-  default_prompt: "Читай Google Chat через выбранный аккаунт этого навыка и сверяй состояние входа."

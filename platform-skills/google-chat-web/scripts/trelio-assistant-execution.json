@@ -1,6 +1,0 @@
-{
-  "schemaVersion": 3,
-  "taskCommands": [["commands"], ["status"], ["wait"], ["close"], ["open-chat"], ["open-gmail-chat"], ["read-chat"], ["read-gmail-chat"]],
-  "deniedOptions": [],
-  "readOnlyCommands": [["commands"], ["status"], ["wait"], ["close"], ["open-chat"], ["open-gmail-chat"], ["read-chat"], ["read-gmail-chat"]]
-}
