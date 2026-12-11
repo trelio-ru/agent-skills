@@ -15,17 +15,15 @@ metadata:
 До работы полностью прочитай все части `guides` по порядку. Гость использует `guides --local-guest`.
 Если часть недоступна, обрезана или пропущена, перечитай её. Команды — `commands`.
 
-`read-document --spec` с `url`, `tabId?` и `--local-guest`. Явно выбранный аккаунт
-используй сразу. `document_id`/`document_url` — все вкладки, с `tab_id` — одна.
-`read-document-section` добавляет `offset: nextOffset` и `limit`.
-`get-document` — `document_id`/`document_url` и `fields` (`title,documentId`,
-`tabs(tabProperties(tabId))` или маска тела с `paragraphStyle`).
-При сбое обхода или выгрузки сверь ID и порядок всех вкладок по `read-text`
-и снимку раскрытой панели (`show-document-tabs`). При `document_tab_inventory`
-`reference.url` указывает лишь на текущую вкладку. Читай её по
-`documentReference` с `?tab=`, укажи `current`.
-Без TXT листай через `view: "next"` или `"previous"`.
-Закрой гостя через `close --local-guest` до проверки аккаунтов или в конце чтения.
+`read-document --spec`: `url`, `tabId?`, `--local-guest` или выбранный аккаунт.
+`document_id`/`document_url` — все вкладки, с `tab_id` — одна.
+`read-document-section`: `offset: nextOffset`, `limit`.
+`get-document`: тот же ID/URL, `fields` (`title,documentId`,
+`tabs(tabProperties(tabId))`, маска тела с `paragraphStyle`).
+При сбое сверь ID и порядок вкладок по `show-document-tabs`, `read-text` и снимку.
+`document_tab_inventory`: читай `documentReference` с `?tab=`, `view: "current"`.
+Без TXT листай `view: "next"`/`"previous"`. До проверки аккаунтов или
+после чтения — `close --local-guest`.
 
 Открытая папка — `read-drive-folder`, презентация — `read-presentation`.
 Начни с `--local-guest` и точного `spec.url`. Поиск Диска требует личного аккаунта.
@@ -69,6 +67,9 @@ metadata:
   `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
   С `document_id`/`document_url` — `tables` (ID вкладок по `includeTabIds`) и `text`
   (`paragraphs` с `tabId` и границами UTF-16, курсор по абзацам).
+  Если `includeTabIds` отклонён, сверь ID по панели и адресам. Читай `tables`
+  по `tab_id` до `nextOffset: null`, сверяя `tabId` и `url`.
+  Общим чтением сверь структуру и текст.
   `title` и `isListItem` — при наличии данных.
   Абзац DOCX — `paragraph`/`exportedIndexWithin`, нативный — `index_within`.
   `find-exported-document-range` — `search`, `instance`, `nativeIndices`.
