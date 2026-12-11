@@ -170,10 +170,11 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   const host = await import(hostUrl);
   const first = docUrl + '?tab=t.0', nested = docUrl + '?tab=t.nested';
   const makeBrowser = async ({ collapsed = false, wrongSelection = false, reorder = false, foreign = false, notice = false,
-    firstText = 'A😀\nOne', nestedText = '😀\nOther' } = {}) => {
+    firstText = 'A😀\nOne', nestedText = '😀\nOther', withTables = false } = {}) => {
     const fixtures = new Map(await Promise.all([[first, firstText], [nested, nestedText]].map(async ([url, initial]) => [
       url, await docsFixture(t, { initial, targetReference: url, openedReference: url, internalText: true,
-        exportDocx: value => plainWordFixture(value) }),
+        exportDocx: value => plainWordFixture(value, withTables
+          ? '<w:tbl><w:tr><w:tc><w:p>' + wordRunFixture(value) + '</w:p></w:tc></w:tr></w:tbl>' : '') }),
     ])));
     let active = first, reads = 0, dismissals = 0;
     const nav = [];
@@ -237,6 +238,57 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   assert.equal(browser.reads(), 1);
   assert.equal(browser.dismissals(), 1);
   assert.deepEqual(browser.states().map(state => state.exports), [0, 0]);
+
+  const tableView = { view: 'tables', includeTabIds: true };
+  const tables = { withTables: true, firstText: 'First table', nestedText: 'Nested table' };
+  const table = (tabId, url, tableNumber, text) => ({
+    kind: 'table', tabId, url, tableNumber, rows: [[{ column: 1, columnSpan: 1, text }]],
+  });
+  browser = await makeBrowser(tables);
+  const tableList = await run('read-document-structure', tableView);
+  assert.equal(tableList.documentTabScope, 'all');
+  assert.equal(tableList.url, docUrl);
+  assert.deepEqual(tableList.items, [table('t.0', first, 1, tables.firstText), table('t.nested', nested, 2, tables.nestedText)]);
+  assert.equal(tableList.nextOffset, null);
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+  assert.deepEqual(browser.states().map(state => [state.exports, state.writes]), [[1, 0], [1, 0]]);
+  assert.equal(browser.reads(), 2);
+
+  browser = await makeBrowser(tables);
+  const oneTabTables = await run('read-document-structure', { ...tableView, tab_id: 't.nested' });
+  assert.equal(oneTabTables.documentTabScope, 'current');
+  assert.equal(oneTabTables.tabId, 't.nested');
+  assert.deepEqual(oneTabTables.items, [table('t.nested', nested, 1, tables.nestedText)]);
+  assert.deepEqual(browser.states().map(state => state.exports), [0, 1]);
+  assert.equal(browser.reads(), 0, 'an exact tab does not need all-tab inventory');
+
+  const largeTables = { withTables: true, firstText: 'a'.repeat(7100), nestedText: 'b'.repeat(7100) };
+  browser = await makeBrowser(largeTables);
+  const tablesPage = await run('read-document-structure', tableView);
+  assert.deepEqual(tablesPage.items, [table('t.0', first, 1, largeTables.firstText)]);
+  assert.equal(tablesPage.nextOffset, 1);
+  browser = await makeBrowser(largeTables);
+  const lastTable = await run('read-document-structure', { ...tableView, offset: tablesPage.nextOffset });
+  assert.deepEqual(lastTable.items, [table('t.nested', nested, 2, largeTables.nestedText)]);
+  assert.equal(lastTable.nextOffset, null);
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+
+  for (const [options, code] of [
+    [{ collapsed: true }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ reorder: true }, 'EDITORS_TARGET_UNVERIFIED'],
+    [{ foreign: true }, 'EDITORS_TARGET_UNVERIFIED'],
+  ]) {
+    browser = await makeBrowser({ ...tables, ...options });
+    const result = await run('read-document-structure', tableView);
+    assert.equal(result.code, code);
+    assert.ok(!Object.hasOwn(result, 'items'));
+    if (options.collapsed) assert.deepEqual(browser.states().map(state => state.exports), [0, 0]);
+  }
+  browser = await makeBrowser(tables);
+  for (const options of [{ ...tableView, includeTabIds: 'true' }, { ...tableView, view: 'text' }]) {
+    assert.equal((await run('read-document-structure', options)).code, 'EDITORS_SPEC_INVALID');
+  }
+  assert.deepEqual(browser.nav, []);
 
   browser = await makeBrowser();
   const scopedBody = 'tabs(tabProperties/tabId,documentTab/body/content/endIndex)';
