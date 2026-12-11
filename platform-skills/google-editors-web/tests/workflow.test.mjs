@@ -5580,6 +5580,7 @@ test('Drive rows keep duplicate names and resolve only the freshly selected posi
 test('Drive pages cross overlapping viewports and reject a changed ordered prefix or a missing row', async () => {
   const command = 'list-drive-folder-page';
   let position = 0, selected = 0, sessionId = 'private', prefixName = 'Duplicate', omit = false;
+  let dateHeading = 'Дата изменения';
   const names = ['Duplicate', prefixName, 'Third', 'Fourth', 'Fifth', 'Sixth'];
   const refs = names.map((_, index) => index === 5 ? docUrl : `https://drive.google.com/file/d/synthetic_drive_row_${index}/view`);
   const captures = [];
@@ -5592,7 +5593,7 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
         x: 10, y: (index + 1) * 10, selected: selected === index + 1,
         ...(args.controlView === 'row-details' ? { cells: [
           { column: 2, label: 'Owner', value: index === 0 ? 'First owner' : 'Second owner' },
-          { column: 3, label: 'Дата изменения', value: '12 дек.' },
+          { column: 3, label: dateHeading, value: dateHeading === 'Дата изменения' ? '12 дек.' : ['13:51', '13:43'][index] ?? '—' },
           { column: 4, label: 'File size', value: index === 0 ? '7 B' : '1 KB' },
           { column: 5, label: 'Unrecognized', value: 'not a file property' },
         ].filter(cell => !args.omitOwnerColumn || cell.label !== 'Owner') } : {}) }))
@@ -5649,6 +5650,18 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
     { url: refs[0], ownerDisplay: 'First owner', modifiedDisplay: '12 дек.', sizeDisplay: '7 B', sizeBytes: 7 },
     { url: refs[1], ownerDisplay: 'Second owner', modifiedDisplay: '12 дек.', sizeDisplay: '1 KB' },
   ]);
+  // The folder's sort menu changes the meaning of the same column. A
+  // personal edit time is neither a view nor the last edit by any author.
+  const viewed = ['13:51', '13:43', undefined], unknown = [undefined, undefined, undefined];
+  for (const [heading, expected] of [
+    ['Дата просмотра мной', viewed], ['Last opened by me', viewed],
+    ['Дата изменения мной', unknown], ['Last modified by me', unknown], ['', unknown],
+  ]) {
+    dateHeading = heading;
+    const page = await run({ limit: 3, includeDetails: true });
+    assert.deepEqual(page.items.map(({ properties }) => properties.openedDisplay), expected, dateHeading);
+    assert.ok(page.items.every(({ properties }) => !Object.hasOwn(properties, 'modifiedDisplay')), dateHeading);
+  }
   prefixName = 'Moved';
   await assert.rejects(run({ cursor: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
   prefixName = 'Duplicate';

@@ -34,6 +34,8 @@
 `list-drive-folder {url,top_k?}` копирует ссылки по одной, обычно 20, максимум 100.
 Для `list-drive-folder-page {url,page_size,page_token}` передай `next_page_token`
 или `nextCursor` обзора той же папки и сессии, сначала `null`.
+«Дата просмотра мной» даёт `properties.openedDisplay` только в пределах папки.
+После сверки верни исходную сортировку. Прочерк не доказывает отсутствие просмотра.
 
 `resolve-drive-folder-item {url,name,rowIndex}` даёт ссылку строки.
 Если известен ID, замени `rowIndex` на `fileId`. Только в этом режиме

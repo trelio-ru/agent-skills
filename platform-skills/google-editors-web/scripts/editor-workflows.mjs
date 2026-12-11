@@ -2983,6 +2983,10 @@ function addExactDriveSize(properties) {
 const driveListPropertyNames = {
   ...drivePropertyNames,
   'Дата изменения': 'modifiedDisplay', 'Date modified': 'modifiedDisplay', 'Last modified': 'modifiedDisplay',
+  // Drive reuses the date column for the selected sort field. Only a
+  // labelled personal view identifies an opening. An unlabelled clock
+  // in Recent or a personal modification date cannot establish one.
+  'Дата просмотра мной': 'openedDisplay', 'Last opened by me': 'openedDisplay',
   'Размер файла': 'sizeDisplay', 'File size': 'sizeDisplay',
 };
 
