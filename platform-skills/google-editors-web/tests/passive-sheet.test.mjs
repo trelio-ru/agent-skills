@@ -152,6 +152,7 @@ test('row search scans the whole rectangle and projects cells in requested order
     includedHeaderRow: 2, matchingRows: 2, rows: [
       { row: 2, values: ['Примечание','Код'] }, { row: 3, values: ['A,B\r\nC','001'] },
     ],
+    truncated: true, truncated_rows: true, truncated_row_count: 1,
     next_page: { sheet_name: base.sheet_name, range: 'B902:D902', header_row: 2 },
   });
   assert.equal(browser.received(), 1);
@@ -194,13 +195,28 @@ test('row search pages at UTF-8 boundaries without splitting or replaying a matc
     sheetBrowser({ ...normal, csvText: text }).perform);
   const page = await read(base);
   assert.equal(page.matchingRows, 3);
+  assert.equal(page.truncated_rows, true);
+  assert.equal(page.truncated_row_count, 2);
+  assert.equal(page.truncated_columns, undefined);
   assert.deepEqual(page.rows, [{ row: 1, values: [content] }]);
   assert.deepEqual(page.next_page, { sheet_name: null, range: 'A3:B6', header_row: null });
   assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 14_000);
   const next = await read({ ...base, ...page.next_page });
   assert.deepEqual(next.rows, [{ row: 3, values: [content] }, { row: 5, values: ['last'] }]);
+  assert.equal(next.truncated, undefined);
   assert.equal(next.next_page, null);
   assert.equal((await read(base, 'no matches')).next_page, null);
+  // Fit two rows exactly, counting the outstanding third match and cursor.
+  // One extra byte must move the entire second row to the next page.
+  const boundary = { ...base, max_matching_rows: 2 };
+  const sample = value => read(boundary, `needle,a\nneedle,${value}\nneedle,last\n`);
+  const room = 14_000 - Buffer.byteLength(JSON.stringify(await sample('')));
+  const fitting = await sample('x'.repeat(room));
+  assert.equal(Buffer.byteLength(JSON.stringify(fitting)), 14_000);
+  assert.equal(fitting.truncated_row_count, 1);
+  const overflow = await sample('x'.repeat(room + 1));
+  assert.equal(overflow.truncated_row_count, 2);
+  assert.equal(overflow.next_page.range, 'A2:B6');
   // Never return an empty page pointing back at the row that cannot fit.
   await assert.rejects(read(base, 'needle,' + content.repeat(2)), /EDITORS_RESULT_TOO_LARGE/);
 });
@@ -247,8 +263,13 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   const markers = ['PRESENTATION','SEMANTIC_CONTROLS','FORM_CHECKS','ATTACHMENT_REDIRECT','EMBEDDED_PICKER','DOCUMENT_REFERENCE']
     .map(name => visualHostMarker(name)).join('\n');
   const oldHost = join(directory,'old.mjs'), host = join(directory,'host.mjs');
+  // CW is column 101. The only matches in these rows are just beyond
+  // the default projection. Their contents must stay out of a capped page.
   const searchFixture = { ...normal, csvText: csv
-    + 'outside needle,before\nfirst Needle,first\nother,middle\nsecond needle,second\nlast,none\noutside needle,after\n' };
+    + 'outside needle,before\nfirst Needle,first\nother,middle\nsecond needle,second\nlast,none\noutside needle,after\n'
+    + 'code' + ','.repeat(100) + 'details\n'
+    + '001' + ','.repeat(100) + 'hidden-hit-one\n'
+    + '002' + ','.repeat(100) + 'hidden-hit-two\n' };
   await writeFile(oldHost, markers + "\nexport function runVisualSession(){throw Error('old host should receive no operation')}");
   await writeFile(host, markers + "\nexport const VISUAL_INLINE_TEXT_API='trelio.browser-inline-text/v1';\n" + sheetBrowser.toString()
     + '\nexport const runVisualSession=({operation,args})=>browser.perform(operation,args);\nconst browser=sheetBrowser(' + JSON.stringify(searchFixture) + ');');
@@ -264,6 +285,34 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   assert.equal(searchOutput.state, 'ready');
   assert.deepEqual(searchOutput.rows, [{ row: 2, values: ['12,4'] }]);
   assert.ok(!JSON.stringify(searchOutput).includes(searchInput.query));
+  const wide = options => runEditors(search, { ...env(host), TRELIO_BROWSER_SESSION_MODULE_URL: pathToFileURL(inputModule).href },
+    { spreadsheet_url: url, range: 'A10:CW12', query: 'hidden-hit', include_header_row: true, header_row: 10, ...options });
+  const limited = await wide({ max_matching_rows: 1 });
+  assert.deepEqual(limited.rows.map(entry => [entry.row, entry.values[0], entry.values.length]),
+    [[10, 'code', 100], [11, '001', 100]]);
+  assert.equal(limited.truncated, true);
+  assert.equal(limited.truncated_columns, true);
+  assert.equal(limited.truncated_column_count, 1);
+  assert.equal(limited.truncated_rows, true);
+  assert.equal(limited.truncated_row_count, 1);
+  assert.equal(limited.matchingRows, 2);
+  assert.equal(limited.columns.at(-1), 'CV');
+  assert.ok(!JSON.stringify(limited).includes('hidden-hit'));
+  assert.deepEqual(limited.next_page, { sheet_name: null, header_row: 10, range: 'A12:CW12' });
+  const tail = await wide({ ...limited.next_page, max_columns: 2 });
+  assert.deepEqual(tail.rows, [{ row: 12, values: ['002', ''] }]);
+  assert.equal(tail.next_page, null);
+  assert.equal(tail.truncated, true);
+  assert.equal(tail.truncated_column_count, 99);
+  assert.equal(tail.truncated_rows, undefined);
+  for (const selection of [{ return_columns: ['CW','A'] }, { column_numbers: [101,1] }]) {
+    const selected = await wide({ ...selection, max_columns: 1 });
+    assert.deepEqual(selected.columns, ['CW', 'A']);
+    assert.deepEqual(selected.rows.map(entry => entry.values),
+      [['details','code'], ['hidden-hit-one','001'], ['hidden-hit-two','002']]);
+    assert.equal(selected.truncated, undefined);
+    assert.equal(selected.truncated_columns, undefined);
+  }
   const first = { row: 5, values: ['first'] }, second = { row: 7, values: ['second'] };
   for (const [options, includedHeaderRow, matchingRows, rows] of [
     [{ include_header_row: true }, null, 2, [first, second]],

@@ -1387,7 +1387,10 @@ function parseSheetSearchSpec(spec) {
     projection = Array.from({ length: Math.min(width, maxColumns) }, (_, index) => index);
   }
   if (projection.some(index => index < 0 || index >= width)) throw new EditorFailure('EDITORS_RANGE_INVALID');
-  return { ...link, sheet, range, bounds, query, headerRow, includeHeader, maxMatches, projection,
+  // Only max_columns drops requested output. A caller selecting columns
+  // explicitly has already specified the complete projection, in order.
+  const omittedColumns = letters == null && offsets == null ? width - projection.length : 0;
+  return { ...link, sheet, range, bounds, query, headerRow, includeHeader, maxMatches, projection, omittedColumns,
     columns: projection.map(index => lettersForColumn(startColumn + index)) };
 }
 
@@ -7420,29 +7423,43 @@ async function searchSheetRows(editor, spec) {
     ? spec.headerRow : null;
   const rows = includedHeaderRow === null ? [] : [project(includedHeaderRow)];
   const result = { url: editor.url, sheet, range: spec.range, representation: 'displayed_values', columns: spec.columns,
-    includedHeaderRow, matchingRows: matches.length, rows, next_page: null };
+    includedHeaderRow, matchingRows: matches.length, rows };
   // Keep the original column bounds and resolved header, including null.
   // Recomputing the default header on the next page would skip its first hit.
   // A gid-only URL already pins the tab and needs no extra workbook export.
   const sheetName = sheet === null ? null : `'${sheet.replaceAll("'", "''")}'`;
+  // A row can match only in an omitted column. The row cursor cannot
+  // recover that value, so report both limits independently, including
+  // on the final page. The header never counts as a returned match.
+  const pageInfo = returned => {
+    const remaining = matches.length - returned;
+    return {
+      ...(remaining || spec.omittedColumns ? { truncated: true } : {}),
+      ...(spec.omittedColumns && { truncated_columns: true, truncated_column_count: spec.omittedColumns }),
+      ...(remaining && { truncated_rows: true, truncated_row_count: remaining }),
+      next_page: remaining ? { sheet_name: sheetName, header_row: spec.headerRow,
+        range: sheetBatchRange({ ...spec.bounds, startRow: matches[returned] }) } : null,
+    };
+  };
   const size = value => Buffer.byteLength(JSON.stringify(value));
-  let bytes = size(result);
-  if (bytes > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
+  let info = pageInfo(0);
+  // Merging two nonempty JSON objects replaces "}{" with a comma.
+  // Count row bytes once and price the exact cursor and flags for each
+  // candidate page before accepting its last whole row.
+  let bytes = size(result) - 1;
+  if (!matches.length && bytes + size(info) > exportPageBytes) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
   for (let i = 0; i < matches.length && i < spec.maxMatches; i++) {
     const item = project(matches[i]);
-    const next = i + 1 === matches.length ? null : { sheet_name: sheetName, header_row: spec.headerRow,
-      range: sheetBatchRange({ ...spec.bounds, startRow: matches[i + 1] }) };
-    // Account for the replacement cursor and the array separator. Commit both
-    // fields together, or keep the cursor pointing at this entire omitted row.
-    bytes += size(item) + (rows.length ? 1 : 0) + size(next) - size(result.next_page);
-    if (bytes > 14_000) {
+    const next = pageInfo(i + 1);
+    bytes += size(item) + (rows.length ? 1 : 0);
+    if (bytes + size(next) > exportPageBytes) {
       if (!i) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
       break;
     }
     rows.push(item);
-    result.next_page = next;
+    info = next;
   }
-  return result;
+  return { ...result, ...info };
 }
 
 async function exportFile(editor, pdfFormDownload) {

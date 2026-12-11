@@ -136,8 +136,9 @@ JSON передавай в `parameters.skillInput`. В `arguments` — кома�
   `insertDimension`, `appendDimension` (`ROWS`/`COLUMNS`), `addSheet`, `updateSheetProperties` (`title`, `hidden`, закрепление), `updateSpreadsheetProperties.title`,
   `mergeCells`, `unmergeCells`.
   Формулы и литералы совместимы. `start` сохраняет пропуски, `range` очищает.
-- `search-sheet-rows` — повторяй запрос с полями из `next_page`, включая
+- `search-sheet-rows` — повторяй запрос с полями `next_page`, включая
   `header_row`, пока `next_page` не станет `null`.
+  При `truncated_columns` запроси нужные столбцы через `return_columns`.
 - `replace-document-text-batch` — `replacements` или `requests` с
   `replaceAllText` либо позиционными `insertText`/`deleteContentRange` одной вкладки.
   Вставка в начале непустого абзаца требует проверяемого стиля.
