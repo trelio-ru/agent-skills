@@ -1451,6 +1451,8 @@ reference сверяет файл целиком. Позиция слайда и
 `read-presentation-text` принимает `presentation_id` или `presentation_url` и
 возвращает текст всех слайдов с нативными ID в порядке презентации. Якорь
 сверяет открытый слайд. `nextOffset` считает слайды.
+С `includeSlideIds: false` возвращай весь текст по позициям одного PPTX.
+Якорь и ID презентации по-прежнему сверяются браузером.
 Маска `fields` для `read-presentation-structure` берёт `presentationId` и
 видимое имя из проверки файла, ID страниц из ленты, `pageSize` из PPTX.
 Для `slides.slideProperties.isSkipped` связывай `show` из штатного PPTX

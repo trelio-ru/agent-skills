@@ -4807,10 +4807,10 @@ test('connector presentation tables, outline and text read the whole deck from a
     + `<a:graphic><a:graphicData><a:tbl><a:tblGrid><a:gridCol w="${width}"/></a:tblGrid><a:tr h="60">`
     + `<a:tc><a:txBody><a:p><a:r><a:t>${body}</a:t></a:r></a:p></a:txBody></a:tc>`
     + '</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>';
-  const deckBytes = (body, firstSlide = slide(-15, 75, body)) => fixtureArchive({
+  const deckBytes = (body, firstSlide = slide(-15, 75, body), latePart = 'slide1.xml') => fixtureArchive({
     'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="early"/><p:sldId r:id="late"/></p:sldIdLst></p:presentation>',
     'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
-      + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
+      + `<Relationship Id="late" Type="ooxml/slide" Target="slides/${latePart}"/></Relationships>`,
     'ppt/slides/slide2.xml': firstSlide,
     'ppt/slides/slide1.xml': slide(90, 120, body),
   });
@@ -5071,7 +5071,8 @@ test('connector presentation tables, outline and text read the whole deck from a
   assert.equal((await runText(fixture({ bytes: oversized }), input)).code, 'EDITORS_RESULT_TOO_LARGE');
   const parseText = spec => parseCommand([textCommand, '--spec', JSON.stringify(spec)]);
   for (const invalid of [{}, { presentation_url: null }, { presentation_id: [] }, { ...input, offset: -1 },
-    { ...input, presentation_id: 'synthetic_other_deck' }, { ...input, slide_object_id: 'second' }]) {
+    { ...input, presentation_id: 'synthetic_other_deck' }, { ...input, slide_object_id: 'second' },
+    { ...input, includeSlideIds: null }, { ...input, includeSlideIds: 'false' }]) {
     assert.throws(() => parseText(invalid), /^Error: EDITORS_(?:SPEC|TARGET)_INVALID$/u);
   }
   const both = fixture();
@@ -5085,6 +5086,26 @@ test('connector presentation tables, outline and text read the whole deck from a
     { ...firstText, slides: [{ objectId: 'second', slideNumber: 2, text: expectedText }], nextOffset: null });
   assert.deepEqual(raw.navigated, [presentationUrl]);
   assert.equal((await runText(fixture({ changeOrder: true }), input)).code, 'EDITORS_EXPORT_UNVERIFIED');
+
+  // A verified slide URL still pins the source during export. The PPTX
+  // supplies the full deck, even when the viewer cannot expose its strip.
+  const positions = { ...input, includeSlideIds: false };
+  const withoutStrip = fixture({ virtualized: true });
+  assert.deepEqual(await runText(withoutStrip, positions), {
+    ...firstText, slides: [{ slideNumber: 1, text: expectedText }],
+  });
+  assert.deepEqual(withoutStrip.navigated, [input.presentation_url]);
+  assert.deepEqual(withoutStrip.offsets, []);
+  assert.deepEqual(withoutStrip.wheels, []);
+  assert.equal(withoutStrip.downloads(), 1);
+  assert.deepEqual(await runText(fixture({ virtualized: true }), { ...positions, offset: firstText.nextOffset }),
+    { ...firstText, slides: [{ slideNumber: 2, text: expectedText }], nextOffset: null });
+  const wrongPinnedSlide = fixture({ selectedReference: firstUrl });
+  assert.equal((await runText(wrongPinnedSlide, positions)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal(wrongPinnedSlide.downloads(), 0);
+  assert.equal((await runText(fixture({ bytes: oversized }), positions)).code, 'EDITORS_RESULT_TOO_LARGE');
+  const repeatedPart = fixture({ bytes: deckBytes(text, undefined, 'slide2.xml') });
+  assert.equal((await runText(repeatedPart, positions)).code, 'EDITORS_OFFICE_EXPORT_INVALID');
 });
 
 test('connector presentation fields return only projected evidence from the exact file and native filmstrip', async t => {

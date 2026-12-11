@@ -2139,7 +2139,11 @@ export function exportedPresentationPages(archive, expectedCount) {
 
 export function* exportedPresentationStructure(archive, slide = undefined, view = 'slides', expectedCount) {
   const read = openOfficeParts(archive);
-  for (const { slide: position, file } of presentationSlideParts(read, slide, expectedCount)) {
+  // Whole-deck text uses the presentation's sequence of distinct parts,
+  // even when a caller does not ask the browser for native slide IDs.
+  const parts = view === 'text' && slide === undefined
+    ? completePresentationParts(read, expectedCount) : presentationSlideParts(read, slide, expectedCount);
+  for (const { slide: position, file } of parts) {
     const xml = read(file);
     if (view === 'table-cells') {
       for (const table of drawingTables(xml, undefined, { flatCells: true })) {

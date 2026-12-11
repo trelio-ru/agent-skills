@@ -76,8 +76,8 @@ PNG. Продолжение по `offset`. Слайд сверяй визуал�
 заголовками, числом объектов и таблиц. Крупный текст может быть опущен.
 Для привязки комментария открой точную карточку, сверь ID слайда
 по ссылке и ту же ветку с фильтром «Этот слайд».
-`read-presentation-text {presentation_id?, presentation_url?}` — весь текст
-с ID слайдов, страницы по `nextOffset`.
+`read-presentation-text` — `presentation_id`/`presentation_url`, курсор `nextOffset`.
+`includeSlideIds: false` — текст с номерами из PPTX без ID слайдов.
 `read-presentation-structure` принимает `presentation_id` или `presentation_url`
 и `fields: "presentationId,title,pageSize,slides(objectId,pageType)"`.
 Маска `slides(objectId,slideProperties(isSkipped))` читает пропуск из PPTX.
