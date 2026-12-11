@@ -4,35 +4,29 @@
 `includeSlideIds` сверяет ссылки по ленте и PPTX.
 `tables` даёт геометрию EMU и ID PPTX.
 
-Для надписи в Slides сверь `slideId` и `elements` до записи. Открой
-«Вставка → Надпись», кликни один раз по свободной области свежего кадра.
-Введи текст после проверки новой рамки и её фокуса. Свежий PPTX должен
-подтвердить надпись и сохранность прежних объектов.
+Для надписи в Slides сверь `slideId` и `elements`. Открой «Вставка →
+Надпись», кликни один раз по свободной области свежего кадра. Подтверди
+новую рамку и фокус, введи текст. Сверь надпись и прежние объекты по PPTX.
 
-Команды по `commands` — `read-text`, `screenshot`, `click`, `type-text`, `key`,
-`scroll`, `download-attachment`. После изменения бери свежий кадр того же
-аккаунта, файла и вкладки. Приглашение, публикация, перенос и удаление
-требуют отдельного поручения.
+`commands` описывает `read-text`, `screenshot`, `click`, `type-text`, `key`,
+`scroll`, `download-attachment`. После изменения обнови кадр того же аккаунта,
+файла и вкладки. Приглашение, публикация, перенос и удаление требуют
+отдельного поручения.
 
-Для `effectiveValue.errorValue` сначала сверь ID книги и gid. Кликни в
-центр нужной ячейки. На свежем снимке проверь поле адреса, значение и
-видимую карточку ошибки рядом с выделением. `read-text` можно использовать
-для точной транскрипции того же сообщения. Текст невидимой карточки может
-остаться после перехода к другой ячейке. Тип `REF` подтверждают код
-`#REF!` и видимая карточка ошибки. Для остальных кодов используй
-[справочник Google](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/other#ErrorType).
+Для `errorValue` сверь ID книги и gid и кликни в центр ячейки. Свежий
+снимок должен показать адрес, код и карточку ошибки. `read-text` может
+сохранить прежнее сообщение. `#REF!` с карточкой даёт `REF`
+([типы Google](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/other#ErrorType)).
 
-`read-file-comments` читает панель точного файла в личной сессии.
-Адрес — `id`/`url`, `document_id`/`document_url`,
-`spreadsheet_id`/`spreadsheet_url` или `presentation_id`/`presentation_url`.
-В `url` подходят и ссылки Диска `/open?id=…` и `/file/d/…/view`.
-`page_size` — 10, максимум 20. Передавай `nextPageToken` как `page_token`
-(сначала `null`) в том же файле и сессии. Прежние поля — `limit` и `cursor`
-из `nextCursor`. `include_deleted: true` недоступно. Карточка даёт привязку,
-текст, ответы и время Google либо `displayText` с `textLimited`.
-В Таблицах `sheetCellRange` даёт имя листа и A1. Для gid сверь имя с
+`read-file-comments` читает точный файл в личной сессии. Адрес — `id`/`url`
+(включая `/open?id=…`, `/file/d/…/view`) или `*_id`/`*_url` с префиксом
+`document`, `spreadsheet` или `presentation`. `page_size` — 10, до 20.
+В том же файле и сеансе передавай `nextPageToken` как `page_token` (сначала
+`null`). Прежние поля — `limit` и `cursor` из `nextCursor`.
+`include_deleted: true` недоступно. Карточка даёт привязку, текст, ответы,
+время Google либо `displayText` с `textLimited`. В Таблицах панель включает
+другие листы. `sheetCellRange` даёт имя и A1, gid сверь по
 `read-workbook-structure {url,includeSheetIds:true}` той же книги.
-Панель показывает и другие листы.
 
 `list-file-revisions {fileId,pageSize?,pageToken?}` или `{url,limit?,cursor?}`
 сверяет ID и открывает историю редактора или файла. Продолжай по `nextCursor`
@@ -47,17 +41,18 @@ Google, `authors` — видимые имена, `authorsLimited` — усече
 До сохранения навык сверяет «Мой диск» и отключённый перенос доступа,
 возвращает ID копии и ссылку исходной версии.
 
-`read-drive-metadata {url}` или `{fileId,fields?}` сверяет ID.
-Маска `id,name,webViewLink,size,mimeType,parents,trashed` выбирает поля.
-`parents` сверяет ID папки и файла через «Показать путь к файлу».
-`size` — байты строкой. Если он нужен и отсутствует у обычного файла,
-возьми `sizeBytes` из `download-drive-original` того же ID.
-Невидимые свойства опускаются. Смена ID даёт `EDITORS_TARGET_UNVERIFIED`.
+`read-drive-metadata {url}` или `{fileId,fields?}` сверяет ID и опускает
+невидимые поля. Маска `id,name,webViewLink,size,mimeType,parents,trashed`
+выбирает свойства. `parents` сверяет ID папки и файла через «Показать путь
+к файлу». Для отсутствующего `size` обычного файла возьми байты строкой из
+`download-drive-original.sizeBytes` того же ID. Смена ID даёт
+`EDITORS_TARGET_UNVERIFIED`.
 
 При отказе `general_access` до записи сверь сессию, ID и вкладку. Открой
-настройки доступа на панели, если диалог закрыт. При пустом `read-text`
-читай «Общий доступ» на `screenshot`. По кнопке нельзя судить о видимости
-в поиске. Для чтения ничего не меняй, закрой через Escape и сверь цель.
+закрытый диалог через настройки доступа. При пустом `read-text` читай «Общий
+доступ» по снимку.
+Видимость в поиске по кнопке неизвестна. Закрой Escape без изменений,
+сверь цель.
 
 `remove-public-link-access {url}` только проверяет уже закрытый режим.
 Для снятия активной ссылки по прямому поручению сверь
@@ -164,9 +159,8 @@ Google, `authors` — видимые имена, `authorsLimited` — усече
 аккаунта, CAPTCHA, закрытые формы и запрет выгрузки. Внешний HTTP, скрытый
 DOM и чтение буфера обмена запрещены.
 
-При `EDITORS_ACTION_UNKNOWN` только сверяй после открытия заново.
-Не повторяй команду или клик. Укажи непроверенные части.
-`close` — только своя сессия. `disconnect` — по прямой команде отключить её.
+При `EDITORS_ACTION_UNKNOWN` переоткрой только для сверки, укажи непроверенное.
+`close` — только своя сессия. `disconnect` — по прямой команде.
 
 `replace-document-text-batch`: `{url, tabId, replacements:[{search,replacement}]}`.
 Форма коннектора принимает `document_id`/`document_url`
