@@ -657,13 +657,28 @@ const driveMimeSearchTypes = new Map([
 const driveFolderMime = 'application/vnd.google-apps.folder';
 const sharedWithMePage = DRIVE + '/drive/shared-with-me';
 
+function driveSearchTimestamp(value) {
+  const timestamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/u.exec(value);
+  if (!timestamp) return null;
+  const [, localTime, zone = 'Z'] = timestamp;
+  const clock = new Date(localTime + 'Z');
+  // Date may roll an invalid calendar day into the next month. Validate the
+  // supplied clock before translating the connector's zone into the native
+  // search syntax observed in Drive. A missing zone means UTC in Drive q.
+  if (!Number.isFinite(clock.valueOf()) || clock.toISOString().slice(0, 19) !== localTime) return null;
+  const utc = new Date(localTime + zone).toISOString();
+  return /^\d{4}-/u.test(utc) ? utc.replace('.000Z', 'Z') : null;
+}
+
 function nativeDriveSearchFilters(filter) {
   let owner, state, mimeType, parent, sharedWithMe;
+  let modifiedAfter, modifiedBefore;
   for (const term of filter.trim().split(/\s+and\s+/iu)) {
     const identity = /^'(me|[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})'\s+in\s+owners$/u.exec(term);
     const requestedState = /^(starred|trashed)\s*=\s*true$/u.exec(term)?.[1];
     const requestedMime = /^mimeType\s*=\s*'([^']+)'$/u.exec(term)?.[1];
     const requestedParent = /^'([^']+)'\s+in\s+parents$/u.exec(term)?.[1];
+    const modified = /^modifiedTime\s*([<>])\s*'([^']+)'$/u.exec(term);
     if (identity) {
       // Independent owners in API q are conjunctive. The web People chip
       // may merge multiple identities, so admit only one distinct owner.
@@ -681,13 +696,23 @@ function nativeDriveSearchFilters(filter) {
     } else if (requestedParent && (requestedParent === 'root' || nativeFileId.test(requestedParent))) {
       if (parent && parent !== requestedParent) return null;
       parent = requestedParent;
+    } else if (modified) {
+      const time = driveSearchTimestamp(modified[2]);
+      if (!time) return null;
+      // Use one lower and one upper operator. Their intersection is the
+      // strongest bound in each direction, even if q repeats a comparator.
+      if (modified[1] === '>') {
+        if (!modifiedAfter || time > modifiedAfter) modifiedAfter = time;
+      } else if (!modifiedBefore || time < modifiedBefore) modifiedBefore = time;
     } else if (/^sharedWithMe(?:\s*=\s*true)?$/u.test(term)) {
       sharedWithMe = true;
     } else return null;
   }
   // Keep the entire query clause set or refuse it. API q is never pasted
   // into Google's web search and unsupported conditions cannot disappear.
-  return { mimeType, parent, sharedWithMe, terms: [...(owner ? ['owner:' + owner] : []), ...(state ? ['is:' + state] : [])] };
+  const terms = [owner && 'owner:' + owner, state && 'is:' + state,
+    modifiedAfter && 'after:' + modifiedAfter, modifiedBefore && 'before:' + modifiedBefore].filter(Boolean);
+  return { mimeType, parent, sharedWithMe, terms };
 }
 
 function literalText(value, limit = Infinity, allowEmpty = false) {
@@ -2033,7 +2058,7 @@ export function parseWorkflow(name, raw) {
       // alternatives. The keyword query can still contain quoted phrases.
       const keywords = query.replace(/"(?:[^"\\]|\\.)*"/gu, '');
       const keys = new Set(operators.map(operator => operator.split(':', 1)[0]));
-      if ([...keywords.matchAll(/(?:^|\s)-?(type|owner|is):/giu)].some(([, key]) => keys.has(key.toLowerCase()))) {
+      if ([...keywords.matchAll(/(?:^|\s)-?(type|owner|is|after|before):/giu)].some(([, key]) => keys.has(key.toLowerCase()))) {
         throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
       }
     }

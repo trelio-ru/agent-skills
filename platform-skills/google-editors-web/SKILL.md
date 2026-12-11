@@ -87,7 +87,7 @@ metadata:
 - Папка или `root` — `list-drive-folder-page {url,limit}`, ссылки — `list-drive-folder {url,top_k?}`.
   `resolve-drive-folder-item {url,name,rowIndex}` даёт ссылку. Для сверки объекта вместо `rowIndex` задай `fileId`.
 - `search-drive` (`item_type: folder|document|image`), `recent-drive-files`.
-  `special_filter_query_str` — точный MIME Docs, Sheets, Slides и/или `sharedWithMe`.
+  `special_filter_query_str`: MIME Docs/Sheets/Slides, `sharedWithMe`, `modifiedTime` (`<`, `>`, RFC 3339).
 - `list-shared-drives` — все общие диски, включая скрытые (`hidden: true`).
   Страница — `--spec` с `visibility` (`visible|hidden`), `limit`, `cursor`.
 - `nextCursor` → `cursor` в той же сессии и области.

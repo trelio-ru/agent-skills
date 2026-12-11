@@ -4212,6 +4212,31 @@ test('the materialized Drive connector search translates supported filters and p
   assert.equal((await run({ ...trashed, special_filter_query_str: "'me' in owners", page_token: inTrash.next_page_token })).code,
     'EDITORS_TARGET_UNVERIFIED');
 
+  const modificationWindow = { topn: 1, query,
+    special_filter_query_str: "modifiedTime > '2026-12-08T03:00:00+03:00' and modifiedTime > '2026-12-07T23:59:59Z'"
+      + " and modifiedTime < '2026-12-08T23:59:59' and modifiedTime < '2026-12-09T01:00:00Z' and 'me' in owners" };
+  const byModification = await run(modificationWindow);
+  assert.equal(byModification.state, 'ready');
+  assert.equal(requestedQueries.at(-1), 'owner:me after:2026-12-08T00:00:00Z before:2026-12-08T23:59:59Z ' + query);
+  assert.deepEqual(byModification.items.map(item => item.url), [docUrl]);
+  assert.ok(byModification.next_page_token);
+  const equivalent = "modifiedTime < '2026-12-08T23:59:59Z' and 'me' in owners and modifiedTime > '2026-12-08T00:00:00Z'";
+  const modifiedNext = await run({ ...modificationWindow, special_filter_query_str: equivalent,
+    page_token: byModification.next_page_token });
+  assert.deepEqual(modifiedNext.items.map(item => item.url), [folderUrl]);
+  assert.equal((await run({ ...modificationWindow, page_token: byModification.next_page_token,
+    special_filter_query_str: equivalent.replace('23:59:59Z', '20:00:00Z') })).code, 'EDITORS_TARGET_UNVERIFIED');
+  const preflightCount = requestedQueries.length;
+  for (const spec of [
+    { query, special_filter_query_str: "modifiedTime > '2026-02-31T12:00:00Z'" },
+    { query, special_filter_query_str: "modifiedTime >= '2026-12-08T00:00:00Z'" },
+    { query, special_filter_query_str: "modifiedTime < '2026-12-08T12:00:00.001Z'" },
+    { ...modificationWindow, query: query + ' after:2026-12-09' },
+  ]) {
+    assert.equal((await run(spec)).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  assert.equal(requestedQueries.length, preflightCount);
+
   const parentSearch = { topn: 1, special_filter_query_str: "'synthetic_folder_1234' in parents" };
   const inFolder = await run(parentSearch);
   assert.equal(inFolder.state, 'ready');
