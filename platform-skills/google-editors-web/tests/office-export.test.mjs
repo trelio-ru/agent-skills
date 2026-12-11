@@ -542,6 +542,35 @@ test('the protected Sheets formula grid command checks every paste cell and the 
   }
 });
 
+// Exercise the shipped stdin entry point with a table-paste host. These
+// workflows only need whole-workbook downloads, so it has no inline CSV API.
+async function packagedSheetBrowser(directory) {
+  const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
+  const output = join(directory, 'package');
+  for (const item of JSON.parse(packageBytes).files) {
+    const file = join(output, item.path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, Buffer.from(item.contentBase64, 'base64'));
+  }
+  const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
+  const hostFile = join(directory, 'protected-host.mjs');
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
+  await writeFile(hostFile, features.map(name =>
+    visualHostMarker(name)).join('\n') + `
+      export let runVisualSession;
+      export function useBrowser(perform) { runVisualSession = perform; }
+      export async function readSkillInput(stdin) {
+        let body = '';
+        for await (const chunk of stdin) body += chunk;
+        return JSON.parse(body);
+      }
+    `);
+  const hostUrl = pathToFileURL(hostFile).href, host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  return { runPackaged, host, env };
+}
+
 test('Sheets connector batches bind the native gid and stop after verified writes when a later step is uncertain', async t => {
   const command = 'batch-update-spreadsheet';
   const id = 'synthetic_ordered_batch_01';
@@ -580,9 +609,14 @@ test('Sheets connector batches bind the native gid and stop after verified write
 
   const directory = await mkdtemp(join(tmpdir(), 'sheet-ordered-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  for (const mode of ['ok', 'concurrent_before', 'concurrent_after', 'inside_style_changed',
-    'wrong_gid', 'wrong_second_gid', 'merged_target', 'bulk_ok', 'bulk_tail_changed',
-    'bulk_prior_changed', 'bulk_neighbor_changed', 'bulk_readback_offline', 'bulk_readback_redirect_blocked']) await t.test(mode, async () => {
+  const { runPackaged, host, env } = await packagedSheetBrowser(directory);
+  const bulkModes = ['bulk_ok', 'bulk_tail_changed', 'bulk_prior_changed', 'bulk_neighbor_changed',
+    'bulk_readback_offline', 'bulk_readback_redirect_blocked', 'bulk_duplicate', 'bulk_formula',
+    'bulk_lost_reply', 'bulk_export_refused'];
+  for (const scenario of ['ok', 'concurrent_before', 'concurrent_after', 'inside_style_changed',
+    'wrong_gid', 'wrong_second_gid', 'merged_target', ...bulkModes, ...bulkModes.map(mode => 'direct_' + mode)]) await t.test(scenario, async () => {
+    const direct = scenario.startsWith('direct_');
+    const mode = direct ? scenario.slice('direct_'.length) : scenario;
     const bulk = mode.startsWith('bulk_');
     const identity = { state: 'ready', sessionId: 'ordered-batch-owner',
       documentReference: mode === 'wrong_gid' ? url.replace('=0', '=4') : url };
@@ -590,7 +624,7 @@ test('Sheets connector batches bind the native gid and stop after verified write
     let serial = 0, frameId, menu = 'editor', address = 'A1', selected = 'A1', downloads = 0;
     let pastes = 0, clicks = 0, external = false, afterPasteDownloads = 0;
     let pastedRows;
-    const filePath = join(directory, mode + '.xlsx');
+    const filePath = join(directory, scenario + '.xlsx');
     const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
     const views = {
       editor: [control('File', 'menuitem', 0), control('Rows', 'option', 1, { selected: true }),
@@ -647,6 +681,7 @@ test('Sheets connector batches bind the native gid and stop after verified write
             Array.from(row.matchAll(/<td data-sheets-value='([^']+)'>/gu), ([, data]) => JSON.parse(data)));
           assert.deepEqual(observedRows, bulkRows.map(row => row.map(cell => ({ 1: 2, 2: cell }))));
           pastedRows = observedRows.map(row => row.map(cell => cell[2]));
+          if (mode === 'bulk_lost_reply') return { ...identity, state: 'error', reason: 'operation_failed' };
           return identity;
         }
         assert.equal(selected, pastes === 1 ? 'A2' : 'B2');
@@ -658,7 +693,11 @@ test('Sheets connector batches bind the native gid and stop after verified write
       assert.equal(menu, 'download');
       menu = 'editor';
       downloads++;
+      assert.equal(args.inlineMimeType, undefined);
       if (pastedRows) afterPasteDownloads++;
+      if (mode === 'bulk_export_refused' && afterPasteDownloads === 1) {
+        return { ...identity, state: 'error', reason: 'attachment_unsupported' };
+      }
       if (mode === 'concurrent_before' && downloads === 4) external = true;
       const neighborChanged = mode === 'concurrent_after' && pastes >= 2 || mode === 'bulk_neighbor_changed' && pastedRows;
       const neighbor = neighborChanged ? 31 : 30;
@@ -671,6 +710,10 @@ test('Sheets connector batches bind the native gid and stop after verified write
       const added = bulk ? (pastedRows ?? []).map((cells, index) => {
         const row = 1129 + index;
         return `<row r="${row}">` + cells.map((cell, column) => {
+          // A formula with the same displayed result is not the literal input.
+          if (mode === 'bulk_formula' && row === 1129 && column === 0) {
+            return '<c r="A1129" t="str"><f>"001"</f><v>001</v></c>';
+          }
           const stored = mode === 'bulk_tail_changed' && row === 1808 && column === 10 ? '=wrong' : cell;
           return `<c r="${String.fromCharCode(65 + column)}${row}" t="inlineStr"><is><t xml:space="preserve">${stored}</t></is></c>`;
         }).join('') + '</row>';
@@ -683,6 +726,7 @@ test('Sheets connector batches bind the native gid and stop after verified write
         'xl/styles.xml': '<styleSheet><fonts><font><name val="Arial"/></font><font><name val="Arial"/><b/></font></fonts>'
           + '<cellXfs><xf numFmtId="0" fontId="0"/><xf numFmtId="0" fontId="1"/></cellXfs></styleSheet>',
         'xl/worksheets/sheet1.xml': '<worksheet><sheetData>' + before + added
+          + (mode === 'bulk_duplicate' && pastedRows ? '<row r="1809"><c r="A1809"><v>1</v></c></row>' : '')
           + (external ? '<row><c r="A4"><v>901</v></c></row>' : '') + '</sheetData>'
           + (mode === 'merged_target' ? '<mergeCells><mergeCell ref="A2:B2"/></mergeCells>' : '') + '</worksheet>',
         'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row><c r="A1"><v>${neighbor}</v></c></row></sheetData></worksheet>`,
@@ -692,13 +736,34 @@ test('Sheets connector batches bind the native gid and stop after verified write
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', expiresAt: Date.now() + 60_000,
         sha256: createHash('sha256').update(bytes).digest('hex') };
     };
+    const verified = ['bulk_ok', 'bulk_lost_reply', 'bulk_export_refused'].includes(mode);
+    if (direct) {
+      host.useBrowser(({ operation, args }) => perform(operation, args));
+      const result = await runPackaged(['append-sheet-rows', '--input-stdin'], env,
+        Readable.from([JSON.stringify({ url, sheet: 'Rows', rows: bulkRows })]));
+      if (verified) {
+        assert.deepEqual(result, { schemaVersion: 1, state: 'ready', outcome: 'verified', sheet: 'Rows',
+          url, range: 'A1129:K1808', rowsAdded: 680 });
+      } else {
+        assert.equal(result.code, 'EDITORS_ACTION_UNKNOWN');
+        assert.equal(result.outcome, 'unknown');
+        assert.equal(result.stage, 'append_readback');
+        assert.equal(result.range, 'A1129:K1808');
+        if (mode === 'bulk_readback_offline') assert.equal(result.browser.reason, 'document_blocked');
+        if (mode === 'bulk_readback_redirect_blocked') assert.equal(result.browser.reason, 'navigation_origin_mismatch');
+      }
+      assert.equal(pastes, 1);
+      assert.deepEqual(pastedRows, bulkRows);
+      if (verified) assert.equal(afterPasteDownloads, mode === 'bulk_export_refused' ? 2 : 1);
+      return;
+    }
     let request = plan;
     if (bulk) request = parse({ ...input, requests: [bulkRequest] });
     if (mode === 'wrong_second_gid') request = parse({ ...input, requests: [requests[0],
       { updateCells: { ...requests[1].updateCells, start: { ...requests[1].updateCells.start, sheetId: 44 } } }, requests[2]] });
     const result = executeWorkflow(command, request, perform);
     if (bulk) {
-      if (mode === 'bulk_ok') {
+      if (verified) {
         assert.deepEqual((await result).batch, { requested: 1, verified: 1, applied: 1, steps: [
           { request: 'appendCells', sheetId: 0, range: 'A1129:K1808', outcome: 'verified' },
         ] });
@@ -1362,29 +1427,7 @@ test('the packaged Sheets alignment verifies each axis without repeating an unce
 test('the packaged Sheets freeze step verifies each selected pane and preserves both worksheets', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-freeze-batch-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const { packageBytes } = buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url)));
-  const output = join(directory, 'package');
-  for (const item of JSON.parse(packageBytes).files) {
-    const file = join(output, item.path);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, Buffer.from(item.contentBase64, 'base64'));
-  }
-  const { runEditors: runPackaged } = await import(pathToFileURL(join(output, 'trelio-google-editors.mjs')).href);
-  const hostFile = join(directory, 'protected-host.mjs');
-  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TABLE_PASTE'];
-  await writeFile(hostFile, features.map(name =>
-    visualHostMarker(name)).join('\n') + `
-      export let runVisualSession;
-      export function useBrowser(perform) { runVisualSession = perform; }
-      export async function readSkillInput(stdin) {
-        let body = '';
-        for await (const chunk of stdin) body += chunk;
-        return JSON.parse(body);
-      }
-    `);
-  const hostUrl = pathToFileURL(hostFile).href, host = await import(hostUrl);
-  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl, TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  const { runPackaged, host, env } = await packagedSheetBrowser(directory);
   const id = 'synthetic_sheet_freeze_book_01';
   const url = `https://docs.google.com/spreadsheets/d/${id}/edit#gid=99`;
   const rows = 'frozenRowCount', cols = 'frozenColumnCount';
@@ -3249,15 +3292,18 @@ test('named ranges preserve workbook and sheet scopes without reading grid parts
   assert.deepEqual(read(), []);
 });
 
-test('append 680 rows below a formula with an empty display result and verify the full grid', async t => {
+test('append text below a formula with an empty display result and verify offset writes', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'sheet-paste-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, 'fixture.xlsx');
-  const bytes = fixtureArchive({
+  const workbook = (added = '') => fixtureArchive({
     'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Other" r:id="other"/></sheets></workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
-    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c><c r="A3"><f>""</f><v></v></c><c r="A52" s="1"/></row></sheetData><mergeCells><mergeCell ref="A52:B52"/></mergeCells></worksheet>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c r="A1"><v>7</v></c><c r="A3"><f>""</f><v></v></c></row>'
+      + added + '<row r="52"><c r="A52" s="1"/></row></sheetData><mergeCells><mergeCell ref="A52:B52"/></mergeCells></worksheet>',
+    'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row><c r="A1"><v>9</v></c></row></sheetData></worksheet>',
   });
+  const bytes = workbook();
   await writeFile(filePath, bytes);
   const chartTabPath = join(directory, 'chart-tab.xlsx');
   const chartTabBytes = fixtureArchive({
@@ -3270,12 +3316,8 @@ test('append 680 rows below a formula with an empty display result and verify th
   let afterCells = '<c r="B1" t="inlineStr"><is><t>001</t></is></c><c r="C1" t="inlineStr"><is><t>=literal</t></is></c>'
     + '<c r="B2" t="inlineStr"><is><t>new</t></is></c>';
   const url = 'https://docs.google.com/spreadsheets/d/synthetic_paste_1234/edit#gid=99';
-  const values = Array.from({ length: 680 }, (_, row) => Array.from({ length: 11 }, (_, col) => `r${row + 1}c${col + 1}`));
-  values[0][1] = '001';
-  values[679][10] = '=literal';
-  const before = ['original,first', '', ''];
-  const committed = [...before];
-  const otherSheet = ['other tab'];
+  const values = [['001', '=literal'], ['new', '']];
+  let appended = false;
   let menu = 'editor', coordinate = 'A1', selected = 'A1', frameId, serial = 0, writes = 0;
   let loseResult = false, changeTarget = false, justOverwrote = false;
   let typedWrite = false, chartTab = false;
@@ -3317,10 +3359,16 @@ test('append 680 rows below a formula with an empty display result and verify th
     if (operation === 'download-attachment') {
       assert.equal(menu, 'download');
       menu = 'editor';
-      if (args.inlineMimeType) return { ...identity, reason: 'none', kind: 'trelio.browser-inline-text/v1',
-        mimeType: 'text/csv', text: committed.join('\n') + '\n' };
+      assert.equal(args.inlineMimeType, undefined);
       let archive = chartTab ? chartTabBytes : bytes, receiptPath = chartTab ? chartTabPath : filePath;
-      if (justOverwrote) {
+      if (appended) {
+        appended = false;
+        archive = workbook('<row r="4"><c r="B4" t="inlineStr"><is><t>001</t></is></c>'
+          + '<c r="C4" t="inlineStr"><is><t>=literal</t></is></c></row>'
+          + '<row r="5"><c r="B5" t="inlineStr"><is><t>new</t></is></c></row>');
+        receiptPath = afterPath;
+        await writeFile(receiptPath, archive);
+      } else if (justOverwrote) {
         justOverwrote = false;
         archive = fixtureArchive({
           'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/></sheets></workbook>',
@@ -3346,34 +3394,36 @@ test('append 680 rows below a formula with an empty display result and verify th
           `data-sheets-value='{"1":4,"4":1}'>TRUE</td>`,
         ]) assert.ok(args.html.includes(cell));
         assert.equal(args.html.includes('data-sheets-formula'), false);
-        committed.splice(0, 2, 'left,18.25,FALSE,right', 'still-left,001,TRUE,still-right');
       } else {
         assert.match(args.html, /data-sheets-value='\{"1":2,"2":"=literal"\}'/u);
-        committed.splice(0, 2, 'left,001,=literal,right', 'still-left,new,,still-right');
       }
       justOverwrote = true;
       return identity;
     }
     assert.equal(selected, 'B4');
-    assert.equal([...args.html.matchAll(/<tr>/gu)].length, 680);
+    assert.equal([...args.html.matchAll(/<tr>/gu)].length, 2);
     assert.match(args.html, /data-sheets-value='\{"1":2,"2":"001"\}'/u);
     if (loseResult) return { state: 'error', reason: 'operation_failed' };
-    committed.push(...values.map(row => ',' + row.join(',')));
+    appended = true;
     return identity;
   }
   const spec = parseWorkflow('append-sheet-rows', JSON.stringify({ url, sheet: 'Rows', rows: values, column: 'B' }));
   assert.deepEqual(await executeWorkflow('append-sheet-rows', spec, perform), {
-    outcome: 'verified', sheet: 'Rows', url, range: 'B4:L683', rowsAdded: 680,
+    outcome: 'verified', sheet: 'Rows', url, range: 'B4:C5', rowsAdded: 2,
   });
   assert.equal(writes, 1);
-  assert.deepEqual(committed.slice(0, 3), before);
-  assert.deepEqual(otherSheet, ['other tab']);
-  committed.length = before.length;
   loseResult = true;
   await assert.rejects(executeWorkflow('append-sheet-rows', spec, perform), {
-    code: 'EDITORS_ACTION_UNKNOWN', range: 'B4:L683', outcome: 'unknown',
+    code: 'EDITORS_ACTION_UNKNOWN', range: 'B4:C5', outcome: 'unknown',
   });
   assert.equal(writes, 2, 'the unknown native result was never replayed');
+  const overlap = parseWorkflow('append-sheet-rows', JSON.stringify({
+    url, sheet: 'Rows', column: 'B', rows: Array.from({ length: 49 }, () => ['row']),
+  }));
+  await assert.rejects(executeWorkflow('append-sheet-rows', overlap, perform), {
+    code: 'EDITORS_RANGE_MERGED', outcome: 'not_dispatched',
+  });
+  assert.equal(writes, 2, 'the blank merge at the end of the append would redirect the paste');
   changeTarget = true;
   await assert.rejects(executeWorkflow('append-sheet-rows', spec, perform), {
     code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched',
@@ -3385,7 +3435,6 @@ test('append 680 rows below a formula with an empty display result and verify th
   const writeRange = input => executeWorkflow('write-sheet-range', parseWorkflow('write-sheet-range', JSON.stringify(input)), perform);
   assert.deepEqual(await writeRange(rectangle), { outcome: 'verified', sheet: 'Rows', url, range: 'B1:C2', rowsWritten: 2 });
   assert.equal(writes, 3);
-  assert.deepEqual(committed, ['left,001,=literal,right', 'still-left,new,,still-right', '']);
   assert.throws(() => parseWorkflow('write-sheet-range', JSON.stringify({ ...rectangle, rows: [['short']] })), /EDITORS_SPEC_INVALID/u);
   await assert.rejects(writeRange({ ...rectangle, range: 'B52', rows: [['overlap']] }), {
     code: 'EDITORS_RANGE_MERGED', outcome: 'not_dispatched',
@@ -3397,8 +3446,7 @@ test('append 680 rows below a formula with an empty display result and verify th
 
   typedWrite = true;
   const typed = { ...rectangle, rows: [[18.25, false], ['001', true]] };
-  // Append still verifies display strings, so sending a number as a string
-  // is the only way to append it through that existing command.
+  // The standalone append contract accepts only text.
   assert.throws(() => parseWorkflow('append-sheet-rows', JSON.stringify({ url, sheet: 'Rows', rows: [[18.25]] })),
     { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parseWorkflow('write-sheet-range', JSON.stringify({ ...rectangle, range: 'B1', rows: [[{ formula: '=1+2' }]] })),
@@ -3408,8 +3456,6 @@ test('append 680 rows below a formula with an empty display result and verify th
     + '<c r="B2" t="inlineStr"><is><t>001</t></is></c><c r="C2" t="b"><v>1</v></c>';
   assert.deepEqual(await writeRange(typed), result);
   assert.equal(writes, 5);
-  assert.deepEqual(committed, ['left,18.25,FALSE,right', 'still-left,001,TRUE,still-right', '']);
-  assert.deepEqual(otherSheet, ['other tab']);
 
   const storedTyped = afterCells;
   for (const [part, textCell] of [

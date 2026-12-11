@@ -2433,8 +2433,8 @@ export function parseWorkflow(name, raw) {
   }
   if (name === 'append-sheet-rows' || name === 'write-sheet-range') {
     const overwrite = name === 'write-sheet-range';
-    // CSV can verify literal strings for append. Only overwrite reads back
-    // raw XLSX cell types, so it can also prove numbers and booleans.
+    // Standalone append takes literal text, including leading zeroes and
+    // formula-like strings. Overwrite also accepts typed numbers and booleans.
     const validValue = value => typeof value === 'string' ? value.isWellFormed() && !value.includes('\0')
       : overwrite && (typeof value === 'boolean' || Number.isFinite(value));
     const { rows, column = 'A' } = spec;
@@ -4129,19 +4129,24 @@ async function selectSheetWriteAddress(editor, address, stage) {
   return { frame: destination, check: nameBox };
 }
 
-async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle, before) {
+async function pasteSheetRows(editor, spec, bounds, stage, before) {
   const startColumn = lettersForColumn(bounds.startColumn);
   const endColumn = lettersForColumn(bounds.endColumn);
   const start = startColumn + bounds.startRow;
   const end = endColumn + bounds.endRow;
   const range = `${start}:${end}`;
-  const address = selectRectangle && start !== end ? range : start;
+  const appending = stage === 'append';
+  const address = appending || start === end ? start : range;
   const table = spec.clearMissingClipboard ?? sheetClipboardTable(spec.rows);
-  let clearMetadata;
-  if (spec.clearMissingClipboard) {
-    try { clearMetadata = batchRangeNotesAndValidation(before, spec.sheet, range); }
-    catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage); }
-  }
+  const target = { ...spec, bounds };
+  // An append must preserve the previous rows and every other tab. Establish
+  // that evidence before dispatch so an unreadable baseline never leaves a
+  // write we cannot verify. The batch path uses the same sparse comparison.
+  let outside, clearMetadata;
+  try {
+    if (appending || spec.batch) outside = sheetGridSnapshot(before, target, editor.stage).outside;
+    if (spec.clearMissingClipboard) clearMetadata = batchRangeNotesAndValidation(before, spec.sheet, range);
+  } catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage); }
   const { frame: destination } = await selectSheetWriteAddress(editor, address, stage);
 
   // Selecting an A1 address only moves the cursor. Paste is the first
@@ -4150,34 +4155,15 @@ async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle, befo
   try {
     try { await editor.call('paste-table', { frameId: destination.frameId, html: table }); }
     catch { /* Reconcile without replay. */ }
-    if (selectRectangle || spec.batch) {
-      const after = await verifyWrittenRectangle(editor, spec, range, bounds);
-      if (spec.batch) {
-        const target = { ...spec, bounds };
-        if (sheetGridSnapshot(after, target, editor.stage).outside !== sheetGridSnapshot(before, target, editor.stage).outside
-          || batchRangeFormat(after, target) !== batchRangeFormat(before, target)
-          || clearMetadata !== undefined && batchRangeNotesAndValidation(after, spec.sheet, range) !== clearMetadata) {
-          throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
-        }
-        rememberSheetBatchState(after, spec, editor.stage);
-      }
-    } else {
-      const { text } = await download(editor, 'csv', { inlineCsv: true });
-      const columnWindow = Math.min(2500, spec.rows[0].length);
-      const rowWindow = Math.floor(2500 / columnWindow);
-      for (let rowOffset = 0; rowOffset < spec.rows.length; rowOffset += rowWindow) {
-        const expected = spec.rows.slice(rowOffset, rowOffset + rowWindow);
-        const row = bounds.startRow + rowOffset;
-        for (let colOffset = 0; colOffset < spec.rows[0].length; colOffset += columnWindow) {
-          const firstColumn = lettersForColumn(bounds.startColumn + colOffset);
-          const lastColumn = lettersForColumn(Math.min(bounds.startColumn + colOffset + columnWindow - 1, bounds.endColumn));
-          const values = sliceCsv(text, `${firstColumn}${row}:${lastColumn}${row + expected.length - 1}`);
-          if (expected.some((record, i) => values[i].some((value, j) => value !== record[colOffset + j]))) {
-            throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
-          }
-        }
-      }
+    // One fresh workbook proves both the literal cell types and the data
+    // outside the block. The active sheet's displayed CSV cannot prove either.
+    const after = await verifyWrittenRectangle(editor, spec, range, bounds);
+    if (outside !== undefined && sheetGridSnapshot(after, target, editor.stage).outside !== outside
+      || spec.batch && batchRangeFormat(after, target) !== batchRangeFormat(before, target)
+      || clearMetadata !== undefined && batchRangeNotesAndValidation(after, spec.sheet, range) !== clearMetadata) {
+      throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown');
     }
+    rememberSheetBatchState(after, spec, editor.stage);
     return { outcome: 'verified', sheet: spec.sheet, url: editor.url, range };
   } catch (cause) {
     // Read-back can fail because the browser lost the network. Keep its
@@ -4190,7 +4176,7 @@ async function pasteSheetRows(editor, spec, bounds, stage, selectRectangle, befo
 async function verifyWrittenRectangle(editor, spec, range, bounds) {
   // Display values can hide a formula or a different value type. Strict
   // comparison uses the exported value and rejects any surviving formula.
-  const snapshot = spec.clearMissingClipboard ? await sheetReadbackAfterWrite(editor) : await officeExport(editor, 'xlsx');
+  const snapshot = await sheetReadbackAfterWrite(editor);
   const cells = new Map();
   for (const cell of exportedSheetCells(snapshot, spec.sheet, range, { maximumCells: Infinity })) {
     cells.set(cell.cell, cell);
@@ -4220,8 +4206,8 @@ async function appendSheetRows(editor, spec) {
     startRow: last + 1, endRow: last + spec.rows.length,
   };
   parseRange(lettersForColumn(bounds.endColumn) + bounds.endRow);
-  if (spec.batch) checkUnmergedSheetRange(before, { ...spec, bounds }, editor.stage);
-  const result = await pasteSheetRows(editor, spec, bounds, 'append', false, before);
+  checkUnmergedSheetRange(before, { ...spec, bounds }, editor.stage);
+  const result = await pasteSheetRows(editor, spec, bounds, 'append', before);
   return { ...result, rowsAdded: spec.rows.length };
 }
 
@@ -4615,7 +4601,7 @@ async function writeSheetRange(editor, spec) {
   const before = await officeExport(editor, 'xlsx');
   checkSheetBatchState(before, spec, editor.stage);
   checkUnmergedSheetRange(before, spec, editor.stage);
-  const result = await pasteSheetRows(editor, spec, spec.bounds, 'range', true, before);
+  const result = await pasteSheetRows(editor, spec, spec.bounds, 'range', before);
   return { ...result, rowsWritten: spec.rows.length };
 }
 
