@@ -2539,6 +2539,13 @@ const findMenu = /^(?:Find and replace|Найти и заменить)(?: [⌘Ct
 const downloadMenu = /^(?:Download|Скачать)(?: [►▸])?$/u;
 const findOptions = (matchCase, searchByRegex) => [[UI.regex, searchByRegex], [UI.accents, false], [UI.matchCase, matchCase]];
 
+function googleSignInPage(frame) {
+  // The host can report a perfectly healthy Chromium session on Google's
+  // account chooser. A toolbar link or a file named "Sign in" is insufficient.
+  return frame?.kind === 'trelio.browser-text/v1'
+    && /^(?:Sign in\s*[-–]\s*Google Accounts|Google (?:Docs|Drive):\s*Sign[ -]in|Вход\s*[-–]\s*Аккаунты Google|Google (?:Документы|Диск):\s*вход в систему)$/iu.test(frame.title ?? '');
+}
+
 function documentAccessRequired(frame) {
   if (frame?.state === 'error') {
     return frame.reason === 'http_document_failure' && [EDITORS, DRIVE, 'https://accounts.google.com'].includes(frame.origin)
@@ -2548,7 +2555,7 @@ function documentAccessRequired(frame) {
   if (frame?.kind !== 'trelio.browser-text/v1') return false;
   // A public editor can offer Sign in in its toolbar. Require the dedicated
   // Google sign-in page or the access page's own message, not that control.
-  return /^(?:Sign in\s*[-–]\s*Google Accounts|Google Docs:\s*Sign[ -]in|Вход\s*[-–]\s*Аккаунты Google|Google Документы:\s*вход в систему)$/iu.test(frame.title ?? '')
+  return googleSignInPage(frame)
     || !frame.documentReference
       && /^(?:You need access|Вам нужен доступ|У вас нет доступа|Войдите, чтобы продолжить)\s*$/imu.test(frame.text ?? '');
 }
@@ -2679,11 +2686,22 @@ class Editor {
     return this.verifyTitle(await this.reopen());
   }
 
+  async readDriveLocation(rejected) {
+    // This passive read can explain a redirect, never supply list contents
+    // or a usable frameId. call() checks the owner before we trust the title.
+    const location = await this.call('read-text', { includeControls: false });
+    if (!location.documentReference && googleSignInPage(location)) {
+      throw new EditorFailure('EDITORS_MANUAL_INPUT_REQUIRED', this.stage, 'not_dispatched',
+        browserFailure('read-text', rejected ?? location));
+    }
+    return location.pageUrl;
+  }
+
   async observeNavigation(frame) {
     if (['drive-shared-drives', 'drive-shared-with-me', 'drive-trash', 'drive-settings'].includes(this.spec.kind)) {
       // These collections can commit with the first account slot in the
       // address. Pin row observations to the actual verified public route.
-      const actual = frame?.pageUrl ?? (await this.call('read-text', { includeControls: false })).pageUrl;
+      const actual = frame?.pageUrl ?? await this.readDriveLocation();
       const slotZero = this.url.replace(`${DRIVE}/drive/`, `${DRIVE}/drive/u/0/`);
       if (actual !== undefined && actual !== this.url && actual !== slotZero) {
         throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', this.stage);
@@ -2692,7 +2710,14 @@ class Editor {
       // page before any row or input can be used.
       this.collectionPageUrl = actual ?? this.url;
     }
-    return this.observe();
+    if (!this.spec.collection) return this.observe();
+    const observed = await this.readFrame();
+    if (observed?.state === 'error' && observed.reason === 'stale_frame') {
+      // A redirect to the account chooser also rejects both URL-bound
+      // observations. Keep the original refusal unless we identify sign-in.
+      await this.readDriveLocation(observed);
+    }
+    return this.verifyTarget(this.acceptReady('read-text', observed));
   }
 
   async navigate(url, { knownEditor = false } = {}) {

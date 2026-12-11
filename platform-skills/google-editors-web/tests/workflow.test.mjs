@@ -1497,6 +1497,63 @@ test('Drive profile reads the current account link in the exact private page wit
   }
 });
 
+test('Drive distinguishes a signed-out redirect from stale list data without trusting the diagnostic page', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-drive-login-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE'];
+  await writeFile(new URL(hostUrl), features.map(name => visualHostMarker(name)).join('\n') + `
+    let perform;
+    export function useFixture(value) { perform = value; }
+    export function runVisualSession(input) { return perform(input); }
+  `);
+  const host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl };
+  const chooser = { state: 'ready', sessionId: 'private', kind: 'trelio.browser-text/v1',
+    title: 'Google Диск: вход в систему', text: 'Выберите аккаунт\nprivate@example.test\nВы вышли из аккаунта' };
+  const stale = { state: 'error', sessionId: 'private', reason: 'stale_frame' };
+  const profile = ['read-drive-profile'];
+  for (const [argv, diagnostic, code] of [
+    [profile, chooser, 'EDITORS_MANUAL_INPUT_REQUIRED'],
+    [['search-drive', '--spec', '{"query":"QA"}'], { ...chooser, title: 'Google Drive: Sign-in' }, 'EDITORS_MANUAL_INPUT_REQUIRED'],
+    [['recent-drive-files', '--spec', '{}'], { ...chooser, title: 'Sign in - Google Accounts' }, 'EDITORS_MANUAL_INPUT_REQUIRED'],
+    [profile, { ...chooser, title: 'My Drive - Google Drive' }, 'EDITORS_BROWSER_UNAVAILABLE'],
+    [profile, { ...chooser, documentReference: docUrl }, 'EDITORS_BROWSER_UNAVAILABLE'],
+    [profile, { ...chooser, sessionId: 'other' }, 'EDITORS_SESSION_CHANGED'],
+    [profile, { ...stale, reason: 'document_blocked' }, 'EDITORS_DOCUMENT_BLOCKED'],
+  ]) {
+    const calls = [];
+    const { spec } = parseCommand(argv);
+    host.useFixture(({ operation, args }) => {
+      calls.push([operation, args]);
+      if (operation === 'navigate') return { state: 'ready', sessionId: 'private' };
+      return args.expectedPageUrl ? stale : diagnostic;
+    });
+    const result = await packaged.runEditors(argv, env);
+    assert.equal(result.code, code);
+    assert.equal(result.outcome, 'not_dispatched');
+    assert.doesNotMatch(JSON.stringify(result), /private|example\.test|https:|Выберите/u);
+    if (code === 'EDITORS_MANUAL_INPUT_REQUIRED' || code === 'EDITORS_BROWSER_UNAVAILABLE') {
+      assert.deepEqual(result.browser, { operation: 'read-text', reason: 'stale_frame' });
+    }
+    const exact = ['read-text', { includeControls: true, expectedPageUrl: spec.url }];
+    assert.deepEqual(calls, [['navigate', { url: spec.url }], exact, exact, ['read-text', { includeControls: false }]]);
+  }
+
+  // Shared drives already read the committed address for account-slot URLs.
+  // Reuse that observation instead of trying to read a list on the sign-in page.
+  const operations = [];
+  host.useFixture(({ operation }) => {
+    operations.push(operation);
+    return operation === 'navigate' ? { state: 'ready', sessionId: 'private' } : chooser;
+  });
+  const shared = await packaged.runEditors(['list-shared-drives'], env);
+  assert.equal(shared.code, 'EDITORS_MANUAL_INPUT_REQUIRED');
+  assert.deepEqual(operations, ['navigate', 'read-text']);
+});
+
 test('validate the exact editor URL and command before touching the host', async () => {
   assert.deepEqual(await runEditors(['__trelio_accounts_import'], {}), { schemaVersion: 1, accounts: [] });
   assert.equal((await runEditors(['replace-document-text', '--spec', '{}'], {})).code, 'EDITORS_SPEC_INVALID');
@@ -2941,6 +2998,7 @@ test('direct reads distinguish Google access denial from a browser failure witho
     [{ state: 'error', reason: 'http_document_failure', origin: 'https://docs.google.com', httpStatus: 500 }, 'EDITORS_BROWSER_UNAVAILABLE'],
     [{ state: 'ready', kind: 'trelio.browser-text/v1', title: 'Sign in - Google Accounts' }, 'EDITORS_DOCUMENT_ACCESS_REQUIRED'],
     [{ state: 'ready', kind: 'trelio.browser-text/v1', title: 'Google Документы: вход в систему' }, 'EDITORS_DOCUMENT_ACCESS_REQUIRED'],
+    [{ state: 'ready', kind: 'trelio.browser-text/v1', title: 'Google Диск: вход в систему' }, 'EDITORS_DOCUMENT_ACCESS_REQUIRED'],
     [{ state: 'error', reason: 'document_blocked' }, 'EDITORS_DOCUMENT_BLOCKED'],
   ]) {
     const calls = [];
