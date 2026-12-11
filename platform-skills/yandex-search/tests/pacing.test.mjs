@@ -52,16 +52,16 @@ async function fixture(t) {
   return { dir, env, question };
 }
 
-test('published CAPTCHA policy keeps three reviewed attempts in the original session', async () => {
+test('published CAPTCHA policy allows up to five reviewed attempts in the original session', async () => {
   const instructions = await fs.readFile(new URL('../SKILL.md', import.meta.url), 'utf8');
   // The approval API scopes the action. The skill owns the attempt budget
   // and must distinguish a clear refusal from an unconfirmed dispatch.
   const policy = instructions.slice(instructions.indexOf('При видимой CAPTCHA Яндекса'), instructions.indexOf('## Отправка'));
   assert.match(policy, /request_user_approval[\s\S]+captcha\.solve[\s\S]+approved=true/u);
-  assert.match(policy, /до 3 попыток[^.]+той же\s+сессии для исходного запроса/u);
+  assert.match(policy, /до 5 попыток[^.]+той же\s+сессии для исходного запроса/u);
   assert.match(policy, /только после\s+явного отказа и нового видимого задания/u);
   assert.match(policy, /При неизвестном исходе проверь ту же\s+страницу без повторной отправки/u);
-  assert.match(policy, /трёх отказах[\s\S]+setup --target search[^.]+parameters\.skillInput/u);
+  assert.match(policy, /пяти отказах[\s\S]+setup --target search[^.]+parameters\.skillInput/u);
   assert.match(policy, /Проси пройти CAPTCHA только при свежем\s+`reason=captcha_visible`/u);
   assert.match(policy, /При `ready` прочитай\s+текущую вкладку/u);
 });
