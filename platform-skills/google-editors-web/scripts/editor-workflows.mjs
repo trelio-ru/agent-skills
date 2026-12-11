@@ -2027,10 +2027,13 @@ export function parseWorkflow(name, raw) {
     return parseConnectorPresentation(spec);
   }
   if (name === 'read-presentation-structure' && Object.hasOwn(spec, 'presentation_url')) {
-    const { presentation_url: url, view = 'tables', offset, ...extra } = spec;
+    const { presentation_url: url, view = 'tables', offset, cellOffset, ...extra } = spec;
     if (typeof url !== 'string' || !['tables', 'table-cells'].includes(view) || Object.keys(extra).length
-      || offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    return exactPresentationDeck(url, view, offset);
+      || offset !== undefined && !batchIndex(offset)
+      || cellOffset !== undefined && (view !== 'table-cells' || !positiveInteger(cellOffset))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    return { ...exactPresentationDeck(url, view, offset), ...(cellOffset !== undefined && { cellOffset }) };
   }
   if (name === 'search-drive' && connectorSearchKeys.some(key => Object.hasOwn(spec, key))) {
     const { query, topn, page_token: cursor, item_type: itemType, require_viewed_by_user: viewed,
@@ -10684,6 +10687,38 @@ function projectConnectorSlideBackground(background, selected, stage) {
   return result;
 }
 
+function pagePresentationTableCells(items, slideIds, { offset = 0, cellOffset }, stage) {
+  const page = createExportPage();
+  const tables = page.result.items;
+  let index = 0;
+  for (const { cells, ...table } of items) {
+    const tableOffset = index++;
+    if (tableOffset < offset) continue;
+    const start = tableOffset === offset ? cellOffset ?? 0 : 0;
+    if (start && start >= cells.length) throw new EditorFailure('EDITORS_RANGE_INVALID', stage);
+    // The verified filmstrip identifies the containing slide. Preserve
+    // physical coordinates and grid size even when a table spans responses.
+    const item = { ...table, slideObjectId: slideIds[table.slideNumber - 1],
+      ...(start && { cellOffset: start }), cells: start ? cells.slice(start) : cells };
+    if (!tables.length && Buffer.byteLength(JSON.stringify(item)) + 3 > exportPageBytes) {
+      // Split only a table that cannot fit on an empty page. Smaller tables
+      // retain the existing whole-table cursor and response shape.
+      const fragment = { ...item, cellOffset: start, cells: [] };
+      let bytes = Buffer.byteLength(JSON.stringify([fragment])) + 1;
+      for (const cell of item.cells) {
+        bytes += Buffer.byteLength(JSON.stringify(cell)) + (fragment.cells.length ? 1 : 0);
+        if (bytes > exportPageBytes) break;
+        fragment.cells.push(cell);
+      }
+      if (!fragment.cells.length) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
+      return { tables: [fragment], nextOffset: tableOffset, nextCellOffset: start + fragment.cells.length };
+    }
+    if (!page.append(item)) return { tables, nextOffset: tableOffset };
+  }
+  if (cellOffset !== undefined && index <= offset) throw new EditorFailure('EDITORS_RANGE_INVALID', stage);
+  return { tables, nextOffset: null };
+}
+
 async function readPresentationStructure(editor, spec, orderedItems, filmstripScroll, opened) {
   const outline = spec.view === 'deckOutline';
   const flatTables = spec.view === 'table-cells';
@@ -10741,14 +10776,8 @@ async function readPresentationStructure(editor, spec, orderedItems, filmstripSc
   }
   const items = exportedPresentationStructure(archive, position, spec.view, order?.total);
   if (flatTables) {
-    // The verified filmstrip identifies slides. Table IDs in PPTX belong to
-    // the export, so only the containing slide gets a native object ID.
-    const page = createExportPage(spec.offset);
-    for (const table of items) {
-      if (!page.append({ ...table, slideObjectId: slideIds[table.slideNumber - 1] })) break;
-    }
-    const { items: tables, nextOffset } = page.result;
-    return { ...representation, presentationId: spec.id, presentation_url: spec.url, title: deckTitle, tables, nextOffset };
+    return { ...representation, presentationId: spec.id, presentation_url: spec.url, title: deckTitle,
+      ...pagePresentationTableCells(items, slideIds, spec, editor.stage) };
   }
   if (outline || spec.view === 'text') {
     // The archive attests slide positions. Only a verified native strip

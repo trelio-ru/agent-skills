@@ -4826,6 +4826,7 @@ test('connector presentation tables, outline and text read the whole deck from a
   for (const invalid of [
     { ...input, url: presentationUrl }, { ...input, slideId: 'second' }, { ...input, view: 'outline' },
     { ...input, includeSlideIds: false }, { ...input, offset: -1 }, { presentation_url: null },
+    { ...input, cellOffset: 1 }, { ...input, view: 'table-cells', cellOffset: 0 },
   ]) assert.throws(() => parse(invalid), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ presentation_url: selectedUrl + '&slide=id.first' }), { code: 'EDITORS_TARGET_INVALID' });
   assert.throws(() => parse({ presentation_url: 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit' }),
@@ -4973,6 +4974,45 @@ test('connector presentation tables, outline and text read the whole deck from a
   });
   assert.equal(mergedDeck.tables[1].cells[0].text, 'Second slide');
   assert.equal(mergedDeck.nextOffset, null);
+
+  const mergedText = 'я'.repeat(2800);
+  const rightText = 'R'.repeat(5600);
+  const bottomText = '🧪'.repeat(1500);
+  const largeTable = tableXml.replace('Объединено 🧪', mergedText).replace('R2C3', bottomText)
+    .replace('<a:tc/></a:tr>', `<a:tc><a:txBody><a:p><a:r><a:t>${rightText}</a:t></a:r></a:p></a:txBody></a:tc></a:tr>`);
+  const largeSlide = slide(-15, 75, '').replace(/<a:tbl>.*<\/a:tbl>/u, largeTable);
+  const largeDeck = deckBytes('Second slide', largeSlide);
+  const firstFragmentHost = fixture({ bytes: largeDeck });
+  const firstFragment = await firstFragmentHost.run(flatInput);
+  assert.equal(firstFragment.nextOffset, 0);
+  assert.equal(firstFragment.nextCellOffset, 2);
+  assert.equal(firstFragmentHost.downloads(), 1);
+  assert.ok(Buffer.byteLength(JSON.stringify(firstFragment.tables)) <= 14_000);
+  assert.deepEqual(firstFragment.tables, [{
+    slideNumber: 1, slideObjectId: 'first', rowCount: 2, columnCount: 3, cellOffset: 0,
+    cells: [
+      { rowNumber: 1, columnNumber: 1, text: mergedText },
+      { rowNumber: 1, columnNumber: 3, text: rightText },
+    ],
+  }]);
+
+  const remainingHost = fixture({ bytes: largeDeck });
+  const remaining = await remainingHost.run({ ...flatInput, offset: firstFragment.nextOffset, cellOffset: firstFragment.nextCellOffset });
+  assert.equal(remaining.nextOffset, null);
+  assert.equal(remaining.nextCellOffset, undefined);
+  assert.equal(remainingHost.downloads(), 1);
+  assert.deepEqual(remaining.tables, [{
+    slideNumber: 1, slideObjectId: 'first', rowCount: 2, columnCount: 3, cellOffset: 2,
+    cells: [{ rowNumber: 2, columnNumber: 3, text: bottomText }],
+  }, {
+    slideNumber: 2, slideObjectId: 'second', rowCount: 1, columnCount: 1,
+    cells: [{ rowNumber: 1, columnNumber: 1, text: 'Second slide' }],
+  }]);
+  for (const cursor of [{ offset: 0, cellOffset: 3 }, { offset: 2, cellOffset: 1 }]) {
+    await assert.rejects(fixture({ bytes: largeDeck }).run({ ...flatInput, ...cursor }), { code: 'EDITORS_RANGE_INVALID' });
+  }
+  const hugeFirstCell = deckBytes('Other', slide(-15, 75, 'x'.repeat(14_001)));
+  await assert.rejects(fixture({ bytes: hugeFirstCell }).run(flatInput), { code: 'EDITORS_RESULT_TOO_LARGE' });
 
   const outlineCommand = 'read-presentation-outline';
   const outlineInput = { presentation_url: input.presentation_url };
