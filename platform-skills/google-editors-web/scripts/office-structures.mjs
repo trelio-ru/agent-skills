@@ -1566,9 +1566,9 @@ function exportedSpeakerNotes(read, slidePart) {
   return untyped.some(item => types.get(placeholderIndex(item.idx)) == null) ? null : '';
 }
 
-function exportedSlideTitle(read, slidePart, xml) {
+function exportedSlideTitle(read, slidePart, tree) {
   const candidates = [];
-  for (const { type, idx, shape } of shapePlaceholders(slideShapeTree(xml, 'p:sld'))) {
+  for (const { type, idx, shape } of shapePlaceholders(tree)) {
     if (type !== undefined && !isTitlePlaceholder(type)) continue;
     const title = shapeText(shape);
     if (!title.trim()) continue;
@@ -1916,12 +1916,21 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
       yield { slide: position, text: paragraphs.join('\n') };
       continue;
     }
-    const title = exportedSlideTitle(read, file, xml) ?? paragraphs.find(line => line.trim()) ?? '';
+    const tree = slideShapeTree(xml, 'p:sld');
+    const title = exportedSlideTitle(read, file, tree) ?? paragraphs.find(line => line.trim()) ?? '';
     const header = { slide: position, title };
     if (view === 'outline') yield header;
-    else if (view === 'notes') yield { ...header, notesText: exportedSpeakerNotes(read, file) };
+    else if (view === 'deckOutline') {
+      // The page owns a group once. Tables inside it still belong in the
+      // table inventory, using the same nested frames as the tables view.
+      // Missing shape data cannot establish that the slide is empty.
+      const counts = tree && {
+        pageElementCount: children(tree.inner).filter(shape => Object.hasOwn(slideElementTypes, shape.name)).length,
+        tableCount: [...slideTableFrames(tree, tree.contentOffset)].length,
+      };
+      yield { ...header, ...counts, text: paragraphs.join('\n') };
+    } else if (view === 'notes') yield { ...header, notesText: exportedSpeakerNotes(read, file) };
     else if (view === 'tables') {
-      const tree = slideShapeTree(xml, 'p:sld');
       yield { ...header, tables: drawingTables(xml, new Map(slideTableFrames(tree, tree?.contentOffset))) };
     } else yield { ...header, text: paragraphs.join('\n'), tables: drawingTables(xml) };
   }

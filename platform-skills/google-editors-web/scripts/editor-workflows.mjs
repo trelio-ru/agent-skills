@@ -1931,7 +1931,7 @@ export function parseWorkflow(name, raw) {
     const { presentation_url: url, offset, ...extra } = spec;
     if (typeof url !== 'string' || Object.keys(extra).length
       || offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    return exactPresentationDeck(connectorPresentationSource(url), 'outline', offset);
+    return exactPresentationDeck(connectorPresentationSource(url), 'deckOutline', offset);
   }
   if (name === 'read-presentation-text') {
     const { presentation_id: id, presentation_url: url, offset, ...extra } = spec;
@@ -10424,11 +10424,12 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
     ? 'native_slide_order_and_pptx_blank_layout_and_skip_states' : 'native_slide_order_and_pptx_skip_states', batch };
 }
 
-function confirmedPresentationTitle(editor, opened) {
+function confirmedPresentationTitle(editor, opened, { optional = false } = {}) {
   const title = visibleEditorTitle(opened.title, 'presentation');
   // The host title is the rendered editor caption. A missing product
   // suffix or a caption at the host's character cap cannot establish it.
   if (!title || title === opened.title || opened.title.length >= 240) {
+    if (optional) return null;
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   return title;
@@ -10513,8 +10514,9 @@ function projectConnectorSlideBackground(background, selected, stage) {
 }
 
 async function readPresentationStructure(editor, spec, orderedItems, filmstripScroll, opened) {
-  const deckTitle = spec.view === 'text' || spec.view === 'pages' && spec.slideId === undefined
-    ? confirmedPresentationTitle(editor, opened) : undefined;
+  const outline = spec.view === 'deckOutline';
+  const deckTitle = outline || spec.view === 'text' || spec.view === 'pages' && spec.slideId === undefined
+    ? confirmedPresentationTitle(editor, opened, { optional: outline }) : undefined;
   const representation = { representation: 'pptx_export',
     ...(['elements', 'tables', 'page', 'pages'].includes(spec.view) && { coordinateUnit: 'emu' }) };
   const resultPage = (archive, items) => ({
@@ -10565,15 +10567,18 @@ async function readPresentationStructure(editor, spec, orderedItems, filmstripSc
       nextOffset: nextOffset === null ? null : (spec.offset ?? 0) + nextOffset };
   }
   const items = exportedPresentationStructure(archive, position, spec.view, order.total);
-  if (spec.view === 'text') {
-    // The selected slide pins navigation only. Pair each exported text in
-    // the whole deck with the native identity at the same verified position.
-    function* slideTexts() {
-      for (const { slide, text } of items) {
-        yield { objectId: slideIds[slide - 1], slideNumber: slide, text };
-      }
+  if (outline || spec.view === 'text') {
+    // Both commands read the deck in verified filmstrip order. The outline
+    // can still target a slide whose text alone exceeds the page budget.
+    // The text command must never report success after dropping that text.
+    const page = createExportPage(spec.offset);
+    for (const { slide, ...content } of items) {
+      const objectId = slideIds[slide - 1];
+      const entry = { objectId, slideNumber: slide, ...content };
+      if (outline) entry.url = `${spec.url}#slide=id.${objectId}`;
+      if (!page.append(entry, { optionalText: outline })) break;
     }
-    const { items: slides, nextOffset } = pageExport(slideTexts(), spec.offset);
+    const { items: slides, nextOffset } = page.result;
     return { ...representation, presentationId: spec.id, presentation_url: spec.url, title: deckTitle, slides, nextOffset };
   }
   function* withGoogleIds() {

@@ -4687,6 +4687,10 @@ test('native slide links map to PPTX positions only while the browser order is u
   // The default result keeps its former table schema, including the grid
   // locations represented by continuation cells.
   assert.deepEqual([...exportedPresentationStructure(bytes, 2)][0].tables, [{ rows: tableRows }, { rows: tableRows }]);
+  // Two shapes, one standalone table and one group containing another table.
+  assert.deepEqual([...exportedPresentationStructure(bytes, 2, 'deckOutline')], [{
+    slide: 2, title: 'Second', text: 'Body comes first\nSecond\nMerged\nMerged', pageElementCount: 4, tableCount: 2,
+  }]);
 
   const adapter = pathToFileURL(join(directory, 'stock-slides-fixture.mjs'));
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
@@ -4795,20 +4799,21 @@ test('connector presentation tables, outline and text read the whole deck from a
   // Both slides deliberately reuse the exported object ID, title and cell
   // text. Only the PPTX order and the native filmstrip establish identity.
   const text = 'Same cell. '.repeat(700);
-  const slide = (x, width) => '<p:sld><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="1"/>'
+  const slide = (x, width, body) => '<p:sld><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="1"/>'
     + '<p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Same title</a:t>'
     + '</a:r></a:p></p:txBody></p:sp><p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="4"/>'
     + `</p:nvGraphicFramePr><p:xfrm><a:off x="${x}" y="22"/><a:ext cx="${width}" cy="60"/></p:xfrm>`
     + `<a:graphic><a:graphicData><a:tbl><a:tblGrid><a:gridCol w="${width}"/></a:tblGrid><a:tr h="60">`
-    + `<a:tc><a:txBody><a:p><a:r><a:t>${text}</a:t></a:r></a:p></a:txBody></a:tc>`
+    + `<a:tc><a:txBody><a:p><a:r><a:t>${body}</a:t></a:r></a:p></a:txBody></a:tc>`
     + '</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>';
-  const bytes = fixtureArchive({
+  const deckBytes = body => fixtureArchive({
     'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="early"/><p:sldId r:id="late"/></p:sldIdLst></p:presentation>',
     'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="early" Type="ooxml/slide" Target="slides/slide2.xml"/>'
       + '<Relationship Id="late" Type="ooxml/slide" Target="slides/slide1.xml"/></Relationships>',
-    'ppt/slides/slide2.xml': slide(-15, 75),
-    'ppt/slides/slide1.xml': slide(90, 120),
+    'ppt/slides/slide2.xml': slide(-15, 75, body),
+    'ppt/slides/slide1.xml': slide(90, 120, body),
   });
+  const defaultBytes = deckBytes(text);
   const firstUrl = `${presentationUrl}#slide=id.first`;
   const selectedUrl = `${presentationUrl}#slide=id.second`;
   const input = { presentation_url: `${presentationUrl}?resourcekey=0-tables#slide=id.second` };
@@ -4825,13 +4830,14 @@ test('connector presentation tables, outline and text read the whole deck from a
   assert.throws(() => parse({ presentation_url: 'https://docs.google.com/spreadsheets/d/synthetic_sheet_1234/edit' }),
     { code: 'EDITORS_TARGET_INVALID' });
 
-  function fixture({ wrongFile = false, changeOrder = false, virtualized = false,
+  function fixture({ wrongFile = false, changeOrder = false, virtualized = false, bytes = defaultBytes,
+    title = 'Synthetic slide deck - Google Slides',
     moveSelection = false, selectedReference = selectedUrl, reorderAfterHydration = false } = {}) {
     let panel = 'editor', downloads = 0;
     let top = selectedReference === selectedUrl ? 120 : 0, complete = !virtualized, sawTop = top === 0;
     const offsets = [], navigated = [], wheels = [];
     async function perform(operation, args) {
-      const identity = { state: 'ready', sessionId: 'connector-slides', title: 'Synthetic slide deck - Google Slides', documentReference: wrongFile
+      const identity = { state: 'ready', sessionId: 'connector-slides', title, documentReference: wrongFile
         ? 'https://docs.google.com/presentation/d/synthetic_different_deck/edit#slide=id.second'
         : moveSelection && wheels.length ? firstUrl : selectedReference };
       if (operation === 'navigate') {
@@ -4932,10 +4938,10 @@ test('connector presentation tables, outline and text read the whole deck from a
   const outlineCommand = 'read-presentation-outline';
   const outlineInput = { presentation_url: input.presentation_url };
   const parseOutline = spec => parseCommand([outlineCommand, '--spec', JSON.stringify(spec)]);
-  assert.deepEqual(parseOutline(outlineInput), { operation: command, spec: { ...parse(input), view: 'outline' } });
+  assert.deepEqual(parseOutline(outlineInput), { operation: command, spec: { ...parse(input), view: 'deckOutline' } });
   assert.deepEqual(parseOutline({ presentation_url: 'synthetic_deck_1234', offset: 1 }), {
     operation: command, spec: { kind: 'presentation', id: 'synthetic_deck_1234', url: presentationUrl,
-      view: 'outline', includeSlideIds: true, offset: 1 },
+      view: 'deckOutline', includeSlideIds: true, offset: 1 },
   });
   for (const invalid of [{}, { presentation_url: null }, { ...outlineInput, url: presentationUrl },
     { ...outlineInput, presentation_id: 'synthetic_deck_1234' }, { ...outlineInput, slide_object_id: 'second' },
@@ -4963,16 +4969,24 @@ test('connector presentation tables, outline and text read the whole deck from a
     });
   };
   const runOutline = (browser, spec) => runConnector(outlineCommand, browser, spec);
-  const expectedOutline = { schemaVersion: 1, state: 'ready', representation: 'pptx_export', nextOffset: null,
-    items: [{ slide: 1, slideId: 'first', url: firstUrl, title: 'Same title' },
-      { slide: 2, slideId: 'second', url: selectedUrl, title: 'Same title' }] };
+  const presentationId = 'synthetic_deck_1234';
+  const expectedText = 'Same title\n' + text;
+  const targets = [
+    { slideNumber: 1, objectId: 'first', url: firstUrl },
+    { slideNumber: 2, objectId: 'second', url: selectedUrl },
+  ].map(item => ({ ...item, title: 'Same title', pageElementCount: 2, tableCount: 1 }));
+  const expectedOutline = { schemaVersion: 1, state: 'ready', representation: 'pptx_export', nextOffset: 1,
+    presentationId, presentation_url: presentationUrl, title: 'Synthetic slide deck',
+    slides: [{ ...targets[0], text: expectedText }] };
+  const continuedOutline = { ...expectedOutline, nextOffset: null, slides: [{ ...targets[1], text: expectedText }] };
   const pinnedOutline = fixture();
   assert.deepEqual(await runOutline(pinnedOutline, outlineInput), expectedOutline);
+  assert.equal(pinnedOutline.downloads(), 1);
   assert.deepEqual(pinnedOutline.offsets, [0, 1, 0]);
   assert.deepEqual(pinnedOutline.navigated, [input.presentation_url]);
   const rawIdOutline = fixture();
-  assert.deepEqual(await runOutline(rawIdOutline, { presentation_url: 'synthetic_deck_1234', offset: 1 }),
-    { ...expectedOutline, items: expectedOutline.items.slice(1) });
+  assert.deepEqual(await runOutline(rawIdOutline, { presentation_url: presentationId, offset: expectedOutline.nextOffset }),
+    continuedOutline);
   assert.deepEqual(rawIdOutline.navigated, [presentationUrl]);
   assert.deepEqual(rawIdOutline.offsets, [0, 1, 0]);
   const movedSelection = fixture();
@@ -4981,7 +4995,7 @@ test('connector presentation tables, outline and text read the whole deck from a
   assert.equal(movedSelection.downloads(), 0);
   const changedOutline = await runOutline(fixture({ changeOrder: true }), outlineInput);
   assert.equal(changedOutline.code, 'EDITORS_EXPORT_UNVERIFIED');
-  assert.equal(changedOutline.items, undefined);
+  assert.equal(changedOutline.slides, undefined);
 
   const deepView = fixture({ virtualized: true });
   assert.deepEqual(await runOutline(deepView, outlineInput), expectedOutline);
@@ -4990,8 +5004,7 @@ test('connector presentation tables, outline and text read the whole deck from a
   assert.equal(deepView.downloads(), 2);
 
   const prefixView = fixture({ virtualized: true, selectedReference: firstUrl });
-  assert.deepEqual(await runOutline(prefixView, { presentation_url: firstUrl, offset: 1 }),
-    { ...expectedOutline, items: expectedOutline.items.slice(1) });
+  assert.deepEqual(await runOutline(prefixView, { presentation_url: firstUrl, offset: 1 }), continuedOutline);
   assert.deepEqual(prefixView.wheels, [130, 70, -200]);
   assert.equal(prefixView.downloads(), 2);
 
@@ -5003,11 +5016,20 @@ test('connector presentation tables, outline and text read the whole deck from a
   const reordered = fixture({ virtualized: true, reorderAfterHydration: true });
   const mismatched = await runOutline(reordered, outlineInput);
   assert.equal(mismatched.code, 'EDITORS_EXPORT_UNVERIFIED');
-  assert.equal(mismatched.items, undefined);
+  assert.equal(mismatched.slides, undefined);
 
   const textCommand = 'read-presentation-text';
-  const presentationId = 'synthetic_deck_1234';
   const runText = (browser, spec) => runConnector(textCommand, browser, spec);
+  // An individual body that cannot fit even on an empty page still has
+  // useful outline metadata. The full-text operation cannot omit that body.
+  const oversized = deckBytes(text.repeat(2));
+  assert.deepEqual(await runOutline(fixture({ bytes: oversized, title: 'Unconfirmed' }), input), {
+    ...expectedOutline, title: null, slides: [targets[0]],
+  });
+  assert.deepEqual(await runOutline(fixture({ bytes: oversized }), { ...input, offset: 1 }), {
+    ...continuedOutline, slides: [targets[1]],
+  });
+  assert.equal((await runText(fixture({ bytes: oversized }), input)).code, 'EDITORS_RESULT_TOO_LARGE');
   const parseText = spec => parseCommand([textCommand, '--spec', JSON.stringify(spec)]);
   for (const invalid of [{}, { presentation_url: null }, { presentation_id: [] }, { ...input, offset: -1 },
     { ...input, presentation_id: 'synthetic_other_deck' }, { ...input, slide_object_id: 'second' }]) {
@@ -5015,7 +5037,6 @@ test('connector presentation tables, outline and text read the whole deck from a
   }
   const both = fixture();
   const firstText = await runText(both, { ...input, presentation_id: presentationId });
-  const expectedText = 'Same title\n' + text;
   assert.deepEqual(firstText, { schemaVersion: 1, state: 'ready', representation: 'pptx_export',
     presentationId, presentation_url: presentationUrl, title: 'Synthetic slide deck',
     slides: [{ objectId: 'first', slideNumber: 1, text: expectedText }], nextOffset: 1 });
@@ -7275,6 +7296,9 @@ test('PPTX titles prefer the slide placeholder, including a unique same-index la
   const [detail] = exportedPresentationStructure(archive, 2, 'slides');
   assert.deepEqual(detail, { slide: 2, title: 'Заголовок по макету', tables: [],
     text: 'Первый текстовый блок\nТекст макета\nЗаголовок по макету' });
+  assert.deepEqual([...exportedPresentationStructure(archive, 2, 'deckOutline')], [
+    { slide: 2, title: detail.title, text: detail.text, pageElementCount: 3, tableCount: 0 },
+  ]);
 });
 
 test('PPTX slide elements preserve shape order, group coordinates and export-scoped IDs', () => {
@@ -7316,6 +7340,8 @@ test('PPTX slide elements preserve shape order, group coordinates and export-sco
     { slide: 2, kind: 'shape', exportId: '2' },
   ]);
   assert.deepEqual([...exportedPresentationStructure(archive, 2, 'elements')], [{ slide: 2, kind: 'shape', exportId: '2' }]);
+  assert.deepEqual([...exportedPresentationStructure(archive, undefined, 'deckOutline')]
+    .map(item => [item.pageElementCount, item.tableCount]), [[6, 1], [1, 0]]);
 });
 
 test('PPTX table reading follows presentation order and keeps merge coordinates', () => {
@@ -7329,6 +7355,9 @@ test('PPTX table reading follows presentation order and keeps merge coordinates'
   });
   assert.deepEqual([...exportedPresentationStructure(archive, undefined, 'outline')], [
     { slide: 1, title: 'Table' }, { slide: 2, title: 'First' },
+  ]);
+  assert.deepEqual([...exportedPresentationStructure(archive, 1, 'deckOutline')], [
+    { slide: 1, title: 'Table', text: 'Table' },
   ]);
   assert.deepEqual([...exportedPresentationStructure(archive, 1, 'tables')], [{
     slide: 1, title: 'Table', tables: [{ rows: [[{ column: 1, columnSpan: 2, rowSpan: 1, text: 'Table' },
