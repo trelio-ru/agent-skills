@@ -67,6 +67,12 @@ targets: macOS Apple Silicon (Whisper с macOS 14), Windows x64, Linux x64 (glib
 Нужен host visual API >=3.35.11; source и PR не
 означают публичную готовность до native CI и signed host/provider release.
 
+[Booking.com](platform-skills/booking-web/SKILL.md) использует браузерный
+механизм Авито для подбора жилья и сравнения тарифов. Доступны гостевой
+просмотр и отдельный личный профиль для бронирований и переписки с объектом.
+Пакет требует хост от 3.40.13. Совместимость с сайтом предстоит проверить
+по [сценариям перед выпуском](platform-skills/booking-web/development/browser-smoke.md).
+
 ВКонтакте использует визуальный host API >=3.34.32: поиск, страницы,
 сообщества и диалоги по отрисованному тексту и PNG, обязательный вход через VK ID,
 защищённый локальный snapshot и отдельный личный account. Разделы VK доступны

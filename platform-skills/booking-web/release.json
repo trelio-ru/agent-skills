@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "booking-web",
+    "version": "1.0.0",
+    "summary": "Поиск жилья, сравнение тарифов и работа с бронированиями в браузере.",
+    "routingSummary": "Search Booking.com for stays, compare rates and cancellation terms, and access bookings and property messages in the managed browser."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Для поиска жилья можно использовать гостевой профиль. Для доступа к личным бронированиям выберите свой аккаунт Booking.com.",
+      "Введите данные для входа в отдельном окне браузера. Защищённая копия сессии хранится на этом устройстве."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.40.13",
+    "entrypoint": { "path": "trelio-booking.mjs", "interpreter": "node" },
+    "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
+    "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },
+    "files": [
+      { "source": "scripts/trelio-booking.mjs", "path": "trelio-booking.mjs", "mode": 493 },
+      { "source": "trelio-visual-guest-profile.json", "path": "trelio-visual-guest-profile.json", "mode": 420 },
+      { "source": "trelio-browser-text-input.json", "path": "trelio-browser-text-input.json", "mode": 420 },
+      { "source": "trelio-skill-input.json", "path": "trelio-skill-input.json", "mode": 420 }
+    ]
+  }
+}

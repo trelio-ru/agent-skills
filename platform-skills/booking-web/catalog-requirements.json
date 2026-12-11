@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "companySetup": false,
+  "personalAccount": "optional",
+  "authorization": "browser",
+  "connectionLabel": "Гостевой просмотр или личный аккаунт Booking.com для доступа к бронированиям"
+}
