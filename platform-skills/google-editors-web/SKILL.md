@@ -69,11 +69,11 @@ metadata:
   С `document_id`/`document_url` доступны `tables` и `text`
   (`paragraphs` с `tabId` и границами UTF-16, курсор по абзацам).
   `title` и `isListItem` — при наличии данных.
-  Абзац DOCX — `paragraph` или `exportedIndexWithin`, нативный — `index_within`.
+  Абзац DOCX — `paragraph`/`exportedIndexWithin`, нативный — `index_within`.
   `find-exported-document-range` — `search`, `instance`, `nativeIndices`.
-  С `document_id`/`document_url` и `text_to_find` или `index_within`
-  смотри `resolvedRange` после сверки DOCX и TXT. Для первого совпадения
-  задай `instance: 1`. При неоднозначном индексе выбери `tab_id` по `items`.
+  `text_to_find`/`index_within` с `document_id`/`document_url`: `resolvedRange`
+  по DOCX и TXT. Первое совпадение — `instance: 1`, выбор `tab_id` — из `items`.
+  Для текста таблицы сверь ячейку через `view: "tables"` по `tab_id`.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,
