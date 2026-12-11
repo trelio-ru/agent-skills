@@ -4139,6 +4139,7 @@ test('the materialized Drive connector search translates supported filters and p
   const committedSharedUrl = sharedUrl.replace('/drive/', '/drive/u/0/');
   let url, selected, sessionId = 'private', verified = true, requestedFolder;
   let sharedListing = committedSharedUrl, sharedRows = refs;
+  let names;
   const selectedReference = () => new URL(url).pathname.startsWith('/drive/folders/') && selected === 2
     ? childFolderUrl : refs[selected - 1];
   host.useFixture(async ({ operation, args }) => {
@@ -4164,7 +4165,7 @@ test('the materialized Drive connector search translates supported filters and p
       assert.ok(new URL(selectedReference()).pathname.split('/').includes(args.controlMatch.requiredSelection.value));
     }
     const controls = rows ? entries.map((_, index) => ({
-      role: 'row', label: 'Same display name', rowIndex: index + 1,
+      role: 'row', label: names?.[index] ?? 'Same display name', rowIndex: index + 1,
       selected: selected === index + 1, x: index + 1, y: 30,
     })) : [...(args.controlMatch ? [] : [{ role: 'radio', label: 'List', checked: true, x: 85, y: 10 }]),
       { role: 'button', label: 'Copy link', x: 90, y: 10 }];
@@ -4316,6 +4317,49 @@ test('the materialized Drive connector search translates supported filters and p
   }
   assert.equal((await run({ ...sharedSearch, page_token: 'invalid' })).code, 'EDITORS_SPEC_INVALID');
   assert.equal(requestedQueries.length, beforeUnsupportedShared);
+
+  const exactName = "Owner's notes and budget";
+  const nameClause = "name = 'Owner\\'s notes and budget'";
+  names = [exactName + ' copy', exactName, exactName];
+  const byName = { topn: 1, special_filter_query_str: nameClause + " AND 'me' in owners" };
+  const copiesBeforeName = copied.length;
+  const similar = await run(byName);
+  assert.equal(similar.state, 'ready');
+  assert.equal(requestedQueries.at(-1), 'owner:me title:"Owner\'s notes and budget"');
+  assert.deepEqual(similar.items, []);
+  assert.ok(similar.next_page_token);
+  assert.equal(copied.length, copiesBeforeName, 'the similar name must not authorize Copy link');
+  const exact = await run({ ...byName, page_token: similar.next_page_token });
+  assert.deepEqual(exact.items.map(row => [row.name, row.url]), [[exactName, folderUrl]]);
+  const duplicate = await run({ ...byName, page_token: exact.next_page_token });
+  assert.deepEqual(duplicate.items.map(row => [row.name, row.url]), [[exactName, refs[2]]]);
+  assert.equal(duplicate.next_page_token, null, 'equal names still refer to separate IDs');
+
+  const folderWithName = { ...parentSearch, special_filter_query_str: parentSearch.special_filter_query_str + ' and ' + nameClause };
+  const folderSimilar = await run(folderWithName);
+  assert.deepEqual(folderSimilar.items, []);
+  assert.equal(requestedFolder, folderUrl);
+  const folderNamed = await run({ ...folderWithName, page_token: folderSimilar.next_page_token });
+  assert.deepEqual(folderNamed.items.map(row => [row.name, row.url]), [[exactName, childFolderUrl]]);
+  assert.equal((await run({ ...parentSearch, page_token: folderSimilar.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+  const sharedWithName = { ...sharedSearch, special_filter_query_str: sharedSearch.special_filter_query_str + ' and ' + nameClause };
+  const sharedSimilar = await run(sharedWithName);
+  assert.deepEqual(sharedSimilar.items, []);
+  const sharedNamed = await run({ ...sharedWithName, page_token: sharedSimilar.next_page_token });
+  assert.deepEqual(sharedNamed.items.map(row => [row.name, row.url]), [[exactName, folderUrl]]);
+  assert.equal((await run({ ...sharedSearch, page_token: sharedSimilar.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');
+
+  const beforeUnsupportedNames = requestedQueries.length;
+  for (const spec of [
+    { query: 'title:"Other name"', special_filter_query_str: nameClause },
+    { special_filter_query_str: nameClause + " and name = 'Other name'" },
+    { special_filter_query_str: "name = 'Unescaped son's title'" },
+    { special_filter_query_str: 'name = \'A "quoted" title\'' },
+  ]) {
+    assert.equal((await run(spec)).code, 'EDITORS_UI_UNSUPPORTED');
+  }
+  assert.equal(requestedQueries.length, beforeUnsupportedNames);
+  names = undefined;
 
   const beforeBadCursor = copied.length;
   assert.equal((await run({ ...typed, query: 'A different query', page_token: first.next_page_token })).code, 'EDITORS_TARGET_UNVERIFIED');

@@ -670,15 +670,30 @@ function driveSearchTimestamp(value) {
   return /^\d{4}-/u.test(utc) ? utc.replace('.000Z', 'Z') : null;
 }
 
+function driveSearchClauses(filter) {
+  const clauses = [];
+  let start = 0;
+  // Skip quoted literals, including escaped apostrophes, before looking
+  // for conjunctions. A file's visible name can contain the word "and".
+  for (const token of filter.matchAll(/'(?:[^'\\]|\\['\\])*'|\s+and\s+/giu)) {
+    if (token[0].startsWith("'")) continue;
+    clauses.push(filter.slice(start, token.index));
+    start = token.index + token[0].length;
+  }
+  clauses.push(filter.slice(start));
+  return clauses;
+}
+
 function nativeDriveSearchFilters(filter) {
-  let owner, state, mimeType, parent, sharedWithMe;
+  let owner, state, mimeType, parent, sharedWithMe, exactName;
   let modifiedAfter, modifiedBefore;
-  for (const term of filter.trim().split(/\s+and\s+/iu)) {
+  for (const term of driveSearchClauses(filter.trim())) {
     const identity = /^'(me|[A-Za-z0-9._+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})'\s+in\s+owners$/u.exec(term);
     const requestedState = /^(starred|trashed)\s*=\s*true$/u.exec(term)?.[1];
     const requestedMime = /^mimeType\s*=\s*'([^']+)'$/u.exec(term)?.[1];
     const requestedParent = /^'([^']+)'\s+in\s+parents$/u.exec(term)?.[1];
     const modified = /^modifiedTime\s*([<>])\s*'([^']+)'$/u.exec(term);
+    const requestedName = /^name\s*=\s*'((?:[^'\\]|\\['\\])*)'$/u.exec(term)?.[1];
     if (identity) {
       // Independent owners in API q are conjunctive. The web People chip
       // may merge multiple identities, so admit only one distinct owner.
@@ -696,6 +711,10 @@ function nativeDriveSearchFilters(filter) {
     } else if (requestedParent && (requestedParent === 'root' || nativeFileId.test(requestedParent))) {
       if (parent && parent !== requestedParent) return null;
       parent = requestedParent;
+    } else if (requestedName !== undefined) {
+      const name = requestedName.replace(/\\(['\\])/gu, '$1');
+      if (!literalText(name, 300) || !name.trim() || exactName !== undefined && exactName !== name) return null;
+      exactName = name;
     } else if (modified) {
       const time = driveSearchTimestamp(modified[2]);
       if (!time) return null;
@@ -712,7 +731,7 @@ function nativeDriveSearchFilters(filter) {
   // into Google's web search and unsupported conditions cannot disappear.
   const terms = [owner && 'owner:' + owner, state && 'is:' + state,
     modifiedAfter && 'after:' + modifiedAfter, modifiedBefore && 'before:' + modifiedBefore].filter(Boolean);
-  return { mimeType, parent, sharedWithMe, terms };
+  return { mimeType, parent, sharedWithMe, exactName, terms };
 }
 
 function literalText(value, limit = Infinity, allowEmpty = false) {
@@ -2020,6 +2039,7 @@ export function parseWorkflow(name, raw) {
     if (hydration.hydrationSeconds < 0) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const filters = apiFilter == null ? { terms: [] } : nativeDriveSearchFilters(apiFilter);
     const collectionMimeType = filters?.mimeType ?? (itemType === 'folder' ? driveFolderMime : undefined);
+    const nameFilter = filters?.exactName === undefined ? {} : { searchExactName: filters.exactName };
     const incompatibleCollectionType = itemType != null && itemType !== driveMimeSearchTypes.get(collectionMimeType);
     if (filters?.sharedWithMe) {
       // Google defines this predicate by membership in the Shared with me
@@ -2032,7 +2052,8 @@ export function parseWorkflow(name, raw) {
         throw new EditorFailure('EDITORS_SPEC_INVALID');
       }
       return { kind: 'drive-shared-with-me', url: sharedWithMePage, collection: true, connectorPage: true,
-        limit, cursor: cursor ?? undefined, ...(collectionMimeType && { searchMimeType: collectionMimeType }), ...hydration };
+        limit, cursor: cursor ?? undefined, ...nameFilter, ...(collectionMimeType && { searchMimeType: collectionMimeType }),
+        ...hydration };
     }
     if (filters?.parent) {
       // A folder's native list constrains membership to its direct children.
@@ -2042,7 +2063,7 @@ export function parseWorkflow(name, raw) {
       }
       return { ...parseWorkflow('list-drive-folder-page', JSON.stringify({
         url: copyFolderAddress(filters.parent).url, page_size: limit, page_token: cursor ?? null,
-      })), ...(collectionMimeType && { searchMimeType: collectionMimeType }), ...hydration };
+      })), ...nameFilter, ...(collectionMimeType && { searchMimeType: collectionMimeType }), ...hydration };
     }
     const nativeType = driveMimeSearchTypes.get(filters?.mimeType);
     if (!filters || viewed || nativeType && itemType != null && itemType !== nativeType) {
@@ -2050,21 +2071,27 @@ export function parseWorkflow(name, raw) {
     }
     const searchItemType = nativeType ?? itemType ?? undefined;
     const searchMimeType = nativeType && nativeType !== 'folder' ? filters.mimeType : undefined;
-    // An explicit type remains one metadata-only page, even if the caller
-    // supplied the legacy best-effort hydration flag.
+    if (filters.exactName !== undefined && /["\\]/u.test(filters.exactName)) {
+      // Quoted literal title tokens are verified for ordinary names. In a
+      // folder or Shared with me, the row comparison doesn't need a token.
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
+    }
     const operators = [...(searchItemType ? ['type:' + searchItemType] : []), ...filters.terms];
+    if (filters.exactName !== undefined) operators.push('title:' + JSON.stringify(filters.exactName));
     if (apiFilter != null && query) {
       // Repeating a native chip can broaden a conjunction into distinct
       // alternatives. The keyword query can still contain quoted phrases.
       const keywords = query.replace(/"(?:[^"\\]|\\.)*"/gu, '');
       const keys = new Set(operators.map(operator => operator.split(':', 1)[0]));
-      if ([...keywords.matchAll(/(?:^|\s)-?(type|owner|is|after|before):/giu)].some(([, key]) => keys.has(key.toLowerCase()))) {
+      if ([...keywords.matchAll(/(?:^|\s)-?(type|owner|is|after|before|title):/giu)].some(([, key]) => keys.has(key.toLowerCase()))) {
         throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_rows');
       }
     }
     const targetQuery = operators.length ? [...operators, query?.trim()].filter(Boolean).join(' ') : query;
+    // An explicit broad type remains metadata-only. Exact native MIME
+    // queries can hydrate only when the caller supplied no item type.
     return { ...parseWorkflow(name, JSON.stringify({ query: targetQuery, limit, cursor: cursor ?? undefined })),
-      connectorPage: true, ...(searchItemType && { searchItemType }),
+      connectorPage: true, ...nameFilter, ...(searchItemType && { searchItemType }),
       ...(searchMimeType && { searchMimeType }), ...(!searchItemType || searchMimeType ? hydration : {}) };
   }
   const sharedDrives = name === 'list-shared-drives';
@@ -8291,9 +8318,10 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
     return start;
   };
   frame = await rewind(frame);
-  // An exact MIME search can use the same web URL as an ordinary type
-  // search. A cursor must still belong to the same selection contract.
+  // Several exact filters can share one web URL, especially inside a
+  // folder. Keep the requested MIME and name in the cursor's scope.
   const searchScope = spec.searchMimeType ? [spec.searchMimeType] : [];
+  if (spec.searchExactName !== undefined) searchScope.push('name', spec.searchExactName);
   const countedPrefix = () => createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, count, ...searchScope]));
   const pagePrefix = () => lazyRoot
     ? createHash('sha256').update(JSON.stringify([editor.sessionId, editor.url, ...searchScope])) : countedPrefix();
@@ -8355,8 +8383,12 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
       legacyPrefix?.update(entry);
       if (rowIndex === after && cursor[2] !== prefix.copy().digest('base64url')
         && cursor[2] !== legacyPrefix?.copy().digest('base64url')) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-      if (rowIndex > after) items.push({ name: label, rowIndex,
-        ...(spec.includeDetails === true ? { properties: visibleDriveRowProperties(cells ?? []) } : {}) });
+      // Verify the exact visible name before using Copy link or hydrating
+      // text. Excluded rows still consume positions in the native cursor.
+      if (rowIndex > after && (spec.searchExactName === undefined || label === spec.searchExactName)) {
+        items.push({ name: label, rowIndex,
+          ...(spec.includeDetails === true ? { properties: visibleDriveRowProperties(cells ?? []) } : {}) });
+      }
       nextIndex++;
       if (rowIndex === target) break;
     }
