@@ -30,7 +30,10 @@ const commands = {
 const skillInput = {
   navigate: { url: 'string' }, 'read-property': { url: 'string' }, 'upload-files': { files: 'string[]' },
 };
-const invalid = () => { throw new Error('BOOKING_COMMAND_INVALID'); };
+// Distinguish provider decisions from arbitrary text thrown by an imported
+// module. Even a matching native error message is not a dispatch receipt.
+class BookingError extends Error {}
+const invalid = () => { throw new BookingError('BOOKING_COMMAND_INVALID'); };
 
 function parse(argv) {
   const [operation, ...flags] = argv;
@@ -86,13 +89,13 @@ async function readProperty(invoke, url, offset) {
     || typeof result.title !== 'string' || typeof result.text !== 'string' || typeof result.scanLimited !== 'boolean'
     || (result.nextOffset !== null && (!Number.isSafeInteger(result.nextOffset)
       || result.nextOffset <= (offset ?? 0) || result.nextOffset > 100_000))) {
-    throw new Error('BOOKING_PROPERTY_UNVERIFIED');
+    throw new BookingError('BOOKING_PROPERTY_UNVERIFIED');
   }
   return { schemaVersion: 1, state: 'observed', propertyUrl: url, title: result.title,
     text: result.text, nextOffset: result.nextOffset, scanLimited: result.scanLimited };
 }
 
-export async function runBooking(argv, env = process.env, stdin = process.stdin) {
+export async function runBooking(argv, env = process.env, stdin = process.stdin, progress = {}) {
   // A new installation has no legacy store. Discovery must not touch any
   // profile or start Chromium, even when other host accounts already exist.
   if (argv.length === 1 && argv[0] === '__trelio_accounts_import') return { schemaVersion: 1, accounts: [] };
@@ -103,16 +106,20 @@ export async function runBooking(argv, env = process.env, stdin = process.stdin)
   if (operation === 'doctor') return {
     schemaVersion: 1, runtimeVersion: RUNTIME_VERSION, minimumHostVersion: MINIMUM_HOST_VERSION,
     hostVisualAvailable: Boolean(env.TRELIO_VISUAL_SESSION_MODULE_URL), accountSelected: Boolean(env.TRELIO_SKILL_ACCOUNT_JSON),
+    browser: 'not_checked', connection: 'not_checked', network: 'not_checked',
   };
-  const hostUrl = new URL(env.TRELIO_VISUAL_SESSION_MODULE_URL || 'about:blank');
-  if (env.TRELIO_SKILL_ID !== SKILL_ID || hostUrl.protocol !== 'file:') throw new Error('BOOKING_HOST_REQUIRED');
+  const moduleUrl = env.TRELIO_VISUAL_SESSION_MODULE_URL;
+  if (env.TRELIO_SKILL_ID !== SKILL_ID || !URL.canParse(moduleUrl) || new URL(moduleUrl).protocol !== 'file:') {
+    throw new BookingError('BOOKING_HOST_REQUIRED');
+  }
+  const hostUrl = new URL(moduleUrl);
   // A guest can browse without an account. Personal sign-in and removal must
   // target a selected account, never the membership-scoped guest snapshot.
   if (['setup', 'disconnect'].includes(operation)
     && (env.TRELIO_SKILL_VISUAL_GUEST_PROFILE === '1' || !env.TRELIO_SKILL_ACCOUNT_JSON)) {
-    throw new Error('BOOKING_PERSONAL_ACCOUNT_REQUIRED');
+    throw new BookingError('BOOKING_PERSONAL_ACCOUNT_REQUIRED');
   }
-  const host = await import(hostUrl);
+  const host = await import(hostUrl).catch(() => { throw new BookingError('BOOKING_HOST_REQUIRED'); });
   if (typeof host.runVisualSession !== 'function'
     || host.VISUAL_PRESENTATION_API !== 'trelio.visual-presentation/v1'
     || host.VISUAL_SEMANTIC_CONTROLS_API !== 'trelio.visual-semantic-controls/v1'
@@ -120,16 +127,21 @@ export async function runBooking(argv, env = process.env, stdin = process.stdin)
     || (operation === 'upload-files' && host.VISUAL_FILE_UPLOAD_API !== 'trelio.visual-file-upload/v1')
     || (operation === 'download-attachment' && host.VISUAL_ATTACHMENT_FILE_API !== 'trelio.visual-attachment-file/v1')
     || (operation === 'download-audio' && host.VISUAL_AUDIO_DOWNLOAD_API !== 'trelio.visual-audio-download/v1')) {
-    throw new Error('BOOKING_HOST_UPGRADE_REQUIRED');
+    throw new BookingError('BOOKING_HOST_UPGRADE_REQUIRED');
   }
   // Use the same visual host API as Avito, with a separate Booking account,
   // lease and search pacing clock. HTTP(S) links and redirects use the host's
   // ordinary browser policy. They do not expand the saved cookie scope.
-  const invoke = (name, input = {}) => host.runVisualSession({
-    origins, domains: ['booking.com'], externalNavigation: true, observationMode: 'text',
-    semanticControls: true, presentation: 'hidden', attachmentDownloads: true,
-    audioDownloads: true, fileUploads: true, operation: name, args: input, env,
-  });
+  const invoke = (name, input = {}) => {
+    // Cross the uncertainty boundary immediately before handing the input to
+    // the browser. Parsing, module loading and private stdin precede it.
+    progress.dispatched = true;
+    return host.runVisualSession({
+      origins, domains: ['booking.com'], externalNavigation: true, observationMode: 'text',
+      semanticControls: true, presentation: 'hidden', attachmentDownloads: true,
+      audioDownloads: true, fileUploads: true, operation: name, args: input, env,
+    });
+  };
   if (operation === 'open' || operation === 'setup') {
     return invoke(operation === 'open' ? 'navigate' : 'setup', { url: home });
   }
@@ -162,18 +174,70 @@ export async function runBooking(argv, env = process.env, stdin = process.stdin)
   return invoke(operation, args);
 }
 
+// Input can submit a message or commit a change immediately. Even choosing a
+// file can transfer it. Treat session changes as writes for the same reason.
+const writes = new Set(['click', 'key', 'type-text', 'select-option', 'upload-files',
+  'submit-search', 'setup', 'show-login', 'ready', 'close', 'disconnect']);
+const states = new Set(['not_configured', 'preparing', 'manual_input_required', 'saved_unverified', 'ready', 'closed']);
+const reasons = new Set(['invalid_input', 'stale_frame', 'request_not_reviewed', 'request_not_ready',
+  'session_closed', 'session_busy', 'lease_expired', 'manual_control_active', 'authentication_required',
+  'authentication_timeout', 'navigation_blocked', 'document_blocked', 'http_document_failure',
+  'operation_failed', 'browser_process_lost', 'bootstrap_failed', 'storage_unavailable', 'storage_corrupt',
+  'attachment_unsupported', 'attachment_too_large', 'attachment_limit_reached', 'select_option_unavailable']);
+
+// Keep the signed host's successful text, file and frame envelopes untouched.
+// For failures project only known facts into the diagnostic contract. No raw
+// exceptions, browser origins, reservation details or arguments are returned.
+export async function executeBooking(argv, env = process.env, stdin = process.stdin) {
+  const operation = Object.hasOwn(commands, argv[0]) ? argv[0] : 'unknown';
+  const write = writes.has(operation);
+  const progress = { dispatched: false };
+  let code, reason, timedOut, httpStatus;
+  try {
+    const result = await runBooking(argv, env, stdin, progress);
+    if (!progress.dispatched || (operation === 'read-property' && result?.state === 'observed'
+      && result.propertyUrl && !result.kind)) return result;
+    if (['trelio.visual-browser/v1', 'trelio.browser-text/v1', 'trelio.browser-file/v1'].includes(result?.kind)
+      && states.has(result.state)) return result;
+    if (result?.kind === 'trelio.visual-browser/v1' && result.state === 'error') {
+      code = 'BOOKING_BROWSER_ERROR';
+      if (reasons.has(result.reason)) reason = result.reason;
+      const status = result.httpStatus ?? result.documentDiagnostic?.httpStatus;
+      if (Number.isInteger(status) && status >= 400 && status <= 599) httpStatus = status;
+      if (reason === 'authentication_timeout') timedOut = true;
+    } else code = 'BOOKING_RESULT_INVALID';
+  } catch (error) {
+    code = error instanceof BookingError ? error.message : 'BOOKING_RUNTIME_FAILED';
+    if (error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError') timedOut = true;
+  }
+  const setup = ['BOOKING_HOST_REQUIRED', 'BOOKING_HOST_UPGRADE_REQUIRED', 'BOOKING_PERSONAL_ACCOUNT_REQUIRED'].includes(code);
+  const access = httpStatus === 401 || httpStatus === 403 || reason === 'authentication_required';
+  const invalidInput = code === 'BOOKING_COMMAND_INVALID' || reason === 'invalid_input';
+  const verification = code === 'BOOKING_PROPERTY_UNVERIFIED';
+  // Only an explicit pre-dispatch refusal can rule out an already submitted
+  // write. A timeout, lost worker, malformed reply or HTTP error cannot.
+  const refused = !progress.dispatched || reason === 'invalid_input' || reason === 'stale_frame';
+  const outcome = refused ? 'not_dispatched' : write ? 'unknown' : 'confirmed_failed';
+  const host = env.TRELIO_HOST_RUNTIME_VERSION;
+  return { schemaVersion: 1, state: 'error', code, ...(reason ? { reason } : {}),
+    diagnostic: {
+      contract: 'trelio.skill-diagnostic/v1', code, operation, operationKind: write ? 'write' : 'read',
+      category: invalidInput ? 'validation' : setup ? 'setup' : access ? 'access' : httpStatus ? 'provider' : 'runtime',
+      stage: !progress.dispatched ? 'preflight' : verification ? 'verification'
+        : code === 'BOOKING_RUNTIME_FAILED' ? 'request' : 'response',
+      outcome, checks: [{ check: 'HOST_DISPATCH', result: progress.dispatched ? 'passed' : 'not_checked' }],
+      evidence: { ...(httpStatus ? { httpStatus } : {}), ...(timedOut ? { timedOut } : {}) },
+      versions: { skill: RUNTIME_VERSION, host: /^\d+\.\d+\.\d+$/u.test(host ?? '') ? host : null,
+        platform: ['darwin', 'linux', 'win32'].includes(process.platform) ? process.platform : 'unknown' },
+      recovery: { action: code === 'BOOKING_HOST_UPGRADE_REQUIRED' ? 'update' : setup ? 'configure'
+        : invalidInput ? 'none' : 'read_status', retry: 'forbidden', diagnosticComplete: invalidInput || verification },
+    } };
+}
+
 // A tool importing the module from stdin has "-" instead of a script path.
 // Resolve actual files so the CLI still runs through a symlinked package root.
 if (process.argv[1] && await realpath(process.argv[1]).catch(() => '') === await realpath(fileURLToPath(import.meta.url))) {
-  try {
-    process.stdout.write(JSON.stringify(await runBooking(process.argv.slice(2))) + '\n');
-  } catch (error) {
-    // Never echo native exception text. It can contain reservation links,
-    // message fragments or private paths. A failure does not trigger a retry.
-    const codes = ['BOOKING_COMMAND_INVALID', 'BOOKING_HOST_REQUIRED', 'BOOKING_HOST_UPGRADE_REQUIRED',
-      'BOOKING_PERSONAL_ACCOUNT_REQUIRED', 'BOOKING_PROPERTY_UNVERIFIED'];
-    const code = codes.includes(error?.message) ? error.message : 'BOOKING_RUNTIME_FAILED';
-    process.stdout.write(JSON.stringify({ schemaVersion: 1, state: 'error', code }) + '\n');
-    process.exitCode = 1;
-  }
+  const result = await executeBooking(process.argv.slice(2));
+  process.stdout.write(JSON.stringify(result) + '\n');
+  if (result.state === 'error') process.exitCode = 1;
 }

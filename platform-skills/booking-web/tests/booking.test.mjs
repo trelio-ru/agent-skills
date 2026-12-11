@@ -52,16 +52,18 @@ async function fixture(t, { without = '' } = {}) {
     export async function readSkillInput(stream) { return JSON.parse(await text(stream)); }
   `);
   const { calls, replies } = await import(hostUrl);
-  const { runBooking } = await import(pathToFileURL(entry));
+  const { runBooking, executeBooking } = await import(pathToFileURL(entry));
   const guest = { TRELIO_SKILL_ID: 'booking-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl.href,
     TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' };
   const personal = { ...guest, TRELIO_SKILL_VISUAL_GUEST_PROFILE: undefined, TRELIO_SKILL_ACCOUNT_JSON: '{"id":"synthetic"}' };
   const run = (argv, input, env = guest) => runBooking(argv, env, Readable.from(input === undefined ? [] : [Buffer.from(input)]));
+  const execute = (argv, env = guest, data) => executeBooking(argv, env,
+    Readable.from(data ? [Buffer.from(JSON.stringify(data))] : []));
   const typed = (argv, data) => run([...argv, '--input-stdin'], JSON.stringify(data));
   const cli = (argv, env, input) => spawnSync(process.execPath, [entry, ...argv], {
     env: { SystemRoot: process.env.SystemRoot, ...env }, encoding: 'utf8', input, timeout: 15_000,
   });
-  return { built, pkg, dir, calls, replies, guest, personal, run, typed, cli };
+  return { built, pkg, dir, calls, replies, guest, personal, run, typed, cli, execute };
 }
 
 test('cold discovery, catalog and signed input declarations match the materialized CLI', async t => {
@@ -219,7 +221,70 @@ test('invalid flags and typed overrides fail before dispatch, and native errors 
   const result = cli(['navigate', '--input-stdin'], { ...guest, THROW_NATIVE: '1' }, JSON.stringify({ url }));
   assert.equal(result.status, 1);
   assert.equal(result.stderr, '');
-  assert.deepEqual(JSON.parse(result.stdout), { schemaVersion: 1, state: 'error', code: 'BOOKING_RUNTIME_FAILED' });
+  const failure = JSON.parse(result.stdout);
+  assert.equal(failure.code, 'BOOKING_RUNTIME_FAILED');
+  assert.equal(failure.diagnostic.stage, 'request');
+  assert.doesNotMatch(result.stdout, /private|booking\.com|synthetic-stay|file:\/\//u);
+});
+
+test('diagnostics distinguish local refusal, denied access and a failed page without exporting raw evidence', async t => {
+  const { execute, guest, replies, calls } = await fixture(t);
+  const cold = await execute(['doctor']);
+  assert.equal(cold.connection, 'not_checked');
+  assert.equal(cold.network, 'not_checked');
+  const missing = await execute(['click', ...point], { ...guest, TRELIO_VISUAL_SESSION_MODULE_URL: 'file:///missing-host.mjs' });
+  assert.equal(missing.code, 'BOOKING_HOST_REQUIRED');
+  assert.equal(missing.diagnostic.outcome, 'not_dispatched');
+  assert.equal(missing.diagnostic.operationKind, 'write');
+  assert.equal((await execute(['private argument'])).diagnostic.operation, 'unknown');
+  assert.equal(calls.length, 0);
+  for (const httpStatus of [401, 403, 503]) {
+    replies.push({ ...status('error', 'http_document_failure'), httpStatus, origin: url, private: 'sensitive' });
+    const failure = await execute(['read-text'], { ...guest, TRELIO_HOST_RUNTIME_VERSION: '3.40.13' });
+    const { diagnostic } = failure;
+    assert.equal(diagnostic.contract, 'trelio.skill-diagnostic/v1');
+    assert.equal(diagnostic.versions.host, '3.40.13');
+    assert.equal(diagnostic.category, httpStatus === 503 ? 'provider' : 'access');
+    assert.deepEqual(diagnostic.evidence, { httpStatus });
+    assert.equal(diagnostic.outcome, 'confirmed_failed');
+    assert.doesNotMatch(JSON.stringify(failure), /booking\.com|sensitive/u);
+  }
+  // The host requesting manual sign-in is actionable, not evidence that
+  // restoring the personal profile or renewing a session succeeded.
+  const login = status('manual_input_required', 'authentication_required');
+  replies.push(login, status('error', 'session_closed'));
+  assert.deepEqual(await execute(['status']), login);
+  assert.equal((await execute(['status'])).reason, 'session_closed');
+});
+
+test('lost or malformed write replies never authorize replay or expose a booking link', async t => {
+  const { execute, replies, calls, guest } = await fixture(t);
+  const timeout = Object.assign(new Error(url), { code: 'ETIMEDOUT' });
+  for (const reply of [timeout, new Error('BOOKING_COMMAND_INVALID'), status('error', 'browser_process_lost'),
+    { ...status('error', url), httpStatus: 200 }, { result: url }, { ...status('error'), httpStatus: 500 }]) {
+    replies.push(reply);
+    const before = calls.length;
+    const failure = await execute(['click', ...point], { ...guest, TRELIO_HOST_RUNTIME_VERSION: url });
+    assert.equal(calls.length, before + 1);
+    assert.equal(failure.diagnostic.operationKind, 'write');
+    assert.equal(failure.diagnostic.outcome, 'unknown');
+    assert.equal(failure.diagnostic.recovery.retry, 'forbidden');
+    assert.equal(failure.diagnostic.recovery.action, 'read_status');
+    assert.equal(failure.diagnostic.versions.host, null);
+    assert.equal(failure.diagnostic.evidence.timedOut, reply === timeout ? true : undefined);
+    assert.ok(JSON.stringify(failure).length < 1024);
+    assert.doesNotMatch(JSON.stringify(failure), /booking\.com|synthetic-stay/u);
+  }
+  replies.push(status('error', 'stale_frame'), { ...page, verifiedDocumentUrl: url + '/other' }, page);
+  assert.equal((await execute(['key', ...frame, '--key', 'Enter'])).diagnostic.outcome, 'not_dispatched');
+  const read = () => execute(['read-property', '--input-stdin'], guest, { url });
+  assert.equal((await read()).diagnostic.stage, 'verification');
+  assert.equal((await read()).state, 'observed');
+  for (const kind of ['trelio.browser-text/v1', 'trelio.visual-browser/v1', 'trelio.browser-file/v1']) {
+    const success = { kind, state: 'ready', reason: 'none' };
+    replies.push(success);
+    assert.deepEqual(await execute(['read-text']), success);
+  }
 });
 
 test('missing exact-read support refuses before navigation and leaves normal cleanup available', async t => {
