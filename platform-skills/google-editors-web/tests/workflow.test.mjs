@@ -138,6 +138,11 @@ test('the materialized get-document CLI projects exact metadata and corroborated
   assert.deepEqual(await run({ document_url: first, fields: 'body(content(startIndex,endIndex))' }),
     { ...ready, body: { content: [{ endIndex: 1 }, { startIndex: 1, endIndex: 4 }] }, documentTabScope: 'current' });
   assert.equal((await run({ document_url: first, fields: mask })).code, 'EDITORS_UI_UNSUPPORTED');
+  await useBodyFixture({ initial: 'AB', exportDocx: value => plainWordFixture(value, '',
+    () => wordRunFixture('A', '') + '<w:hyperlink r:id="rLink">' + wordRunFixture('B', '') + '</w:hyperlink>') });
+  assert.deepEqual(await run({ document_url: first, fields: 'body/content/endIndex' }),
+    { ...ready, body: { content: [{ endIndex: 1 }, { endIndex: 4 }] }, documentTabScope: 'current' });
+  assert.equal((await run({ document_url: first, fields: mask })).code, 'EDITORS_UI_UNSUPPORTED');
   await useBodyFixture({ initial: 'A', exportDocx: value => plainWordFixture(value, '', () => wordRunFixture('A', '<w:b/>')) });
   assert.equal((await run({ document_url: first, fields: mask })).code, 'EDITORS_UI_UNSUPPORTED');
   await useBodyFixture({ exportDocx: value => plainWordFixture(value, '<w:tbl/>') });

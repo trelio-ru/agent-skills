@@ -11058,8 +11058,10 @@ async function projectDocumentBody(editor, fields, paragraphStyleFields) {
       const [run] = paragraph.chunks;
       // DOCX can place run boundaries differently from Google. Only one
       // homogeneous span with the same paragraph mark properties establishes
-      // a single text run, including its terminating newline.
-      if (paragraph.chunks.length > 1 || run && run.properties !== exportedParagraphMarkStyle(paragraph.properties).properties) {
+      // a single text run, including its terminating newline. A link can
+      // split the native run even when the exported direct properties match.
+      if (paragraph.hasHyperlink || paragraph.chunks.length > 1
+        || run && run.properties !== exportedParagraphMarkStyle(paragraph.properties).properties) {
         throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
       }
       element.paragraph = { ...element.paragraph, elements: [{

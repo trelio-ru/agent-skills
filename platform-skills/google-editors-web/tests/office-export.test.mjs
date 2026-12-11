@@ -15,6 +15,7 @@ import { selectExportedFormulas, selectExportedHeadings, selectExportedSlideText
 import { translateFormulaAfterColumnInsertion, translateFormulaAfterDimensionDeletion, translateFormulaAfterRowInsertion,
   translateFormulaAfterSheetRename } from '../scripts/xlsx-formula-translation.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentSections, exportedDocumentStructure, exportedDocumentTextRuns,
+  exportedPlainDocumentLayout,
   exportedPresentationPageSize, exportedPresentationStructure,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from '../scripts/office-structures.mjs';
@@ -7198,6 +7199,35 @@ test('an exact document tab supplies export ranges and verified native paragraph
   }
   await assert.rejects(run(richQuery('tail'), find, { ...rich, changeAfter: 2 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
   assert.throws(() => parse({ search: 'Item\t😀' }, find), { code: 'EDITORS_SPEC_INVALID' });
+
+  const linkLabel = '<w:r><w:t>😀</w:t></w:r><w:r><w:t xml:space="preserve"> link</w:t></w:r>';
+  const docWithLink = label => fixtureArchive({
+    'word/document.xml': '<w:document><w:body><w:p><w:r><w:t xml:space="preserve">A </w:t></w:r>'
+      + '<w:hyperlink r:id="rLink">' + label + '</w:hyperlink>'
+      + '<w:r><w:t xml:space="preserve"> tail</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:t>Next</w:t></w:r></w:p></w:body></w:document>',
+    'word/_rels/document.xml.rels': '<Relationships><Relationship Id="rLink" '
+      + 'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+      + 'Target="https://example.invalid/target" TargetMode="External"/></Relationships>',
+  });
+  const linkedText = 'A 😀 link tail';
+  const linked = { plainText: linkedText + '\nNext\n', textArchive: docWithLink(linkLabel) };
+  assert.deepEqual((await run(nativeTextPage(), command, linked)).paragraphs, [
+    { tabId, text: linkedText, startIndex: 1, endIndex: 16 },
+    { tabId, text: 'Next', startIndex: 16, endIndex: 21 },
+  ]);
+  assert.deepEqual(await run(richQuery('😀 link'), find, linked), {
+    ...resolved(3, 10, '😀 link'), items: [{ startIndex: 3, endIndex: 10 }],
+  });
+  assert.deepEqual(await run(containing(11), command, linked), {
+    ...resolved(1, 16, linkedText + '\n'),
+    items: [{ kind: 'paragraph', paragraph: 1, text: linkedText, startIndex: 1, endIndex: 16 }],
+  });
+  await assert.rejects(run(nativeTextPage(), command, { ...linked, plainText: 'A https://example.invalid/target tail\nNext\n' }),
+    { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run(nativeTextPage(), command, { ...linked, textArchive: docWithLink(linkLabel + '<w:fldSimple/>') }),
+    { code: 'EDITORS_UI_UNSUPPORTED' });
+  assert.equal(exportedPlainDocumentLayout(linked.textArchive), null);
 
   const parseText = (tool, options) => parseWorkflow(tool, JSON.stringify({ document_id: id, tab_id: tabId, ...options }));
   const read = 'read-document', section = 'read-document-section';

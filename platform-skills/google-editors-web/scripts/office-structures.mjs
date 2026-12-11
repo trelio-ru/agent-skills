@@ -1267,6 +1267,7 @@ function plainDocumentParagraph(paragraph, readBodyIndices, controlCharacters) {
     if (numbering.length === 1 && ids.length === 1 && /^\d+$/u.test(id)) isListItem = !/^0+$/u.test(id);
   }
   const chunks = [];
+  let hasHyperlink = false;
   for (let index = 0; index < runs.length; index++) {
     const run = runs[index];
     const end = runs[index + 1];
@@ -1278,27 +1279,41 @@ function plainDocumentParagraph(paragraph, readBodyIndices, controlCharacters) {
       index++;
       continue;
     }
-    if (run.name !== 'w:r') return null;
-    const content = children(run.inner);
-    const properties = content[0]?.name === 'w:rPr' ? content.shift().inner : '';
-    if (children(properties).some(property => ['w:vanish', 'w:specVanish', 'w:webHidden', 'w:rPrChange'].includes(property.name))) return null;
-    let text = '';
-    for (const token of content) {
-      if (readBodyIndices && token.name === 'w:tab' && token.inner === '') text += '\t';
-      else if (token.name === 'w:t' && !token.inner.includes('<')) text += textOf(token);
-      else return null;
+    const isHyperlink = readBodyIndices && run.name === 'w:hyperlink';
+    hasHyperlink ||= isHyperlink;
+    // A native link formats its visible text. Use only its ordinary direct
+    // runs and corroborate every character with TXT. The destination is data
+    // outside this read, and edits still require the plain-document parser.
+    for (const child of isHyperlink ? children(run.inner) : [run]) {
+      const chunk = plainDocumentRun(child, readBodyIndices);
+      if (!chunk) return null;
+      if (!chunk.text) continue;
+      // Word can rewrite run boundaries during an export. Adjacent runs
+      // with the same direct properties represent a single styled span.
+      const last = chunks.at(-1);
+      if (last?.properties === chunk.properties) last.text += chunk.text;
+      else chunks.push(chunk);
     }
-    if (!text) continue;
-    // Word can rewrite run boundaries during an export. Adjacent runs
-    // with the same direct properties represent a single styled span.
-    const last = chunks.at(-1);
-    if (last?.properties === properties) last.text += text;
-    else chunks.push({ text, properties });
   }
   const text = chunks.map(chunk => chunk.text).join('');
   // A soft line break would look like a paragraph separator in TXT.
   if (!text.isWellFormed() || controlCharacters.test(text)) return null;
-  return { text, properties: paragraphProperties, chunks, ...(isListItem !== undefined && { isListItem }) };
+  return { text, properties: paragraphProperties, chunks,
+    ...(hasHyperlink && { hasHyperlink }), ...(isListItem !== undefined && { isListItem }) };
+}
+
+function plainDocumentRun(run, readBodyIndices) {
+  if (run.name !== 'w:r') return null;
+  const content = children(run.inner);
+  const properties = content[0]?.name === 'w:rPr' ? content.shift().inner : '';
+  if (children(properties).some(property => ['w:vanish', 'w:specVanish', 'w:webHidden', 'w:rPrChange'].includes(property.name))) return null;
+  let text = '';
+  for (const token of content) {
+    if (readBodyIndices && token.name === 'w:tab' && token.inner === '') text += '\t';
+    else if (token.name === 'w:t' && !token.inner.includes('<')) text += textOf(token);
+    else return null;
+  }
+  return { text, properties };
 }
 
 // Paragraph formatting and direct formatting of its terminating mark are
