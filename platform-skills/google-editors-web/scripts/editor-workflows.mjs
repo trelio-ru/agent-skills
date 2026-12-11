@@ -10643,11 +10643,15 @@ function projectConnectorSlideBackground(background, selected, stage) {
   const result = {};
   const wants = field => selected.has(`${presentationBackgroundPath}.${field}`);
   if (wants('propertyState')) result.propertyState = background.kind === 'none' ? 'NOT_RENDERED' : 'RENDERED';
-  if (background.kind === 'none') return Object.keys(result).length ? result : undefined;
+  // A directly declared picture is a separate fill type. It proves the
+  // solid-fill branch is absent, even when the mask selects its channels.
+  if (background.kind === 'none' || background.kind === 'picture') {
+    return Object.keys(result).length ? result : undefined;
+  }
   const wantsSolidFill = [...selected].some(field => field.startsWith(`${presentationBackgroundPath}.solidFill.`));
-  // An explicitly declared picture or solid color proves that the page has
-  // a background fill. Color conversion is only needed for solidFill leaves.
-  if (!wantsSolidFill && (background.kind === 'picture' || background.kind === 'solid' && background.baseColor)) return result;
+  // An explicitly declared solid color proves that the page has a fill.
+  // Color conversion is only needed for solidFill leaves.
+  if (!wantsSolidFill && background.kind === 'solid' && background.baseColor) return result;
   if (background.kind !== 'solid' || background.opacity === undefined) {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
   }

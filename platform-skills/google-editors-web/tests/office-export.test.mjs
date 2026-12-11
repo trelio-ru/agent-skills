@@ -5277,6 +5277,20 @@ test('connector presentation fields return only projected evidence from the exac
   const stateOnly = { ...backgroundInput, fields: 'slides(objectId,pageProperties/pageBackgroundFill/propertyState)' };
   const themed = '<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>';
   const picture = '<a:blipFill><a:blip r:embed="image"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>';
+  fixture({ firstBackground: picture, secondBackground: solid });
+  assert.deepEqual(await run(backgroundInput), { schemaVersion: 1, state: 'ready', slides: [
+    { objectId: 'native-first', pageProperties: { pageBackgroundFill: { propertyState: 'RENDERED' } } },
+    { objectId: 'second', pageProperties: { pageBackgroundFill: { propertyState: 'RENDERED',
+      solidFill: { color: { rgbColor: { red: 18 / 255, green: 52 / 255, blue: 171 / 255 } }, alpha: 1 } } } },
+  ] });
+  fixture({ firstBackground: picture, secondBackground: solid });
+  assert.deepEqual(await run({ ...backgroundInput,
+    fields: 'slides(objectId,pageProperties/pageBackgroundFill/solidFill/color/rgbColor/red)' }), {
+    schemaVersion: 1, state: 'ready', slides: [
+      { objectId: 'native-first' },
+      { objectId: 'second', pageProperties: { pageBackgroundFill: { solidFill: { color: { rgbColor: { red: 18 / 255 } } } } } },
+    ],
+  });
   for (const firstBackground of [themed, transformed]) {
     fixture({ firstBackground, secondBackground: picture });
     assert.deepEqual(await run(stateOnly), { schemaVersion: 1, state: 'ready', slides: [
