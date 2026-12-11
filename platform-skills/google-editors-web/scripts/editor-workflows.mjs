@@ -11017,8 +11017,8 @@ async function verifiedDocumentIndexBody(editor, archive, { requiredPrefixEnd } 
   const paragraphs = layout.map(paragraph => paragraph.text);
   if (!complete) {
     const body = paragraphs.join('\n') + '\n';
-    // The requested occurrence must fit in complete paragraphs before the
-    // unknown block. A miss cannot establish the count or skip this tab.
+    // The requested occurrence or position must fit in complete paragraphs
+    // before the unknown block. A miss cannot establish absence in this tab.
     const end = requiredPrefixEnd?.(body);
     if (end === undefined) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
     const prefix = body.slice(0, end);
@@ -11138,14 +11138,25 @@ function projectDocumentRange(spec, evidence, page) {
 async function readNativeDocumentIndices(editor, spec, opened) {
   const page = createExportPage(spec.offset);
   let occurrences = 0, foundParagraph = false;
-  const requiredPrefixEnd = spec.nativeIndices && spec.instance !== undefined && !spec.offset ? body => {
-    let remaining = spec.instance - occurrences;
-    for (const { endIndex } of nativeDocumentMatches(body, spec.search)) {
-      // Verify through the end of the matched paragraph. Text and extra
-      // blank lines beyond this boundary cannot change the returned range.
-      if (--remaining === 0) return body.indexOf('\n', endIndex - 2) + 1;
-    }
-  } : undefined;
+  let requiredPrefixEnd;
+  if (spec.index_within !== undefined) {
+    requiredPrefixEnd = body => {
+      // The requested native index is one-based. Search from that exact
+      // character, including a paragraph terminator when it is the target.
+      // Every later block starts beyond this half-open paragraph range.
+      const newline = body.indexOf('\n', spec.index_within - 1);
+      if (newline !== -1) return newline + 1;
+    };
+  } else if (spec.nativeIndices && spec.instance !== undefined && !spec.offset) {
+    requiredPrefixEnd = body => {
+      let remaining = spec.instance - occurrences;
+      for (const { endIndex } of nativeDocumentMatches(body, spec.search)) {
+        // Verify through the end of the matched paragraph. Text and extra
+        // blank lines beyond this boundary cannot change the returned range.
+        if (--remaining === 0) return body.indexOf('\n', endIndex - 2) + 1;
+      }
+    };
+  }
   const readTab = async evidence => {
     const archive = await officeExport(editor, 'docx');
     const { layout, paragraphs, body } = await verifiedDocumentIndexBody(editor, archive, { requiredPrefixEnd });

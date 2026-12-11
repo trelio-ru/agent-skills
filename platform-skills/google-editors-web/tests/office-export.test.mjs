@@ -7180,6 +7180,22 @@ test('an exact document tab supplies export ranges and verified native paragraph
   const containing = index_within => structureAlias({ document_url: url, index_within });
   assert.deepEqual(await run(containing(5), command, plain), { ...resolved(5, 6, '\n'), items: [nativeParagraphs[1]] });
   assert.deepEqual(await run(containing(11), command, plain), missing);
+  // The terminating newline belongs to the paragraph before the table.
+  // The very next native index is outside the corroborated prefix.
+  for (const index of [3, 4]) {
+    assert.deepEqual(await run(containing(index), command, mixed), {
+      ...resolved(1, 5, 'l😀\n'), items: [nativeParagraphs[0]],
+    });
+  }
+  const secondAgreement = { ...laterDifference, plainText: 'l😀\nSecond 😀\nTable' };
+  assert.deepEqual(await run(containing(10), command, secondAgreement), {
+    ...resolved(5, 15, 'Second 😀\n'),
+    items: [{ kind: 'paragraph', paragraph: 2, startIndex: 5, endIndex: 15, text: 'Second 😀' }],
+  });
+  await assert.rejects(run(containing(5), command, mixed), { code: 'EDITORS_UI_UNSUPPORTED' });
+  await assert.rejects(run(containing(10), command, laterDifference), { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run(containing(3), command, { ...mixed, changeAfter: 2 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(run(nativeTextPage(), command, mixed), { code: 'EDITORS_UI_UNSUPPORTED' });
   // An exported needle doesn't travel through Find. Verify a literal
   // match longer than its input and a paragraph larger than a result page.
   const longText = '文'.repeat(5000);
