@@ -8596,6 +8596,15 @@ async function trashDriveFile(viewer, spec, selectedControlMatch) {
   }
 }
 
+function requireDriveFileReceipt(result, stage) {
+  if (result.kind === 'trelio.browser-file/v1') return;
+  // Google can return a rendered preparation page after the download click.
+  // Only identify the exact public page. Never return page text, infer empty
+  // bytes, or click a second time when the browser has no file receipt.
+  const preload = result.kind === 'trelio.browser-text/v1' && result.pageUrl === `${DRIVE}/drive/preload`;
+  throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', preload ? 'drive_download_preload' : stage);
+}
+
 async function downloadDriveOriginal(editor, temporaryOriginal = false) {
   editor.stage = 'drive_original_download';
   const visibleTxt = frame => {
@@ -8621,7 +8630,11 @@ async function downloadDriveOriginal(editor, temporaryOriginal = false) {
         if (buttons.length) {
           visibleTxt(frame);
           return editor.perform('download-attachment', {
-            frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y, ...(temporaryOriginal ? { temporaryMimeType: null } : {}),
+            frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y,
+            // The viewer can use the same signed preparation step as the
+            // version menu. Internal reads must keep the private temporary
+            // receiver, which has a separate, mutually exclusive input shape.
+            ...(temporaryOriginal ? { temporaryMimeType: null } : editor.preparedAttachment ? { preparedAttachment: true } : {}),
           });
         }
       }
@@ -8640,7 +8653,7 @@ async function downloadDriveOriginal(editor, temporaryOriginal = false) {
     result = await downloadFromCurrentFrame();
   }
   editor.acceptReady('download-attachment', result);
-  if (result.kind !== 'trelio.browser-file/v1') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  requireDriveFileReceipt(result, editor.stage);
   // A file receipt contains bytes from the same browser session. Its source
   // page must still identify the exact Drive file after the native transfer.
   visibleTxt(await editor.observe());
@@ -9034,7 +9047,7 @@ async function fetchDriveFileVersion(editor, spec) {
     const download = await list.localized(UI.download, 'menuitem');
     saved = await list.call('download-attachment', { frameId: download.frame.frameId, x: download.item.x, y: download.item.y,
       preparedAttachment: true });
-    if (saved.kind !== 'trelio.browser-file/v1') throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', list.stage);
+    requireDriveFileReceipt(saved, list.stage);
     await list.observe();
   }
   if (spec.view === 'original') return saved;
@@ -11303,7 +11316,7 @@ async function readDriveSearchPage(editor, opened, spec, internalDriveText) {
 
 export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
-  temporaryDownloads = false, internalDriveText = false, pdfFormDownload = true, controlMatchEnabled = false,
+  temporaryDownloads = false, preparedAttachment = false, internalDriveText = false, pdfFormDownload = true, controlMatchEnabled = false,
   selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
   nativeSheetMenu = true, moveDispatchDeadline = Infinity, filmstripScroll = false, slideSelectionMarker = false,
 } = {}) {
@@ -11314,6 +11327,7 @@ export async function executeWorkflow(name, spec, perform, {
   // reads without extending the separately admitted guest command list.
   editor.restoreReadTargetAfterDownload ||= ['read-sheet-range', 'find-sheet-rows', 'search-sheet-rows'].includes(name);
   editor.temporaryDownloads = temporaryDownloads;
+  editor.preparedAttachment = preparedAttachment;
   editor.controlMatchEnabled = controlMatchEnabled;
   editor.moveDispatchDeadline = moveDispatchDeadline;
   editor.slideSelectionMarker = slideSelectionMarker;

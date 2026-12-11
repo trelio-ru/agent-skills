@@ -4484,23 +4484,30 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
         ...(receivedInAnotherSession ? { sessionId: 'unverified-drive-session' } : {}) };
     }
     if (operation === 'download-attachment') {
-      if (args.preparedAttachment) {
-        assert.equal(page.pathname, '/drive/search');
+      const historical = page.pathname === '/drive/search';
+      if (historical) {
+        assert.equal(args.preparedAttachment, true);
         assert.equal(menu, 4);
         assert.equal(selected, 2);
         oldDownloads += 1;
       } else {
         assert.equal(page.href, original);
         currentDownloads++;
-        if (uploads) assert.equal(args.temporaryMimeType, null);
+        if (uploads) {
+          assert.equal(args.temporaryMimeType, null);
+          assert.equal(Object.hasOwn(args, 'preparedAttachment'), false);
+        } else {
+          assert.equal(args.preparedAttachment, true);
+          assert.equal(Object.hasOwn(args, 'temporaryMimeType'), false);
+        }
         if (concurrentRevision) versions += 1;
       }
-      const content = args.preparedAttachment ? previousBytes : bytes;
+      const content = historical ? previousBytes : bytes;
       const digest = createHash('sha256').update(content).digest('hex');
       await writeFile(saved, content);
       return { ...ready, kind: 'trelio.browser-file/v1', reason: 'none', sizeBytes: content.length,
         sha256: wrongBytes ? '0'.repeat(64) : digest, expiresAt: Date.now() + 60_000,
-        mimeType: args.preparedAttachment ? 'application/octet-stream' : 'text/plain', filePath: saved };
+        mimeType: historical ? 'application/octet-stream' : 'text/plain', filePath: saved };
     }
     const rows = args.controlView === 'rows';
     const items = Array.from({ length: versions }, (_, index) =>
@@ -4558,7 +4565,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   assert.equal(scrolls, 1);
 
   const fetchCurrent = (revisionRef) => executeWorkflow('fetch-drive-file-version',
-    parser('fetch-drive-file-version', { url: fileId, revisionRef }), perform);
+    parser('fetch-drive-file-version', { url: fileId, revisionRef }), perform, { preparedAttachment: true });
   const current = await fetchCurrent(first.items[0].revisionRef);
   assert.equal(current.text, bytes.toString('utf8'));
   concurrentRevision = true;
@@ -4581,7 +4588,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   const hostFile = pathToFileURL(join(directory, 'protected-host.mjs')).href;
   const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
-    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD', 'LABELLED_BUTTON'];
+    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD', 'LABELLED_BUTTON', 'PREPARED_ATTACHMENT'];
   await writeFile(new URL(hostFile), markers.map(feature =>
     visualHostMarker(feature, feature === 'TEMPORARY_DOWNLOAD' ? 2 : undefined)).join('\n') + `
     let driver;
@@ -4589,7 +4596,37 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
     export const runVisualSession = ({ operation, args }) => driver(operation, args);
     export async function readSkillInput(stream) { let text = ''; for await (const chunk of stream) text += chunk; return JSON.parse(text); }
   `);
-  (await import(hostFile)).useFixture(perform);
+  const host = await import(hostFile);
+  // An HTML observation can end either download. Exercise the packaged
+  // capability negotiation and prove that neither path replays the click.
+  const preload = 'https://drive.google.com/drive/preload';
+  const refreshed = await list({ pageSize: 10 });
+  const [latest, earliest] = [refreshed.items[0], refreshed.items.at(-1)];
+  for (const [revision, pageUrl, stage] of [
+    [latest, preload, 'drive_download_preload'],
+    [earliest, preload, 'drive_download_preload'],
+    [latest, 'https://example.org/drive/preload', 'drive_original_download'],
+    [earliest, preload + '?private=value', 'drive_version_download'],
+  ]) {
+    let attempts = 0;
+    host.useFixture(async (operation, args) => {
+      if (operation !== 'download-attachment') return perform(operation, args);
+      attempts++;
+      assert.equal(args.preparedAttachment, true);
+      assert.equal(Object.hasOwn(args, 'temporaryMimeType'), false);
+      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'synthetic-drive-session',
+        pageUrl, text: 'private page contents' };
+    });
+    const reply = await packaged.runEditors(['fetch-drive-file-version', '--spec',
+      JSON.stringify({ url: original, revisionRef: revision.revisionRef })], {
+      TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostFile,
+    });
+    assert.equal(reply.code, 'EDITORS_EXPORT_UNVERIFIED');
+    assert.equal(reply.stage, stage);
+    assert.equal(attempts, 1);
+    assert.doesNotMatch(JSON.stringify(reply), /https:|private|synthetic-drive-session/u);
+  }
+  host.useFixture(perform);
   const update = input => packaged.runEditors([command, '--input-stdin'], { TRELIO_SKILL_ID: 'google-editors-web',
     TRELIO_VISUAL_SESSION_MODULE_URL: hostFile, TRELIO_BROWSER_SESSION_MODULE_URL: hostFile }, Readable.from([JSON.stringify(input)]));
   const navigationCount = navigations;
@@ -6353,6 +6390,7 @@ test('original Drive files use the exact viewer and a fresh Download control aft
       downloads++;
       assert.equal(args.frameId, 'frame-' + frames);
       assert.equal(args.x, frames);
+      assert.equal(Object.hasOwn(args, 'preparedAttachment'), false);
       return downloads === 1 ? { state: 'error', reason: 'stale_frame', sessionId: 'private' } : original;
     }
     assert.equal(op, 'read-text', 'an already verified viewer needs no navigation');

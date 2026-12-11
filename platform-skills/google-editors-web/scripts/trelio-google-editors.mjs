@@ -502,7 +502,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         ? performance.now() + (browserDeadline - Date.now()) - readbackReserve : Infinity;
       const result = await executeWorkflow(operation, parsed.spec, perform, {
         driveCollectionControls, driveFolderDetails, labelledButton, temporaryDownloads, pdfFormDownload,
-        internalDriveText: temporaryOriginal && originalAttachment,
+        preparedAttachment, internalDriveText: temporaryOriginal && originalAttachment,
         controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, filmstripScroll,
         nativeSheetMenu: host.VISUAL_ALT_SHIFT_S_API === 'trelio.visual-alt-shift-s/v1',
         moveDispatchDeadline, slideSelectionMarker,
