@@ -297,10 +297,22 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   assert.equal(remaining.nextOffset, null);
   assert.equal(Object.hasOwn(remaining, 'resolvedRange'), false);
 
-  await makeBrowser();
+  browser = await makeBrowser();
+  const firstMatch = await run('find-exported-document-range', { text_to_find: '😀', instance: 1 });
+  assert.deepEqual(firstMatch.resolvedRange, { tabId: 't.0', startIndex: 2, endIndex: 4, matchedText: '😀' });
+  assert.deepEqual(firstMatch.items, [{ tabId: 't.0', url: first, startIndex: 2, endIndex: 4 }]);
+  assert.equal(firstMatch.nextOffset, null);
+  assert.deepEqual(browser.nav, [docUrl], 'a verified first match needs no navigation to a later tab');
+  assert.deepEqual(browser.states().map(state => state.exports), [2, 0]);
+  assert.equal(browser.reads(), 2, 'still verify tab order after stopping at the first match');
+  await makeBrowser({ reorder: true });
+  assert.equal((await run('find-exported-document-range', { text_to_find: '😀', instance: 1 })).code, 'EDITORS_TARGET_UNVERIFIED');
+
+  browser = await makeBrowser();
   const matches = await run('find-exported-document-range', { text_to_find: '😀', offset: 1 });
   assert.deepEqual(matches.items, [{ tabId: 't.nested', url: nested, startIndex: 1, endIndex: 3 }]);
   assert.equal(Object.hasOwn(matches, 'resolvedRange'), false);
+  assert.deepEqual(browser.states().map(state => state.exports), [2, 2]);
   await makeBrowser();
   const later = await run('read-document-structure', { index_within: 4, offset: 1 });
   assert.deepEqual(later.items.map(item => item.tabId), ['t.nested']);

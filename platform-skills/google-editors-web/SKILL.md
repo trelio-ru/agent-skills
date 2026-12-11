@@ -72,9 +72,8 @@ metadata:
   Абзац DOCX — `paragraph` или `exportedIndexWithin`, нативный — `index_within`.
   `find-exported-document-range` — `search`, `instance`, `nativeIndices`.
   С `document_id`/`document_url` и `text_to_find` или `index_within`
-  смотри `resolvedRange` после сверки DOCX и TXT. Поиск берёт первое
-  совпадение или `instance`. Если индекс подходит нескольким вкладкам,
-  выбери нужный `tab_id` по `items`.
+  смотри `resolvedRange` после сверки DOCX и TXT. Для первого совпадения
+  задай `instance: 1`. При неоднозначном индексе выбери `tab_id` по `items`.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,
