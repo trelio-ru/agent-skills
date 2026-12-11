@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { realpath } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
-const runtimeVersion = '1.1.3';
-const minimumHostVersion = '3.38.22';
+const runtimeVersion = '1.1.4';
+const minimumHostVersion = '3.40.33';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };
 const browserCommands = {
@@ -16,7 +17,8 @@ const browserCommands = {
   'download-attachment': point,
 };
 const commands = Object.fromEntries(Object.entries(browserCommands)
-  .map(([command, fields]) => [command, { base: 'string', entry: 'string?', 'post-path': 'string?', ...fields }]));
+  .map(([command, fields]) => [command, { base: command === 'credentials-setup' ? 'string' : 'string?',
+    entry: 'string?', 'post-path': 'string?', ...fields }]));
 const fail = code => { throw new Error(code); };
 const badCommand = () => fail('ONE_C_COMMAND_INVALID');
 
@@ -45,6 +47,11 @@ function publicationPath(value, base) {
   return value;
 }
 
+function publicationRoute(address, entry, postPath) {
+  const base = publication(address);
+  return { base: base.href, entry: publicationPath(entry, base), postPath: publicationPath(postPath, base) };
+}
+
 function parseCommand([operation, ...flags]) {
   if (!Object.hasOwn(commands, operation) || flags.length % 2) badCommand();
   const fields = commands[operation], input = {};
@@ -63,9 +70,42 @@ function parseCommand([operation, ...flags]) {
   for (const [key, type] of Object.entries(fields))
     if (!type.endsWith('?') && !Object.hasOwn(input, key)) badCommand();
   const { base: address, entry, 'post-path': postPath, ...args } = input;
-  const base = publication(address);
-  return { operation, base, entryPath: publicationPath(entry, base),
-    postPath: publicationPath(postPath, base), args };
+  // A path override without the reviewed base could accidentally combine
+  // parameters from two different publications on the same server.
+  if (address === undefined && (entry !== undefined || postPath !== undefined)) badCommand();
+  return { operation, route: address === undefined ? undefined : publicationRoute(address, entry, postPath), args };
+}
+
+async function publicationSettings(host, moduleUrl, env) {
+  // Resolve the same device account as the browser, including accounts
+  // created by another client. A display name or shared catalogue comment
+  // never selects a destination. Only non-secret, canonical paths live here.
+  const local = await import(new URL('./trelio-workspace.mjs', moduleUrl));
+  const sessions = await import(new URL('./trelio-browser-session.mjs', moduleUrl));
+  const { prepareVisualPrivateDirectory } = await import(new URL('./trelio-visual-bootstrap.mjs', moduleUrl));
+  const binding = host.visualSessionBinding(env);
+  const directory = join(local.resolveSkillVisualStorageDirectory(binding.storageProfile), 'visual-browser', binding.scope);
+  const file = join(directory, 'one-c-publication.json');
+  async function read() {
+    await prepareVisualPrivateDirectory(directory);
+    const record = await local.readPrivateJsonFile(file, { maximumBytes: 8192, fatalUtf8: true });
+    if (Object.keys(record).length === 0) return undefined;
+    if (record.schemaVersion !== 1) fail('ONE_C_RUNTIME_FAILED');
+    return publicationRoute(record.base, record.entry, record.postPath);
+  }
+  // Never hold the account mutex while calling the worker. It owns the same
+  // lock for encrypted state. A late result from an older chat cannot replace
+  // a different routing decision made while the worker was busy.
+  const initial = await sessions.withBrowserAccountState(directory, read);
+  return {
+    initial,
+    async save(route) {
+      await sessions.withBrowserAccountState(directory, async () => {
+        if (JSON.stringify(await read()) !== JSON.stringify(initial)) return;
+        await local.writePrivateJsonFile(file, route ? { schemaVersion: 1, ...route } : {});
+      });
+    },
+  };
 }
 
 function passwordRecipe(base, entryPath, postPath) {
@@ -126,7 +166,7 @@ export async function runOneC(argv, env = process.env) {
   if (argv.length === 1 && argv[0] === 'doctor')
     return { schemaVersion: 1, runtimeVersion, minimumHostVersion, hostVisualAvailable: Boolean(env.TRELIO_VISUAL_SESSION_MODULE_URL) };
 
-  const { base, entryPath, postPath, operation, args } = parseCommand(argv);
+  const { route: supplied, operation, args } = parseCommand(argv);
   const moduleUrl = new URL(env.TRELIO_VISUAL_SESSION_MODULE_URL || 'about:blank');
   if (env.TRELIO_SKILL_ID !== skillId || moduleUrl.protocol !== 'file:') fail('ONE_C_HOST_REQUIRED');
   if (!env.TRELIO_SKILL_ACCOUNT_JSON || env.TRELIO_SKILL_VISUAL_GUEST_PROFILE === '1')
@@ -135,21 +175,47 @@ export async function runOneC(argv, env = process.env) {
   if (host.VISUAL_PRESENTATION_API !== 'trelio.visual-presentation/v1'
     || host.VISUAL_AUTHENTICATION_DOCUMENT_API !== 'trelio.protected-browser-auth-document/v1'
     || host.VISUAL_ATTACHMENT_FILE_API !== 'trelio.visual-attachment-file/v1'
-    || typeof host.runVisualSession !== 'function') fail('ONE_C_HOST_UPGRADE_REQUIRED');
+    || typeof host.runVisualSession !== 'function' || typeof host.visualSessionBinding !== 'function')
+    fail('ONE_C_HOST_UPGRADE_REQUIRED');
+
+  const canRemember = ['credentials-status', 'wait', 'status'].includes(operation);
+  const settings = !supplied || canRemember || operation === 'credentials-forget'
+    ? await publicationSettings(host, moduleUrl, env) : undefined;
+  const route = supplied ?? settings?.initial;
+  // A pre-upgrade account has only a one-way credential fingerprint. Return
+  // this ordinary setup result through the successful JSON pipe: the host
+  // discards failed-process stdout and the operator needs the precise next step.
+  if (!route) return { schemaVersion: 1, state: 'publication_required', code: 'ONE_C_PUBLICATION_REQUIRED' };
+  const base = new URL(route.base);
 
   // Bind normal actions and the vault to the same personal account/worker.
   // Normal links (including manual SSO) can navigate, but the only protected
   // password delivery is the signed form at this exact publication path.
-  return host.runVisualSession({
+  const options = {
     origins: [base.origin], externalNavigation: true, profileAuthentication: true,
     presentation: 'hidden', attachmentDownloads: true,
     // 1C exports native MXL and can use configuration-specific formats.
     // Reuse the host's opaque attachment receipt for explicit file responses.
     // An empty list adds no file-only origins to normal browser navigation.
     attachmentFilePolicy: { origins: [] },
-    authentication: passwordRecipe(base, entryPath, postPath),
-    operation, args: operation === 'setup' || operation === 'navigate' ? { url: new URL(entryPath || base.href, base).href } : args, env,
-  });
+    authentication: passwordRecipe(base, route.entry, route.postPath), env,
+  };
+  const result = await host.runVisualSession({ ...options, operation,
+    args: operation === 'setup' || operation === 'navigate' ? { url: new URL(route.entry || base.href, base).href } : args });
+  if (operation === 'credentials-forget' && result.state === 'not_configured') await settings.save(undefined);
+  if (supplied && canRemember && result.state === 'saved_unverified'
+    && (result.sessionId || !result.hasStoredSession)
+    && JSON.stringify(settings.initial) !== JSON.stringify(route)) {
+    // wait/status can describe just a saved browser snapshot and may observe
+    // an existing worker with another recipe. Only credentials-status pins
+    // the exact route and checks the saved pair. A session-bearing response
+    // is a busy worker's state, never its credential verification receipt.
+    const proof = operation === 'credentials-status' ? result
+      : await host.runVisualSession({ ...options, operation: 'credentials-status', args: {} });
+    if (proof.state === 'saved_unverified' && !proof.sessionId && !proof.hasStoredSession)
+      await settings.save(route);
+  }
+  return result;
 }
 
 if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileURLToPath(import.meta.url))) {

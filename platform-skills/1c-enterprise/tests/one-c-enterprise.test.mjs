@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,7 +9,7 @@ import { runOneC } from '../scripts/trelio-1c-enterprise.mjs';
 const noHost = new Proxy({}, { get() { throw new Error('unexpected host access'); } });
 const base = 'https://one-c.example.test/warehouse/ru_RU/';
 
-async function fixture(t, { documentApi = 'trelio.protected-browser-auth-document/v1' } = {}) {
+async function fixture(t, { documentApi = 'trelio.protected-browser-auth-document/v1', respond } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'trelio-one-c-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, 'host.mjs');
@@ -17,13 +17,38 @@ async function fixture(t, { documentApi = 'trelio.protected-browser-auth-documen
 export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
 export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
 export const VISUAL_AUTHENTICATION_DOCUMENT_API = ${JSON.stringify(documentApi)};
-export function runVisualSession({ env, ...request }) { return request; }
+export function visualSessionBinding(env) {
+  const { id, storageProfile } = JSON.parse(env.TRELIO_SKILL_ACCOUNT_JSON);
+  return { scope: id, storageProfile };
+}
+export function runVisualSession({ env, ...request }) { return env.respond?.(request) ?? request; }
+`);
+  await writeFile(join(directory, 'trelio-workspace.mjs'), `
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+export const resolveSkillVisualStorageDirectory = profile => join(${JSON.stringify(directory)}, profile || 'default');
+export const readPrivateJsonFile = async file => {
+  try { return JSON.parse(await readFile(file, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
+};
+export const writePrivateJsonFile = (file, value) => writeFile(file, JSON.stringify(value));
+`);
+  await writeFile(join(directory, 'trelio-browser-session.mjs'), `
+export const withBrowserAccountState = (_directory, action) => action();
+`);
+  await writeFile(join(directory, 'trelio-visual-bootstrap.mjs'), `
+import { mkdir } from 'node:fs/promises';
+export const prepareVisualPrivateDirectory = directory => mkdir(directory, { recursive: true });
 `);
   const env = {
+    respond,
     TRELIO_VISUAL_SESSION_MODULE_URL: pathToFileURL(file).href,
     TRELIO_SKILL_ID: '1c-enterprise', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"fixture"}',
   };
-  return (args, override) => runOneC(args, { ...env, ...override });
+  const run = (args, override) => runOneC(args, { ...env, ...override });
+  run.saved = async () => JSON.parse(await readFile(join(directory, 'default', 'visual-browser', 'fixture',
+    'one-c-publication.json'), 'utf8'));
+  return run;
 }
 
 test('publication and custom entry are canonical and reject argument-side credentials', async () => {
@@ -100,6 +125,78 @@ test('navigation, manual handoff and download keep the same signed browser polic
   assert.deepEqual(download.authentication, setup.authentication);
   assert.equal(download.args.x, 28);
   assert.equal(download.args.url, undefined, 'file delivery accepts only a fresh visible control');
+});
+
+test('an existing pair restores the complete verified publication across commands and chats', async t => {
+  const entry = '/warehouse/ru_RU/login.html', postPath = '/warehouse/ru_RU/session';
+  const flags = ['--base', base, '--entry', entry, '--post-path', postPath];
+  const calls = [];
+  const run = await fixture(t, { respond(request) {
+    calls.push(request.operation);
+    if (request.operation === 'credentials-status' || request.operation === 'wait')
+      return { state: calls.length === 1 ? 'preparing' : 'saved_unverified', reason: 'none' };
+    if (request.operation === 'credentials-forget') return { state: 'not_configured', reason: 'none' };
+    return request;
+  } });
+  assert.deepEqual(await run(['credentials-status']), {
+    schemaVersion: 1, state: 'publication_required', code: 'ONE_C_PUBLICATION_REQUIRED',
+  });
+  assert.equal((await run(['credentials-status', ...flags])).state, 'preparing');
+  assert.equal((await run(['navigate'])).code, 'ONE_C_PUBLICATION_REQUIRED');
+  await run(['wait', ...flags]);
+  assert.deepEqual(calls, ['credentials-status', 'wait', 'credentials-status']);
+  assert.deepEqual(await run.saved(), { schemaVersion: 1, base, entry, postPath });
+  const next = await run(['navigate'], { TRELIO_SKILL_ACCOUNT_JSON: '{"id":"fixture","name":"Renamed"}' });
+  assert.equal(next.args.url, new URL(entry, base).href);
+  assert.deepEqual((await run(['authenticate'])).authentication, (await run(['authenticate', ...flags])).authentication);
+  await assert.rejects(run(['credentials-setup']), /ONE_C_COMMAND_INVALID/u);
+  await assert.rejects(run(['navigate', '--entry', entry]), /ONE_C_COMMAND_INVALID/u);
+  for (const account of [{ id: 'different', comment: base }, { id: 'fixture', storageProfile: 'other' }])
+    assert.equal((await run(['navigate'], { TRELIO_SKILL_ACCOUNT_JSON: JSON.stringify(account) })).code, 'ONE_C_PUBLICATION_REQUIRED');
+  await run(['credentials-forget']);
+  assert.equal((await run(['navigate'])).code, 'ONE_C_PUBLICATION_REQUIRED');
+});
+
+test('a shorter URL, generic snapshot or unverified session cannot replace the account route', async t => {
+  const short = 'https://one-c.example.test/warehouse/';
+  const calls = [];
+  let observation = { state: 'saved_unverified', reason: 'none' };
+  const run = await fixture(t, { respond(request) {
+    calls.push(request.operation);
+    if (request.operation === 'wait') return { state: 'saved_unverified', reason: 'none', hasStoredSession: true };
+    if (request.operation === 'status') return { state: 'saved_unverified', reason: 'none', sessionId: 'fixture' };
+    return request.operation === 'credentials-status' ? observation : request;
+  } });
+  await run(['credentials-status', '--base', base]);
+  await run(['wait', '--base', short]);
+  assert.deepEqual(calls, ['credentials-status', 'wait']);
+  for (const reason of ['authentication_setup_required', 'storage_unavailable', 'observation_mode_mismatch']) {
+    observation = { state: 'error', reason };
+    assert.deepEqual(await run(['credentials-status', '--base', short]), observation);
+    await run(['status', '--base', short]);
+    assert.equal((await run(['navigate'])).args.url, base);
+  }
+  observation = { state: 'saved_unverified', reason: 'none', sessionId: 'busy' };
+  await run(['credentials-status', '--base', short]);
+  assert.equal((await run(['navigate'])).args.url, base);
+  assert.equal((await run(['navigate', '--base', short])).args.url, short);
+  assert.equal(calls.includes('authenticate'), false);
+  assert.equal(calls.includes('setup'), false);
+});
+
+test('a late status from a second chat preserves a newer verified route', async t => {
+  const fresh = 'https://one-c.example.test/sales/';
+  let first = true;
+  const run = await fixture(t, { async respond(request) {
+    if (request.operation !== 'credentials-status') return request;
+    if (first) {
+      first = false;
+      await run(['credentials-status', '--base', fresh]);
+    }
+    return { state: 'saved_unverified', reason: 'none' };
+  } });
+  await run(['credentials-status', '--base', base]);
+  assert.equal((await run(['navigate'])).args.url, fresh);
 });
 
 test('unbound accounts and older hosts fail before browser or credential I/O', async t => {
