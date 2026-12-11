@@ -1401,3 +1401,22 @@ TXT подтвердили четыре абзаца в целевой вкла�
 `body(content(startIndex,endIndex))` по маске полей. По отдельному TXT
 подтвердили начало раздела и все четыре диапазона абзацев. Последний
 `endIndex` равен 82.
+
+## Проверка подписанного выпуска 1.4.2
+
+11 декабря 2026 года после холодного запуска `status` вернул
+`saved_unverified`. В защищённом Chromium команда `read-drive-profile`
+получила имя и адрес из интерфейса «Мой диск». В той же сессии
+`read-sheet-range` прочитала `A1:C5` на вкладке `Mean and Standard Deviation`
+с `gid=335889105`. Независимый вызов `read-sheet-cells` с маской
+`userEnteredValue,effectiveValue,formattedValue` сверил XLSX и CSV.
+Адреса, отображаемые и вычисленные значения совпали во всех 15 ячейках.
+[Учебная книга UNL](https://mathbooks.unl.edu/Contemporary/apdx-sec-bar-google.html)
+
+В этом выпуске `list-shared-drives` вернула `EDITORS_TARGET_UNVERIFIED`
+на этапе `drive_rows` и `EDITORS_UI_UNSUPPORTED` на этапе
+`drive_hidden_shared_drives` для скрытого раздела. Через `read-text` агент
+увидел в `/drive/shared-drives` пояснение о первом диске и кнопку «Скрытые
+общие диски». Один `click` по ней открыл `/drive/shared-drives-hidden`.
+Свежий кадр подтвердил заголовок и «Нет скрытых общих дисков».
+Проверка исправленной команды на этих состояниях выполнена на фикстуре.

@@ -2467,6 +2467,10 @@ export function parseWorkflow(name, raw) {
 // Chromium collapses spaces and caps the displayed title at 240 characters.
 // Validate new names against the actual field-check and read-back contracts.
 const displayText = value => value.replace(/\s+/gu, ' ').trim();
+// A navigation control can be rendered as an anchor or a button. Match
+// both in the same frame so the usual ambiguity check spans both roles,
+// including when Chromium has to filter a large control list by label.
+const matchesRole = (actual, allowed) => Array.isArray(allowed) ? allowed.includes(actual) : actual === allowed;
 function validNewTitle(value, kind) {
   return literalText(value, 512) && displayText(value).length > 0
     && displayText(value).length + 3 + Math.max(...titleLabels[kind].map(label => label.length)) <= 240;
@@ -2672,7 +2676,7 @@ class Editor {
 
   async control(labels, role, query = undefined, predicate = () => true, allowMissing = false) {
     const frame = await this.observe(query ? { controlQuery: query } : {});
-    const controls = frame.controls.filter(item => item.role === role && (typeof labels === 'function'
+    const controls = frame.controls.filter(item => matchesRole(item.role, role) && (typeof labels === 'function'
       ? labels(item.label) : labels instanceof RegExp ? labels.test(item.label) : labels.includes(item.label)) && predicate(item));
     if (frame.nextControlsOffset !== null || frame.scanLimited || controls.length > 1 || !allowMissing && controls.length === 0) {
       throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
@@ -2684,7 +2688,7 @@ class Editor {
     // Both translations describe the same control. Prefer the visible match
     // in the actual frame, irrespective of the file's title or UI language.
     const frame = initialFrame ?? await this.observe();
-    const matches = frame.controls.filter(item => role === item.role && labels.includes(item.label));
+    const matches = frame.controls.filter(item => matchesRole(item.role, role) && labels.includes(item.label));
     if (!frame.scanLimited && frame.nextControlsOffset === null) {
       if (matches.length === 1 || allowMissing && !matches.length) return { frame, item: matches[0] ?? null };
       throw new EditorFailure('EDITORS_UI_UNSUPPORTED', this.stage);
@@ -8084,9 +8088,13 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
     // Drive mounts lists after navigation and omits the row viewport for
     // empty folders. Wait for a row count or Google's visible empty state.
     // A prior cursor cannot be resumed against a now-empty folder.
+    // Drive also omits the grid in empty shared-drive catalogues. The
+    // visible catalogue shows onboarding text, the hidden one its own
+    // empty message. The navigation button is present even with rows.
     const emptyText = folder ? /^(?:Drop files here|Перетащите файлы сюда)[.!]?$/miu
-      : spec.kind === 'drive-hidden-shared-drives' || sharedWithMe ? null
-        : spec.kind === 'drive-shared-drives' ? /^(?:No shared drives|Нет общих дисков)[.!]?$/miu
+      : sharedWithMe ? null
+        : spec.kind === 'drive-hidden-shared-drives' ? /^(?:No hidden shared drives|Нет скрытых общих дисков)[.!]?$/miu
+        : spec.kind === 'drive-shared-drives' ? /^(?:No shared drives|Нет общих дисков|Общие диски предназначены для совместной работы\. Если вы станете пользователем такого диска, он появится здесь)[.!]?$/miu
         : spec.kind === 'drive-trash' ? /^(?:Trash is empty|Your trash is empty|Bin is empty|Your bin is empty|Корзина пуста)[.!]?$/miu
         : /^(?:No results found|Your search did not match any files|По вашему запросу не найдено ни одного объекта|Нет результатов|Ничего не найдено)[.!]?$/miu;
     const until = performance.now() + 6_000;
@@ -8345,10 +8353,11 @@ async function openSharedDrive(editor, { name, rowIndex }, rowCount) {
 
 async function openHiddenSharedDrives(editor) {
   editor.stage = 'drive_hidden_shared_drives';
-  const { frame, item } = await editor.localized(UI.hiddenSharedDrives, 'link');
-  // Follow the visible anchor in the verified catalogue. The browser
-  // resolves its same-origin destination without dispatching a click.
-  let observed = await editor.call('follow-link', { frameId: frame.frameId, x: item.x, y: item.y });
+  const { frame, item } = await editor.localized(UI.hiddenSharedDrives, ['link', 'button']);
+  // A native button has no href. Activate it once and observe the same
+  // session until the destination and its title agree, just as for a link.
+  let observed = item.role === 'button' ? await editor.click({ frame, item })
+    : await editor.call('follow-link', { frameId: frame.frameId, x: item.x, y: item.y });
   const until = performance.now() + 6_000;
   for (;;) {
     if (observed.pageUrl) {

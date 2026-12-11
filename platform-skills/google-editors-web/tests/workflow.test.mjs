@@ -845,7 +845,7 @@ test('the packaged shared drive list reads the independently verified hidden cat
   const run = (spec, environment = env) => packaged.runEditors([command, '--spec', JSON.stringify(spec)], environment);
 
   function fixture({ title = 'Скрытые общие диски', destination = hidden, available = ids,
-    cold = false, missing = false, pageVerified = true } = {}) {
+    cold = false, missing = false, pageVerified = true, navigationRoles = ['link'], emptyWithoutGrid = false } = {}) {
     let active, pending, selected, focusedFrame, latestFrame, sequence = 0;
     const followed = [], reads = [], opened = [], navigated = [];
     host.useFixture(async ({ operation, args, semanticControls, presentation }) => {
@@ -862,8 +862,9 @@ test('the packaged shared drive list reads the independently verified hidden cat
         selected = undefined;
         return { ...frame, pageUrl: active };
       }
-      if (operation === 'follow-link') {
+      if (operation === 'follow-link' || operation === 'click' && args.x === 90) {
         assert.equal(active, visible);
+        assert.equal(operation, navigationRoles[0] === 'button' ? 'click' : 'follow-link');
         assert.deepEqual(args, { frameId: latestFrame, x: 90, y: 1 });
         followed.push(destination);
         if (cold) {
@@ -874,8 +875,8 @@ test('the packaged shared drive list reads the independently verified hidden cat
         return { ...frame, text: title, pageUrl: active };
       }
       if (operation === 'click') {
-        // The only clicks are row selections. Unhide remains visible next
-        // to the row in the fixture and is never actuated.
+        // After navigation only row selection is allowed. The adjacent
+        // Unhide control must never be actuated.
         assert.ok(active === visible || active === hidden);
         assert.equal(args.frameId, latestFrame);
         assert.ok(args.x >= 1 && args.x <= 2 && args.y === 1);
@@ -900,10 +901,16 @@ test('the packaged shared drive list reads the independently verified hidden cat
       assert.equal(args.expectedPageUrl, active);
       reads.push(active);
       latestFrame = frame.frameId;
-      if (args.controlView !== 'rows') return { ...frame,
-        pageVerified: active === visible || pageVerified, text: active === hidden ? title : '',
-        controls: active === hidden ? [{ role: 'button', label: 'Восстановить', x: 95, y: 1 }]
-          : missing ? [] : [{ role: 'link', label: title, x: 90, y: 1 }] };
+      if (args.controlView !== 'rows') {
+        const emptyText = active === visible
+          ? 'Общие диски\nСкрытые общие диски\nОбщие диски предназначены для совместной работы. Если вы станете пользователем такого диска, он появится здесь.'
+          : title + '\nНет скрытых общих дисков';
+        return { ...frame, pageVerified: active === visible || pageVerified,
+          text: emptyWithoutGrid ? emptyText : active === hidden ? title : '',
+          controls: active === hidden ? [{ role: 'button', label: 'Восстановить', x: 95, y: 1 }]
+            : missing ? [] : navigationRoles.map(role => ({ role, label: title, x: 90, y: 1 })) };
+      }
+      if (emptyWithoutGrid) return { ...frame, pageVerified: active === visible || pageVerified };
       if (selected !== undefined) focusedFrame = frame.frameId;
       const rows = active === hidden ? available : ids;
       return { ...frame, pageVerified: active === visible || pageVerified,
@@ -941,6 +948,18 @@ test('the packaged shared drive list reads the independently verified hidden cat
   fixture({ available: [] });
   assert.deepEqual(await run({ visibility: 'hidden' }), { schemaVersion: 1, state: 'ready',
     drives: [], rowCount: 0, nextCursor: null, visibility: 'hidden' });
+  const buttonDestination = 'https://drive.google.com/drive/shared-drives-hidden';
+  const empty = fixture({ navigationRoles: ['button'], destination: buttonDestination, cold: true, emptyWithoutGrid: true });
+  for (const visibility of ['visible', 'hidden']) {
+    assert.deepEqual(await run({ visibility }), { schemaVersion: 1, state: 'ready',
+      drives: [], rowCount: 0, nextCursor: null, visibility });
+  }
+  assert.deepEqual(empty.followed, [buttonDestination]);
+  assert.deepEqual(empty.opened, []);
+  assert.equal((await run({ visibility: 'visible', cursor: ordinary.nextCursor })).code, 'EDITORS_TARGET_UNVERIFIED');
+  const ambiguous = fixture({ navigationRoles: ['link', 'button'] });
+  assert.equal((await run({ visibility: 'hidden' })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.deepEqual(ambiguous.followed, []);
   for (const [failure, expectedStage] of [
     [{ destination: hidden.replace('/0/', '/1/') }, 'drive_hidden_shared_drives'],
     [{ destination: hidden + '?q=other' }, 'drive_hidden_shared_drives'],
