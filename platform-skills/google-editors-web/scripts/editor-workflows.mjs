@@ -1497,9 +1497,13 @@ function parseConnectorDocumentRead(name, { document_id: id, document_url: url, 
     if (Object.keys(options).some(key => !pagination.includes(key))) throw new EditorFailure('EDITORS_SPEC_INVALID');
     return { ...target, ...scope, ...options };
   }
-  const { view = 'tables', offset, ...extra } = options;
-  if (!['tables', 'text'].includes(view) || Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
-  return { ...target, ...scope, view, ...(offset === undefined ? {} : { offset }) };
+  const { view = 'tables', offset, includeTabIds, ...extra } = options;
+  if (!['tables', 'text'].includes(view) || Object.keys(extra).length
+    || includeTabIds !== undefined && (view !== 'tables' || typeof includeTabIds !== 'boolean')) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  return { ...target, ...scope, view, ...(offset === undefined ? {} : { offset }),
+    ...(includeTabIds && { includeTabIds }) };
 }
 
 function supportsDocumentRegex(pattern) {
@@ -2116,6 +2120,7 @@ export function parseWorkflow(name, raw) {
   if (name === 'read-document-structure') {
     optional.push('exportedIndexWithin', 'index_within');
     if (nativeParagraphs || spec.view === 'tables' || spec.index_within !== undefined) optional.push('documentTabScope');
+    if (connectorDocument && spec.view === 'tables') optional.push('includeTabIds');
   }
   if (name === 'find-exported-document-range') {
     optional.push('instance', 'nativeIndices');
@@ -2331,10 +2336,11 @@ export function parseWorkflow(name, raw) {
     return { ...spec, ...link };
   }
   const nativeDocumentIndex = nativeParagraphs || spec.index_within !== undefined || spec.nativeIndices === true;
-  const allDocumentTabs = nativeDocumentIndex && spec.documentTabScope === 'all';
-  if (nativeDocumentIndex && new URL(link.url).searchParams.has('tab') === allDocumentTabs) {
-    // A native index belongs to one tab. Whole-document results preserve
-    // that namespace by returning the tab identity alongside each match.
+  const requiresDocumentTabIdentity = nativeDocumentIndex || spec.includeTabIds === true;
+  const allDocumentTabs = requiresDocumentTabIdentity && spec.documentTabScope === 'all';
+  if (requiresDocumentTabIdentity && new URL(link.url).searchParams.has('tab') === allDocumentTabs) {
+    // Neither native indices nor per-table tab IDs can come from an
+    // unscoped export. Whole-document reads verify each tab separately.
     throw new EditorFailure('EDITORS_TARGET_INVALID');
   }
   if (name === 'read-drive-metadata') return driveMetadataSpec(link, spec.title);
@@ -11223,6 +11229,26 @@ async function readSheetCellDisplay(editor, spec, archive) {
   return { archive: after, displayedRanges };
 }
 
+async function readDocumentTablesByTab(editor, spec) {
+  const page = createExportPage(spec.offset);
+  let tableNumber = 0;
+  const readTab = async evidence => {
+    editor.stage = 'document_read';
+    // The combined Word file has no native tab boundaries. Export this
+    // exact current tab and reuse the editor's proof before and after the
+    // download. A continuation counts tables from the start of the tree.
+    const archive = await officeExport(editor, 'docx');
+    for (const table of exportedDocumentStructure(archive)) {
+      if (table.kind !== 'table') continue;
+      if (!page.append({ ...table, ...evidence, tableNumber: ++tableNumber })) return false;
+    }
+  };
+  if (spec.allDocumentTabs) await visitDocumentTabs(editor, await documentTabOrder(editor), readTab);
+  else await readTab(documentTabEvidence(editor));
+  const scope = spec.allDocumentTabs ? 'all' : 'current';
+  return { representation: 'docx_export', documentTabScope: scope, ...documentTabEvidence(editor, scope), ...page.result };
+}
+
 async function readOfficeStructure(name, editor, spec, opened) {
   if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') {
     const archive = await officeExport(editor, 'xlsx');
@@ -11257,6 +11283,7 @@ async function readOfficeStructure(name, editor, spec, opened) {
   if (spec.nativeParagraphs || spec.nativeIndices || spec.index_within !== undefined) {
     return readNativeDocumentIndices(editor, spec, opened);
   }
+  if (spec.includeTabIds) return readDocumentTablesByTab(editor, spec);
   const archive = await officeExport(editor, 'docx', spec.documentTabScope);
   if (spec.documentTabScope === 'all') {
     // The combined Word export establishes table order. Its content has no
