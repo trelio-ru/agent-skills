@@ -6843,9 +6843,17 @@ test('an exact document tab supplies export ranges and verified native paragraph
   });
   const aliased = { document_id: id, document_url: url, tab_id: tabId, text_to_find: '😀' };
   const parseAlias = values => parseWorkflow(find, JSON.stringify(values));
-  assert.deepEqual(await run(parseAlias(aliased), find, plain), {
-    ...nativeEnvelope, items: [{ startIndex: 2, endIndex: 4 }],
+  const resolved = (startIndex, endIndex, matchedText) => ({
+    ...nativeEnvelope, documentId: id, document_url: url, resolvedRange: { tabId, startIndex, endIndex, matchedText },
   });
+  const missing = { ...nativeEnvelope, documentId: id, document_url: url, resolvedRange: null, items: [] };
+  assert.deepEqual(await run(parseAlias(aliased), find, plain), {
+    ...resolved(2, 4, '😀'), items: [{ startIndex: 2, endIndex: 4 }],
+  });
+  assert.deepEqual(await run(parseAlias({ ...aliased, text_to_find: 'l' }), find, plain),
+    { ...resolved(1, 2, 'l'), items: nativeMatches });
+  assert.deepEqual(await run(parseAlias({ ...aliased, instance: 2 }), find, plain), missing);
+  assert.throws(() => parse({ search: 'x', connectorRange: true }, find), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parseAlias({ ...aliased, document_id: 'different_doc_id' }), { code: 'EDITORS_TARGET_INVALID' });
   assert.equal(parseAlias({ ...aliased, document_url: base, tab_id: null }).allDocumentTabs, true);
   assert.throws(() => parseAlias({ ...aliased, tab_id: 't.other' }), { code: 'EDITORS_TARGET_INVALID' });
@@ -6875,7 +6883,23 @@ test('an exact document tab supplies export ranges and verified native paragraph
   assert.throws(() => nativeTextPage({ documentTabScope: 'all' }), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parse({ view: 'text', nativeParagraphs: true }), { code: 'EDITORS_SPEC_INVALID' });
   assert.deepEqual(await run(structureAlias({ document_id: id, document_url: base, tab_id: tabId, index_within: 6 }), command, plain),
-    { ...nativeEnvelope, items: [nativeParagraphs[2]] });
+    { ...resolved(6, 11, 'last\n'), items: [nativeParagraphs[2]] });
+  const containing = index_within => structureAlias({ document_url: url, index_within });
+  assert.deepEqual(await run(containing(5), command, plain), { ...resolved(5, 6, '\n'), items: [nativeParagraphs[1]] });
+  assert.deepEqual(await run(containing(11), command, plain), missing);
+  // An exported needle doesn't travel through Find. Verify a literal
+  // match longer than its input and a paragraph larger than a result page.
+  const longText = '文'.repeat(5000);
+  const long = { plainText: longText + '\n', textArchive: fixtureArchive({
+    'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>' + longText + '</w:t></w:r></w:p></w:body></w:document>',
+  }) };
+  const largeRange = await run(containing(5001), command, long);
+  assert.deepEqual(largeRange.resolvedRange, { tabId, startIndex: 1, endIndex: 5002 });
+  assert.deepEqual(largeRange.items, [{ kind: 'paragraph', paragraph: 1, startIndex: 1, endIndex: 5002 }]);
+  const longMatch = await run(parseAlias({ ...aliased, text_to_find: longText }), find, long);
+  assert.deepEqual(longMatch.resolvedRange, { tabId, startIndex: 1, endIndex: 5001 });
+  assert.throws(() => parseWorkflow('find-document-text', JSON.stringify({ url, search: 'a'.repeat(513) })),
+    { code: 'EDITORS_SPEC_INVALID' });
   assert.equal(structureAlias({ document_id: id, document_url: null, tab_id: null }).documentTabScope, 'all');
   assert.equal(structureAlias({ document_url: base, tab_id: tabId }).url, url);
   assert.throws(() => structureAlias({ document_id: 'different_doc_id', document_url: url }), { code: 'EDITORS_TARGET_INVALID' });
@@ -6913,16 +6937,16 @@ test('an exact document tab supplies export ranges and verified native paragraph
     assert.equal(Object.hasOwn(paragraphs[1], 'isListItem'), expected !== undefined);
   }
   assert.deepEqual(await run(richQuery('\t😀'), find, rich), {
-    ...nativeEnvelope, items: [{ startIndex: 13, endIndex: 16 }],
+    ...resolved(13, 16, '\t😀'), items: [{ startIndex: 13, endIndex: 16 }],
   });
   assert.deepEqual(await run(richQuery('tail', 2), find, rich), {
-    ...nativeEnvelope, items: [{ startIndex: 22, endIndex: 26 }],
+    ...resolved(22, 26, 'tail'), items: [{ startIndex: 22, endIndex: 26 }],
   });
   assert.deepEqual(await run(richQuery('tail\ntail'), find, rich), {
-    ...nativeEnvelope, items: [{ startIndex: 17, endIndex: 26 }],
+    ...resolved(17, 26, 'tail\ntail'), items: [{ startIndex: 17, endIndex: 26 }],
   });
   assert.deepEqual(await run(listParagraph, command, rich), {
-    ...nativeEnvelope, items: [{ kind: 'paragraph', paragraph: 2, text: 'Item\t😀 tail', startIndex: 9, endIndex: 22 }],
+    ...resolved(9, 22, 'Item\t😀 tail\n'), items: [{ kind: 'paragraph', paragraph: 2, text: 'Item\t😀 tail', startIndex: 9, endIndex: 22 }],
   });
   for (const plainText of ['Title😀\n2. Item\t😀 tail\ntail\n', 'Title😀\nItem   😀 tail\ntail\n']) {
     await assert.rejects(run(richQuery('tail'), find, { ...rich, plainText }), { code: 'EDITORS_EXPORT_UNVERIFIED' });

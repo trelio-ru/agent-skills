@@ -2106,10 +2106,12 @@ export function parseWorkflow(name, raw) {
   if (required.includes('value') && typeof spec.value !== 'string') throw new EditorFailure('EDITORS_SPEC_INVALID');
   // Signed host field checks support single-line values up to 512 code
   // units. Preserve literal spaces and let a blank replacement delete text.
-  // Native Docs search reads exports and may match literal tabs and paragraph separators.
-  // Editor Find and all legacy inputs still use the single-line contract.
-  const search = spec.nativeIndices === true && typeof spec.search === 'string' ? spec.search.replace(/[\n\t]/gu, ' ') : spec.search;
-  if (required.includes('search') && !literalText(search, 512)
+  // Native Docs search compares the already bounded spec with an export.
+  // It never types into Find, so its needle may span paragraphs and need
+  // not fit the host's single-line input field.
+  const exportedSearch = spec.nativeIndices === true && typeof spec.search === 'string';
+  const search = exportedSearch ? spec.search.replace(/[\n\t]/gu, ' ') : spec.search;
+  if (required.includes('search') && !literalText(search, exportedSearch ? Infinity : 512)
       || required.includes('replacement') && !literalText(spec.replacement, 512, true)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   if (name === 'replace-document-text-batch' && (!Array.isArray(spec.replacements) || !spec.replacements.length
       || spec.replacements.some(step => !step || Object.keys(step).length !== 2
@@ -2484,6 +2486,7 @@ export function parseWorkflow(name, raw) {
   return { ...spec, ...link, ...(destinationFolder ? { destinationFolder } : {}),
     ...(allDocumentTabs && { allDocumentTabs: true }),
     ...(nativeParagraphs && { nativeParagraphs: true }),
+    ...(connectorDocument && nativeDocumentIndex && !nativeParagraphs && { connectorRange: true }),
     ...(connectorDocumentText ? { connectorDocumentText: true } : {}) };
 }
 
@@ -9432,15 +9435,24 @@ async function convertOfficeFile(folder, spec) {
 
 // The same response budget applies to one export and to a sequence of
 // verified tabs. Count skipped items across tabs without retaining their text.
+const exportPageBytes = 14_000;
+
 function createExportPage(offset = 0) {
   const result = { items: [], nextOffset: null };
   let index = 0, bytes = 2;
-  const append = item => {
+  const append = (item, { optionalText = false } = {}) => {
     if (index++ < offset) return true;
     // Leave room for the tool envelope and double serialization. Export
     // formats can hold much more than the model-visible response.
-    const size = Buffer.byteLength(JSON.stringify(item)) + 1;
-    if (bytes + size > 14_000) {
+    let size = Buffer.byteLength(JSON.stringify(item)) + 1;
+    // Only drop optional text if even a fresh page cannot hold the item.
+    // A partially filled page should still paginate at the whole item.
+    if (optionalText && !result.items.length && bytes + size > exportPageBytes) {
+      const { text, ...coordinates } = item;
+      item = coordinates;
+      size = Buffer.byteLength(JSON.stringify(item)) + 1;
+    }
+    if (bytes + size > exportPageBytes) {
       if (!result.items.length) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
       result.nextOffset = index - 1;
       return false;
@@ -10893,6 +10905,32 @@ function* nativeDocumentMatches(body, search) {
   }
 }
 
+function projectDocumentRange(spec, evidence, page) {
+  const result = { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...evidence, ...page };
+  if (!spec.connectorRange) return result;
+  result.documentId = spec.id;
+  result.document_url = evidence.url;
+  // A continuation is a slice of the browser's inventory. Its first row
+  // cannot establish the first occurrence or uniqueness across tabs.
+  if (spec.offset) return result;
+  const [first] = page.items;
+  if (!first) return { ...result, resolvedRange: null };
+  // Search is ordered (or filtered by instance). A numeric index, however,
+  // restarts in each tab. Preserve all candidates for explicit selection
+  // instead of passing an arbitrary tab to the next edit.
+  if (!spec.nativeIndices && (page.items.length > 1 || page.nextOffset !== null)) return result;
+  const { startIndex, endIndex } = first;
+  result.resolvedRange = { tabId: first.tabId ?? evidence.tabId, startIndex, endIndex };
+  // The range covers the terminating LF even for an empty paragraph.
+  // matchedText is optional. Do not duplicate long text at the expense
+  // of verified coordinates or pagination.
+  if (spec.nativeIndices || first.text !== undefined) {
+    result.resolvedRange.matchedText = spec.nativeIndices ? spec.search : first.text + '\n';
+    if (Buffer.byteLength(JSON.stringify(result)) > exportPageBytes) delete result.resolvedRange.matchedText;
+  }
+  return result;
+}
+
 async function readNativeDocumentIndices(editor, spec, opened) {
   const page = createExportPage(spec.offset);
   let occurrences = 0, foundParagraph = false;
@@ -10917,7 +10955,12 @@ async function readNativeDocumentIndices(editor, spec, opened) {
         const { isListItem } = layout[paragraph.paragraph - 1];
         if (!page.append({ tabId: evidence.tabId, text, startIndex, endIndex,
           ...(isListItem !== undefined && { isListItem }) })) return false;
-      } else if (!page.append(spec.allDocumentTabs ? { ...evidence, ...paragraph } : paragraph)) return false;
+      } else {
+        const item = spec.allDocumentTabs ? { ...evidence, ...paragraph } : paragraph;
+        // Verified bounds still answer the connector's index_within
+        // even when a single paragraph is larger than a page.
+        if (!page.append(item, { optionalText: spec.connectorRange })) return false;
+      }
     }
   };
   if (spec.allDocumentTabs) await visitDocumentTabs(editor, await documentTabOrder(editor), readTab);
@@ -10934,8 +10977,10 @@ async function readNativeDocumentIndices(editor, spec, opened) {
       documentTabScope: scope, ...(evidence.tabId && { tabId: evidence.tabId }), indexUnit: 'utf16_google_docs_body',
       paragraphs: page.result.items, nextOffset: page.result.nextOffset };
   }
-  if (spec.index_within !== undefined && !foundParagraph) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
-  return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...evidence, ...page.result };
+  if (!spec.connectorRange && spec.index_within !== undefined && !foundParagraph) {
+    throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+  }
+  return projectDocumentRange(spec, evidence, page.result);
 }
 
 async function workbookTextFromExport(editor, { gid }, archive) {

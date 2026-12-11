@@ -284,22 +284,45 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   await makeBrowser({ firstText: 'x'.repeat(14_000) });
   assert.equal((await run('read-document-structure', { view: 'text' })).code, 'EDITORS_RESULT_TOO_LARGE');
 
+  // Both tabs qualify. Seeing only one item on the first page must not
+  // turn it into the unique range or discard text from the second page.
+  await makeBrowser(large);
+  const candidates = await run('read-document-structure', { index_within: 1 });
+  assert.equal(candidates.items.length, 1);
+  assert.equal(candidates.nextOffset, 1);
+  assert.equal(Object.hasOwn(candidates, 'resolvedRange'), false);
+  await makeBrowser(large);
+  const remaining = await run('read-document-structure', { index_within: 1, offset: candidates.nextOffset });
+  assert.equal(remaining.items[0].text, large.nestedText);
+  assert.equal(remaining.nextOffset, null);
+  assert.equal(Object.hasOwn(remaining, 'resolvedRange'), false);
+
   await makeBrowser();
   const matches = await run('find-exported-document-range', { text_to_find: '😀', offset: 1 });
   assert.deepEqual(matches.items, [{ tabId: 't.nested', url: nested, startIndex: 1, endIndex: 3 }]);
+  assert.equal(Object.hasOwn(matches, 'resolvedRange'), false);
   await makeBrowser();
   const later = await run('read-document-structure', { index_within: 4, offset: 1 });
   assert.deepEqual(later.items.map(item => item.tabId), ['t.nested']);
+  assert.equal(Object.hasOwn(later, 'resolvedRange'), false);
 
   browser = await makeBrowser();
   const paragraphs = await run('read-document-structure', { index_within: 4 });
   assert.equal(paragraphs.documentTabScope, 'all');
+  assert.equal(Object.hasOwn(paragraphs, 'resolvedRange'), false);
   assert.deepEqual(paragraphs.items.map(({ tabId, text, startIndex, endIndex }) => [tabId, text, startIndex, endIndex]), [
     ['t.0', 'A😀', 1, 5], ['t.nested', 'Other', 4, 10],
   ]);
   assert.deepEqual(browser.nav, [docUrl, nested, first]);
   browser = await makeBrowser();
+  const unique = await run('read-document-structure', { index_within: 9 });
+  assert.deepEqual(unique.resolvedRange, { tabId: 't.nested', startIndex: 4, endIndex: 10, matchedText: 'Other\n' });
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+  browser = await makeBrowser();
   const match = await run('find-exported-document-range', { text_to_find: '😀', instance: 2 });
+  assert.equal(match.documentId, 'synthetic_document_1234');
+  assert.equal(match.document_url, docUrl);
+  assert.deepEqual(match.resolvedRange, { tabId: 't.nested', startIndex: 1, endIndex: 3, matchedText: '😀' });
   assert.deepEqual(match.items, [{ tabId: 't.nested', url: nested, startIndex: 1, endIndex: 3 }]);
   assert.deepEqual(browser.nav, [docUrl, nested, first]);
   // An incomplete tree is never a successful single-tab read. The agent

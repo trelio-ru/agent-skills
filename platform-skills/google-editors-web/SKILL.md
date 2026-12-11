@@ -70,7 +70,10 @@ metadata:
   `title` и `isListItem` — при наличии данных.
   Абзац DOCX — `paragraph` или `exportedIndexWithin`, нативный — `index_within`.
   `find-exported-document-range` — `search`, `instance`, `nativeIndices`.
-  Индексы простой вкладки сверяются по DOCX и TXT.
+  С `document_id`/`document_url` и `text_to_find` или `index_within`
+  смотри `resolvedRange` после сверки DOCX и TXT. Поиск берёт первое
+  совпадение или `instance`. Если индекс подходит нескольким вкладкам,
+  выбери нужный `tab_id` по `items`.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,
