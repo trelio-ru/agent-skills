@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute } from 'node:path';
 
 const MAX_WORKSHEET_ROWS = 10_000_000;
 const MAX_WORKSHEET_COLUMNS = 18_278;
-const MAX_RETURNED_CELLS = 2_500;
+export const MAX_RETURNED_CELLS = 2_500;
 export const MAX_TEXT_EXPORT_BYTES = 2 * 1024 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 

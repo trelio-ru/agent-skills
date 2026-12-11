@@ -105,6 +105,7 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
       + '<definedName name="First" localSheetId="0">First!$A$2</definedName>'
       + '<definedName name="Current" localSheetId="0">First!$A$2</definedName>'
       + '<definedName name="Starting_At_Two">Current!$A$2:$E</definedName>'
+      + '<definedName name="Long_Finite_Range">Current!$A$2:$E$681</definedName>'
       + '<definedName name="Restricted_To_Archive">Archive!$B$2</definedName>'
       + '<definedName name="Union">First!A1,Current!A1</definedName>'
       + '</definedNames></workbook>',
@@ -246,6 +247,20 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
     values: [[7, '=A2+3', '001']],
   });
   assert.deepEqual(typedActions, ['xlsx']);
+  const pageActions = [];
+  const firstPage = await execute({ ...active, range: 'Long_Finite_Range', offset: 0 }, { actions: pageActions });
+  assert.equal(firstPage.sheet, 'Current');
+  assert.equal(firstPage.resolvedRange, 'A2:E681');
+  assert.equal(firstPage.pageRange, 'A2:E501');
+  assert.equal(firstPage.nextOffset, 500);
+  assert.equal(firstPage.values.length, 500);
+  assert.deepEqual(firstPage.values.slice(0, 3), [[7, '=A2+3', '001', '', false], ['', '', '', '', ''], ['', '', 'tail', '', '']]);
+  assert.deepEqual(pageActions, ['xlsx']);
+  const lastPage = await execute({ ...active, range: 'Long_Finite_Range', offset: firstPage.nextOffset });
+  assert.equal(lastPage.pageRange, 'A502:E681');
+  assert.equal(lastPage.nextOffset, null);
+  assert.deepEqual(lastPage.values, Array.from({ length: 180 }, () => ['', '', '', '', '']));
+  await assert.rejects(execute({ ...active, range: 'Starting_At_Two', offset: 0 }), /EDITORS_RANGE_INVALID/u);
   const displayedActions = [];
   assert.deepEqual(await execute({ url, range: "'First'" }, { actions: displayedActions }), {
     sheet: 'First', range: "'First'", representation: 'displayed_values', values: [[''], ['99']],

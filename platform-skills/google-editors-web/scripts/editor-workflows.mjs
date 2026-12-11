@@ -1,4 +1,4 @@
-import { MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, projectOpenRange, readExportBytes, readTextExport, sliceCsv,
+import { MAX_RETURNED_CELLS, MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange, parseValueRange, projectOpenRange, readExportBytes, readTextExport, sliceCsv,
   wholeSheetValueRange } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentParagraphStyleReader, exportedDocumentSections,
@@ -1258,13 +1258,29 @@ function useSpreadsheetTabNavigation(link) {
   link.navigationUrl = navigation.href;
 }
 
+function sheetRangePage(range, offset) {
+  const { startRow, endRow, startColumn, endColumn } = parseRange(range, { maximumCells: Infinity });
+  const rowsPerPage = Math.floor(MAX_RETURNED_CELLS / (endColumn - startColumn + 1));
+  const firstRow = startRow + offset;
+  // Narrow the finite rectangle before either reader allocates cells. The
+  // offset advances by physical rows, including rows with no exported cells.
+  if (firstRow > endRow || rowsPerPage === 0) throw new EditorFailure('EDITORS_RANGE_INVALID');
+  return { firstRow, lastRow: Math.min(endRow, firstRow + rowsPerPage - 1), endRow,
+    firstColumn: lettersForColumn(startColumn), lastColumn: lettersForColumn(endColumn) };
+}
+
+function sheetRangePageAddress(page, lastRow = page.lastRow) {
+  return `${page.firstColumn}${page.firstRow}:${page.lastColumn}${lastRow}`;
+}
+
 function parseSheetRangeRead(spec) {
   const { url, title, sheet, range, spreadsheet_id: id, spreadsheet_url: spreadsheetUrl,
-    sheet_name: name, value_render_option: renderOption } = spec;
+    sheet_name: name, value_render_option: renderOption, offset } = spec;
   if (Object.keys(spec).some(key => !['url', 'title', 'sheet', 'range', 'spreadsheet_id', 'spreadsheet_url',
-    'sheet_name', 'value_render_option'].includes(key))
+    'sheet_name', 'value_render_option', 'offset'].includes(key))
       || (url !== undefined && (typeof url !== 'string' || spreadsheetUrl != null))
       || (title !== undefined && typeof title !== 'string') || (sheet !== undefined && !literalText(sheet, 100))
+      || (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0))
       || (renderOption != null && !['FORMATTED_VALUE', 'UNFORMATTED_VALUE', 'FORMULA'].includes(renderOption))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
@@ -1272,6 +1288,7 @@ function parseSheetRangeRead(spec) {
   useSpreadsheetTabNavigation(link);
   const target = sheetReadTarget(range, name);
   const common = { ...link, title, sheet, sheetName: target.sheet,
+    ...(offset !== undefined && { offset }),
     renderOption: renderOption === 'FORMATTED_VALUE' ? undefined : renderOption ?? undefined };
   const quoted = /^'(?:[^']|'')+'$/u.exec(target.range);
   const symbol = /^[\p{L}_][\p{L}\p{M}\p{N}_]{0,249}$/u.exec(target.range);
@@ -1293,9 +1310,10 @@ function parseSheetRangeRead(spec) {
     ? lettersForColumn(Number(r1c1[2])) + r1c1[1]
       + (r1c1[3] ? ':' + lettersForColumn(Number(r1c1[4])) + r1c1[3] : '')
     : target.range;
-  const bounds = parseValueRange(a1);
+  const bounds = offset === undefined ? parseValueRange(a1) : undefined;
   return { ...common, range: a1,
-    ...(bounds.open && { openRange: bounds }),
+    ...(bounds?.open && { openRange: bounds }),
+    ...(offset !== undefined && { page: sheetRangePage(a1, offset) }),
     firstSheet: url === undefined && !new URL(link.url).hash };
 }
 
@@ -7366,6 +7384,7 @@ function resolveSheetRangeReference(editor, spec, archive, tabs) {
   }
   const tab = tabs.find(item => item.name === sheet);
   if (!tab || tab.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  if (spec.offset !== undefined) return { tab, range, page: sheetRangePage(range, spec.offset) };
   const bounds = range === undefined ? wholeSheetValueRange() : parseValueRange(range);
   return { tab, range, openRange: bounds.open ? bounds : undefined };
 }
@@ -7421,8 +7440,10 @@ async function readSheetRange(editor, spec, findRows) {
     archive = await officeExport(editor, 'xlsx');
     tabs = exportedWorkbookTabOrder(archive);
     resolved = resolveSheetRangeReference(editor, spec, archive, tabs);
-    spec = { ...spec, sheetName: resolved.tab.name, range: resolved.range ?? requestedRange, openRange: resolved.openRange };
+    spec = { ...spec, sheetName: resolved.tab.name, range: resolved.range ?? requestedRange,
+      openRange: resolved.openRange, page: resolved.page };
   }
+  if (spec.page) spec = { ...spec, range: sheetRangePageAddress(spec.page) };
   let sheet = spec.sheet;
   if (!typed && (spec.sheetName != null || spec.firstSheet)) {
     editor.stage = 'sheet_range_target';
@@ -7460,6 +7481,15 @@ async function readSheetRange(editor, spec, findRows) {
     const { startColumn, startRow } = parseRange(spec.range);
     result = values.flatMap((row, offset) =>
       row[spec.column - startColumn] === spec.value ? [{ row: startRow + offset, values: row }] : []);
+  }
+  if (spec.page) {
+    // The byte budget can end a page before the cell budget. Advance only
+    // over rows actually returned, so the next call resumes at the first unread row.
+    const { items } = pageExport(values);
+    const lastRow = spec.page.firstRow + items.length - 1;
+    return { sheet, range: requestedRange, ...(resolved?.range && { resolvedRange: resolved.range }),
+      representation, values: items, pageRange: sheetRangePageAddress(spec.page, lastRow),
+      nextOffset: lastRow < spec.page.endRow ? spec.offset + items.length : null };
   }
   if (Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
   return { sheet, range: requestedRange, ...(resolved?.range && { resolvedRange: resolved.range }),

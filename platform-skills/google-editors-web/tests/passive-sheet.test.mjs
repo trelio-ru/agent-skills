@@ -136,6 +136,61 @@ test('range read routes quoted sheet names, A1 and absolute R1C1 through one exa
   ]) assert.throws(() => parseWorkflow(command, JSON.stringify({ ...spec, ...changes })), code);
 });
 
+test('range pages reassemble 680 physical rows and 11 columns on the exact named tab', async () => {
+  const command = 'read-sheet-range';
+  const targetAddress = url.replace('gid=12', 'gid=13');
+  const targetSheet = 'Exact tab';
+  const firstRow = 1129;
+  const rows = Array.from({ length: 680 }, (_, row) =>
+    Array.from({ length: 11 }, (_, column) => row % 19 === 0 || column % 2 === 0 ? '' : String(row + firstRow)));
+  const csvText = 'prior\n'.repeat(firstRow - 1) + rows.map(row => 'before,' + row.join(',') + ',after').join('\n') + '\nnext';
+  const request = { spreadsheet_url: url, sheet_name: targetSheet, range: 'R1129C2:R1808C12' };
+  const actual = [];
+  let offset = 0;
+  while (offset !== null) {
+    const browser = sheetBrowser({ ...normal, csvText, targetAddress, targetSheet });
+    const page = await executeWorkflow(command, parseWorkflow(command, JSON.stringify({ ...request, offset })), browser.perform);
+    const startRow = firstRow + offset;
+    const endRow = startRow + page.values.length - 1;
+    assert.equal(page.sheet, targetSheet);
+    assert.equal(page.range, 'B1129:L1808');
+    assert.equal(page.pageRange, `B${startRow}:L${endRow}`);
+    assert.equal(page.nextOffset, endRow < 1808 ? endRow - firstRow + 1 : null);
+    assert.ok(page.values.length > 0 && page.values.length <= 227);
+    assert.equal(browser.received(), 1);
+    actual.push(...page.values);
+    offset = page.nextOffset;
+  }
+  assert.deepEqual(actual, rows);
+  for (const [range, invalidOffset, code] of [
+    ['B1129:L1808', 680, 'EDITORS_RANGE_INVALID'],
+    ['A1:ZZZ2', 0, 'EDITORS_RANGE_INVALID'],
+    ['A:B', 0, 'EDITORS_RANGE_INVALID'],
+    ['A1:B2', -1, 'EDITORS_SPEC_INVALID'],
+    ['A1:B2', 0.5, 'EDITORS_SPEC_INVALID'],
+  ]) {
+    assert.throws(() => parseWorkflow(command, JSON.stringify({ ...request, range, offset: invalidOffset })), new RegExp(code));
+  }
+});
+
+test('range pages resume at the first whole row beyond the UTF-8 budget', async () => {
+  const command = 'read-sheet-range';
+  const text = 'я'.repeat(4_000);
+  const read = (offset, csvText) => executeWorkflow(command, parseWorkflow(command, JSON.stringify({
+    url, range: 'A1:B4', offset,
+  })), sheetBrowser({ ...normal, csvText }).perform);
+  const csvText = `first,${text}\nsecond,${text}\n,\n`;
+  const first = await read(0, csvText);
+  assert.deepEqual(first.values, [['first', text]]);
+  assert.equal(first.pageRange, 'A1:B1');
+  assert.equal(first.nextOffset, 1);
+  const second = await read(first.nextOffset, csvText);
+  assert.deepEqual(second.values, [['second', text], ['', ''], ['', '']]);
+  assert.equal(second.pageRange, 'A2:B4');
+  assert.equal(second.nextOffset, null);
+  await assert.rejects(read(0, text.repeat(2)), /EDITORS_RESULT_TOO_LARGE/u);
+});
+
 test('row search scans the whole rectangle and projects cells in requested order after selecting the named sheet', async () => {
   const command = 'search-sheet-rows';
   const targetAddress = url.replace('gid=12', 'gid=13');
