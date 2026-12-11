@@ -6861,6 +6861,19 @@ test('an exact document tab supplies export ranges and verified native paragraph
     });
   }
   const structureAlias = options => parseWorkflow(command, JSON.stringify(options));
+  const nativeTextPage = options => structureAlias({ document_id: id, tab_id: tabId, view: 'text', ...options });
+  const expectedTextPage = { representation: 'docx_txt_export', documentId: id, document_url: url, tabId,
+    documentTabScope: 'current', indexUnit: 'utf16_google_docs_body', nextOffset: null,
+    paragraphs: nativeParagraphs.map(({ text, startIndex, endIndex }) => ({ tabId, text, startIndex, endIndex })) };
+  assert.deepEqual(await run(nativeTextPage(), command, plain), expectedTextPage);
+  assert.deepEqual(await run(structureAlias({ document_url: url, view: 'text', offset: 1 }), command, plain),
+    { ...expectedTextPage, paragraphs: expectedTextPage.paragraphs.slice(1) });
+  await assert.rejects(run(nativeTextPage(), command, { plainText: 'other tab' }), { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  await assert.rejects(run(nativeTextPage(), command, { ...plain, changeAfter: 2 }), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  await assert.rejects(run(nativeTextPage(), command), { code: 'EDITORS_UI_UNSUPPORTED' });
+  assert.throws(() => nativeTextPage({ offset: -1 }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => nativeTextPage({ documentTabScope: 'all' }), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parse({ view: 'text', nativeParagraphs: true }), { code: 'EDITORS_SPEC_INVALID' });
   assert.deepEqual(await run(structureAlias({ document_id: id, document_url: base, tab_id: tabId, index_within: 6 }), command, plain),
     { ...nativeEnvelope, items: [nativeParagraphs[2]] });
   assert.equal(structureAlias({ document_id: id, document_url: null, tab_id: null }).documentTabScope, 'all');
@@ -6886,6 +6899,10 @@ test('an exact document tab supplies export ranges and verified native paragraph
   const rich = { textArchive: listWithTab(numbers, '<w:tab/>'), plainText: 'Title😀\nItem\t😀 tail\ntail\n' };
   const richQuery = (text_to_find, instance) => parseAlias({ ...aliased, text_to_find, instance });
   const listParagraph = structureAlias({ document_id: id, tab_id: tabId, index_within: 13 });
+  assert.deepEqual((await run(nativeTextPage({ offset: 1 }), command, rich)).paragraphs, [
+    { tabId, text: 'Item\t😀 tail', startIndex: 9, endIndex: 22 },
+    { tabId, text: 'tail', startIndex: 22, endIndex: 27 },
+  ]);
   assert.deepEqual(await run(richQuery('\t😀'), find, rich), {
     ...nativeEnvelope, items: [{ startIndex: 13, endIndex: 16 }],
   });

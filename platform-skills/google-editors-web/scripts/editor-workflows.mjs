@@ -1427,13 +1427,16 @@ function parseConnectorDocumentRead(name, { document_id: id, document_url: url, 
   const scoped = tabId != null || link && new URL(link.url).searchParams.has('tab');
   const scope = { documentTabScope: scoped ? 'current' : 'all' };
   if (name === 'find-exported-document-range') {
-    const { text_to_find: search, instance, ...extra } = options;
+    const { text_to_find: search, instance, offset, ...extra } = options;
     if (Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    return { ...target, ...scope, search, nativeIndices: true, ...(instance === undefined ? {} : { instance }) };
+    return { ...target, ...scope, search, nativeIndices: true, ...(instance === undefined ? {} : { instance }),
+      ...(offset === undefined ? {} : { offset }) };
   }
   if (Object.hasOwn(options, 'index_within')) {
-    if (name !== 'read-document-structure' || Object.keys(options).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
-    return { ...target, ...scope, index_within: options.index_within };
+    if (name !== 'read-document-structure' || Object.keys(options).some(key => !['index_within', 'offset'].includes(key))) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
+    return { ...target, ...scope, ...options };
   }
   if (name === 'read-document' || name === 'read-document-section') {
     const pagination = name === 'read-document-section' ? ['offset', 'limit'] : [];
@@ -1441,7 +1444,7 @@ function parseConnectorDocumentRead(name, { document_id: id, document_url: url, 
     return { ...target, ...scope, ...options };
   }
   const { view = 'tables', offset, ...extra } = options;
-  if (view !== 'tables' || Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (!['tables', 'text'].includes(view) || Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
   return { ...target, ...scope, view, ...(offset === undefined ? {} : { offset }) };
 }
 
@@ -2049,13 +2052,16 @@ export function parseWorkflow(name, raw) {
   if (!Object.hasOwn(fields, name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   const visiblePage = name === 'read-document-section' && Object.hasOwn(spec, 'view');
   const documentTabScoped = documentTabCommands.includes(name);
+  // Only the connector form requests native paragraph ranges. The ordinary
+  // URL view keeps its DOCX-only offsets, including for non-linear bodies.
+  const nativeParagraphs = connectorDocument && name === 'read-document-structure' && spec.view === 'text';
   const optional = ['title'];
   if (name === 'format-sheet-range') optional.push(...sheetFontFields);
   if (documentTabScoped) optional.push('tabId');
   if (name === 'read-document' || name === 'read-document-section' && !visiblePage) optional.push('documentTabScope');
   if (name === 'read-document-structure') {
     optional.push('exportedIndexWithin', 'index_within');
-    if (spec.view === 'tables' || spec.index_within !== undefined) optional.push('documentTabScope');
+    if (nativeParagraphs || spec.view === 'tables' || spec.index_within !== undefined) optional.push('documentTabScope');
   }
   if (name === 'find-exported-document-range') {
     optional.push('instance', 'nativeIndices');
@@ -2261,7 +2267,7 @@ export function parseWorkflow(name, raw) {
     if (!new URL(link.url).searchParams.has('tab')) throw new EditorFailure('EDITORS_TARGET_INVALID');
     return { ...spec, ...link };
   }
-  const nativeDocumentIndex = spec.index_within !== undefined || spec.nativeIndices === true;
+  const nativeDocumentIndex = nativeParagraphs || spec.index_within !== undefined || spec.nativeIndices === true;
   const allDocumentTabs = nativeDocumentIndex && spec.documentTabScope === 'all';
   if (nativeDocumentIndex && new URL(link.url).searchParams.has('tab') === allDocumentTabs) {
     // A native index belongs to one tab. Whole-document results preserve
@@ -2470,6 +2476,7 @@ export function parseWorkflow(name, raw) {
   }
   return { ...spec, ...link, ...(destinationFolder ? { destinationFolder } : {}),
     ...(allDocumentTabs && { allDocumentTabs: true }),
+    ...(nativeParagraphs && { nativeParagraphs: true }),
     ...(connectorDocumentText ? { connectorDocumentText: true } : {}) };
 }
 
@@ -9402,22 +9409,34 @@ async function convertOfficeFile(folder, spec) {
   return convertUploadedOfficeFile(folder, original, spec);
 }
 
-function pageExport(items, offset = 0) {
-  const result = [];
+// The same response budget applies to one export and to a sequence of
+// verified tabs. Count skipped items across tabs without retaining their text.
+function createExportPage(offset = 0) {
+  const result = { items: [], nextOffset: null };
   let index = 0, bytes = 2;
-  for (const item of items) {
-    if (index++ < offset) continue;
+  const append = item => {
+    if (index++ < offset) return true;
     // Leave room for the tool envelope and double serialization. Export
     // formats can hold much more than the model-visible response.
     const size = Buffer.byteLength(JSON.stringify(item)) + 1;
     if (bytes + size > 14_000) {
-      if (!result.length) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
-      return { items: result, nextOffset: index - 1 };
+      if (!result.items.length) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
+      result.nextOffset = index - 1;
+      return false;
     }
-    result.push(item);
+    result.items.push(item);
     bytes += size;
+    return true;
+  };
+  return { append, result };
+}
+
+function pageExport(items, offset) {
+  const page = createExportPage(offset);
+  for (const item of items) {
+    if (!page.append(item)) break;
   }
-  return { items: result, nextOffset: null };
+  return page.result;
 }
 
 function* documentMatches(paragraphs, search, instance) {
@@ -10821,60 +10840,67 @@ async function projectDocumentBody(editor, fields, paragraphStyleFields) {
   return { content };
 }
 
-function documentParagraphAt(paragraphs, indexWithin) {
+function* nativeDocumentParagraphs(paragraphs, indexWithin) {
   // The initial section occupies index 0. A paragraph's newline belongs
   // to that paragraph, even when it contains no characters before it.
   let startIndex = 1;
   for (const [index, paragraph] of paragraphs.entries()) {
     const endIndex = startIndex + paragraph.length + 1;
-    if (indexWithin < endIndex) {
-      return { kind: 'paragraph', paragraph: index + 1, text: paragraph, startIndex, endIndex };
+    if (indexWithin === undefined || indexWithin < endIndex) {
+      yield { kind: 'paragraph', paragraph: index + 1, text: paragraph, startIndex, endIndex };
+      if (indexWithin !== undefined) return;
     }
     startIndex = endIndex;
   }
 }
 
-function* nativeDocumentMatches(body, search, instance) {
-  let remaining = instance;
+function* nativeDocumentMatches(body, search) {
   let index = body.indexOf(search);
   while (index >= 0) {
-    if (remaining === undefined || --remaining === 0) {
-      // The leading section occupies index 0. JS offsets and lengths already
-      // count UTF-16 code units, including both halves of a supplementary glyph.
-      yield { startIndex: index + 1, endIndex: index + 1 + search.length };
-      if (remaining === 0) return;
-    }
+    // The leading section occupies index 0. JS offsets and lengths already
+    // count UTF-16 code units, including both halves of a supplementary glyph.
+    yield { startIndex: index + 1, endIndex: index + 1 + search.length };
     index = body.indexOf(search, index + search.length);
   }
 }
 
-async function readAllNativeDocumentIndices(editor, spec) {
-  const order = await documentTabOrder(editor);
-  const items = [];
-  let bytes = 2, occurrences = 0;
-  const record = value => {
-    bytes += Buffer.byteLength(JSON.stringify(value)) + 1;
-    if (bytes > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
-    items.push(value);
-  };
-  await visitDocumentTabs(editor, order, async evidence => {
+async function readNativeDocumentIndices(editor, spec) {
+  const page = createExportPage(spec.offset);
+  let occurrences = 0, foundParagraph = false;
+  const readTab = async evidence => {
     const archive = await officeExport(editor, 'docx');
     const { paragraphs, body } = await verifiedDocumentIndexBody(editor, archive);
-    if (!spec.nativeIndices) {
-      const paragraph = documentParagraphAt(paragraphs, spec.index_within);
-      if (paragraph) record({ ...evidence, ...paragraph });
+    // Each tab starts at index 1. Only the result cursor and the requested
+    // occurrence span tabs. A full page still goes through selection restore
+    // and the ordered-tree check in visitDocumentTabs.
+    if (spec.nativeIndices) {
+      for (const match of nativeDocumentMatches(body, spec.search)) {
+        if (spec.instance !== undefined && ++occurrences !== spec.instance) continue;
+        if (!page.append(spec.allDocumentTabs ? { ...evidence, ...match } : match)
+          || spec.instance !== undefined) return false;
+      }
       return;
     }
-    for (const match of nativeDocumentMatches(body, spec.search)) {
-      if (spec.instance === undefined || ++occurrences === spec.instance) {
-        record({ ...evidence, ...match });
-        if (spec.instance !== undefined) return false;
-      }
+    for (const paragraph of nativeDocumentParagraphs(paragraphs, spec.index_within)) {
+      foundParagraph = true;
+      if (spec.nativeParagraphs) {
+        const { text, startIndex, endIndex } = paragraph;
+        if (!page.append({ tabId: evidence.tabId, text, startIndex, endIndex })) return false;
+      } else if (!page.append(spec.allDocumentTabs ? { ...evidence, ...paragraph } : paragraph)) return false;
     }
-  });
-  if (!spec.nativeIndices && !items.length) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
-  return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor, 'all'),
-    ...pageExport(items, spec.offset) };
+  };
+  if (spec.allDocumentTabs) await visitDocumentTabs(editor, await documentTabOrder(editor), readTab);
+  else await readTab(documentTabEvidence(editor));
+
+  const scope = spec.allDocumentTabs ? 'all' : 'current';
+  const evidence = documentTabEvidence(editor, scope);
+  if (spec.nativeParagraphs) {
+    return { representation: 'docx_txt_export', documentId: spec.id, document_url: evidence.url,
+      documentTabScope: scope, ...(evidence.tabId && { tabId: evidence.tabId }), indexUnit: 'utf16_google_docs_body',
+      paragraphs: page.result.items, nextOffset: page.result.nextOffset };
+  }
+  if (spec.index_within !== undefined && !foundParagraph) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
+  return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...evidence, ...page.result };
 }
 
 async function workbookTextFromExport(editor, { gid }, archive) {
@@ -11007,25 +11033,15 @@ async function readOfficeStructure(name, editor, spec, opened) {
     return { representation: 'xlsx_export', ...(spec.sheet ? { sheet: spec.sheet, range: spec.range } : {}),
       ...pageExport(items, spec.offset) };
   }
-  if (spec.allDocumentTabs) return readAllNativeDocumentIndices(editor, spec);
+  if (spec.nativeParagraphs || spec.nativeIndices || spec.index_within !== undefined) {
+    return readNativeDocumentIndices(editor, spec);
+  }
   const archive = await officeExport(editor, 'docx', spec.documentTabScope);
   if (spec.documentTabScope === 'all') {
     // The combined Word export establishes table order. Its content has no
     // attested native tab boundaries, so do not stamp it with the active tab.
     return { representation: 'docx_export', ...documentTabEvidence(editor, 'all'),
       ...pageExport(exportedDocumentStructure(archive).filter(block => block.kind === 'table'), spec.offset) };
-  }
-  if (spec.nativeIndices) {
-    const { body } = await verifiedDocumentIndexBody(editor, archive);
-    return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor),
-      ...pageExport(nativeDocumentMatches(body, spec.search, spec.instance), spec.offset) };
-  }
-  if (spec.index_within !== undefined) {
-    const { paragraphs } = await verifiedDocumentIndexBody(editor, archive);
-    const item = documentParagraphAt(paragraphs, spec.index_within);
-    if (!item) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
-    return { representation: 'docx_export', offsetUnit: 'utf16_google_docs_body', ...documentTabEvidence(editor),
-      ...pageExport([item], spec.offset) };
   }
   if (spec.view === 'footnotes') {
     return { representation: 'docx_export', offsetUnit: 'utf16_footnote_paragraph_text', ...documentTabEvidence(editor),

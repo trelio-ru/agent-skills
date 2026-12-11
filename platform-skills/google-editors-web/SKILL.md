@@ -21,10 +21,10 @@ metadata:
 `read-document-section`: те же селекторы, `offset: nextOffset` и `limit`.
 `get-document` принимает `document_id` или `document_url` и `fields` —
 `title,documentId`, `tabs(tabProperties(tabId))` или маску тела с `paragraphStyle`.
-Одну вкладку задай ссылкой с `?tab=`. При сбое обхода или общей выгрузки
-открой `show-document-tabs`. Если на снимке видна вся панель с одной вкладкой
-без свёрнутых веток, сверь ID файла в `read-text` и читай по `documentReference`.
-В результате укажи область `current`.
+При сбое обхода или общей выгрузки вызови `show-document-tabs`.
+Если на снимке видна вся панель с одной вкладкой без свёрнутых веток,
+сверь ID файла в `read-text` и читай по `documentReference` с `?tab=`.
+Укажи область `current`.
 Без TXT листай видимые кадры через `view: "next"` или `"previous"`.
 Гостевую сессию закрой через `close --local-guest` до проверки аккаунтов или в конце чтения.
 
@@ -64,13 +64,13 @@ metadata:
   `cell_fields`: `userEnteredValue,userEnteredFormat` по умолчанию, также
   `note,effectiveValue,formattedValue,hyperlink` (внешний адрес из XLSX-связи ячейки).
   Флаги: `includeAnnotations`, `includeValidation`, `includeFormatting`.
-- `read-document-structure` читает DOCX по ссылке или ID и `tabId`.
-  Виды `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
-  Для `tables` с `document_id` или `document_url` читай все вкладки, если
-  `tab_id` и селектор в ссылке опущены.
-  Абзац задаёт `paragraph` или `exportedIndexWithin`, нативный — `index_within`.
+- `read-document-structure` по `url` и `tabId?` читает DOCX.
+  `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
+  С `document_id`/`document_url` доступны `tables` и `text`
+  (`paragraphs` с `tabId` и границами UTF-16, курсор по абзацам).
+  Абзац DOCX — `paragraph` или `exportedIndexWithin`, нативный — `index_within`.
   `find-exported-document-range` — `search`, `instance`, `nativeIndices`.
-  Нативные индексы требуют точной вкладки и сверки DOCX с TXT.
+  Нативные индексы сверяются по DOCX и TXT каждой вкладки.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,

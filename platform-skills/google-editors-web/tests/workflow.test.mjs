@@ -169,8 +169,9 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
     `);
   const host = await import(hostUrl);
   const first = docUrl + '?tab=t.0', nested = docUrl + '?tab=t.nested';
-  const makeBrowser = async ({ collapsed = false, reorder = false, foreign = false, notice = false } = {}) => {
-    const fixtures = new Map(await Promise.all([[first, 'A😀\nOne'], [nested, '😀\nOther']].map(async ([url, initial]) => [
+  const makeBrowser = async ({ collapsed = false, reorder = false, foreign = false, notice = false,
+    firstText = 'A😀\nOne', nestedText = '😀\nOther' } = {}) => {
+    const fixtures = new Map(await Promise.all([[first, firstText], [nested, nestedText]].map(async ([url, initial]) => [
       url, await docsFixture(t, { initial, targetReference: url, openedReference: url, internalText: true,
         exportDocx: value => plainWordFixture(value) }),
     ])));
@@ -246,6 +247,48 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   assert.deepEqual(browser.nav, [docUrl, nested, first]);
   assert.deepEqual(browser.states().map(state => [state.exports, state.writes]), [[2, 0], [2, 0]]);
   assert.equal(browser.reads(), 2);
+
+  browser = await makeBrowser();
+  const text = await run('read-document-structure', { view: 'text' });
+  assert.equal(text.documentId, 'synthetic_document_1234');
+  assert.equal(text.document_url, docUrl);
+  assert.equal(text.documentTabScope, 'all');
+  assert.equal(text.indexUnit, 'utf16_google_docs_body');
+  assert.equal(text.nextOffset, null);
+  assert.ok(!Object.hasOwn(text, 'tabId'));
+  assert.deepEqual(text.paragraphs, [
+    { tabId: 't.0', text: 'A😀', startIndex: 1, endIndex: 5 },
+    { tabId: 't.0', text: 'One', startIndex: 5, endIndex: 9 },
+    { tabId: 't.nested', text: '😀', startIndex: 1, endIndex: 4 },
+    { tabId: 't.nested', text: 'Other', startIndex: 4, endIndex: 10 },
+  ]);
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+  assert.deepEqual(browser.states().map(state => [state.exports, state.writes]), [[2, 0], [2, 0]]);
+
+  // The byte budget runs out between tabs. The cursor counts paragraphs
+  // across both, while native indices restart on the next tab.
+  const large = { firstText: 'a'.repeat(7000), nestedText: 'b'.repeat(7000) };
+  browser = await makeBrowser(large);
+  const firstPage = await run('read-document-structure', { view: 'text' });
+  assert.deepEqual(firstPage.paragraphs, [{ tabId: 't.0', text: large.firstText, startIndex: 1, endIndex: 7002 }]);
+  assert.equal(firstPage.nextOffset, 1);
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+  browser = await makeBrowser(large);
+  const lastPage = await run('read-document-structure', { view: 'text', offset: firstPage.nextOffset });
+  assert.deepEqual(lastPage.paragraphs, [{ tabId: 't.nested', text: large.nestedText, startIndex: 1, endIndex: 7002 }]);
+  assert.equal(lastPage.nextOffset, null);
+  assert.deepEqual(browser.nav, [docUrl, nested, first]);
+  await makeBrowser({ ...large, reorder: true });
+  assert.equal((await run('read-document-structure', { view: 'text' })).code, 'EDITORS_TARGET_UNVERIFIED');
+  await makeBrowser({ firstText: 'x'.repeat(14_000) });
+  assert.equal((await run('read-document-structure', { view: 'text' })).code, 'EDITORS_RESULT_TOO_LARGE');
+
+  await makeBrowser();
+  const matches = await run('find-exported-document-range', { text_to_find: '😀', offset: 1 });
+  assert.deepEqual(matches.items, [{ tabId: 't.nested', url: nested, startIndex: 1, endIndex: 3 }]);
+  await makeBrowser();
+  const later = await run('read-document-structure', { index_within: 4, offset: 1 });
+  assert.deepEqual(later.items.map(item => item.tabId), ['t.nested']);
 
   browser = await makeBrowser();
   const paragraphs = await run('read-document-structure', { index_within: 4 });

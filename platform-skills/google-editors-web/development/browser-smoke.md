@@ -1559,6 +1559,25 @@ Google, точное время неизвестно. Вся пятёрка по
 | `read-document-structure` с `index_within: 12` | Второй абзац вместе с переводом строки занял `[10, 33)`. |
 | `get-document` с точной `document_url` и маской `tabs(tabProperties/tabId,documentTab/body/content/endIndex)` | Совпали ID вкладки, область `current` и границы раздела и трёх абзацев — 1, 10, 33, 50. |
 
+При повторной проверке 11 декабря в личной сессии 1.4.2 маска
+`paragraph(elements(startIndex,endIndex,textRun(content)))` дала
+`EDITORS_UI_UNSUPPORTED` на этапе `document_body`. Для чтения абзацев
+без сведений об оформлении на той же ссылке запросили `read-document`
+и `get-document` с маской
+`documentId,tabs(tabProperties(tabId),documentTab(body(content(startIndex,endIndex))))`.
+ID файла и вкладки совпали, область — `current`. Все три среза текста
+`[1, 10)`, `[10, 33)` и `[33, 50)` в UTF-16 совпали с соответствующими
+строками, включая переводы строк. Вместе они дали весь текст из 49 единиц
+UTF-16 без пропусков. Для JS использовали `text.slice(startIndex - 1, endIndex - 1)`
+от начала документа. При наличии `nextOffset` сначала нужно собрать все страницы.
+Этот проход проверяет составное чтение. Отдельная выдача `paragraphs` в
+`read-document-structure` доступна пока только в исходниках кандидата.
+
+Поиск того же фрагмента сначала вернул `EDITORS_EXPORT_UNVERIFIED`
+на этапе `document_read` (`download-attachment`, `attachment_unsupported`).
+После сверки файла и вкладки в `read-text` повторили только чтение.
+Полученный диапазон `[12, 27)` снова совпал со срезом текста.
+
 На том же файле `show-document-tabs` вернул `tabs_visible` и прежнюю
 ссылку. После истечения сессии (`lease_expired`) заново открыли эту ссылку
 через `inspect-file`. С первым `limit: 8` команда `read-document-section`
