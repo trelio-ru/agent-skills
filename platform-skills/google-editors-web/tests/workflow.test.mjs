@@ -5990,7 +5990,7 @@ test('Drive general access reads the exact native dialog without changing its au
   const input = parser(command, { url: sheetUrl, view: 'general_access' });
   const title = 'Review';
   function fixture({ russian = false, preopened = false, duplicate = false, lost = false, foreign = false,
-    wrongMode = false, clipped = false, privateOpener = false, audience, navigate, wrongFile = false } = {}) {
+    wrongMode = false, clipped = false, privateOpener = false, imageOnly = false, audience, navigate, wrongFile = false } = {}) {
     let panel = preopened;
     const calls = [];
     const opener = privateOpener ? russian ? 'Опубликовать. Доступно только вам.' : 'Share. Private to only you.'
@@ -6012,8 +6012,11 @@ test('Drive general access reads the exact native dialog without changing its au
       return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-test', frameId: 'native',
         documentReference: wrongFile ? sheetUrl.replace('1234', '9999')
           : foreign && panel ? sheetUrl.replace('#gid=0', '#gid=8') : sheetUrl, title: title + ' - Google Sheets',
-        controls: controls(panel), scanLimited: false, nextControlsOffset: null, nextOffset: clipped && panel ? 6000 : null,
-        text: !panel ? 'Toolbar' : (russian ? ['Поделиться', `«${title}»`, 'Пользователи с доступом'] :
+        // Chromium can paint the dialog while exposing neither its text nor its controls.
+        // The toolbar seen before the click cannot establish the dialog's current mode.
+        controls: panel && imageOnly ? [] : controls(panel), scanLimited: false,
+        nextControlsOffset: null, nextOffset: clipped && panel ? 6000 : null,
+        text: !panel ? 'Toolbar' : imageOnly ? '' : (russian ? ['Поделиться', `«${title}»`, 'Пользователи с доступом'] :
           [`Share "${title}"`, 'People with access']).concat(['Synthetic Person', 'person@example.test',
           russian ? 'Общий доступ' : 'General access', mode]).join('\n') };
     };
@@ -6064,6 +6067,7 @@ test('Drive general access reads the exact native dialog without changing its au
     [{ audience: 'Anyone with the link' }, 'UI_UNSUPPORTED', 0],
     [{ audience: 'Example Workspace' }, 'UI_UNSUPPORTED', 0],
     [{ privateOpener: true, preopened: true }, 'UI_UNSUPPORTED', 0],
+    [{ privateOpener: true, russian: true, imageOnly: true }, 'UI_UNSUPPORTED', 1],
     [{ privateOpener: true, audience: 'Anyone with the link' }, 'TARGET_UNVERIFIED', 1],
     [{ privateOpener: true, foreign: true }, 'TARGET_UNVERIFIED', 1],
   ]) {
