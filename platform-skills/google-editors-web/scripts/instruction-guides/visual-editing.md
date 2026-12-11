@@ -14,6 +14,7 @@
 `read-file-comments` читает панель точного файла в личной сессии.
 Адрес — `id`/`url`, `document_id`/`document_url`,
 `spreadsheet_id`/`spreadsheet_url` или `presentation_id`/`presentation_url`.
+В `url` подходят и ссылки Диска `/open?id=…` и `/file/d/…/view`.
 Для коннектора передавай `nextPageToken` как `page_token` (сначала `null`).
 Размер задаёт `page_size`. Прежние поля — `limit` и `cursor` из `nextCursor`.
 Размер 10, максимум 20. Сохраняй файл и сессию. `include_deleted: true`

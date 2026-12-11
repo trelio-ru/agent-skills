@@ -477,7 +477,10 @@ const connectorCommentPaging = ['page_size', 'page_token', 'include_deleted'];
 
 function parseFileComments(input) {
   const typed = commentEditorAddresses.find(([, id, url]) => Object.hasOwn(input, id) || Object.hasOwn(input, url));
-  const connectorComments = Boolean(typed) || connectorCommentPaging.some(key => Object.hasOwn(input, key));
+  // A file ID or URL alone is a complete connector request. The first
+  // page must expose its continuation even if page_size was omitted.
+  const connectorComments = Boolean(typed) || connectorCommentPaging.some(key => Object.hasOwn(input, key))
+    || !['limit', 'cursor', 'title'].some(key => Object.hasOwn(input, key));
   let kind;
   if (typed) {
     const [expectedKind, idKey, urlKey] = typed;
@@ -510,10 +513,13 @@ function parseFileComments(input) {
   // with the browser's cursor. The legacy limit keeps its declared bounds.
   const options = { title, limit: limit === undefined ? undefined : Math.min(limit, 20), cursor,
     ...(connectorComments ? { connectorComments } : {}) };
-  if (url == null) return { ...options, ...(kind ? { kind } : {}), id, url: `${DRIVE}/open?id=${id}`, openByDriveId: true };
-  const link = editorLink(url, kind);
-  if (link.kind === 'drive-folder' || id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
-  return { ...options, ...link };
+  // A Drive viewer can display a native editor file without its discussion
+  // panel. Let Drive open that ID in the selected account, just as for a
+  // bare ID. Typed URL fields still require their own editor's native link.
+  const link = url == null ? null : kind ? editorLink(url, kind) : driveOrEditorLink(url);
+  if (link?.kind === 'drive-folder' || link && id != null && link.id !== id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+  if (link && link.kind !== 'drive-file') return { ...options, ...link };
+  return { ...options, ...(kind ? { kind } : {}), ...driveOpenTarget(link?.id ?? id, link) };
 }
 
 export const workflowCommands = Object.freeze([
@@ -7598,10 +7604,13 @@ async function openDriveDiscussion(editor) {
 async function readFileCommentsFromTarget(editor, spec) {
   const opened = await editor.reopen();
   if (spec.openByDriveId) {
-    // The resolver checked the exact ID and any expected editor kind.
-    // Retain the requested pagination shape when pinning the native route.
-    spec = { ...parseFileComments({ url: opened.documentReference, title: spec.title, limit: spec.limit, cursor: spec.cursor }),
-      connectorComments: spec.connectorComments };
+    // The first observation verified the ID and any requested editor kind.
+    // Pin its actual route for the rest of the session. An ordinary file
+    // stays in the viewer, with no second resolution or resource key in
+    // the result or cursor. A folder has no file discussion to inspect.
+    const link = editorLink(opened.documentReference);
+    if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
+    spec = { ...spec, ...link, openByDriveId: false };
     const resolved = new Editor(editor.perform, spec, editor.platform);
     resolved.controlMatchEnabled = editor.controlMatchEnabled;
     resolved.pinSession(opened);

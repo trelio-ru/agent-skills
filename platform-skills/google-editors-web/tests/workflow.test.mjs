@@ -4920,6 +4920,12 @@ test('ordinary Drive comments use the exact preview and read only proved comment
   assert.equal(next.nextCursor, null);
   assert.equal(next.nextPageToken, null);
   assert.deepEqual(nextView.operations, ['more', 'dismiss_menu']);
+  const openedByLink = run({ url: entry }, { shown: true });
+  const full = await openedByLink.result;
+  assert.deepEqual(full.items, [first.items[0], next.items[0]]);
+  assert.equal(full.url, url);
+  assert.equal(full.nextPageToken, null);
+  assert.deepEqual(openedByLink.operations, ['more', 'dismiss_menu']);
   const foreign = run({ id }, { foreign: true });
   await assert.rejects(foreign.result, /EDITORS_TARGET_UNVERIFIED/u);
   assert.deepEqual(foreign.operations, []);
@@ -4963,10 +4969,11 @@ test('the materialized comment CLI accepts typed editor IDs and keeps the browse
     const wrongKind = `https://docs.google.com/${kind === 'document' ? 'spreadsheets' : 'document'}/d/${id}/edit`;
     const navigated = [];
     let url = canonical, redirect = canonical, sessionId = 'private', reads = 0;
+    let messages = ['First', 'Second'];
     host.useFixture(async ({ operation, args }) => {
       if (operation === 'navigate') {
         navigated.push(args.url);
-        url = args.url === opener ? redirect : args.url;
+        url = args.url === opener || args.url === opener + '&resourcekey=synthetic-key' ? redirect : args.url;
       } else {
         assert.equal(operation, 'read-text', 'an already visible discussion panel needs only observation');
       }
@@ -4978,11 +4985,11 @@ test('the materialized comment CLI accepts typed editor IDs and keeps the browse
       return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, documentReference: url,
         title: 'Review', frameId: 'native', scanLimited: false, nextControlsOffset: null,
         text: list ? '' : `All comments\nFor you\nAll types\n${scope}`,
-        controls: list ? ['First', 'Second'].map((text, index) => ({
+        controls: list ? messages.map((text, index) => ({
           role: 'listitem', itemTop: 16 + index * 80, x: 110, y: 120 + 80 * index,
           label: 'Comment status: Open. Author: Reviewer. Replies: 0.',
           itemText: `Reviewer\n13:05 Today\n${text}`,
-        })) : [], ...(list ? { listViewport: { top: 0, remaining: 0, height: 240 } } : {}) };
+        })) : [], ...(list ? { listViewport: { top: 0, remaining: 0, height: 80 * (messages.length + 1) } } : {}) };
     });
     const first = await run({ [idField]: id, page_size: 1 });
     assert.equal(first.state, 'ready', JSON.stringify(first));
@@ -5000,8 +5007,33 @@ test('the materialized comment CLI accepts typed editor IDs and keeps the browse
     assert.equal(navigated.at(-1), canonical);
     assert.equal((await run({ [urlField]: id })).items.length, 2);
     assert.equal(navigated.at(-1), opener);
+    // The viewer URL alone cannot tell an ordinary file from a native
+    // editor. The same browser redirect must work for all three editors.
+    const viewer = 'https://drive.google.com/file/d/' + id + '/view';
+    const start = navigated.length;
+    const generic = await run({ url: viewer + '?resourcekey=synthetic-key', page_size: 1 });
+    assert.deepEqual(generic, first);
+    assert.deepEqual(await run({ id, url: opener, page_token: generic.nextPageToken }), second);
+    const whole = await run({ id });
+    assert.deepEqual(whole.items, [...first.items, ...second.items]);
+    assert.equal(whole.nextPageToken, null);
+    assert.deepEqual(navigated.slice(start), [opener + '&resourcekey=synthetic-key', opener, opener]);
+    // With no explicit paging fields, a caller still needs a way to ask
+    // for the eleventh thread. Continue by a different URL of the same ID.
+    messages = Array.from({ length: 11 }, (_, i) => 'Thread ' + (i + 1));
+    const head = await run({ id });
+    assert.equal(head.items.length, 10);
+    assert.ok(head.nextPageToken);
+    const tail = await run({ url: viewer, page_token: head.nextPageToken });
+    assert.equal(tail.nextPageToken, null);
+    assert.deepEqual([...head.items, ...tail.items].map(item => item.comment.text), messages);
+    messages = ['First', 'Second'];
     const beforeInvalid = navigated.length;
     for (const [input, code] of [
+      [{ [urlField]: opener }, 'EDITORS_TARGET_INVALID'],
+      [{ [urlField]: viewer }, 'EDITORS_TARGET_INVALID'],
+      [{ url: opener + '&id=' + id }, 'EDITORS_TARGET_INVALID'],
+      [{ url: viewer, id: 'synthetic_other_file' }, 'EDITORS_TARGET_INVALID'],
       [{ [idField]: id, [urlField]: wrongKind }, 'EDITORS_TARGET_INVALID'],
       [{ [idField]: id, [urlField]: canonical.replace(id, 'synthetic_conflicting_comment_id') }, 'EDITORS_TARGET_INVALID'],
       [{ [idField]: id, url: canonical }, 'EDITORS_SPEC_INVALID'],
@@ -5012,6 +5044,9 @@ test('the materialized comment CLI accepts typed editor IDs and keeps the browse
     for (redirect of [wrongKind, canonical.replace(id, 'synthetic_redirected_comment_id')]) {
       assert.equal((await run({ [idField]: id })).code, 'EDITORS_TARGET_UNVERIFIED');
     }
+    assert.equal((await run({ url: viewer })).code, 'EDITORS_TARGET_UNVERIFIED');
+    redirect = 'https://drive.google.com/drive/folders/' + id;
+    assert.equal((await run({ url: opener })).code, 'EDITORS_TARGET_INVALID');
     assert.equal(reads, beforeRedirect, 'a resolver mismatch stops before reading any comments');
     sessionId = 'unrelated-comment-owner';
     assert.equal((await run({ [urlField]: canonical, page_token: first.nextPageToken })).code, 'EDITORS_TARGET_UNVERIFIED');
