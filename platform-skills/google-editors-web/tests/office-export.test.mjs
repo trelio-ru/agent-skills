@@ -1128,11 +1128,12 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
   const input = { url, sheet: 'Rows', range: '$B$2', bold: true };
   const batchCommand = 'batch-update-spreadsheet';
   const mask = 'userEnteredFormat.textFormat';
-  const parseBatch = (textFormat, fields, endRowIndex = 2) => parseWorkflow(batchCommand, JSON.stringify({
+  const parseBatchFormat = (userEnteredFormat, fields, endRowIndex = 2) => parseWorkflow(batchCommand, JSON.stringify({
     spreadsheet_url: url, requests: [{ repeatCell: { range: {
       sheetId: 99, startRowIndex: 1, endRowIndex, startColumnIndex: 1, endColumnIndex: 2,
-    }, fields, cell: { userEnteredFormat: { textFormat } } } }],
+    }, fields, cell: { userEnteredFormat } } }],
   }));
+  const parseBatch = (textFormat, fields, endRowIndex) => parseBatchFormat({ textFormat }, fields, endRowIndex);
   assert.throws(() => parseBatch({ bold: true }, mask), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parseBatch({ italic: true }, mask + '.bold'), { code: 'EDITORS_SPEC_INVALID' });
   assert.throws(() => parseBatch({ italic: true, fontSize: 14 }, mask + '(italic,fontSize)'), { code: 'EDITORS_SPEC_INVALID' });
@@ -1144,19 +1145,23 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
   assert.throws(() => parseWorkflow(operation, JSON.stringify({ ...input, bold: 'true' })), { code: 'EDITORS_SPEC_INVALID' });
 
   function fixture({ alreadyBold = false, initial = {}, changeNeighbor = false, missingItalic = false, mixedItalic = false,
-    wrongUnderline = false } = {}) {
+    wrongUnderline = false, missingVertical = false, verticalChangesBold = false, boldDropsNote = false } = {}) {
     const format = { bold: alreadyBold, italic: false, underline: false, strikethrough: false, ...initial };
     const fields = Object.keys(format), applied = [];
     let clicks = 0, downloads = 0, serial = 0, address = 'A1', selected, menu = 'editor';
+    const alignment = { horizontal: 'left', vertical: 'top' };
     const control = (label, role, x, extra) => ({ label, role, x, y: 1, ...extra });
     const views = {
       editor: [control('File', 'menuitem', 0), control('Rows', 'option', 1, { selected: true }),
         control(nameBox, 'textbox', 2), control(button, 'button', 3), control('Format', 'menuitem', 7),
-        ...(!missingItalic ? [control('Italic (Ctrl+I)', 'button', 6)] : [])],
+        ...(!missingItalic ? [control('Italic (Ctrl+I)', 'button', 6)] : []),
+        control('Horizontal align', 'button', 11), ...(!missingVertical ? [control('Vertical align', 'button', 12)] : [])],
       file: [control('Download ►', 'menuitem', 4)],
       download: [control('Microsoft Excel (.xlsx)', 'menuitem', 5)],
       format: [control('Text ►', 'menuitem', 8)],
       text: [control('Underline (Ctrl+U)', 'menuitemcheckbox', 9), control('Strikethrough', 'menuitem', 10)],
+      horizontal: [control('Right', 'button', 13)],
+      vertical: [control('Bottom', 'button', 14)],
     };
     const perform = async (op, args) => {
       if (op === 'navigate') return identity;
@@ -1169,6 +1174,18 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
       }
       assert.equal(args.frameId, String(serial));
       if (op === 'click') {
+        if (args.x === 13 || args.x === 14) {
+          assert.equal(selected, 'B2');
+          const [axis, label] = args.x === 13 ? ['horizontal', 'Right'] : ['vertical', 'Bottom'];
+          assert.equal(menu, axis);
+          assert.equal(args.expectedButtonLabel, label);
+          alignment[axis] = label.toLowerCase();
+          clicks++;
+          applied.push(axis);
+          if (verticalChangesBold && axis === 'vertical') format.bold = false;
+          menu = 'editor';
+          return { ...identity, state: 'error', reason: 'response_lost' };
+        }
         const field = { 3: 'bold', 6: 'italic', 9: 'underline', 10: 'strikethrough' }[args.x];
         if (field) {
           assert.equal(args.expectedButtonLabel, { bold: button, italic: 'Italic (Ctrl+I)' }[field]);
@@ -1180,7 +1197,7 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
           menu = 'editor';
           return { ...identity, state: 'error', reason: 'response_lost' };
         }
-        menu = { 0: 'file', 2: 'editor', 4: 'download', 7: 'format', 8: 'text' }[args.x];
+        menu = { 0: 'file', 2: 'editor', 4: 'download', 7: 'format', 8: 'text', 11: 'horizontal', 12: 'vertical' }[args.x];
         assert.ok(menu);
         return identity;
       }
@@ -1208,11 +1225,17 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
         'xl/workbook.xml': '<workbook><sheets><sheet name="Rows" r:id="main"/><sheet name="Neighbor" r:id="neighbor"/><sheet name="Empty" r:id="empty"/></sheets></workbook>',
         'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="neighbor" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="empty" Type="ooxml/worksheet" Target="worksheets/sheet3.xml"/></Relationships>',
         'xl/styles.xml': '<styleSheet><fonts>' + fonts + '</fonts><cellXfs>'
-          + styles.map(id => `<xf numFmtId="0" fontId="${id}"/>`).join('') + '</cellXfs></styleSheet>',
-        'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row><c r="A2"><v>7</v></c><c r="B2" s="${style}"><f>A2+3</f><v>10</v></c></row>`
+          + styles.map(id => `<xf numFmtId="0" fontId="${id}"/>`).join('')
+          + `<xf numFmtId="0" fontId="${style}"><alignment horizontal="${alignment.horizontal}" vertical="${alignment.vertical}"/></xf>`
+          + '</cellXfs></styleSheet>',
+        'xl/worksheets/sheet1.xml': `<worksheet><sheetData><row><c r="A2"><v>7</v></c><c r="B2" s="${styles.length}"><f>A2+3</f><v>10</v></c></row>`
           + (mixedItalic ? '<row r="3"><c r="B3" s="2"><v>9</v></c></row>' : '') + '</sheetData></worksheet>',
         'xl/worksheets/sheet2.xml': `<worksheet><sheetData><row><c r="A1"><v>${neighbor}</v></c></row></sheetData></worksheet>`,
         'xl/worksheets/sheet3.xml': '<worksheet><sheetData/></worksheet>',
+        ...(!boldDropsNote || !applied.includes('bold') ? {
+          'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships><Relationship Id="note" Type="ooxml/comments" Target="../comments1.xml"/></Relationships>',
+          'xl/comments1.xml': '<comments><commentList><comment ref="B2"><text><t>Keep this note</t></text></comment></commentList></comments>',
+        } : {}),
       });
       await writeFile(filePath, bytes);
       return { ...identity, kind: 'trelio.browser-file/v1', filePath, sizeBytes: bytes.length,
@@ -1256,6 +1279,50 @@ test('Sheets text formatting verifies each requested toggle and preserves every 
     reference: { kind: 'spreadsheets', url, sheet: 'Rows', range: 'B2', appliedFormatting: { italic: true } },
   });
   assert.deepEqual(unverified.applied, ['italic', 'underline']);
+
+  const grouped = 'userEnteredFormat(horizontalAlignment,textFormat(bold),verticalAlignment)';
+  const dotted = 'userEnteredFormat.textFormat.bold, userEnteredFormat.horizontalAlignment, userEnteredFormat.verticalAlignment';
+  const targetFormat = { horizontalAlignment: 'RIGHT', textFormat: { bold: true }, verticalAlignment: 'BOTTOM' };
+  for (const fields of [grouped, dotted]) {
+    const request = parseBatchFormat(targetFormat, fields);
+    const browser = fixture();
+    const result = await browser.run(batchCommand, request);
+    assert.deepEqual(result.batch, { requested: 1, applied: 1, verified: 1,
+      steps: [{ request: 'repeatCell', sheetId: 99, range: 'B2', outcome: 'verified' }] });
+    assert.deepEqual(browser.counts(), { clicks: 3, downloads: 5 }, 'the three controls reuse each verified XLSX');
+    assert.deepEqual(browser.applied, ['bold', 'horizontal', 'vertical']);
+    const repeated = await browser.run(batchCommand, request);
+    assert.equal(repeated.batch.steps[0].outcome, 'unchanged');
+    assert.deepEqual(browser.applied, ['bold', 'horizontal', 'vertical']);
+  }
+  assert.throws(() => parseBatchFormat(targetFormat, grouped + ',userEnteredFormat.verticalAlignment'), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseBatchFormat(targetFormat, 'userEnteredFormat(horizontalAlignment,verticalAlignment)'), { code: 'EDITORS_SPEC_INVALID' });
+  assert.throws(() => parseBatchFormat({ ...targetFormat, verticalAlignment: undefined }, grouped), { code: 'EDITORS_SPEC_INVALID' });
+
+  const lostNote = fixture({ boldDropsNote: true });
+  await assert.rejects(lostNote.run(batchCommand, parseBatchFormat(targetFormat, grouped)), {
+    code: 'EDITORS_ACTION_UNKNOWN', range: 'B2', outcome: 'unknown',
+    batch: { requested: 1, applied: 0, verified: 0, steps: [], stoppedAt: 1, stepOutcome: 'unknown' },
+  });
+  assert.deepEqual(lostNote.applied, ['bold'], 'a damaged export cannot become the baseline for alignment');
+
+  for (const [options, expected, dispatched] of [
+    [{ missingVertical: true }, ['EDITORS_UI_UNSUPPORTED', 'partial'], ['bold', 'horizontal']],
+    [{ verticalChangesBold: true }, ['EDITORS_ACTION_UNKNOWN', 'unknown'], ['bold', 'horizontal', 'vertical']],
+  ]) {
+    const browser = fixture(options);
+    const plan = parseBatchFormat(targetFormat, grouped);
+    // The following request must not run after any partial or uncertain
+    // field in the original connector request.
+    plan.steps.push(parseBatch({ italic: true }, mask + '.italic').steps[0]);
+    await assert.rejects(browser.run(batchCommand, plan), {
+      code: expected[0], outcome: expected[1],
+      reference: { kind: 'spreadsheets', url, sheet: 'Rows', range: 'B2',
+        appliedFormatting: { bold: true, horizontalAlignment: 'RIGHT' } },
+      batch: { requested: 2, applied: 0, verified: 0, steps: [], stoppedAt: 1, stepOutcome: expected[1] },
+    });
+    assert.deepEqual(browser.applied, dispatched);
+  }
 });
 
 test('the packaged Sheets alignment verifies each axis without repeating an uncertain click', async t => {

@@ -291,9 +291,10 @@ const visiblePresentationFields = ['presentationId', 'title', 'pageSize.width.ma
   ...['propertyState', 'solidFill.alpha', ...['red', 'green', 'blue'].map(channel => `solidFill.color.rgbColor.${channel}`)]
     .map(field => presentationBackgroundPath + '.' + field)];
 
-function parseResponseFields(fields, visibleFields, { expandable = [], unsupportedCode = 'EDITORS_UI_UNSUPPORTED' } = {}) {
-  // Google partial responses accept both path separators and grouped
-  // selectors. Resolve only the leaves the browser or a real export proves.
+function parseResponseFields(fields, visibleFields, { expandable = [], unsupportedCode = 'EDITORS_UI_UNSUPPORTED', writeMask = false } = {}) {
+  // Google field masks accept grouped selectors. Partial responses also
+  // accept slashes and redundant leaves, which are not needed for writes.
+  // Resolve only the leaves the browser or a real export proves.
   if (typeof fields !== 'string' || !fields.trim()) throw new EditorFailure(unsupportedCode);
   const tokens = fields.match(/[A-Za-z][A-Za-z0-9]*|\S/gu);
   const selected = new Set();
@@ -307,7 +308,7 @@ function parseResponseFields(fields, visibleFields, { expandable = [], unsupport
   function select(prefix = '') {
     do {
       let path = prefix + field();
-      while (tokens[index] === '.' || tokens[index] === '/') {
+      while (tokens[index] === '.' || (!writeMask && tokens[index] === '/')) {
         index++;
         path += '.' + field();
       }
@@ -317,8 +318,10 @@ function parseResponseFields(fields, visibleFields, { expandable = [], unsupport
         index++;
         select(path + '.');
         if (tokens[index++] !== ')') invalidMask();
-      } else if (visibleFields.includes(path)) selected.add(path);
-      else if (descendants.length && expandable.some(field => path === field || path.startsWith(field + '.'))) {
+      } else if (visibleFields.includes(path)) {
+        if (writeMask && selected.has(path)) invalidMask();
+        selected.add(path);
+      } else if (descendants.length && expandable.some(field => path === field || path.startsWith(field + '.'))) {
         descendants.forEach(leaf => selected.add(leaf));
       } else throw new EditorFailure(unsupportedCode);
       if (tokens[index] !== ',') break;
@@ -820,38 +823,38 @@ const sheetAlignmentControls = {
   },
 };
 
-function parseSheetBatchAlignment(link, { cell, range }, axis) {
-  const { sheetId, row, column, bottom, right } = batchGridRange(range);
-  const { field, choices } = sheetAlignmentControls[axis];
-  const { userEnteredFormat } = cell ?? {};
-  const alignment = userEnteredFormat?.[field];
-  if (!batchRecord(cell, ['userEnteredFormat']) || !batchRecord(userEnteredFormat, [field])
-    || typeof alignment !== 'string' || !Object.hasOwn(choices, alignment)) {
-    throw new EditorFailure('EDITORS_SPEC_INVALID');
-  }
-  const address = sheetBatchRange({ startRow: row + 1, endRow: bottom, startColumn: column + 1, endColumn: right });
-  return { action: 'repeatCell', sheetId, command: 'align-sheet-range', spec: {
-    ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), bounds: parseRange(address), address, axis, alignment,
-  } };
-}
+const sheetBatchFormatFields = new Map([
+  ...sheetFontFields.map(field => [`userEnteredFormat.textFormat.${field}`, { field }]),
+  ...Object.entries(sheetAlignmentControls).map(([axis, { field, choices }]) =>
+    [`userEnteredFormat.${field}`, { field, axis, choices }]),
+]);
 
-function repeatSheetTextFormat({ cell, fields }) {
-  const prefix = 'userEnteredFormat.textFormat';
-  const textFormat = cell?.userEnteredFormat?.textFormat;
-  if (typeof fields !== 'string' || !batchRecord(cell, ['userEnteredFormat'])
-    || !batchRecord(cell.userEnteredFormat, ['textFormat']) || !batchRecord(textFormat, sheetFontFields)) {
+function parseSheetBatchFormat(link, params) {
+  if (!batchRecord(params, ['range', 'cell', 'fields']) || !batchRecord(params.cell, ['userEnteredFormat'])) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  // Both the dotted mask and its equivalent grouped spelling target
-  // explicit booleans. A parent mask could reset unmentioned font fields.
-  const grouped = /^(?:userEnteredFormat\.textFormat\(([^()]*)\)|userEnteredFormat\(textFormat\(([^()]*)\)\))$/u.exec(fields.trim());
-  const names = grouped ? (grouped[1] ?? grouped[2]).split(',').map(name => name.trim())
-    : fields.split(',').map(name => name.trim()).map(name => name.startsWith(prefix + '.') ? name.slice(prefix.length + 1) : '');
-  if (names.length !== Object.keys(textFormat).length || new Set(names).size !== names.length
-    || names.some(name => !sheetFontFields.includes(name) || typeof textFormat[name] !== 'boolean')) {
+  const { cell: { userEnteredFormat }, range, fields } = params;
+  const selected = parseResponseFields(fields, [...sheetBatchFormatFields.keys()],
+    { writeMask: true, unsupportedCode: 'EDITORS_SPEC_INVALID' }).map(path => sheetBatchFormatFields.get(path));
+  const fontFields = selected.filter(({ axis }) => axis === undefined).map(({ field }) => field);
+  const axes = selected.filter(({ axis }) => axis !== undefined);
+  const formatFields = axes.map(({ field }) => field);
+  if (fontFields.length) formatFields.push('textFormat');
+  // Each selected leaf must have an explicit value. Whole-format
+  // replacement and clearing omitted properties need a different UI action.
+  if (!batchRecord(userEnteredFormat, formatFields)
+    || (fontFields.length && (!batchRecord(userEnteredFormat.textFormat, fontFields)
+      || fontFields.some(field => typeof userEnteredFormat.textFormat[field] !== 'boolean')))
+    || axes.some(({ field, choices }) => typeof userEnteredFormat[field] !== 'string' || !Object.hasOwn(choices, userEnteredFormat[field]))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  return Object.fromEntries(names.map(name => [name, textFormat[name]]));
+  const { sheetId, row, column, bottom, right } = batchGridRange(range);
+  const address = sheetBatchRange({ startRow: row + 1, endRow: bottom, startColumn: column + 1, endColumn: right });
+  const alignment = Object.fromEntries(axes.map(({ axis, field }) => [axis, userEnteredFormat[field]]));
+  const font = Object.fromEntries(fontFields.map(field => [field, userEnteredFormat.textFormat[field]]));
+  return { action: 'repeatCell', sheetId, command: axes.length ? 'align-sheet-range' : 'format-sheet-range', spec: {
+    ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), bounds: parseRange(address), address, font, alignment,
+  } };
 }
 // The signed paste-table v1 host accepts up to 1 MiB of serialized arguments.
 const tablePasteMaxBytes = 1024 * 1024;
@@ -1174,56 +1177,47 @@ function parseSheetBatch(spec) {
     if (action === 'updateSheetProperties') return parseSheetBatchProperties(link, params);
     if (action === 'updateSpreadsheetProperties') return parseSpreadsheetBatchTitle(link, params);
     if (action === 'mergeCells' || action === 'unmergeCells') return parseSheetBatchMerge(link, action, params);
-    let target, command, input, clearMissing;
-    if (action === 'repeatCell') {
-      if (!batchRecord(params, ['range', 'cell', 'fields'])) throw new EditorFailure('EDITORS_SPEC_INVALID');
-      const alignmentMask = typeof params.fields === 'string'
-        && /^userEnteredFormat(?:\.(horizontal|vertical)Alignment|\(\s*(horizontal|vertical)Alignment\s*\))$/u.exec(params.fields.trim());
-      if (alignmentMask) return parseSheetBatchAlignment(link, params, alignmentMask[1] ?? alignmentMask[2]);
-      target = batchGridRange(params.range);
-      command = 'format-sheet-range';
-      input = repeatSheetTextFormat(params);
-    } else {
-      const appending = action === 'appendCells';
-      if (!batchRecord(params, appending ? ['sheetId', 'rows', 'fields'] : ['start', 'range', 'rows', 'fields'])
-        || params.fields !== 'userEnteredValue') throw new EditorFailure('EDITORS_SPEC_INVALID');
-      if (!appending && params.range !== undefined && params.start === undefined) target = batchGridRange(params.range);
-      const { rows, width, formulas, formulaColumns, clearMissing: padded } = batchRows(params.rows, target);
-      clearMissing = padded;
-      if (appending) {
-        if (!batchIndex(params.sheetId) || !rows.length || rows.at(-1).every(value => value === '')) {
-          throw new EditorFailure('EDITORS_SPEC_INVALID');
-        }
-        target = { sheetId: params.sheetId, row: 0, column: 0, bottom: rows.length, right: width };
-      } else if (!target) {
-        if (params.range !== undefined || !batchRecord(params.start, ['sheetId', 'rowIndex', 'columnIndex'])) {
-          throw new EditorFailure('EDITORS_SPEC_INVALID');
-        }
-        const { sheetId, rowIndex: row = 0, columnIndex: column = 0 } = params.start;
-        if (![sheetId, row, column].every(batchIndex)) throw new EditorFailure('EDITORS_SPEC_INVALID');
-        // A trailing sequence with no CellData never increases the write
-        // area. Empty rows in the middle still advance the physical row.
-        while (rows.at(-1)?.length === 0) rows.pop();
-        if (!rows.length) {
-          if (row >= MAX_XLSX_ROW || column >= MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
-          return { action, sheetId, command: 'write-sheet-batch-blocks', spec: {
-            ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), blocks: [],
-          } };
-        }
-        target = { sheetId, row, column, bottom: row + rows.length, right: column + width };
+    if (action === 'repeatCell') return parseSheetBatchFormat(link, params);
+    let target, clearMissing;
+    const appending = action === 'appendCells';
+    if (!batchRecord(params, appending ? ['sheetId', 'rows', 'fields'] : ['start', 'range', 'rows', 'fields'])
+      || params.fields !== 'userEnteredValue') throw new EditorFailure('EDITORS_SPEC_INVALID');
+    if (!appending && params.range !== undefined && params.start === undefined) target = batchGridRange(params.range);
+    const { rows, width, formulas, formulaColumns, clearMissing: padded } = batchRows(params.rows, target);
+    clearMissing = padded;
+    if (appending) {
+      if (!batchIndex(params.sheetId) || !rows.length || rows.at(-1).every(value => value === '')) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
       }
-      if (rows.some(values => values.length !== width) || formulas && (appending || formulas !== rows.length * width)) {
-        if (target.bottom > MAX_XLSX_ROW || target.right > MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
-        const address = sheetBatchTabUrl(link, target.sheetId);
-        const bounds = { startRow: target.row + 1, endRow: target.bottom, startColumn: target.column + 1, endColumn: target.right };
-        const blocks = compileSheetBatchBlocks(address, target, rows, formulaColumns);
-        return { action, sheetId: target.sheetId, command: 'write-sheet-batch-blocks', spec: {
-          ...editorLink(address, 'spreadsheets'), blocks, ...(appending ? { appendBounds: bounds } : { bounds }),
+      target = { sheetId: params.sheetId, row: 0, column: 0, bottom: rows.length, right: width };
+    } else if (!target) {
+      if (params.range !== undefined || !batchRecord(params.start, ['sheetId', 'rowIndex', 'columnIndex'])) {
+        throw new EditorFailure('EDITORS_SPEC_INVALID');
+      }
+      const { sheetId, rowIndex: row = 0, columnIndex: column = 0 } = params.start;
+      if (![sheetId, row, column].every(batchIndex)) throw new EditorFailure('EDITORS_SPEC_INVALID');
+      // A trailing sequence with no CellData never increases the write
+      // area. Empty rows in the middle still advance the physical row.
+      while (rows.at(-1)?.length === 0) rows.pop();
+      if (!rows.length) {
+        if (row >= MAX_XLSX_ROW || column >= MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
+        return { action, sheetId, command: 'write-sheet-batch-blocks', spec: {
+          ...editorLink(sheetBatchTabUrl(link, sheetId), 'spreadsheets'), blocks: [],
         } };
       }
-      command = formulas ? 'write-sheet-formulas' : 'write-sheet-range';
-      input = formulas ? { formulas: rows } : { rows };
+      target = { sheetId, row, column, bottom: row + rows.length, right: column + width };
     }
+    if (rows.some(values => values.length !== width) || formulas && (appending || formulas !== rows.length * width)) {
+      if (target.bottom > MAX_XLSX_ROW || target.right > MAX_XLSX_COLUMN) throw new EditorFailure('EDITORS_RANGE_INVALID');
+      const address = sheetBatchTabUrl(link, target.sheetId);
+      const bounds = { startRow: target.row + 1, endRow: target.bottom, startColumn: target.column + 1, endColumn: target.right };
+      const blocks = compileSheetBatchBlocks(address, target, rows, formulaColumns);
+      return { action, sheetId: target.sheetId, command: 'write-sheet-batch-blocks', spec: {
+        ...editorLink(address, 'spreadsheets'), blocks, ...(appending ? { appendBounds: bounds } : { bounds }),
+      } };
+    }
+    const command = formulas ? 'write-sheet-formulas' : 'write-sheet-range';
+    const input = formulas ? { formulas: rows } : { rows };
     const { sheetId, row, column, bottom, right } = target;
     const range = `${lettersForColumn(column + 1)}${row + 1}:${lettersForColumn(right)}${bottom}`;
     // Reuse the individual command's address and payload validation. Its
@@ -5054,36 +5048,25 @@ async function writeSheetBatchBlocks(editor, spec) {
 }
 
 function sheetFontSnapshot(archive, spec, stage, field) {
-  const { tabs, cells } = sheetWorkbookGrid(archive);
-  const signature = createHash('sha256').update(JSON.stringify(tabs) + '\n');
   const { startRow, endRow, startColumn, endColumn } = spec.bounds;
   const expectedCells = (endRow - startRow + 1) * (endColumn - startColumn + 1);
   let selected = 0, enabled = 0;
-  for (const { sheet, cell, formula, error, value, numberFormatId, numberFormat, format, empty } of cells) {
-    // The tab order already records worksheets without cell records.
-    if (empty) continue;
-    const coordinate = parseRange(cell);
-    const inRange = sheet === spec.sheet && coordinate.startRow >= startRow && coordinate.startRow <= endRow
-      && coordinate.startColumn >= startColumn && coordinate.startColumn <= endColumn;
-    let style = format;
-    if (inRange) {
-      // The toolbar is a toggle. A missing font record cannot establish
-      // the original state of a cell, so do not treat it as unformatted.
-      if (!format?.font) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
-      const { [field]: flag, ...font } = format.font;
-      style = { ...format, font };
-      selected++;
-      if (field === 'underline' ? flag !== undefined && flag !== 'none' : flag === true) enabled++;
-    }
-    // Formula caches can recalculate during export. Compare literal values,
-    // formula expressions, and all observed formatting except the requested
-    // font flag within the selected rectangle.
-    if (formula === null) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
-    const content = formula === undefined ? ['value', value, error] : ['formula', formula];
-    signature.update(JSON.stringify([sheet, cell, content, numberFormat ?? numberFormatId, style]) + '\n');
-  }
+  // The next formatting action uses this export as its baseline. Preserve
+  // the same workbook properties as alignment, including notes, validation
+  // and merged ranges. Only this one font flag may change in selected cells.
+  const projectCellFormat = ({ sheet, cell, format }) => {
+    if (sheet !== spec.sheet || !sheetRangesIntersect(parseRange(cell), spec.bounds)) return format;
+    // The toolbar toggles the current state. An absent font record cannot
+    // tell us whether this cell starts with the requested flag enabled.
+    if (!format?.font) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
+    const { [field]: flag, ...font } = format.font;
+    selected++;
+    if (field === 'underline' ? flag !== undefined && flag !== 'none' : flag === true) enabled++;
+    return { ...format, font };
+  };
+  const signature = sheetPropertySnapshot(archive, stage, { projectCellFormat });
   if (selected !== expectedCells) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
-  return { signature: signature.digest('hex'), selected, enabled };
+  return { signature, selected, enabled };
 }
 
 async function sheetFontAction(editor, control, spec) {
@@ -5128,14 +5111,8 @@ async function toggleSheetFont(editor, control, spec, before, expected) {
     { range: spec.address });
 }
 
-async function formatSheetRange(editor, spec) {
-  editor.stage = 'format_range_target';
-  await selectExactSheet(editor, spec);
+async function applySheetFontChanges(editor, spec, archive, applied) {
   editor.stage = 'format_range_baseline';
-  let archive = await officeExport(editor, 'xlsx');
-  checkSheetBatchState(archive, spec, editor.stage);
-  checkUnmergedSheetRange(archive, spec, editor.stage);
-  const result = { sheet: spec.sheet, url: editor.url, range: spec.address, ...spec.font, verification: 'xlsx_workbook_formatting' };
   const changes = [];
   for (const [field, enabled] of Object.entries(spec.font)) {
     const control = sheetFontControls[field];
@@ -5145,24 +5122,39 @@ async function formatSheetRange(editor, spec) {
     if (before.enabled !== 0 && before.enabled !== before.selected) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
     changes.push({ field, control, before, expected, enabled });
   }
-  const applied = {};
   for (const [index, { field, control, before, expected, enabled }] of changes.entries()) {
-    try {
-      // The last confirmed export incorporates the preceding flag. Include
-      // that flag in the preserved properties when verifying this toggle.
-      const baseline = index ? sheetFontSnapshot(archive, spec, editor.stage, control.field) : before;
-      archive = await toggleSheetFont(editor, control, spec, baseline, expected);
-      applied[field] = enabled;
-    } catch (error) {
-      if (error instanceof EditorFailure && index) {
-        if (error.outcome === 'not_dispatched') error.outcome = 'partial';
-        error.reference = { kind: 'spreadsheets', url: editor.url, sheet: spec.sheet, range: spec.address, appliedFormatting: applied };
-      }
-      throw error;
-    }
+    // The last confirmed export incorporates the preceding flag. Include
+    // that flag in the preserved properties when verifying this toggle.
+    const baseline = index ? sheetFontSnapshot(archive, spec, editor.stage, control.field) : before;
+    archive = await toggleSheetFont(editor, control, spec, baseline, expected);
+    applied[field] = enabled;
   }
-  rememberSheetBatchState(archive, spec, editor.stage);
-  return { ...result, outcome: changes.length ? 'verified' : 'unchanged' };
+  return archive;
+}
+
+function sheetFormattingFailure(error, reference, applied) {
+  if (error instanceof EditorFailure && Object.keys(applied).length) {
+    if (error.outcome === 'not_dispatched') error.outcome = 'partial';
+    error.reference = { kind: 'spreadsheets', ...reference, appliedFormatting: applied };
+  }
+  return error;
+}
+
+async function formatSheetRange(editor, spec) {
+  editor.stage = 'format_range_target';
+  await selectExactSheet(editor, spec);
+  editor.stage = 'format_range_baseline';
+  const before = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(before, spec, editor.stage);
+  checkUnmergedSheetRange(before, spec, editor.stage);
+  const reference = { sheet: spec.sheet, url: editor.url, range: spec.address };
+  const applied = {};
+  try {
+    const after = await applySheetFontChanges(editor, spec, before, applied);
+    rememberSheetBatchState(after, spec, editor.stage);
+    return { ...reference, ...spec.font, verification: 'xlsx_workbook_formatting',
+      outcome: Object.keys(applied).length ? 'verified' : 'unchanged' };
+  } catch (error) { throw sheetFormattingFailure(error, reference, applied); }
 }
 
 function workbookHasAlignment(archive, { address, bounds, sheet, axis, alignment }) {
@@ -5197,22 +5189,14 @@ async function sheetAlignmentAction(editor, spec) {
   throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
-async function alignSheetRange(editor, spec) {
+async function applySheetAlignment(editor, spec, before) {
   editor.stage = 'sheet_alignment_baseline';
-  const before = await officeExport(editor, 'xlsx');
-  checkSheetBatchState(before, spec, editor.stage);
-  const tabs = exportedWorkbookTabOrder(before);
-  if ((await activeExportedSheet(editor, tabs)).name !== spec.sheet) {
-    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-  }
-  checkUnmergedSheetRange(before, spec, editor.stage);
-  const reference = { sheet: spec.sheet, url: editor.url, range: spec.address };
   const proof = { alignmentRange: { sheet: spec.sheet, bounds: spec.bounds, axis: spec.axis } };
   let expected;
   try {
     // The target may be a mix of existing alignment, default text layout
     // and blank cells. Verify explicit alignment per cell, never its pixels.
-    if (workbookHasAlignment(before, spec)) return { ...reference, outcome: 'unchanged' };
+    if (workbookHasAlignment(before, spec)) return null;
     expected = sheetPropertySnapshot(before, editor.stage, proof);
   } catch (error) {
     if (error instanceof EditorFailure) throw error;
@@ -5228,14 +5212,40 @@ async function alignSheetRange(editor, spec) {
     catch (error) { dispatchFailure = error; }
     const after = await sheetReadbackAfterWrite(editor);
     if (workbookHasAlignment(after, spec) && sheetPropertySnapshot(after, editor.stage, proof) === expected) {
-      rememberSheetBatchState(after, spec, editor.stage);
-      return { ...reference, outcome: 'verified' };
+      return after;
     }
   } catch (error) { dispatchFailure ??= error; }
   // Reconcile only the result of the original explicit choice. A changed
   // selection or workbook cannot authorize another alignment click.
   throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', dispatchFailure?.browser),
     { range: spec.address });
+}
+
+async function alignSheetRange(editor, spec) {
+  editor.stage = 'sheet_alignment_baseline';
+  let archive = await officeExport(editor, 'xlsx');
+  checkSheetBatchState(archive, spec, editor.stage);
+  if ((await activeExportedSheet(editor, exportedWorkbookTabOrder(archive))).name !== spec.sheet) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+  checkUnmergedSheetRange(archive, spec, editor.stage);
+  const reference = { sheet: spec.sheet, url: editor.url, range: spec.address };
+  const applied = {};
+  try {
+    // Toggle eligibility needs the original font state for every requested
+    // flag. Check that first, then carry each verified style into the next
+    // action so the next axis cannot silently undo a confirmed field.
+    if (Object.keys(spec.font).length) archive = await applySheetFontChanges(editor, spec, archive, applied);
+    for (const [axis, alignment] of Object.entries(spec.alignment)) {
+      const after = await applySheetAlignment(editor, { ...spec, axis, alignment }, archive);
+      if (after) {
+        archive = after;
+        applied[sheetAlignmentControls[axis].field] = alignment;
+      }
+    }
+    rememberSheetBatchState(archive, spec, editor.stage);
+    return { ...reference, outcome: Object.keys(applied).length ? 'verified' : 'unchanged' };
+  } catch (error) { throw sheetFormattingFailure(error, reference, applied); }
 }
 
 async function showDocumentTabs(editor) {
@@ -6679,7 +6689,7 @@ function sheetDeletionSnapshot(archive, stage, deletions) {
 }
 
 function sheetPropertySnapshot(archive, stage, {
-  rename, hide, freeze, deletions, compareContentAfterMove = false, alignmentRange, scope,
+  rename, hide, freeze, deletions, compareContentAfterMove = false, alignmentRange, projectCellFormat, scope,
 } = {}) {
   const hash = createHash('sha256');
   const record = value => hash.update(JSON.stringify(value) + '\n');
@@ -6727,7 +6737,7 @@ function sheetPropertySnapshot(archive, stage, {
     if (!projected) continue;
     const { cell, formula } = projected;
     const { error, value, note, hyperlink, format, numberFormat, numberFormatId } = item;
-    let style = format;
+    let style = projectCellFormat ? projectCellFormat(item) : format;
     let number = numberFormat ?? numberFormatId;
     if (sheet === alignmentRange?.sheet && sheetRangesIntersect(parseRange(cell), alignmentRange.bounds)) {
       // The requested alignment is checked separately. XLSX can materialize

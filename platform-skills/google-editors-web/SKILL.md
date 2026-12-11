@@ -134,7 +134,8 @@ JSON передавай в `parameters.skillInput`. В `arguments` — кома�
 `--input-stdin`. Пример для `edit` — `["edit","insert-document-text"]`.
 - `batch-update-presentation`: `replaceAllText` всей презентации.
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
-  `appendCells`, `updateCells`, `repeatCell` (`bold/italic/underline/strikethrough`),
+  `appendCells`, `updateCells`, `repeatCell` (поля `userEnteredFormat` вместе:
+  `textFormat(bold,italic,underline,strikethrough)`, `horizontalAlignment`, `verticalAlignment`),
   `insertDimension`, `appendDimension` (`ROWS`/`COLUMNS`), `addSheet`, `updateSheetProperties` (`title`, `hidden`, закрепление), `updateSpreadsheetProperties.title`,
   `mergeCells`, `unmergeCells`.
   Формулы и литералы совместимы. `start` сохраняет пропуски, `range` очищает.
@@ -142,10 +143,9 @@ JSON передавай в `parameters.skillInput`. В `arguments` — кома�
   до `null`. При `truncated_columns` укажи `return_columns`.
 - `replace-document-text-batch` — `replacements` или `requests` с
   `replaceAllText` либо позиционными `insertText`/`deleteContentRange` одной вкладки.
-  Вставка в начале непустого абзаца требует проверяемого стиля.
+  В начале непустого абзаца сверь стиль.
 - `edit delete-document-range` — `{url, tabId?, range:{startIndex,endIndex}, expectedText}`.
-  Один простой абзац, UTF-16 с 1.
-  `tabId` или `?tab=` обязателен. При `unknown` перечитай вкладку.
+  Один простой абзац, UTF-16 с 1, `tabId` или `?tab=`. При `unknown` перечитай вкладку.
 - `edit insert-document-text` — `{url, tabId?, index, anchor, text}`.
   Точная вкладка и индекс UTF-16 с 1 сразу после уникального `anchor` одного стиля.
 - `write-sheet-range`: `{url, sheet, range, rows}`. Одна вставка строк, чисел
