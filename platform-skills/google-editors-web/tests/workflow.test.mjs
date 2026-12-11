@@ -5910,6 +5910,58 @@ test('ordinary Drive metadata is read from the exact visible properties pane onl
   assert.equal(opens, 1, 'a stale panel never substitutes another viewer');
 });
 
+test('Drive properties recover a retired menu frame without replaying an applied click', async () => {
+  const command = 'read-drive-metadata';
+  const url = 'https://drive.google.com/file/d/synthetic_original_1234/view';
+  const spec = parser(command, { fileId: url, fields: 'id,name,size,trashed' });
+  const expected = { id: 'synthetic_original_1234', name: 'sample.txt', size: '53', trashed: false };
+  function fixture(failure) {
+    let step = 'viewer', serial = 0;
+    const clicks = [];
+    const stale = { state: 'error', sessionId: 'private', reason: 'stale_frame' };
+    const perform = async (op, args) => {
+      if (op === 'click') {
+        assert.equal(args.frameId, String(serial), 'each action uses its latest observation');
+        clicks.push(args.x);
+        if (failure === 'blocked') return { ...stale, reason: 'document_blocked' };
+        if (failure === 'session') return { ...stale, sessionId: 'another' };
+        if (failure === 'before' && clicks.length === 1) return stale;
+        assert.notEqual(step, 'panel', 'never toggle a pane that already opened');
+        step = step === 'viewer' ? 'menu' : 'panel';
+        // Either click can reach the renderer while the response loses
+        // its frame. Only the next visible state can prove that progress.
+        return stale;
+      }
+      assert.ok(['navigate', 'read-text'].includes(op));
+      if (args.embeddedTextPath && step !== 'panel') return stale;
+      const frame = { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private',
+        frameId: String(++serial), title: 'sample.txt - Google Drive', nextControlsOffset: null,
+        nextOffset: null, scanLimited: false, text: '', controls: [],
+        documentReference: failure === 'target' && clicks.length ? url.replace('1234', '9999') : url };
+      if (args.embeddedTextPath) return { ...frame, embeddedTextPath: args.embeddedTextPath,
+        text: 'File details\nType\nText\nSize\n53 bytes' };
+      const label = step === 'menu' ? 'Свойства D' : 'Файл';
+      if (!args.controlQuery || label.includes(args.controlQuery)) {
+        frame.controls.push({ role: 'menuitem', label, x: step === 'menu' ? 70 : 30 + clicks.length, y: 30 });
+      }
+      return frame;
+    };
+    return { clicks, run: () => executeWorkflow(command, spec, perform) };
+  }
+  const applied = fixture('after');
+  assert.deepEqual(await applied.run(), expected);
+  assert.deepEqual(applied.clicks, [30, 70]);
+  const retired = fixture('before');
+  assert.deepEqual(await retired.run(), expected);
+  assert.deepEqual(retired.clicks, [30, 31, 70], 'the replacement File item has a different position');
+  for (const [failure, code] of [['target', 'EDITORS_TARGET_UNVERIFIED'], ['session', 'EDITORS_SESSION_CHANGED'],
+    ['blocked', 'EDITORS_DOCUMENT_BLOCKED']]) {
+    const stopped = fixture(failure);
+    await assert.rejects(stopped.run(), { code });
+    assert.deepEqual(stopped.clicks, [30]);
+  }
+});
+
 test('the materialized Drive metadata CLI projects only selected evidence from the exact file or folder', async t => {
   const command = 'read-drive-metadata';
   const id = 'synthetic_original_1234', viewer = 'https://drive.google.com/file/d/' + id + '/view';

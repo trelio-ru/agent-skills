@@ -3039,6 +3039,42 @@ async function verifiedFolderDetailsName(editor, panel) {
   return name;
 }
 
+async function findLocalizedControl(editor, labels, role, matches = label => labels.includes(label)) {
+  for (const prefix of labels) {
+    const control = await editor.control(matches, role, prefix, undefined, true);
+    if (control.item) return control;
+  }
+  return null;
+}
+
+// Only for opening read-only UI. A stale click can mean either that the
+// current menu was replaced before input or that its successor already
+// rendered. Look for that successor on the same target before obtaining a
+// new opener. Never retry a write, use an old point or toggle an open panel.
+async function openReadOnlyMenuStage(editor, findOpener, findNext, { initial, timeout = 2_000 } = {}) {
+  let stale;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const opener = attempt === 0 && initial ? initial : await findOpener();
+    if (!opener) break;
+    const { frame, item } = opener;
+    const result = await editor.perform('click', { frameId: frame.frameId, x: item.x, y: item.y });
+    stale = result?.state === 'error' && result.reason === 'stale_frame' ? result : null;
+    if (stale) editor.pinSession(stale);
+    else editor.acceptReady('click', result);
+    const until = performance.now() + timeout;
+    do {
+      const next = await findNext();
+      if (next) return next;
+      await delay(80);
+    } while (performance.now() < until);
+    if (!stale) break;
+  }
+  // Keep the host diagnostic if the fresh observation never resolved the
+  // stale click. A successful click with no matching UI is a different error.
+  if (stale) editor.acceptReady('click', stale);
+  throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+}
+
 async function readDriveMetadata(editor, opened) {
   editor.stage = 'drive_properties';
   const folder = editor.spec.kind === 'drive-folder';
@@ -3055,14 +3091,12 @@ async function readDriveMetadata(editor, opened) {
     await openDriveFolderDetails(editor);
   } else if (!panel && !/^(?:Панель свойств развернута\.|Details panel expanded\.?)$/mu.test(opened.text)) {
     await waitForDriveObservation(editor, opened, frame => frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)));
-    await editor.click(await editor.localized(UI.file, 'menuitem'));
-    let action;
-    for (const label of UI.driveProperties) {
-      action = await editor.control(name => name === label || name === label + ' D', 'menuitem', label, undefined, true);
-      if (action.item) break;
-    }
-    if (!action?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-    await editor.click(action);
+    const details = () => findLocalizedControl(editor, UI.driveProperties, 'menuitem', label =>
+      UI.driveProperties.some(name => label === name || label === name + ' D'));
+    const action = await openReadOnlyMenuStage(editor, () => editor.localized(UI.file, 'menuitem'), details);
+    // Reuse both observations. The menu item has a one-frame click token
+    // and the embedded pane may already contain the complete properties.
+    panel = await openReadOnlyMenuStage(editor, details, readPanel, { initial: action, timeout: 6_000 });
   }
   const until = performance.now() + (folder ? 12_000 : 6_000);
   do {
@@ -7865,46 +7899,19 @@ const versionHistoryLabels = ['Version history', 'История версий'];
 const seeVersionHistoryLabels = ['See version history', 'Посмотреть историю версий', 'Просмотреть историю версий', 'Смотреть историю версий'];
 const unmodifiedRowsLabels = ['Show unmodified rows', 'Показать неизмененные строки', 'Показать неизменённые строки'];
 
-async function versionControl(editor, labels, role, matches = label => labels.includes(label)) {
-  for (const prefix of labels) {
-    const control = await editor.control(matches, role, prefix, undefined, true);
-    if (control.item) return control;
-  }
-  return null;
-}
-
 async function openNativeVersionHistory(editor) {
-  const pane = () => versionControl(editor, versionHistoryLabels, 'combobox');
-  const historyMenu = () => versionControl(editor, versionHistoryLabels, 'menuitem', label =>
+  const pane = () => findLocalizedControl(editor, versionHistoryLabels, 'combobox');
+  const historyMenu = () => findLocalizedControl(editor, versionHistoryLabels, 'menuitem', label =>
     /^(?:Version history|История версий)(?:\s*[►▸])?$/u.test(label));
-  const seeHistory = () => versionControl(editor, seeVersionHistoryLabels, 'menuitem', label =>
+  const seeHistory = () => findLocalizedControl(editor, seeVersionHistoryLabels, 'menuitem', label =>
     seeVersionHistoryLabels.some(prefix => label === prefix || label.startsWith(prefix + ' ')));
   if (await pane()) return;
 
-  // The menu can re-render between the read and the click. When a frame
-  // goes stale, look for the next exact control before retrying the opener.
-  const openStage = async (findOpener, findNext) => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const opener = await findOpener();
-      if (!opener) break;
-      const { frame, item } = opener;
-      const result = await editor.perform('click', { frameId: frame.frameId, x: item.x, y: item.y });
-      if (result?.state === 'error' && result.reason === 'stale_frame') editor.pinSession(result);
-      else editor.acceptReady('click', result);
-      const until = performance.now() + 2_000;
-      do {
-        if (await findNext()) return;
-        await delay(80);
-      } while (performance.now() < until);
-      if (result?.reason !== 'stale_frame') break;
-    }
-    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-  };
   if (!await seeHistory()) {
-    if (!await historyMenu()) await openStage(() => editor.localized(UI.file, 'menuitem'), historyMenu);
-    await openStage(historyMenu, seeHistory);
+    if (!await historyMenu()) await openReadOnlyMenuStage(editor, () => editor.localized(UI.file, 'menuitem'), historyMenu);
+    await openReadOnlyMenuStage(editor, historyMenu, seeHistory);
   }
-  await openStage(seeHistory, pane);
+  await openReadOnlyMenuStage(editor, seeHistory, pane);
 }
 
 const revisionCurrentLabels = ['Current version', 'Текущая версия'];
