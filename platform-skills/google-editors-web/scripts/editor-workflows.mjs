@@ -1727,17 +1727,22 @@ export function parseDriveFetch(raw) {
   if (rawFile) {
     if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_UI_UNSUPPORTED');
     const inline = read => base64 === false ? read : { ...read, spec: { ...read.spec, inlineBase64: true } };
-    if (mimeType != null) {
+    // Google's default downloads for these editor types are the Office
+    // formats available through their native File menus. Leave plain Drive
+    // viewer links on the original-file route unless a format was requested.
+    const defaultFormat = { document: 'docx', spreadsheets: 'xlsx', presentation: 'pptx' }[link.kind];
+    if (mimeType != null || defaultFormat) {
+      // The default is the whole file even from a tab link. Preserve the
+      // explicit-format option to export the linked document tab only.
       const documentTabScope = link.kind === 'document'
-        ? new URL(link.url).searchParams.has('tab') ? 'current' : 'all' : undefined;
-      const read = route('export-file', { url: source, mime_type: mimeType, documentTabScope });
+        ? mimeType != null && new URL(link.url).searchParams.has('tab') ? 'current' : 'all' : undefined;
+      const format = mimeType == null ? { format: defaultFormat } : { mime_type: mimeType };
+      const read = route('export-file', { url: source, ...format, documentTabScope });
       // A Drive viewer link has no Docs tab selector. Only its resolved
       // editor can tell us whether the download needs all document tabs.
       if (read.spec.openByDriveId) read.spec.requireWholeDocument = true;
       return inline(read);
     }
-    // The Drive viewer may download its original. A Google Workspace file
-    // with no requested MIME has no equivalent, stable native format.
     if (link.kind === 'drive-file') return inline(route('download-drive-original', { url: source }));
   } else {
     if (link.kind === 'drive-folder') {

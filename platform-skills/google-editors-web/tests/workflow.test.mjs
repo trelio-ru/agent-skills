@@ -673,13 +673,13 @@ test('Google Docs advances the native tab export dialog only with verified scope
   const officeMimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   const temporary = await mkdtemp(join(tmpdir(), 'trelio-doc-tab-text-'));
   t.after(() => rm(temporary, { recursive: true, force: true }));
-  const filePath = join(temporary, 'receipt.txt');
   const bytes = Buffer.from('📄 First tab\n📑 Second tab');
   const table = value => '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>' + value + '</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
   const run = async ({ all = false, russian = false, mixedLanguage = false, scopeVisible = true, conflictingScope = false,
     changeWorks = true, switchesTab = false, direct = false, readText = false, readTables = false, connectorText = false,
-    offset } = {}) => {
+    rawDefault = false, offset } = {}) => {
     const mimeType = readText ? 'text/plain' : officeMimeType;
+    const filePath = join(temporary, readText ? 'receipt.txt' : 'receipt.docx');
     const labels = russian
       ? { file: 'Файл', download: 'Скачать', format: 'Microsoft Word (.docx)', tab: 'Вкладка',
         current: 'Текущая вкладка', all: 'Все вкладки', export: 'Экспорт' }
@@ -698,7 +698,7 @@ test('Google Docs advances the native tab export dialog only with verified scope
       nextControlsOffset: null, scanLimited: false, frameId: String(++serial) });
     const receipt = async () => {
       const file = { ...read(), kind: 'trelio.browser-file/v1', mimeType };
-      if (!readText && !readTables) return file;
+      if (!readText && !readTables && !rawDefault) return file;
       const content = readText ? bytes : fixtureArchive({
         'word/document.xml': '<w:document><w:body>' + (scope === 'all' ? table('Other tab') : '')
           + '<w:p/><w:sectPr/>' + table('Selected tab') + '</w:body></w:document>',
@@ -708,7 +708,9 @@ test('Google Docs advances the native tab export dialog only with verified scope
         sha256: createHash('sha256').update(content).digest('hex') };
     };
     const operation = readTables ? 'read-document-structure' : readText ? 'read-document-section' : command;
-    const spec = parseWorkflow(operation, JSON.stringify(connectorText
+    const spec = rawDefault
+      ? parseCommand(['fetch-drive-file', '--spec', JSON.stringify({ url, download_raw_file: true, include_base64: false })]).spec
+      : parseWorkflow(operation, JSON.stringify(connectorText
       ? { document_url: docUrl, tab_id: null, offset: 1, limit: 8 } : readTables
       ? { document_url: all ? docUrl : url, offset }
       : { url, ...(readText ? { offset: 1, limit: 8 } : { mime_type: mimeType }), ...(all && { documentTabScope: 'all' }) }));
@@ -796,6 +798,19 @@ test('Google Docs advances the native tab export dialog only with verified scope
   const unverifiedTables = await run({ all: true, readTables: true, direct: true });
   await assert.rejects(unverifiedTables.result, { code: 'EDITORS_EXPORT_UNVERIFIED' });
   assert.deepEqual(unverifiedTables.actions, [1, 2, 3]);
+  // The selected tab in the source URL remains pinned, but default raw
+  // fetch needs the exported bytes from both document tabs.
+  const rawDocument = await run({ all: true, rawDefault: true });
+  const receipt = await rawDocument.result;
+  assert.equal(receipt.mimeType, officeMimeType);
+  assert.deepEqual(await readFile(receipt.filePath), fixtureArchive({
+    'word/document.xml': '<w:document><w:body>' + table('Other tab')
+      + '<w:p/><w:sectPr/>' + table('Selected tab') + '</w:body></w:document>',
+  }));
+  assert.deepEqual(rawDocument.actions, [1, 2, 3, 4, 5, 6]);
+  const unverifiedRawDocument = await run({ all: true, rawDefault: true, direct: true });
+  await assert.rejects(unverifiedRawDocument.result, { code: 'EDITORS_EXPORT_UNVERIFIED' });
+  assert.deepEqual(unverifiedRawDocument.actions, [1, 2, 3]);
   assert.throws(() => parseWorkflow(command, JSON.stringify({ url: sheetUrl, format: 'xlsx', documentTabScope: 'all' })),
     { code: 'EDITORS_SPEC_INVALID' });
 });
@@ -2725,8 +2740,7 @@ test('materialized fetch routes only verified editor text and returns untampered
   let browserCalls = 0;
   host.useFixture(() => { browserCalls++; throw new Error('invalid fetch reached browser'); });
   for (const [input, code] of [
-    [{ url: docUrl, ...raw }, 'UI_UNSUPPORTED'], [{ url: folderUrl, ...raw }, 'UI_UNSUPPORTED'],
-    [{ url: docUrl, download_raw_file: true }, 'UI_UNSUPPORTED'],
+    [{ url: folderUrl, ...raw }, 'UI_UNSUPPORTED'],
     [{ url: docUrl, raw_export_mime_type: 'text/plain' }, 'SPEC_INVALID'],
     [{ url: docUrl, download_raw_file: null }, 'SPEC_INVALID'],
     [{ url: docUrl, include_base64: 'false' }, 'SPEC_INVALID'],
@@ -2891,6 +2905,13 @@ test('materialized fetch routes only verified editor text and returns untampered
   unavailable = true;
   assert.equal((await run({ url: slides })).code, 'EDITORS_EXPORT_UNAVAILABLE');
   assert.equal((await run({ url: slides }, false, 'read-presentation')).representation, 'visible_presentation_page');
+  unavailable = false;
+  assert.deepEqual(await run({ url: slides + '#slide=id.g123', ...raw }), pptx);
+  assert.equal(slideNavigation, slides + '#slide=id.g123');
+  const inlinePresentation = await run({ url: slides, download_raw_file: true, raw_export_mime_type: null });
+  assert.equal(inlinePresentation.mimeType, pptx.mimeType);
+  assert.deepEqual(Buffer.from(inlinePresentation.dataBase64, 'base64'), slideExport);
+  assert.equal((await run({ url: slides, ...raw }, true)).code, 'EDITORS_GUEST_READ_ONLY');
 });
 
 test('materialized raw fetch releases a whole verified inline download within the tool envelope', async t => {
@@ -3097,6 +3118,10 @@ test('materialized Sheets fetch binds an exact native gid or returns the visible
   assert.equal(receipt.kind, 'trelio.browser-file/v1');
   assert.equal(receipt.mimeType, mimeType);
   assert.equal(receipt.sha256, createHash('sha256').update(await readFile(filePath)).digest('hex'));
+  const defaultReceipt = await run({ url: exact, download_raw_file: true, include_base64: false });
+  assert.equal(defaultReceipt.mimeType, mimeType);
+  assert.deepEqual(await readFile(defaultReceipt.filePath), xlsx());
+  assert.equal(navigated, book + '?resourcekey=0-qa#gid=77&range=B2%3AD7');
 });
 
 test('a stale baseline export is read again in the same editor without replacing twice', async t => {
