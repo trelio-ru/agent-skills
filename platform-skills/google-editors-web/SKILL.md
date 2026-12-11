@@ -15,18 +15,17 @@ metadata:
 До работы полностью прочитай все части `guides` по порядку. Гость использует `guides --local-guest`.
 Если часть недоступна, обрезана или пропущена, перечитай её. Команды — `commands`.
 
-Документ: `read-document --spec` с `url`, `tabId?` и `--local-guest`.
-Явно выбранный аккаунт используй сразу. `document_id`/`document_url` без селектора
-читает все вкладки. `tab_id` выбирает одну. TXT и DOCX сверяют индексы простой вкладки.
-`read-document-section`: те же селекторы, `offset: nextOffset` и `limit`.
-`get-document` принимает `document_id` или `document_url` и `fields` —
-`title,documentId`, `tabs(tabProperties(tabId))` или маску тела с `paragraphStyle`.
-При сбое обхода или общей выгрузки вызови `show-document-tabs`.
-Если на снимке видна вся панель с одной вкладкой без свёрнутых веток,
-сверь ID файла в `read-text` и читай по `documentReference` с `?tab=`.
-Укажи область `current`.
-Без TXT листай видимые кадры через `view: "next"` или `"previous"`.
-Гостевую сессию закрой через `close --local-guest` до проверки аккаунтов или в конце чтения.
+`read-document --spec` с `url`, `tabId?` и `--local-guest`. Явно выбранный аккаунт
+используй сразу. `document_id`/`document_url` — все вкладки, с `tab_id` — одна.
+`read-document-section` добавляет `offset: nextOffset` и `limit`.
+`get-document` — `document_id`/`document_url` и `fields` (`title,documentId`,
+`tabs(tabProperties(tabId))` или маска тела с `paragraphStyle`).
+При сбое обхода или выгрузки сверь ID и порядок всех вкладок по `read-text`
+и снимку раскрытой панели (`show-document-tabs`). При `document_tab_inventory`
+`reference.url` указывает лишь на текущую вкладку. Читай её по
+`documentReference` с `?tab=`, укажи `current`.
+Без TXT листай через `view: "next"` или `"previous"`.
+Закрой гостя через `close --local-guest` до проверки аккаунтов или в конце чтения.
 
 Открытая папка — `read-drive-folder`, презентация — `read-presentation`.
 Начни с `--local-guest` и точного `spec.url`. Поиск Диска требует личного аккаунта.
@@ -48,7 +47,7 @@ metadata:
 итог. Без сверки верни `unknown`. `open-manual` по просьбе передаёт окно человеку.
 Закрой только свою сессию.
 
-## Структура файлов и операции в папке Диска
+## Файлы и папки
 
 Передавай точный URL в JSON. Выгружай в той же сессии.
 
@@ -68,9 +67,10 @@ metadata:
   `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
   С `document_id`/`document_url` доступны `tables` и `text`
   (`paragraphs` с `tabId` и границами UTF-16, курсор по абзацам).
+  `title` и `isListItem` — при наличии данных.
   Абзац DOCX — `paragraph` или `exportedIndexWithin`, нативный — `index_within`.
   `find-exported-document-range` — `search`, `instance`, `nativeIndices`.
-  Нативные индексы сверяются по DOCX и TXT каждой вкладки.
+  Индексы простой вкладки сверяются по DOCX и TXT.
 - `read-presentation-structure` по `url`, `slideId` или `slide` читает
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,

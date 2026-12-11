@@ -1047,13 +1047,23 @@ export function exportedPlainDocumentLayout(archive, { readBodyIndices = false }
     if (paragraph.name !== 'w:p') return null;
     const runs = children(paragraph.inner);
     const paragraphProperties = runs[0]?.name === 'w:pPr' ? runs.shift().inner : '';
-    if (children(paragraphProperties).some(property => {
-      if (property.name !== 'w:numPr') return ['w:sectPr', 'w:pPrChange'].includes(property.name);
+    const properties = children(paragraphProperties);
+    if (properties.some(property => ['w:sectPr', 'w:pPrChange'].includes(property.name))) return null;
+    const numbering = properties.filter(property => property.name === 'w:numPr');
+    let isListItem;
+    for (const property of numbering) {
       // List level and numbering are paragraph formatting rather than
       // text. Keep tracked list changes out, and accept a plain list
       // marker only for a read corroborated by the same tab's TXT.
-      return !readBodyIndices || children(property.inner).some(node => !['w:ilvl', 'w:numId'].includes(node.name));
-    })) return null;
+      if (!readBodyIndices) return null;
+      const settings = children(property.inner);
+      if (settings.some(node => !['w:ilvl', 'w:numId'].includes(node.name))) return null;
+      // An explicit zero cancels inherited numbering. With no unique
+      // direct ID the style may supply it, so leave membership unknown.
+      const ids = settings.filter(node => node.name === 'w:numId');
+      const id = ids[0]?.attributes['w:val'];
+      if (numbering.length === 1 && ids.length === 1 && /^\d+$/u.test(id)) isListItem = !/^0+$/u.test(id);
+    }
     const chunks = [];
     for (const run of runs) {
       if (run.name !== 'w:r') return null;
@@ -1076,7 +1086,7 @@ export function exportedPlainDocumentLayout(archive, { readBodyIndices = false }
     const text = chunks.map(chunk => chunk.text).join('');
     // A soft line break would look like a paragraph separator in TXT.
     if (!text.isWellFormed() || controlCharacters.test(text)) return null;
-    paragraphs.push({ text, properties: paragraphProperties, chunks });
+    paragraphs.push({ text, properties: paragraphProperties, chunks, ...(isListItem !== undefined && { isListItem }) });
   }
   return paragraphs;
 }

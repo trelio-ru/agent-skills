@@ -6900,9 +6900,18 @@ test('an exact document tab supplies export ranges and verified native paragraph
   const richQuery = (text_to_find, instance) => parseAlias({ ...aliased, text_to_find, instance });
   const listParagraph = structureAlias({ document_id: id, tab_id: tabId, index_within: 13 });
   assert.deepEqual((await run(nativeTextPage({ offset: 1 }), command, rich)).paragraphs, [
-    { tabId, text: 'Item\t😀 tail', startIndex: 9, endIndex: 22 },
+    { tabId, text: 'Item\t😀 tail', startIndex: 9, endIndex: 22, isListItem: true },
     { tabId, text: 'tail', startIndex: 22, endIndex: 27 },
   ]);
+  for (const [numbering, expected] of [
+    [numbers.replace('42', '0'), false], ['<w:ilvl w:val="1"/>', undefined],
+    [numbers + '<w:numId w:val="0"/>', undefined], [numbers.replace('42', 'invalid'), undefined],
+  ]) {
+    const textArchive = listWithTab(numbering, '<w:tab/>');
+    const { paragraphs } = await run(nativeTextPage(), command, { ...rich, textArchive });
+    assert.equal(paragraphs[1].isListItem, expected);
+    assert.equal(Object.hasOwn(paragraphs[1], 'isListItem'), expected !== undefined);
+  }
   assert.deepEqual(await run(richQuery('\t😀'), find, rich), {
     ...nativeEnvelope, items: [{ startIndex: 13, endIndex: 16 }],
   });

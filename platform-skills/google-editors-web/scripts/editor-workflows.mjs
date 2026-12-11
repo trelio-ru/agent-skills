@@ -10744,12 +10744,20 @@ async function documentTabOrder(editor) {
     await showDocumentTabs(editor);
   }
   const { orderedItems: order, scanLimited, nextOffset } = await editor.observe({ readOrderedItems: true, offset: 0 });
-  const { tabId } = documentTabEvidence(editor);
+  const current = documentTabEvidence(editor);
+  const { tabId } = current;
   // Google Docs allows at most 100 tabs, which fit in one signed ordered
   // frame. A collapsed subtree or a different selection cannot prove scope.
   if (!tabId || !order || scanLimited || nextOffset !== null || order.offset !== 0 || !order.total
     || order.total !== order.ids.length || `t.${order.selectedId}` !== tabId) {
-    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    // The verified address can still anchor a manual sidebar inspection.
+    // Keep the all-tabs request failed and withhold the hint if the tree
+    // contradicts the address. Navigation-only sharing keys stay private.
+    const failure = new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    if (tabId && (!order || `t.${order.selectedId}` === tabId)) {
+      failure.reference = { ...current, documentTabScope: 'current' };
+    }
+    throw failure;
   }
   return order;
 }
@@ -10876,12 +10884,12 @@ function* nativeDocumentMatches(body, search) {
   }
 }
 
-async function readNativeDocumentIndices(editor, spec) {
+async function readNativeDocumentIndices(editor, spec, opened) {
   const page = createExportPage(spec.offset);
   let occurrences = 0, foundParagraph = false;
   const readTab = async evidence => {
     const archive = await officeExport(editor, 'docx');
-    const { paragraphs, body } = await verifiedDocumentIndexBody(editor, archive);
+    const { layout, paragraphs, body } = await verifiedDocumentIndexBody(editor, archive);
     // Each tab starts at index 1. Only the result cursor and the requested
     // occurrence span tabs. A full page still goes through selection restore
     // and the ordered-tree check in visitDocumentTabs.
@@ -10897,7 +10905,9 @@ async function readNativeDocumentIndices(editor, spec) {
       foundParagraph = true;
       if (spec.nativeParagraphs) {
         const { text, startIndex, endIndex } = paragraph;
-        if (!page.append({ tabId: evidence.tabId, text, startIndex, endIndex })) return false;
+        const { isListItem } = layout[paragraph.paragraph - 1];
+        if (!page.append({ tabId: evidence.tabId, text, startIndex, endIndex,
+          ...(isListItem !== undefined && { isListItem }) })) return false;
       } else if (!page.append(spec.allDocumentTabs ? { ...evidence, ...paragraph } : paragraph)) return false;
     }
   };
@@ -10907,7 +10917,11 @@ async function readNativeDocumentIndices(editor, spec) {
   const scope = spec.allDocumentTabs ? 'all' : 'current';
   const evidence = documentTabEvidence(editor, scope);
   if (spec.nativeParagraphs) {
+    // Only the recognized editor suffix distinguishes a document title
+    // from a placeholder. Missing optional metadata needn't lose the text.
+    const title = visibleEditorTitle(opened.title, 'document');
     return { representation: 'docx_txt_export', documentId: spec.id, document_url: evidence.url,
+      ...(title && title !== opened.title && { title }),
       documentTabScope: scope, ...(evidence.tabId && { tabId: evidence.tabId }), indexUnit: 'utf16_google_docs_body',
       paragraphs: page.result.items, nextOffset: page.result.nextOffset };
   }
@@ -11046,7 +11060,7 @@ async function readOfficeStructure(name, editor, spec, opened) {
       ...pageExport(items, spec.offset) };
   }
   if (spec.nativeParagraphs || spec.nativeIndices || spec.index_within !== undefined) {
-    return readNativeDocumentIndices(editor, spec);
+    return readNativeDocumentIndices(editor, spec, opened);
   }
   const archive = await officeExport(editor, 'docx', spec.documentTabScope);
   if (spec.documentTabScope === 'all') {

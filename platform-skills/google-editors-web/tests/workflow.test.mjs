@@ -169,7 +169,7 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
     `);
   const host = await import(hostUrl);
   const first = docUrl + '?tab=t.0', nested = docUrl + '?tab=t.nested';
-  const makeBrowser = async ({ collapsed = false, reorder = false, foreign = false, notice = false,
+  const makeBrowser = async ({ collapsed = false, wrongSelection = false, reorder = false, foreign = false, notice = false,
     firstText = 'A😀\nOne', nestedText = '😀\nOther' } = {}) => {
     const fixtures = new Map(await Promise.all([[first, firstText], [nested, nestedText]].map(async ([url, initial]) => [
       url, await docsFixture(t, { initial, targetReference: url, openedReference: url, internalText: true,
@@ -195,7 +195,7 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
         const ids = ++reads > 1 && reorder ? ['nested', '0'] : ['0', 'nested'];
         return { ...(await fixture.perform(operation, {})), title: '', text: '', controls: [], scanLimited: collapsed,
           orderedItems: collapsed ? null : { offset: 0, total: ids.length, ids,
-            selectedId: new URL(active).searchParams.get('tab').slice(2),
+            selectedId: wrongSelection ? 'nested' : new URL(active).searchParams.get('tab').slice(2),
             orderSha256: createHash('sha256').update(JSON.stringify(ids)).digest('hex') } };
       }
       if (args.controlMatch) {
@@ -251,6 +251,7 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   browser = await makeBrowser();
   const text = await run('read-document-structure', { view: 'text' });
   assert.equal(text.documentId, 'synthetic_document_1234');
+  assert.equal(text.title, 'Fixture');
   assert.equal(text.document_url, docUrl);
   assert.equal(text.documentTabScope, 'all');
   assert.equal(text.indexUnit, 'utf16_google_docs_body');
@@ -301,9 +302,23 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
   const match = await run('find-exported-document-range', { text_to_find: '😀', instance: 2 });
   assert.deepEqual(match.items, [{ tabId: 't.nested', url: nested, startIndex: 1, endIndex: 3 }]);
   assert.deepEqual(browser.nav, [docUrl, nested, first]);
-  browser = await makeBrowser({ collapsed: true });
-  assert.equal((await run('read-document-structure', { index_within: 4 })).code, 'EDITORS_UI_UNSUPPORTED');
-  assert.deepEqual(browser.states().map(state => state.exports), [0, 0]);
+  // An incomplete tree is never a successful single-tab read. The agent
+  // can compare the current link with a screenshot before narrowing scope.
+  for (const [command, options] of [
+    ['read-document-structure', { index_within: 4 }], ['read-document-structure', { view: 'text' }],
+    ['find-exported-document-range', { text_to_find: 'One' }], ['get-document', { fields }],
+  ]) {
+    browser = await makeBrowser({ collapsed: true });
+    assert.deepEqual(await run(command, options), {
+      schemaVersion: 1, state: 'error', code: 'EDITORS_UI_UNSUPPORTED', outcome: 'not_dispatched',
+      stage: 'document_tab_inventory', reference: { url: first, tabId: 't.0', documentTabScope: 'current' },
+    });
+    assert.deepEqual(browser.states().map(state => [state.exports, state.writes]), [[0, 0], [0, 0]]);
+  }
+  await makeBrowser({ wrongSelection: true });
+  const mismatch = await run('get-document', { fields });
+  assert.equal(mismatch.code, 'EDITORS_UI_UNSUPPORTED');
+  assert.ok(!Object.hasOwn(mismatch, 'reference'));
   await makeBrowser({ reorder: true });
   assert.equal((await run('get-document', { fields: scopedBody })).code, 'EDITORS_TARGET_UNVERIFIED');
   await makeBrowser({ foreign: true });
