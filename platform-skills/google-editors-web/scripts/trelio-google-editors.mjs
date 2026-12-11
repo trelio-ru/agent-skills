@@ -271,7 +271,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     const slideSelectionMarker = orderedItemsEnabled
       && host.VISUAL_ORDERED_SELECTION_MARKER_API === 'trelio.visual-ordered-selection-marker/v1';
     const documentTree = host.VISUAL_ORDERED_DOCUMENT_TREE_API === 'trelio.visual-ordered-document-tree/v1';
-    if (parsed.spec?.allDocumentTabs && !documentTree) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if ((parsed.spec?.allDocumentTabs || parsed.spec?.firstDocumentMode)
+      && !documentTree) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     if (operation === 'export-slide-thumbnail' && (parsed.spec.pngThumbnail !== undefined
       && host.VISUAL_PNG_THUMBNAIL_API !== 'trelio.visual-png-thumbnail/v1' || parsed.spec.svgThumbnail !== undefined
       && (!originalAttachment || host.VISUAL_SVG_THUMBNAIL_API !== 'trelio.visual-svg-thumbnail/v1'))) {

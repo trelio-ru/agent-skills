@@ -1473,7 +1473,10 @@ const documentBodyFields = ['content.startIndex', 'content.endIndex', 'content.p
   'content.paragraph.elements.endIndex', 'content.paragraph.elements.textRun.content',
   ...documentParagraphStyleFields.map(field => documentParagraphStylePath + '.' + field)];
 const documentTabIdField = 'tabs.tabProperties.tabId';
+const documentModeField = 'documentStyle.documentFormat.documentMode';
+const tabDocumentModeField = 'tabs.documentTab.' + documentModeField;
 const visibleDocumentFields = ['documentId', 'title', documentTabIdField,
+  documentModeField, tabDocumentModeField,
   ...documentBodyFields.flatMap(field => ['body.' + field, 'tabs.documentTab.body.' + field])];
 
 function parseConnectorDocumentMetadata({ document_id: id, document_url: url, fields: mask, ...extra }) {
@@ -1481,7 +1484,8 @@ function parseConnectorDocumentMetadata({ document_id: id, document_url: url, fi
   const fields = parseResponseFields(mask, visibleDocumentFields, { unsupportedCode: 'EDITORS_SPEC_INVALID' });
   const includeTab = fields.includes(documentTabIdField);
   const nestedBody = fields.some(field => field.startsWith('tabs.documentTab.body.'));
-  if (nestedBody && (!includeTab || fields.some(field => field.startsWith('body.')))) {
+  const documentMode = fields.includes(documentModeField), nestedMode = fields.includes(tabDocumentModeField);
+  if ((nestedBody || nestedMode) && (!includeTab || documentMode || fields.some(field => field.startsWith('body.')))) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   const prefix = nestedBody ? 'tabs.documentTab.body.' : 'body.';
@@ -1498,6 +1502,8 @@ function parseConnectorDocumentMetadata({ document_id: id, document_url: url, fi
   }
   return { ...target, metadataFields: fields, ...(bodyFields.length && { bodyFields, nestedBody }),
     ...(includeTab && !selectedTab && { allDocumentTabs: true }),
+    ...(documentMode && { documentMode: true, firstDocumentMode: !selectedTab }),
+    ...(nestedMode && { nestedMode: true }),
     ...(paragraphStyleFields.length && { paragraphStyleFields }) };
 }
 
@@ -11316,6 +11322,48 @@ async function verifyNativeDocsForParagraphStyles(editor) {
   await editor.reopen();
 }
 
+async function readDocumentMode(editor) {
+  editor.stage = 'document_mode';
+  const labels = ['View', 'Вид'];
+  const zoom = /^(?:Zoom|Масштаб)(?: [►▸›])?$/u;
+  const textWidth = /^(?:Text width|Ширина текста)(?: [►▸›])?$/u;
+  const hasMenu = frame => frame.controls.some(item => item.role === 'menuitem' && zoom.test(item.label));
+  const initial = await editor.observe();
+  const open = !hasMenu(initial);
+  let menu = initial;
+  if (open) {
+    const { frame, item } = await editor.localized(labels, 'menuitem', false, initial);
+    const clicked = await editor.perform('click', { frameId: frame.frameId, x: item.x, y: item.y });
+    if (clicked?.state === 'error' && clicked.reason === 'stale_frame') {
+      // The menu might already have opened. Sample the pinned tab and
+      // never click View twice in response to a lost acknowledgement.
+      editor.pinSession(clicked);
+      menu = await editor.observe();
+    } else {
+      menu = editor.verifyTarget(editor.acceptReady('click', clicked));
+      if (!hasMenu(menu)) menu = await editor.observe();
+    }
+  }
+  if (!hasMenu(menu)) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  try {
+    if (menu.scanLimited || menu.nextOffset !== null || menu.nextControlsOffset !== null) {
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    }
+    // Print layout is a checkbox. Some read-only editors expose its text
+    // but no control. Require the exact adjacent View option as evidence.
+    // Neither the checkbox setting nor the whitespace on canvas is a mode.
+    const items = (menu.text ?? '').split('\n').map(displayText);
+    const pageOption = items.filter((line, index) =>
+      (line === 'Show print layout' && items[index + 1] === 'Show non-printing characters')
+      || (line === 'Показать предпросмотр' && items[index + 1] === 'Показывать непечатаемые символы'));
+    const widthOption = menu.controls.filter(item => item.role === 'menuitem' && textWidth.test(item.label));
+    if (pageOption.length + widthOption.length !== 1) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    return { documentFormat: { documentMode: widthOption.length ? 'PAGELESS' : 'PAGES' } };
+  } finally {
+    if (open) editor.verifyTarget(await editor.call('key', { frameId: menu.frameId, key: 'Escape' }));
+  }
+}
+
 async function projectDocumentBody(editor, fields, paragraphStyleFields) {
   editor.stage = 'document_body';
   const archive = await officeExport(editor, 'docx');
@@ -11727,33 +11775,47 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
         throw new EditorFailure(error.message === 'EDITORS_UI_UNSUPPORTED' ? error.message : 'EDITORS_OFFICE_EXPORT_INVALID', editor.stage);
       }
     };
-    const tabRecord = (id, body) => ({ tabProperties: { tabId: id }, ...(body && { documentTab: { body } }) });
-    let body, tabs;
-    if (spec.allDocumentTabs) {
+    const tabRecord = (id, body, documentStyle) => ({ tabProperties: { tabId: id },
+      ...((body || documentStyle) && { documentTab: { ...(body && { body }), ...(documentStyle && { documentStyle }) } }) });
+    let body, tabs, documentStyle;
+    if (spec.allDocumentTabs || spec.firstDocumentMode) {
       const order = await documentTabOrder(editor);
-      if (spec.nestedBody) {
+      if (spec.firstDocumentMode) {
+        // The unscoped legacy field belongs to the first tab, even if an
+        // earlier visit restored a different tab when opening the file.
+        await visitDocumentTabs(editor, order, async () => {
+          documentStyle = await readDocumentMode(editor);
+          return false;
+        });
+      }
+      if (spec.nestedBody || spec.nestedMode) {
         tabs = [];
         let bytes = 2;
         await visitDocumentTabs(editor, order, async evidence => {
-          const entry = tabRecord(evidence.tabId, await projectBody());
+          const entry = tabRecord(evidence.tabId, spec.nestedBody ? await projectBody() : undefined,
+            spec.nestedMode ? await readDocumentMode(editor) : undefined);
           bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
           if (bytes > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', editor.stage);
           tabs.push(entry);
         });
-      } else {
+      } else if (includeTab) {
         // IDs alone are already attested by the ordered observation. They
         // need no per-tab navigation or downloads.
         tabs = order.ids.map(id => tabRecord(`t.${id}`));
       }
     } else {
       if (spec.bodyFields) body = await projectBody();
-      if (includeTab) tabs = [tabRecord(tabId, spec.nestedBody ? body : undefined)];
+      if (spec.documentMode) documentStyle = await readDocumentMode(editor);
+      if (includeTab) tabs = [tabRecord(tabId, spec.nestedBody ? body : undefined,
+        spec.nestedMode ? await readDocumentMode(editor) : undefined)];
     }
     const result = {
       ...(fields.includes('documentId') ? { documentId: spec.id } : {}),
       ...(title === undefined ? {} : { title }),
       ...(tabs && { tabs }),
       ...(body && !spec.nestedBody && { body }),
+      ...(documentStyle && { documentStyle }),
+      ...((documentStyle || spec.nestedMode) && { documentStyleSource: 'view_menu' }),
       ...((tabs || body) && { documentTabScope: spec.allDocumentTabs ? 'all' : 'current' }),
       ...(spec.paragraphStyleFields && { paragraphStyleSource: 'docx_export' }),
     };
@@ -12058,7 +12120,11 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);
   if (name === 'import-office-file' && spec.nativeImport) return importNativeOfficeFile(editor, spec);
-  const opened = editor.verifyTitle(await editor.reopen());
+  const selectedModeRead = name === 'get-document' && (spec.nestedMode || spec.documentMode)
+    && new URL(spec.url).searchParams.has('tab');
+  // Keep the live View menu if the requested tab is already open. An
+  // unscoped projection still starts at the canonical document address.
+  const opened = selectedModeRead ? await editor.openExactEditor() : editor.verifyTitle(await editor.reopen());
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') return readSheetRange(editor, spec, name === 'find-sheet-rows');
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);

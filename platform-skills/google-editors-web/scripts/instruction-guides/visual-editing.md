@@ -160,6 +160,10 @@ DOM и чтение буфера обмена запрещены.
 При `EDITORS_ACTION_UNKNOWN` переоткрой только для сверки, укажи непроверенное.
 `close` — только своя сессия. `disconnect` — по прямой команде.
 
+`get-document` читает `documentStyle/documentFormat/documentMode` по меню
+«Вид». Без селектора верхнее поле относится к первой вкладке. Для всех
+вкладок вложи поле в `tabs(tabProperties/tabId,documentTab(...))`.
+
 `replace-document-text-batch`: `{url, tabId, replacements:[{search,replacement}]}`.
 Форма коннектора принимает `document_id`/`document_url`
 и `requests:[{replaceAllText:{containsText:{text,matchCase:true},replaceText,tabsCriteria?}}]`.

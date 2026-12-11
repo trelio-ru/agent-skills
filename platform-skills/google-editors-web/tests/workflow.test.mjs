@@ -27,6 +27,105 @@ async function materializeEditors(directory) {
   return import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')).href);
 }
 
+test('get-document reads each tab mode from the real View menu without changing it', async t => {
+  const command = 'get-document';
+  const directory = await mkdtemp(join(tmpdir(), 'editor-document-mode-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'ORDERED_DOCUMENT_TREE'];
+  await writeFile(new URL(hostUrl), markers.map(name => visualHostMarker(name)).join('\n') + `
+    let perform;
+    export function useFixture(value) { perform = value; }
+    export function runVisualSession(args) { return perform(args); }
+  `);
+  const host = await import(hostUrl);
+  const first = docUrl + '?tab=t.0', nested = docUrl + '?tab=t.nested';
+  const mask = 'documentStyle(documentFormat(documentMode))';
+  const style = documentMode => ({ documentFormat: { documentMode } });
+  const run = (fields, url = docUrl) => packaged.runEditors(
+    [command, '--spec', JSON.stringify({ document_url: url, fields })],
+    { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl });
+  const ready = { schemaVersion: 1, state: 'ready', documentStyleSource: 'view_menu' };
+  function fixture({ alreadyOpen = false, lost = false, unreadable = false, conflict = false, foreign = false,
+    noMenu = false, firstActive = false } = {}) {
+    let active = firstActive ? first : nested, menu = alreadyOpen, frameId = 0;
+    const navigations = [], operations = [];
+    host.useFixture(async ({ operation, args }) => {
+      if (operation === 'navigate') {
+        navigations.push(args.url);
+        active = args.url === docUrl ? nested : args.url;
+        menu = false;
+      } else if (operation === 'click') {
+        assert.equal(args.frameId, String(frameId));
+        assert.equal(args.x, 10, 'the mode choices are never clicked');
+        operations.push(['open View', active]);
+        menu = !noMenu;
+        if (lost) return { state: 'error', sessionId: 'private', reason: 'stale_frame' };
+      } else if (operation === 'key') {
+        assert.equal(args.frameId, String(frameId));
+        assert.equal(args.key, 'Escape');
+        assert.equal(menu, true);
+        operations.push(['dismiss View', active]);
+        menu = false;
+      } else assert.equal(operation, 'read-text');
+      const russian = active === first;
+      const controls = [{ role: 'menuitem', label: russian ? 'Вид' : 'View', x: 10, y: 1 },
+        { role: 'button', label: 'Hide tabs and outlines' }];
+      if (menu) controls.push({ role: 'menuitem', label: russian ? 'Масштаб ►' : 'Zoom ►', x: 11, y: 1 });
+      if (menu && (!russian || conflict) && !unreadable) {
+        controls.push({ role: 'menuitem', label: russian ? 'Ширина текста ►' : 'Text width ►', x: 12, y: 1 });
+      }
+      const print = (menu && russian && !unreadable)
+        ? 'Показать предпросмотр\nПоказывать непечатаемые символы' : 'Document contents';
+      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private',
+        frameId: String(++frameId), title: 'Fixture - Google Docs', controls, nextOffset: null, nextControlsOffset: null,
+        text: print, scanLimited: false,
+        documentReference: foreign && menu ? active.replace('synthetic_document_1234', 'different_document_1234') : active,
+        ...(args.readOrderedItems && { orderedItems: { ids: ['0', 'nested'], selectedId: russian ? '0' : 'nested',
+          orderSha256: 'fixed', offset: 0, total: 2 } }),
+      };
+    });
+    return { navigations, operations, menu: () => menu, active: () => active };
+  }
+  const readOnly = fixture({ lost: true });
+  assert.deepEqual(await run(mask, first), { ...ready, documentStyle: style('PAGES') });
+  assert.deepEqual(readOnly.operations, [['open View', first], ['dismiss View', first]]);
+  assert.equal(readOnly.menu(), false);
+  const preopened = fixture({ alreadyOpen: true });
+  assert.deepEqual(await run('documentStyle/documentFormat/documentMode', nested), { ...ready, documentStyle: style('PAGELESS') });
+  assert.deepEqual(preopened.operations, []);
+  assert.equal(preopened.menu(), true);
+
+  const legacy = fixture();
+  assert.deepEqual(await run(mask), { ...ready, documentStyle: style('PAGES') });
+  assert.deepEqual(legacy.navigations, [docUrl, first, nested]);
+  assert.equal(legacy.active(), nested);
+  const all = fixture();
+  assert.deepEqual(await run(`tabs(tabProperties(tabId),documentTab(${mask}))`), {
+    ...ready, documentTabScope: 'all', tabs: [
+      { tabProperties: { tabId: 't.0' }, documentTab: { documentStyle: style('PAGES') } },
+      { tabProperties: { tabId: 't.nested' }, documentTab: { documentStyle: style('PAGELESS') } },
+    ],
+  });
+  assert.deepEqual(all.navigations, [docUrl, first, nested]);
+  assert.equal(all.active(), nested);
+
+  for (const options of [{ unreadable: true }, { conflict: true }, { foreign: true }, { noMenu: true }]) {
+    const failed = fixture({ firstActive: true, ...options });
+    const result = await run(mask, first);
+    assert.equal(result.code, options.foreign ? 'EDITORS_TARGET_UNVERIFIED' : 'EDITORS_UI_UNSUPPORTED');
+    assert.equal(result.stage, 'document_mode');
+    assert.ok(!result.documentStyle);
+    if (!options.foreign) assert.equal(failed.menu(), false);
+    assert.equal(failed.operations.filter(([action]) => action === 'open View').length, 1);
+  }
+  host.useFixture(() => assert.fail('an invalid mask cannot read the document'));
+  assert.equal((await run(`tabs(documentTab(${mask}))`, first)).code, 'EDITORS_SPEC_INVALID');
+  assert.equal((await run('documentStyle(pageSize(width))', first)).code, 'EDITORS_SPEC_INVALID');
+});
+
 test('the materialized get-document CLI projects exact metadata and corroborated native body fields', async t => {
   const command = 'get-document';
   const directory = await mkdtemp(join(tmpdir(), 'editor-document-fields-cli-'));
