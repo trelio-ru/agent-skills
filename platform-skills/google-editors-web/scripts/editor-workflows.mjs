@@ -10712,10 +10712,13 @@ async function readSheetGridDimensions(editor, address, usedRange) {
   await editor.click(address);
   await editor.call('key', { frameId: (await editor.observe()).frameId, key: 'Escape' });
 
-  // The first select-all may cover only the current data region. The whole
-  // row selection from the second press is checked against the dialog below.
+  // With no used range in the export, Google selects the full grid on the
+  // first shortcut. A second press there clears the selection back to A1.
+  // On a populated sheet the first press may select only the data region.
+  // The dialog and the name box below still have to agree on the full grid.
   const key = editor.platform === 'darwin' ? 'Meta+A' : 'Control+A';
-  for (let count = 0; count < 2; count++) {
+  const presses = usedRange === null ? 1 : 2;
+  for (let count = 0; count < presses; count++) {
     await editor.call('key', { frameId: (await editor.observe()).frameId, key });
   }
   const data = await editor.localized(sheetGridMenus.map(menu => menu.data), 'menuitem', true);

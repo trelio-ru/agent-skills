@@ -6404,8 +6404,9 @@ test('workbook structure verifies native gids for visible tabs and restores the 
     'xl/_rels/workbook.xml.rels': '<Relationships>' + tabOrder.map((_, index) =>
       `<Relationship Id="tab${index}" Type="ooxml/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('') + '</Relationships>',
     ...Object.fromEntries(tabOrder.map((name, index) => [`xl/worksheets/sheet${index + 1}.xml`,
-      '<worksheet><sheetData/>' + (name === 'Budget' ? '<conditionalFormatting sqref="D1:D3"><cfRule type="cellIs" priority="1" operator="greaterThan">'
-        + '<formula>7</formula></cfRule></conditionalFormatting><drawing r:id="drawing"/>' : '') + '</worksheet>'])),
+      '<worksheet>' + (name === 'Budget' ? '<sheetData><row r="2"><c r="B2"><v>7</v></c></row></sheetData>'
+        + '<conditionalFormatting sqref="D1:D3"><cfRule type="cellIs" priority="1" operator="greaterThan">'
+        + '<formula>7</formula></cfRule></conditionalFormatting><drawing r:id="drawing"/>' : '<sheetData/>') + '</worksheet>'])),
   });
   const normal = exported(order), changed = exported(['Morning', 'Archive', 'Summary', 'Budget']);
   const filePath = join(directory, 'fixture.xlsx');
@@ -6421,6 +6422,10 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   function browser({ reorder = false, wrongTarget = false, grid = undefined, selectedRows = 1000 } = {}) {
     let active = 'Morning', mode = 'editor', frame = 0, downloads = 0;
     let gridSelection = 0;
+    // On the empty sheet Google selects the entire grid immediately, then
+    // returns to A1 on a second shortcut. On the populated sheet the first
+    // press selects only the data region.
+    const fullSelection = () => gridSelection === (active === 'Budget' ? 2 : 1);
     const navigations = [], selections = [];
     const dialogs = [];
     const gridUi = grid === 'ru'
@@ -6461,7 +6466,7 @@ test('workbook structure verifies native gids for visible tabs and restores the 
             : [{ role: 'menuitem', label: name, x: index + 10, y: 2 }]));
         }
         const fieldChecks = args.checks?.map(check => ({ id: check.id,
-          state: gridSelection === 2 && check.values[0] === `1:${selectedRows}` ? 'matches' : 'different' }));
+          state: fullSelection() && check.values[0] === `1:${selectedRows}` ? 'matches' : 'different' }));
         return { ...state(), frameId: String(++frame), controls, nextOffset: null,
           text: mode === 'grid_dialog' ? gridUi.heading : '', ...(fieldChecks && { fieldChecks }) };
       }
@@ -6483,7 +6488,7 @@ test('workbook structure verifies native gids for visible tabs and restores the 
         else if (args.x === 4 && mode === 'editor') mode = 'sheets';
         else if (args.x === 22 && mode === 'editor') mode = 'grid_address';
         else if (args.x === 23 && mode === 'editor') {
-          assert.equal(gridSelection, 2);
+          assert.ok(fullSelection(), `whole-grid selection on ${active}, select-all count ${gridSelection}`);
           mode = 'grid_data';
         }
         else if (args.x === 24 && mode === 'grid_data') mode = 'grid_range';
@@ -6595,6 +6600,7 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   for (const language of ['en', 'ru']) {
     const fixture = browser({ grid: language });
     const gridPage = await readConnector(fixture, { limit: 3 });
+    assert.deepEqual(gridPage.sheets.map(sheet => sheet.usedRange), [null, null, 'B2']);
     assert.deepEqual(gridPage.sheets.map(sheet => sheet.properties.gridProperties?.rowCount), [1000, undefined, 1000]);
     assert.deepEqual(gridPage.sheets.map(sheet => sheet.properties.gridProperties?.columnCount), [27, undefined, 27]);
     assert.deepEqual(fixture.dialogs, [['open', 'Morning'], ['cancel', 'Morning'], ['open', 'Budget'], ['cancel', 'Budget']]);
