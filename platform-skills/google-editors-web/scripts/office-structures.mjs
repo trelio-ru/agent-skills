@@ -508,6 +508,8 @@ function sheetLiteralValue(value) {
   if (typeof value === 'number') return { numberValue: value };
 }
 
+const sheetErrorLabels = new Set(['#ERROR!', '#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A']);
+
 function maskedCellObject(value, paths, prefix) {
   // Walk only the data actually present in this cell. A numeric selection
   // skips string literals and an empty subtree must not create a page item.
@@ -921,6 +923,7 @@ function* sheetCells(read, part, worksheet, range, {
   const annotatedEntries = annotations ? [] : undefined;
   const includeValues = !cellFields || cellFields.has('userEnteredValue');
   const includeEffective = cellFields?.has('effectiveValue');
+  const includeEffectiveString = includeEffective && (!cellPaths || cellPaths.has('effectiveValue.stringValue'));
   const includeDisplay = displayedRanges !== undefined;
   const includeEnteredFormat = cellFields?.has('userEnteredFormat');
   const columnStyles = includeEnteredFormat || includeEffectiveFormat ? worksheetColumnStyles(worksheet, bounds) : undefined;
@@ -1020,6 +1023,14 @@ function* sheetCells(read, part, worksheet, range, {
             if (type === 'e') entry.error = true;
           }
         } else if (type === 'str' && raw) entry.value = '';
+      }
+      if (includeEffectiveString && entry.calculated && type === 'str' && sheetErrorLabels.has(entry.value)) {
+        // Google can serialize an actual formula error as an XLSX string
+        // cache. A direct formula string literal proves the other case.
+        // Numeric masks and CSV display do not assert this value is a string.
+        const expression = includeValues ? entry.formula
+          : formula && readFormula(startColumn, startRow, formula.attributes, textOf(formula));
+        if (expression?.slice(1).trim() !== '"' + entry.value + '"') throw Error('EDITORS_EXPORT_UNVERIFIED');
       }
       if (includeEffectiveFormat || cell.attributes.s !== undefined && (includeEnteredFormat || !cellFields)) {
         const index = cell.attributes.s === undefined ? undefined : integer(cell.attributes.s, -1);

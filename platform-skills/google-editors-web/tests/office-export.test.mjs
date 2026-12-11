@@ -5565,6 +5565,35 @@ test('PPTX text follows presentation order and never resolves external parts', (
 });
 
 
+test('Sheets does not confirm an error-shaped formula cache as a string value', () => {
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Types" r:id="main"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" '
+      + 'Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1">'
+      + '<c r="A1" t="str"><f>INDIRECT(B2)</f><v>#REF!</v></c>'
+      + '<c r="B1" t="str"><f>&quot;#REF!&quot;</f><v>#REF!</v></c>'
+      + '<c r="C1" t="inlineStr"><is><t>#REF!</t></is></c><c r="D1"><v>4</v></c>'
+      + '</row></sheetData></worksheet>',
+  });
+  const read = (range, fields, paths, displayedRanges) =>
+    [...exportedSheetCellRanges(archive, [{ sheet: 'Types', range }], {
+      cellFields: new Set(fields), cellPaths: new Set(paths), displayedRanges,
+    })].map(({ rangeIndex, sheet, range, ...cell }) => cell);
+  const stringValue = ['effectiveValue.stringValue'];
+  assert.throws(() => read('A1', ['effectiveValue'], stringValue), /EDITORS_EXPORT_UNVERIFIED/u);
+  assert.throws(() => read('A1', ['effectiveValue', 'userEnteredValue'],
+    [...stringValue, 'userEnteredValue.formulaValue']), /EDITORS_EXPORT_UNVERIFIED/u);
+  assert.deepEqual(read('B1:C1', ['effectiveValue'], stringValue), [
+    { cell: 'B1', effectiveValue: { stringValue: '#REF!' } },
+    { cell: 'C1', effectiveValue: { stringValue: '#REF!' } },
+  ]);
+  assert.deepEqual(read('A1:D1', ['effectiveValue'], ['effectiveValue.numberValue']),
+    [{ cell: 'D1', effectiveValue: { numberValue: 4 } }]);
+  assert.deepEqual(read('A1', ['formattedValue'], ['formattedValue'], [new Map([['A1', '#REF!']])]),
+    [{ cell: 'A1', formattedValue: '#REF!' }]);
+});
+
 test('structured XLSX reads preserve physical positions, merged cells and native value types', () => {
   const archive = fixtureArchive({
     'xl/workbook.xml': '<workbook><sheets><sheet name="Types" r:id="main"/><sheet name="Hidden" r:id="other" state="hidden"/></sheets></workbook>',
