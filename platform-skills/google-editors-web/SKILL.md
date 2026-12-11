@@ -66,7 +66,7 @@ metadata:
   Без маски — `includeValidation` (правила XLSX), `includeAnnotations`, `includeFormatting`.
 - `read-document-structure` по `url` и `tabId?` читает DOCX.
   `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
-  С `document_id`/`document_url` доступны `tables` и `text`
+  С `document_id`/`document_url` — `tables` (ID вкладок по `includeTabIds`) и `text`
   (`paragraphs` с `tabId` и границами UTF-16, курсор по абзацам).
   `title` и `isListItem` — при наличии данных.
   Абзац DOCX — `paragraph`/`exportedIndexWithin`, нативный — `index_within`.
