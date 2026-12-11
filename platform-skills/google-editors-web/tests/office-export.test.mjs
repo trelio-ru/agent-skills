@@ -3854,6 +3854,9 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     ...(isSkipped !== undefined && { slideProperties: { isSkipped } }) } });
   const remove = objectId => ({ deleteObject: { objectId } });
   const duplicate = (objectId, objectIds) => ({ duplicateObject: { objectId, objectIds } });
+  const replaceText = (text, replacement, matchCase = true) => ({
+    replaceAllText: { containsText: { text, matchCase }, replaceText: replacement },
+  });
   const reposition = (objectId, insertionIndex) => ({ updateSlidesPosition: { slideObjectIds: [objectId], insertionIndex } });
   const repositionGroup = (slideObjectIds, insertionIndex) => ({ updateSlidesPosition: { slideObjectIds, insertionIndex } });
   const input = { presentation_id: presentationId, presentation_url: link('second'),
@@ -3903,6 +3906,11 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   assert.equal((await run({ ...input, requests: [repositionGroup(['first', 'first'], 0)] })).code, 'EDITORS_SPEC_INVALID');
   assert.equal((await run({ ...input, requests: [{ updateSlideProperties: { ...step('first').updateSlideProperties, fields: '*' } }] })).code,
     'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await run({ ...input, requests: [replaceText('First', 'New'), step('first', false)] })).code,
+    'EDITORS_UI_UNSUPPORTED');
+  const scoped = replaceText('First', 'New');
+  scoped.replaceAllText.pageObjectIds = ['first'];
+  assert.equal((await run({ ...input, requests: [scoped] })).code, 'EDITORS_UI_UNSUPPORTED');
 
   function fixture({ locale = 'ru', lostReply = false, delayedPublication = false, neighborAt, badOrder = false,
     ambiguousItem = false, wrongMenuTarget = false, invalidExport = false, nonblankFirst = false, wrongNewLayout = false,
@@ -3910,7 +3918,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     thirdSlide = false, deleteConflict, copyConflict, keepCopySourceSelected = false, delayedCopyReference = false, changedSelectionAfterOpening = false,
     fiveSlides = false, nestedMoveMenu = false, moveConflict, moveConflictAt = 1, unavailableAfterMoves,
     wrongMoveShortcut = false, focusRequired = false, delayedMoveReference = false, requiresFreshDeck = false,
-    unavailableMoveExport = false, generatedObjectNames = false } = {}) {
+    unavailableMoveExport = false, generatedObjectNames = false, replaceMode } = {}) {
     const stack = ['first', 'second', 'third', 'fourth', 'fifth'].slice(0, singleSlide ? 1 : fiveSlides ? 5 : thirdSlide ? 3 : 2);
     const states = new Map([['first', true], ['second', false], ['third', true]]);
     const backgrounds = new Map([['first', '102030'], ['second', '405060'], ['third', '708090']]);
@@ -3922,9 +3930,32 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     const toggles = [], insertions = [], moves = [], moveCommands = [], submenus = [], exportedOrders = [];
     const deletions = [], copies = [], dismissed = [], focuses = [], freshReadbacks = [], exportRefusals = [];
     const counts = { downloads: 0, menus: 0 };
+    const replacements = [];
+    const fields = { find: '', replacement: '' };
+    let activeField, matchCase = true;
     let selected = 'first', page = 'editor', serial = 0, frameId, seenLabel, marked, oldStates, referencePending;
     let filmstripFocused = false, awaitingReopen = false, refusePendingExport = false;
     const english = locale === 'en';
+    const edit = english ? 'Edit' : 'Правка';
+    const findReplace = english ? 'Find and replace' : 'Найти и заменить';
+    const formControls = [
+      { name: 'find', role: 'textbox', label: english ? 'Find' : 'Найти' },
+      { name: 'replacement', role: 'textbox', label: english ? 'Replace with' : 'Заменить на' },
+      { name: 'case', role: 'checkbox', label: english ? 'Match case' : 'Учитывать регистр' },
+      { name: 'submit', role: 'button', label: english ? 'Replace all' : 'Заменить все' },
+      { name: 'done', role: 'button', label: english ? 'Done' : 'Готово' },
+    ].map((item, index) => ({ ...item, x: index + 10, y: 20 }));
+    const replaceValue = value => {
+      const source = matchCase ? value : value.toLowerCase();
+      const query = matchCase ? fields.find : fields.find.toLowerCase();
+      let output = '', from = 0, count = 0;
+      for (let at = query ? source.indexOf(query) : -1; at !== -1; at = source.indexOf(query, from)) {
+        output += value.slice(from, at) + fields.replacement;
+        from = at + query.length;
+        count++;
+      }
+      return { result: output + value.slice(from), count };
+    };
     const slideMenu = english ? 'Slide' : 'Слайд';
     const newSlide = english ? 'New slide (Ctrl+M)' : 'Новый слайд (Ctrl+M)';
     const movements = [
@@ -3977,10 +4008,20 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           return { ...identity(), frameId, scanLimited: false, nextControlsOffset: null,
             controls: focusRequired ? [{ role: 'rendered-item', label: '', x: 10, y: 20 }] : [] };
         }
+        if (page === 'replace') {
+          const count = [...texts.values(), ...tableTexts.values()].reduce((sum, value) => sum + replaceValue(value).count, 0)
+            + Number(replaceMode === 'wrong-count');
+          return { ...identity(), kind: 'trelio.browser-text/v1', frameId, text: count ? `1 ${english ? 'of' : 'из'} ${count}` : '',
+            controls: formControls.map(({ name, ...item }) => name === 'case' ? { ...item, checked: matchCase } : item),
+            fieldChecks: args.checks?.map(({ id, values }) => ({ id, state: fields[id === 'search' ? 'find' : id] === values[0] ? 'matches' : 'mismatch' })),
+            scanLimited: false, nextOffset: null, nextControlsOffset: null };
+        }
         const move = movements.find(({ caption, label }) => args.controlQuery === caption || args.controlMatch?.labels?.includes(label));
         marked = Boolean(args.controlMatch);
         seenLabel = {
-          editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : args.controlQuery === 'Ctrl+M' ? newSlide : slideMenu,
+          editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : args.controlQuery === 'Ctrl+M' ? newSlide
+            : replaceMode && (args.controlMatch?.id === 'docs-edit-menu' || !args.controlMatch) ? edit : slideMenu,
+          edit: findReplace,
           slide: move ? move.label : nestedMoveMenu && (!focusRequired || filmstripFocused)
             && !args.controlMatch ? moveSubmenu
             : args.controlMatch?.labels?.includes(deleteLabel) ? deleteLabel
@@ -4002,6 +4043,28 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           scanLimited: false, nextControlsOffset: null };
       }
       assert.equal(args.frameId, frameId);
+      if (page === 'replace') {
+        if (operation === 'key') {
+          assert.ok(['Meta+A', 'Control+A', 'Backspace'].includes(args.key));
+          if (args.key === 'Backspace') fields[activeField] = '';
+        } else if (operation === 'type-text') fields[activeField] = args.text;
+        else {
+          assert.equal(operation, 'click');
+          const control = formControls.find(item => item.x === args.x && item.y === args.y);
+          assert.ok(control);
+          if (control.name === 'case') matchCase = !matchCase;
+          else if (control.name === 'done') page = 'editor';
+          else if (control.name === 'submit') {
+            replacements.push({ ...fields });
+            for (const map of [texts, tableTexts]) {
+              for (const [id, value] of map) map.set(id, replaceValue(value).result);
+            }
+            if (replaceMode === 'notes-change') notes.set('second', 'Concurrent change');
+            if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
+          } else activeField = control.name;
+        }
+        return identity();
+      }
       if (operation === 'key') {
         assert.equal(args.key, 'Escape');
         assert.ok(page === 'slide' || page === 'move-submenu');
@@ -4091,7 +4154,9 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           if (badOrder) stack.reverse();
           page = 'editor';
           if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
-        } else if (page === 'editor' && seenLabel === slideMenu) {
+        } else if (page === 'editor' && seenLabel === edit) page = 'edit';
+        else if (page === 'edit' && seenLabel === findReplace) page = 'replace';
+        else if (page === 'editor' && seenLabel === slideMenu) {
           counts.menus++;
           // The live editor acknowledged the marked top-level click without
           // exposing any submenu items. Mutating items still require a mark.
@@ -4167,8 +4232,29 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     }
     host.useBrowser(perform);
     return { stack, toggles, insertions, moves, moveCommands, submenus, exportedOrders, deletions, copies, dismissed,
-      focuses, freshReadbacks, exportRefusals, counts, states };
+      focuses, freshReadbacks, exportRefusals, counts, states, replacements, texts, notes, tableTexts };
   }
+  const replacementRequests = [replaceText('first', 'Phase $1', false), replaceText('Phase $1', 'Done'), replaceText('Table', 'Grid')];
+  const replaceBrowser = fixture({ locale: 'en', replaceMode: 'ordinary', lostReply: true });
+  const replaced = await run({ ...input, requests: replacementRequests });
+  assert.equal(replaced.outcome, 'verified');
+  assert.deepEqual(replaced.replies, replacementRequests.map(() => ({ replaceAllText: { occurrencesChanged: 1 } })));
+  assert.deepEqual(replaceBrowser.stack, ['first', 'second']);
+  assert.equal(replaceBrowser.texts.get('first'), 'Done');
+  assert.equal(replaceBrowser.texts.get('second'), 'Second 📊');
+  assert.equal(replaceBrowser.tableTexts.get('second'), 'Grid cell');
+  assert.equal(replaceBrowser.notes.get('second'), 'Speaker notes');
+  assert.equal(replaceBrowser.replacements.length, 3);
+  const countMismatch = fixture({ replaceMode: 'wrong-count' });
+  const mismatch = await run({ ...input, requests: replacementRequests });
+  assert.equal(mismatch.code, 'EDITORS_TARGET_AMBIGUOUS');
+  assert.equal(mismatch.batch.verified, 0);
+  assert.deepEqual(countMismatch.replacements, []);
+  const changedNotes = fixture({ replaceMode: 'notes-change' });
+  const unknownReplacement = await run({ ...input, requests: replacementRequests });
+  assert.equal(unknownReplacement.code, 'EDITORS_ACTION_UNKNOWN');
+  assert.equal(unknownReplacement.batch.stoppedAt, 1);
+  assert.equal(changedNotes.replacements.length, 1);
   for (const locale of ['ru', 'en']) {
     const browser = fixture({ locale, lostReply: true, delayedPublication: locale === 'ru' });
     assert.deepEqual(await run(), { schemaVersion: 1, state: 'ready', url: presentationUrl, outcome: 'verified',

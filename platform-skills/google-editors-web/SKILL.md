@@ -75,14 +75,14 @@ metadata:
   `text_to_find`/`index_within` с `document_id`/`document_url`: `resolvedRange`
   по DOCX и TXT. Первое совпадение — `instance: 1`, выбор `tab_id` — из `items`.
   Для текста таблицы сверь ячейку через `view: "tables"` по `tab_id`.
-- `read-presentation-structure` по `url`, `slideId` или `slide` читает
+- `read-presentation-structure`: `url`, `slideId` или `slide`.
   `slides`, `outline`, `tables`, `elements`, `notes`, `properties` (фон, пропуск),
   `layout` (имя, тип, заполнители). `includeSlideIds` — ссылки,
   `includePageSize` — EMU, `exportId` — в PPTX.
-  `presentation_id` без маски или `presentation_url` с `fields: null` — страницы с объектами.
-  `presentation_url` — все таблицы. `view: "table-cells"` даёт плоские ячейки
-  и смещение по таблицам. `slide_object_id` — одна страница, `view: "slides"` —
-  её текст и таблицы. Обычно `nextOffset` считает слайды или объекты страницы.
+  `presentation_id` без маски, `presentation_url` с `fields: null` — страницы с объектами.
+  По `presentation_url` — все таблицы. `table-cells` — ячейки, курсор по таблицам.
+  `slide_object_id` — страница, `view: "slides"` — текст и таблицы слайда.
+  `nextOffset` — слайды/объекты.
 - `nextOffset` → `spec.offset` при тех же аргументах. После правок читай заново.
 - Папка или `root` — `list-drive-folder-page {url,limit}`, ссылки — `list-drive-folder {url,top_k?}`.
   `resolve-drive-folder-item {url,name,rowIndex}` даёт ссылку. Для сверки объекта вместо `rowIndex` задай `fileId`.
@@ -131,6 +131,7 @@ metadata:
 
 JSON передавай в `parameters.skillInput`. В `arguments` — команда без
 `--input-stdin`. Пример для `edit` — `["edit","insert-document-text"]`.
+- `batch-update-presentation`: `replaceAllText` всей презентации.
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
   `appendCells`, `updateCells`, `repeatCell` (`bold/italic/underline/strikethrough`),
   `insertDimension`, `appendDimension` (`ROWS`/`COLUMNS`), `addSheet`, `updateSheetProperties` (`title`, `hidden`, закрепление), `updateSpreadsheetProperties.title`,

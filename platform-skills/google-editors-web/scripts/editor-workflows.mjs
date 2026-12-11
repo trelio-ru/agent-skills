@@ -1701,6 +1701,23 @@ function parseSlideMove(request) {
   return { slideObjectIds: request.slideObjectIds, insertionIndex: request.insertionIndex };
 }
 
+function parseSlideTextReplacement(request) {
+  if (!batchRecord(request, ['containsText', 'replaceText', 'pageObjectIds'])
+    || !batchRecord(request.containsText, ['text', 'matchCase', 'searchByRegex'])
+    || !literalText(request.containsText.text, 512) || !literalText(request.replaceText, 512, true)
+    || request.containsText.matchCase != null && typeof request.containsText.matchCase !== 'boolean'
+    || request.containsText.searchByRegex != null && typeof request.containsText.searchByRegex !== 'boolean'
+    || request.pageObjectIds != null && !Array.isArray(request.pageObjectIds)) {
+    throw new EditorFailure('EDITORS_SPEC_INVALID');
+  }
+  // The Slides dialog replaces text in the whole deck. It has no native
+  // page or regex selector whose scope could be attested before dispatch.
+  if (request.pageObjectIds?.length || request.containsText.searchByRegex === true) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_replace_plan');
+  }
+  return { search: request.containsText.text, replacement: request.replaceText, matchCase: request.containsText.matchCase ?? false };
+}
+
 function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, requests,
   image_uris: imageUris, write_control: writeControl, ...extra }, insertionOnly = true) {
   // Keep the original insert command's accepted empty array while the
@@ -1717,13 +1734,22 @@ function parseConnectorSlideBatch({ presentation_id: id, presentation_url: url, 
   const link = editorLink(connectorPresentationSource(reference), 'presentation');
   if (id != null && id !== link.id) throw new EditorFailure('EDITORS_TARGET_INVALID');
   const parseRequest = { createSlide: parseBlankSlideInsert, updateSlideProperties: parseSlideVisibilityUpdate,
-    deleteObject: parseSlideDeletion, duplicateObject: parseSlideDuplication, updateSlidesPosition: parseSlideMove };
+    deleteObject: parseSlideDeletion, duplicateObject: parseSlideDuplication, updateSlidesPosition: parseSlideMove,
+    replaceAllText: parseSlideTextReplacement };
   const supported = insertionOnly ? ['createSlide'] : Object.keys(parseRequest);
   const slideOperations = requests.map(request => {
     if (!batchRecord(request, supported) || Object.keys(request).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const [[kind, input]] = Object.entries(request);
     return { kind, ...parseRequest[kind](input) };
   });
+  if (slideOperations.some(step => step.kind === 'replaceAllText')) {
+    if (slideOperations.some(step => step.kind !== 'replaceAllText')) {
+      // Prepare every replacement against the same whole-deck text before
+      // dispatch. A structural write needs its own ordered-slide plan.
+      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_replace_plan');
+    }
+    return { ...link, slideReplacements: slideOperations };
+  }
   return insertionOnly
     ? { ...link, insertions: slideOperations.map(({ insertionIndex }) => ({ insertionIndex })), requireBlankLayout: true }
     : { ...link, slideOperations };
@@ -2625,7 +2651,9 @@ function visibleEditorTitle(value, kind) {
 
 const findMenu = /^(?:Find and replace|Найти и заменить)(?: [⌘Ctrl].*)?$/u;
 const downloadMenu = /^(?:Download|Скачать)(?: [►▸])?$/u;
-const findOptions = (matchCase, searchByRegex) => [[UI.regex, searchByRegex], [UI.accents, false], [UI.matchCase, matchCase]];
+const findOptions = (kind, matchCase, searchByRegex) => kind === 'presentation'
+  ? [[UI.matchCase, matchCase]]
+  : [[UI.regex, searchByRegex], [UI.accents, false], [UI.matchCase, matchCase]];
 
 function googleSignInPage(frame) {
   // The host can report a perfectly healthy Chromium session on Google's
@@ -2905,7 +2933,7 @@ class Editor {
     await this.click(await this.control(findMenu, 'menuitem', primary));
     // These toggles are potentially remembered by Google, including the
     // live default to ignore accents. Read them again on the final frame.
-    for (const [aliases, expected] of findOptions(matchCase, searchByRegex)) {
+    for (const [aliases, expected] of findOptions(this.spec.kind, matchCase, searchByRegex)) {
       const prefix = aliases[Number(primary === UI.findReplace[1])];
       const toggle = await this.control(label => labelledOption(label, prefix), 'checkbox', prefix);
       if (typeof toggle.item.checked !== 'boolean') throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED');
@@ -2919,7 +2947,7 @@ class Editor {
       !frame.fieldChecks?.some(result => result.id === check.id && result.state === 'matches'))) {
       throw new EditorFailure('EDITORS_FIND_UNVERIFIED');
     }
-    if (!findOptions(matchCase, searchByRegex).every(([aliases, expected]) => {
+    if (!findOptions(this.spec.kind, matchCase, searchByRegex).every(([aliases, expected]) => {
       const matching = frame.controls.filter(item => item.role === 'checkbox' && aliases.some(prefix => labelledOption(item.label, prefix)));
       return matching.length === 1 && matching[0].checked === expected;
     })) throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED');
@@ -10499,6 +10527,111 @@ async function createBatchSlide(editor, before, position, orderedItems) {
   }
 }
 
+function planSlideTextReplacement(slides, step) {
+  const search = literalUnicodeCasePattern(step.search);
+  const exact = step.matchCase ? new RegExp(search.source, 'gu') : null;
+  let count = 0, growth = 0;
+  const replace = text => {
+    if (text === undefined) return text;
+    const planned = exact ? planDocumentPatternReplacement(text, exact, step.replacement)
+      : planCaselessDocumentReplacement(text, step);
+    count += planned.count;
+    growth += Math.max(0, Buffer.byteLength(planned.expected) - Buffer.byteLength(text));
+    // Replacing a short term across many shapes can allocate much more
+    // than reading the deck. Bound the text added by each simulated step.
+    if (growth > MAX_TEXT_EXPORT_BYTES) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', 'slide_replace_plan');
+    return planned.expected;
+  };
+  // Match within a shape or table cell. Joining a slide into one string
+  // would invent matches across elements and lose their original positions.
+  const expected = slides.map(slide => ({
+    ...slide,
+    elements: slide.elements.map(element => element.text === undefined ? element : { ...element, text: replace(element.text) }),
+    tables: slide.tables.map(table => ({
+      ...table, rows: table.rows.map(row => row.map(cell => ({ ...cell, text: replace(cell.text) }))),
+    })),
+  }));
+  return { expected, count };
+}
+
+async function applySlideTextReplacement(editor, step, count, changed, readSnapshot, snapshot, expected) {
+  editor.stage = 'slide_replace_dialog';
+  await editor.openFindDialog(step.matchCase);
+  const search = await editor.setField(UI.find, step.search, 'search');
+  const replacement = await editor.setField(UI.replacement, step.replacement, 'replacement');
+  const current = await editor.count([search, replacement], step.matchCase);
+  if (current.count !== count || !changed) {
+    await editor.closeFindDialog();
+    if (current.count !== count) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', editor.stage);
+    return snapshot;
+  }
+  const buttons = current.frame.controls.filter(item => item.role === 'button' && UI.replaceAll.includes(item.label));
+  if (current.frame.nextControlsOffset !== null || buttons.length !== 1) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  // A lost click reply is followed only by read-back. Another Replace all
+  // could also match text from the first replacement.
+  try { await editor.click({ frame: current.frame, item: buttons[0] }); }
+  catch { /* Reconcile the original dispatch below. */ }
+  try {
+    await editor.closeFindDialog();
+    for (const wait of [0, 250, 750, 1500]) {
+      if (wait) await delay(wait);
+      const after = await readSnapshot();
+      if (!sameSlideStack(after.order, snapshot.order)) break;
+      if (isDeepStrictEqual(after.copies, expected)) return after;
+      // Only an unchanged export can be lagging behind autosave.
+      if (!isDeepStrictEqual(after.copies, snapshot.copies)) break;
+    }
+    throw new EditorFailure('EDITORS_READBACK_MISMATCH', editor.stage);
+  } catch (error) {
+    throw new EditorFailure('EDITORS_ACTION_UNKNOWN', editor.stage, 'unknown', error?.browser);
+  }
+}
+
+async function replacePresentationText(editor, spec, orderedItems) {
+  const readSnapshot = async () => {
+    const order = await readVerifiedSlideOrder(editor, orderedItems);
+    editor.stage = 'slide_replace_readback';
+    return readSlideBatchSnapshot(editor, order, orderedItems, { copies: true });
+  };
+  let snapshot = await readSnapshot();
+  const steps = [];
+  const replies = [];
+  const operations = spec.slideReplacements;
+  const batch = { requested: operations.length, verified: 0, steps };
+  const stopped = (error, index) => {
+    const cause = error instanceof EditorFailure ? error : new EditorFailure('EDITORS_RUNTIME_FAILED', editor.stage);
+    return Object.assign(new EditorFailure(cause.code, cause.stage ?? editor.stage,
+      cause.outcome === 'not_dispatched' && steps.some(step => step.changed) ? 'partial' : cause.outcome, cause.browser),
+    { batch: { ...batch, stoppedAt: index + 1, stepOutcome: cause.outcome }, reference: spec.url });
+  };
+  // Later requests may search for text written by earlier requests.
+  let planned = snapshot.copies;
+  for (const [index, step] of operations.entries()) {
+    editor.stage = 'slide_replace_plan';
+    try { planned = planSlideTextReplacement(planned, step).expected; }
+    catch (error) { throw stopped(error, index); }
+  }
+  for (const [index, step] of operations.entries()) {
+    try {
+      editor.stage = 'slide_replace_plan';
+      const { count, expected } = planSlideTextReplacement(snapshot.copies, step);
+      const changed = !isDeepStrictEqual(expected, snapshot.copies);
+      if (count > 0) {
+        snapshot = await applySlideTextReplacement(editor, step, count, changed, readSnapshot, snapshot, expected);
+      }
+      replies.push({ replaceAllText: { occurrencesChanged: changed ? count : 0 } });
+      steps.push({ kind: step.kind, changed });
+      batch.verified++;
+    } catch (error) {
+      throw stopped(error, index);
+    }
+  }
+  return { url: spec.url, presentation_url: spec.url, presentationId: spec.id, outcome: 'verified', replies, batch,
+    verification: 'native_slide_order_and_pptx_text_readback' };
+}
+
 async function updatePresentationBatch(editor, spec, orderedItems, labelledButton) {
   const order = await readVerifiedSlideOrder(editor, orderedItems);
   const { slideOperations } = spec;
@@ -11801,6 +11934,7 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'batch-update-presentation') {
     await editor.openExactEditor(true);
+    if (spec.slideReplacements) return replacePresentationText(editor, spec, orderedItemsEnabled);
     return updatePresentationBatch(editor, spec, orderedItemsEnabled, labelledButton);
   }
   if (name === 'insert-presentation-slides') {
