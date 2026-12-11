@@ -162,6 +162,13 @@ DOM и чтение буфера обмена запрещены.
 При `EDITORS_ACTION_UNKNOWN` переоткрой только для сверки, укажи непроверенное.
 `close` — только своя сессия. `disconnect` — по прямой команде.
 
+Если `includeTabIds` отклонён до чтения, сверь ID вкладок по раскрытой
+панели и адресам. Читай таблицы по каждой нужной вкладке через
+`read-document-structure` с `document_id`, `tab_id` и `view: "tables"`.
+Подтверди `tabId` и `url` ответа. Передавай `nextOffset` до `null`
+в пределах той же вкладки. Для сверки текста и структуры используй
+общее чтение, сохраняя привязки из отдельных ответов.
+
 `replace-document-text-batch`: `{url, tabId, replacements:[{search,replacement}]}`.
 Форма коннектора принимает `document_id`/`document_url`
 и `requests:[{replaceAllText:{containsText:{text,matchCase:true},replaceText,tabsCriteria?}}]`.
