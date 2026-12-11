@@ -3859,6 +3859,56 @@ test('Drive collection pages bind the query and preserve separate links for equa
   assert.equal(clicks, 2, 'a stale page or cursor never selects a row');
 });
 
+test('Recent and ordinary Drive search copy five links by default and distinguish opened from modified', async () => {
+  const ids = Array.from({ length: 6 }, (_, index) => `collection_sheet_0${index + 1}`);
+  let pageUrl, selected;
+  const copied = [];
+  const perform = async (operation, args) => {
+    if (operation === 'navigate') {
+      pageUrl = args.url;
+      selected = 0;
+    } else if (operation === 'click') selected = args.x;
+    else if (operation === 'capture-copy-link') {
+      copied.push(ids[selected - 1]);
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private',
+        url: `https://docs.google.com/spreadsheets/d/${copied.at(-1)}/edit` };
+    } else assert.equal(operation, 'read-text');
+    const rows = ['rows', 'row-details'].includes(args.controlView);
+    // In Recent the clock can lack a column heading. A search result for
+    // the same ID can expose an explicit modification date instead.
+    const recent = new URL(pageUrl).pathname === '/drive/recent';
+    const controls = rows ? ids.map((_, index) => ({
+      role: 'row', label: `File ${index}`, rowIndex: index + 1, selected: selected === index + 1, x: index + 1, y: 30,
+      ...(args.controlView === 'row-details' && { cells: recent
+        ? [{ label: '', value: '06:54' }, { label: 'Открыто', value: '11 дек.' }]
+        : [{ label: 'Дата изменения', value: '8 дек.' }] }),
+    })) : [{ role: 'button', label: 'Hide details', x: 70, y: 10 }, { role: 'button', label: 'Copy link', x: 90, y: 10 }];
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', frameId: 'native',
+      pageVerified: args.expectedPageUrl === pageUrl, pageUrl, controls, text: '', scanLimited: false, nextControlsOffset: null,
+      ...(rows && { rowViewport: { top: 0, remaining: 0, rowCount: ids.length, height: 240 } }) };
+  };
+  for (const [command, options, properties] of [
+    ['recent-drive-files', {}, { openedDisplay: '11 дек.' }],
+    ['search-drive', { query: 'File' }, { modifiedDisplay: '8 дек.' }],
+  ]) {
+    const run = extra => executeWorkflow(command, parser(command, { ...options, includeDetails: true, ...extra }), perform);
+    copied.length = 0;
+    const first = await run({});
+    assert.deepEqual(copied, ids.slice(0, 5));
+    assert.deepEqual(first.items.map(item => item.id), copied);
+    assert.deepEqual(first.items[0].properties, properties);
+    assert.ok(first.nextCursor);
+    const last = await run({ cursor: first.nextCursor });
+    assert.deepEqual(last.items.map(item => item.id), ids.slice(5));
+    assert.deepEqual(copied, ids);
+    assert.equal(last.nextCursor, null);
+    assert.deepEqual((await run({ limit: 6 })).items.map(item => item.id), ids);
+  }
+  const connector = await executeWorkflow('search-drive', parser('search-drive', { query: 'File', page_token: null }), perform);
+  assert.deepEqual(connector.items.map(item => item.id), ids);
+  assert.equal(connector.next_page_token, null);
+});
+
 test('the materialized Drive connector search translates supported filters and preserves sparse native pages', async t => {
   const command = 'search-drive';
   const directory = await mkdtemp(join(tmpdir(), 'search-connector-cli-'));

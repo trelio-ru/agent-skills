@@ -11446,7 +11446,11 @@ export async function executeWorkflow(name, spec, perform, {
     return readDriveSearchPage(editor, opened, spec, internalDriveText);
   }
   if (name === 'list-drive-folder-page' || driveCollectionCommands.includes(name) || spec.collection) {
-    return driveOrderedPage(editor, opened, spec);
+    // Each link requires its own selection and Copy link in Chromium.
+    // The short interactive page belongs to Search and Recent only. Folder
+    // listings, internal lookups and connector pages keep their own limits.
+    const interactive = driveCollectionCommands.includes(name) && !spec.connectorPage;
+    return driveOrderedPage(editor, opened, interactive ? { limit: 5, ...spec } : spec);
   }
   if (driveRowCommands.includes(name)) return driveFolderRows(editor, opened, spec, name === 'resolve-drive-folder-item');
   if (name === 'import-office-file') return importOfficeFile(editor, opened, spec);
