@@ -1088,6 +1088,48 @@ SHA-256. Собранный пакет прочитал структуру че�
 Это проход на публичном документе в выбранной сессии. Доступ к закрытым
 файлам после повторного запроса входа остался открытой проверкой.
 
+### Названия и родители вкладок Google Документов
+
+12 декабря 2026 года в защищённом Chromium открыли
+[Text and Device Toolkit](https://docs.google.com/document/d/1T1dwa1quJ_NmiRtfmTAdoty_tubCUjCm8v9NK_F17u4/edit).
+`show-document-tabs` подтвердил открытую панель. После закрытия подсказки Google версия
+1.4.2 прочитала 17 ID в режиме `all` по маске
+`documentId,title,tabs(tabProperties(tabId))`.
+
+Агент выбрал каждую вкладку по свежему снимку панели. Новый адрес
+`documentReference` подтвердил тот же файл и ожидаемый `tab` для всех
+17 названий. При сворачивании «Literary Texts» исчезли пять дочерних
+вкладок, при сворачивании «Non-Literary Texts» исчезли ещё девять.
+На снимке остались три корневые вкладки. После восстановления обеих веток
+`get-document` повторил те же 17 ID в том же порядке, а новый адрес
+подтвердил исходную вкладку «Cover».
+
+| Вкладка | Нативный ID | Родитель |
+| --- | --- | --- |
+| Cover | `t.oo199qlvwvbq` | Корневая |
+| Literary Texts | `t.3hhx2n11z3ij` | Корневая |
+| Drama | `t.8y6ongf7os45` | `t.3hhx2n11z3ij` |
+| Graphic Novel | `t.ohxr1s51uw8q` | `t.3hhx2n11z3ij` |
+| Poetry | `t.a5df168jsn1u` | `t.3hhx2n11z3ij` |
+| Prose Non-Fiction | `t.yiblahuavm77` | `t.3hhx2n11z3ij` |
+| Prose Fiction | `t.v91wv2bjd2ib` | `t.3hhx2n11z3ij` |
+| Non-Literary Texts | `t.48cz03o57i67` | Корневая |
+| Advertisements | `t.izra8oqpi3na` | `t.48cz03o57i67` |
+| Digital Media | `t.hzouzdqyhr3y` | `t.48cz03o57i67` |
+| Film & Broadcast Media | `t.rchnp8fb2yhv` | `t.48cz03o57i67` |
+| Informational Texts | `t.akp7hviaheww` | `t.48cz03o57i67` |
+| Journalism | `t.6rohty3a8exx` | `t.48cz03o57i67` |
+| Opinion Columns | `t.qqoa6xomysqz` | `t.48cz03o57i67` |
+| Personal Writing | `t.atcs9l68l3ws` | `t.48cz03o57i67` |
+| Speeches | `t.dtksonyzui81` | `t.48cz03o57i67` |
+| Visual Media | `t.rt94yz3k0lsd` | `t.48cz03o57i67` |
+
+На другом [публичном Google Документе](https://docs.google.com/document/d/1bDqMHjLc4GCYtf2yGNHgjkDqQJ6zrRVuCZohJdKkWWc/edit?tab=t.0)
+чтение `paragraphStyle` вернуло `EDITORS_UI_UNSUPPORTED` на этапе
+`drive_properties`. Снимок точного файла в просмотрщике Диска показал
+отключённую команду «Свойства». Результат проверки типа файла и стилей
+в этом режиме остаётся неизвестным.
+
 ## TSV первого листа
 
 Пакет из `ec4524cb` открыл синтетическую книгу на втором листе и скачал
