@@ -510,6 +510,20 @@ function sheetLiteralValue(value) {
 
 const sheetErrorLabels = new Set(['#ERROR!', '#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A']);
 
+const sheetHyperlinkCall = /^\s*=\s*HYPERLINK\s*\(\s*(?:"((?:[^"]|"")*)"|(\$?[A-Z]{1,3}\$?[1-9]\d{0,7}))\s*(?:,\s*(?:"(?:[^"]|"")*"|\$?[A-Z]{1,3}\$?[1-9]\d{0,7})\s*)?\)\s*$/iu;
+
+function formulaHyperlink(expression, readReferencedText) {
+  const match = sheetHyperlinkCall.exec(expression ?? '');
+  if (!match) return undefined;
+  const [, literal, reference] = match;
+  const target = literal === undefined
+    ? readReferencedText(reference.replaceAll('$', '').toUpperCase())
+    : literal.replaceAll('""', '"');
+  // Keep the address stored by Google. Resolving relative links or
+  // evaluating a computed address would require evidence from the editor.
+  if (target && /^https?:\/\/[^/]/iu.test(target) && !/[\s\\]/u.test(target) && URL.canParse(target)) return { target };
+}
+
 function maskedCellObject(value, paths, prefix) {
   // Walk only the data actually present in this cell. A numeric selection
   // skips string literals and an empty subtree must not create a page item.
@@ -915,6 +929,7 @@ function* sheetCells(read, part, worksheet, range, {
   }
   const includeNotes = annotationFields ? annotationFields.has('note') : includeAnnotations;
   const includeHyperlinks = annotationFields ? annotationFields.has('hyperlink') : includeAnnotations;
+  const includeFormulaHyperlinks = annotationFields?.has('hyperlink');
   const includeCellValidation = annotationFields?.has('dataValidation');
   const annotations = includeNotes || includeHyperlinks
     ? worksheetCellAnnotations(read, part, worksheet, bounds, { includeNotes, includeHyperlinks })
@@ -972,11 +987,35 @@ function* sheetCells(read, part, worksheet, range, {
   const seen = new Set();
   const rows = first(worksheet.inner, 'sheetData')?.inner ?? '';
   const readFormula = worksheetFormulaReader(rows);
-  // An annotation-only mask can use comments and hyperlink relationships
-  // directly, including addresses with no worksheet cell record.
-  const includeCellRecords = includeValues || includeEffective || includeDisplay || includeEnteredFormat || includeEffectiveFormat;
+  // A hyperlink mask also needs cell records because Google stores a
+  // HYPERLINK formula without a separate XLSX hyperlink relationship.
+  const includeCellRecords = includeValues || includeEffective || includeDisplay || includeEnteredFormat
+    || includeEffectiveFormat || includeFormulaHyperlinks;
+  const sheetRows = includeCellRecords ? nodes(rows, 'row') : [];
+  let rowsByIndex;
+  const referencedRows = new Map();
+  function readReferencedText(address) {
+    const rowIndex = Number(address.replace(/^[A-Z]+/u, ''));
+    // The address can be outside the projected rectangle. Read it only
+    // within the same worksheet and memoize rows shared by several links.
+    rowsByIndex ??= Map.groupBy(sheetRows, row => integer(row.attributes.r));
+    if (!referencedRows.has(rowIndex)) {
+      const candidates = rowsByIndex.get(rowIndex) ?? [];
+      if (candidates.length > 1) invalid();
+      referencedRows.set(rowIndex, Map.groupBy(nodes(candidates[0]?.inner ?? '', 'c'), node => node.attributes.r));
+    }
+    const matches = referencedRows.get(rowIndex).get(address) ?? [];
+    if (matches.length > 1) invalid();
+    const source = matches[0];
+    if (!source) return undefined;
+    const type = source.attributes.t;
+    if (type === 'inlineStr') return flatText(first(source.inner, 'is')?.inner ?? '', 't', {});
+    const raw = first(source.inner, 'v');
+    if (type === 's' && raw?.inner) return sharedString(integer(textOf(raw)));
+    if (type === 'str' && raw?.inner) return textOf(raw);
+  }
   const followers = cellFields && includeCellRecords ? arrayFormulaFollowers(rows, bounds) : undefined;
-  for (const row of includeCellRecords ? nodes(rows, 'row') : []) {
+  for (const row of sheetRows) {
     const rowIndex = integer(row.attributes.r);
     if (rowIndex && (rowIndex < bounds.startRow || rowIndex > bounds.endRow)) continue;
     const rowStyle = columnStyles && ['1', 'true'].includes(row.attributes.customFormat)
@@ -994,13 +1033,24 @@ function* sheetCells(read, part, worksheet, range, {
       const entry = { cell: address, ...annotations?.get(address) };
       annotations?.delete(address);
       const needsValue = includeEffective || includeValues && !follower;
-      const raw = needsValue || includeDisplay ? first(cell.inner, 'v') : undefined;
       const type = cell.attributes.t ?? 'n';
+      const readFormulaLink = includeFormulaHyperlinks && formula && !entry.hyperlink && type === 'str';
+      const raw = needsValue || includeDisplay || readFormulaLink ? first(cell.inner, 'v') : undefined;
       if (includeDisplay && (formula || follower || raw?.inner || type === 'str' && raw || first(cell.inner, 'is'))) {
         entry.hasDisplayedValue = true;
       }
       if (includeEffective && (formula || follower)) entry.calculated = true;
-      if (includeValues && formula) entry.formula = readFormula(startColumn, startRow, formula.attributes, textOf(formula));
+      // The text cache confirms that Sheets evaluated the formula. Exclude
+      // an error cached as a string before inferring a clickable target.
+      const linkHasValue = readFormulaLink && raw && !sheetErrorLabels.has(textOf(raw));
+      const expression = formula && (includeValues || linkHasValue)
+        ? readFormula(startColumn, startRow, formula.attributes, textOf(formula))
+        : undefined;
+      if (includeValues && formula) entry.formula = expression;
+      if (linkHasValue) {
+        const hyperlink = formulaHyperlink(expression, readReferencedText);
+        if (hyperlink) entry.hyperlink = hyperlink;
+      }
       if (needsValue) {
         // An Office date exported as ISO text cannot establish the Sheets
         // numeric date serial. Standard numeric date caches take the n path.
@@ -1028,9 +1078,9 @@ function* sheetCells(read, part, worksheet, range, {
         // Google can serialize an actual formula error as an XLSX string
         // cache. A direct formula string literal proves the other case.
         // Numeric masks and CSV display do not assert this value is a string.
-        const expression = includeValues ? entry.formula
+        const effectiveExpression = expression !== undefined ? expression
           : formula && readFormula(startColumn, startRow, formula.attributes, textOf(formula));
-        if (expression?.slice(1).trim() !== '"' + entry.value + '"') throw Error('EDITORS_EXPORT_UNVERIFIED');
+        if (effectiveExpression?.slice(1).trim() !== '"' + entry.value + '"') throw Error('EDITORS_EXPORT_UNVERIFIED');
       }
       if (includeEffectiveFormat || cell.attributes.s !== undefined && (includeEnteredFormat || !cellFields)) {
         const index = cell.attributes.s === undefined ? undefined : integer(cell.attributes.s, -1);

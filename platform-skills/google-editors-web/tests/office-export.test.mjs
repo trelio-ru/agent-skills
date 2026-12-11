@@ -5636,6 +5636,49 @@ test('structured XLSX reads preserve physical positions, merged cells and native
   ]);
 });
 
+test('Sheets hyperlink masks recover literal and shared-formula links within the same worksheet', () => {
+  const formula = (address, expression, cache = 'Link', attributes = '') =>
+    '<c r="' + address + '" t="str"><f' + attributes + '>' + expression + '</f><v>' + cache + '</v></c>';
+  const book = refValue => fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Links" r:id="main"/><sheet name="Neighbor" r:id="other"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="main" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/>'
+      + '<Relationship Id="other" Type="ooxml/worksheet" Target="worksheets/sheet2.xml"/></Relationships>',
+    'xl/sharedStrings.xml': '<sst><si><t>' + refValue + '</t></si></sst>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData>'
+      + '<row r="2"><c r="B2" t="s"><v>0</v></c>'
+      + formula('C2', 'HYPERLINK($B2, A2)', 'First', ' t="shared" ref="C2:C3" si="1"')
+      + formula('E2', 'HYPERLINK("https://example.test/guide?a=1&amp;b=2", "Read ""this""")', 'Read "this"')
+      + '</row><row r="3"><c r="B3" t="inlineStr"><is><t>https://example.test/next</t></is></c>'
+      + formula('C3', '', 'Second', ' t="shared" si="1"')
+      + formula('E3', 'HYPERLINK("https://example.test/override")')
+      + '</row><row r="4">'
+      + formula('C4', 'HYPERLINK("https://example.test/bad-label", #REF!)', '#REF!')
+      + formula('D4', 'HYPERLINK("https://example.test/missing")', '#REF!')
+      + formula('E4', 'HYPERLINK("https://example.test/" &amp; B3)')
+      + formula('F4', 'HYPERLINK("file:///local")')
+      + formula('G4', 'HYPERLINK("https://example.test/not-a-link") &amp; LEFT(A2,1)')
+      + '</row></sheetData><hyperlinks><hyperlink ref="E3" r:id="external"/></hyperlinks></worksheet>',
+    'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships><Relationship Id="external" Type="ooxml/hyperlink"'
+      + ' Target="https://example.test/original-relationship" TargetMode="External"/></Relationships>',
+    'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="B2" t="inlineStr">'
+      + '<is><t>https://example.test/different-tab</t></is></c></row></sheetData></worksheet>',
+  });
+  const ranges = [{ sheet: 'Links', range: 'C2:G4' }];
+  const links = cellFields => ({ cellFields: new Set(cellFields.split(',')) });
+  const result = (refValue, cellFields = 'hyperlink') => [...exportedSheetCellRanges(book(refValue), ranges, links(cellFields))];
+  const item = (cell, hyperlink) => ({ rangeIndex: 1, sheet: 'Links', range: 'C2:G4', cell, hyperlink });
+  const source = 'https://example.test/first';
+  assert.deepEqual(result(source), [
+    item('C2', source), item('E2', 'https://example.test/guide?a=1&b=2'),
+    item('C3', 'https://example.test/next'), item('E3', 'https://example.test/original-relationship'),
+  ]);
+  assert.deepEqual(result(source, 'hyperlink,userEnteredValue').find(cell => cell.cell === 'C3'), {
+    ...item('C3', 'https://example.test/next'), userEnteredValue: { formulaValue: '=HYPERLINK($B3, A3)' },
+  });
+  assert.equal(result('https://example.test/changed')[0].hyperlink, 'https://example.test/changed');
+  assert.equal([...exportedSheetCells(book(source), 'Links', 'C2', { includeAnnotations: true })][0].hyperlink, undefined);
+});
+
 test('XLSX annotation reads bind relationships to the selected sheet and include empty cells', async t => {
   const files = {
     'xl/workbook.xml': '<workbook><sheets><sheet name="Other" r:id="other"/><sheet name="Notes" r:id="notes"/></sheets></workbook>',
