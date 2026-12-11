@@ -5,7 +5,7 @@ import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocu
   exportedDocumentStructure, exportedDocumentTextRuns,
   exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize,
   exportedPresentationSlideCount, exportedPresentationStructure,
-  exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideCopyEvidenceInOrder, exportedSlidePage,
+  exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideCopyEvidenceInOrder, exportedPresentationPages,
   exportedSlidePropertiesInOrder, exportedSlideSkipStates,
   exportedSheetCells, exportedSheetCellRanges, exportedWorkbookMetadata,
   exportedWorkbookCharts, exportedWorkbookFormatRules, exportedWorkbookNamedRanges, exportedWorkbookTabOrder } from './office-structures.mjs';
@@ -340,6 +340,13 @@ function parseConnectorPresentation({ presentation_id: id, presentation_url: url
   const reference = url ?? id;
   if (reference == null) throw new EditorFailure('EDITORS_TARGET_INVALID');
   const source = connectorPresentationSource(reference);
+  // A URL by itself also names the tables command. The caller can select
+  // the whole presentation explicitly with fields: null for that input.
+  if (fields == null) {
+    const deck = exactPresentationDeck(source, 'pages', offset);
+    if (id != null && id !== deck.id) throw new EditorFailure('EDITORS_TARGET_INVALID');
+    return deck;
+  }
   const presentationFields = parsePresentationFields(fields);
   const includeSlideIds = presentationFields.some(field => field.startsWith('slides.'));
   if (offset !== undefined && !includeSlideIds) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -363,12 +370,13 @@ const presentationReadViews = ['slides', 'outline', 'tables', 'elements', 'notes
 
 function parseConnectorSlide(spec) {
   const { presentation_id: presentationId, presentation_url: presentationUrl, slide_object_id: slideId,
-    view = 'slides', offset, ...extra } = spec;
-  if (Object.keys(extra).length || !presentationReadViews.includes(view) && view !== 'page'
+    view, offset, ...extra } = spec;
+  if (Object.keys(extra).length || view !== undefined && !presentationReadViews.includes(view) && view !== 'page'
     || offset !== undefined && !batchIndex(offset)) throw new EditorFailure('EDITORS_SPEC_INVALID');
   // The direct PPTX reader verifies the active slide, not a local slide
   // position or an identifier assigned to an object inside the archive.
-  return { ...connectorSlideTarget(presentationId, presentationUrl, slideId), slideId, view, ...(offset === undefined ? {} : { offset }) };
+  return { ...connectorSlideTarget(presentationId, presentationUrl, slideId), slideId,
+    view: view ?? 'pages', ...(offset === undefined ? {} : { offset }) };
 }
 
 const slideThumbnailPixels = { SMALL: 200, MEDIUM: 800, LARGE: 1600 };
@@ -10442,8 +10450,10 @@ function projectConnectorSlideBackground(background, selected, stage) {
 }
 
 async function readPresentationStructure(editor, spec, orderedItems, filmstripScroll, opened) {
-  const textTitle = spec.view === 'text' ? confirmedPresentationTitle(editor, opened) : undefined;
-  const representation = { representation: 'pptx_export', ...(['elements', 'tables', 'page'].includes(spec.view) && { coordinateUnit: 'emu' }) };
+  const deckTitle = spec.view === 'text' || spec.view === 'pages' && spec.slideId === undefined
+    ? confirmedPresentationTitle(editor, opened) : undefined;
+  const representation = { representation: 'pptx_export',
+    ...(['elements', 'tables', 'page', 'pages'].includes(spec.view) && { coordinateUnit: 'emu' }) };
   const resultPage = (archive, items) => ({
     ...representation,
     ...pageExport(items, spec.offset),
@@ -10462,13 +10472,34 @@ async function readPresentationStructure(editor, spec, orderedItems, filmstripSc
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   const position = spec.slideId === undefined ? spec.slide : activePosition;
-  if (spec.view === 'page') {
-    const { isSkipped, background, pageSize, elements } = exportedSlidePage(archive, activePosition, order.total);
-    // Native Page identity comes from the signed filmstrip. The elements'
-    // IDs and their local geometry describe the Office export only.
-    return { ...representation, ...pageExport(elements, spec.offset), objectId: order.selectedId, pageType: 'SLIDE',
-      url: `${spec.url}#slide=id.${order.selectedId}`, slide: activePosition,
-      ...(isSkipped !== null && { slideProperties: { isSkipped } }), pageSize, exportedBackground: background };
+  if (spec.view === 'page' || spec.view === 'pages') {
+    const { pageSize, pageAt } = exportedPresentationPages(archive, order.total);
+    function page(position) {
+      const objectId = slideIds[position - 1];
+      const { isSkipped, background, elements } = pageAt(position, { includeTables: spec.view === 'pages' });
+      // Only a slide has a native ID. Geometry, table contents and group
+      // references are scoped to this PPTX. Keep the background's source
+      // explicit so a master fill cannot be mistaken for a slide override.
+      return { objectId, pageType: 'SLIDE', url: `${spec.url}#slide=id.${objectId}`, slide: position,
+        ...(isSkipped !== null && { slideProperties: { isSkipped } }), exportedBackground: background, elements };
+    }
+    if (spec.slideId !== undefined) {
+      const { elements, ...slide } = page(activePosition);
+      const { items, nextOffset } = pageExport(elements, spec.offset);
+      return { ...representation, ...slide, pageSize, nextOffset,
+        ...(spec.view === 'page' ? { items } : { pageElements: items }) };
+    }
+    // Deck offsets count complete slides. For a single slide they count
+    // elements, so an oversized deck page can be read by its native ID.
+    function* pages() {
+      for (let index = spec.offset ?? 0; index < order.total; index++) {
+        const { elements, ...slide } = page(index + 1);
+        yield { ...slide, pageElements: [...elements] };
+      }
+    }
+    const { items: slides, nextOffset } = pageExport(pages());
+    return { ...representation, presentationId: spec.id, presentation_url: spec.url, title: deckTitle, pageSize, slides,
+      nextOffset: nextOffset === null ? null : (spec.offset ?? 0) + nextOffset };
   }
   const items = exportedPresentationStructure(archive, position, spec.view, order.total);
   if (spec.view === 'text') {
@@ -10480,7 +10511,7 @@ async function readPresentationStructure(editor, spec, orderedItems, filmstripSc
       }
     }
     const { items: slides, nextOffset } = pageExport(slideTexts(), spec.offset);
-    return { ...representation, presentationId: spec.id, presentation_url: spec.url, title: textTitle, slides, nextOffset };
+    return { ...representation, presentationId: spec.id, presentation_url: spec.url, title: deckTitle, slides, nextOffset };
   }
   function* withGoogleIds() {
     for (const item of items) {

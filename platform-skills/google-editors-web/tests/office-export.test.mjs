@@ -4493,7 +4493,7 @@ test('native slide links map to PPTX positions only while the browser order is u
   assert.throws(() => parse({ url, includePageSize: 'true' }), /EDITORS_SPEC_INVALID/u);
   const connector = { presentation_id: 'synthetic_deck_1234', slide_object_id: 'second' };
   assert.deepEqual(parse(connector), { kind: 'presentation', id: connector.presentation_id, url: presentationUrl,
-    navigationUrl: url, slideReference: url, slideId: 'second', view: 'slides' });
+    navigationUrl: url, slideReference: url, slideId: 'second', view: 'pages' });
   assert.deepEqual(parse({ presentation_url: connector.presentation_id, slide_object_id: 'second' }), parse(connector));
   const sharedLink = `${presentationUrl}?resourcekey=0-shared#slide=id.second`;
   assert.deepEqual(parse({ ...connector, presentation_url: sharedLink }), { ...parse(connector), navigationUrl: sharedLink });
@@ -4512,7 +4512,7 @@ test('native slide links map to PPTX positions only while the browser order is u
   assert.equal(parse({ ...connector, view: 'elements' }).view, 'elements');
   let page = 'editor', downloads = 0, miscount = false, orderedFault;
   const orderedOffsets = [];
-  const identity = { state: 'ready', sessionId: 'slide-identity', documentReference: url };
+  const identity = { state: 'ready', sessionId: 'slide-identity', documentReference: url, title: 'Test deck – Google Slides' };
   async function perform(operation, args) {
     if (operation === 'navigate') {
       assert.ok([url, presentationUrl].includes(args.url));
@@ -4656,7 +4656,45 @@ test('native slide links map to PPTX positions only while the browser order is u
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: adapter.href,
   });
   await rewriteFixture();
-  assert.deepEqual(await connectorCall(connector), {
+  const callsBeforePage = downloads;
+  const single = await connectorCall(connector);
+  assert.equal(downloads - callsBeforePage, 1);
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+  assert.equal(single.state, 'ready');
+  assert.equal(single.objectId, connector.slide_object_id);
+  assert.equal(single.pageType, 'SLIDE');
+  assert.equal(single.url, url);
+  assert.deepEqual(single.slideProperties, { isSkipped: true });
+  assert.deepEqual(single.exportedBackground, background);
+  assert.deepEqual(single.pageElements.map(item => item.exportId), ['2', '3', '4', '5', '6']);
+  assert.equal(single.pageElements[0].text, 'Body comes first');
+  assert.equal(single.pageElements[4].parentExportId, '5');
+  for (const index of [2, 4]) {
+    assert.deepEqual(single.pageElements[index].table, { rows: tableRows, columnWidths: [40, 50], rowHeights: [20, 30] });
+  }
+  assert.equal(single.nextOffset, null);
+  await rewriteFixture();
+  const part = await connectorCall({ presentation_url: url, slide_object_id: 'second', offset: 3 });
+  assert.deepEqual(part, { ...single, pageElements: single.pageElements.slice(3) });
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+  await rewriteFixture();
+  const beforeDeck = downloads;
+  const deck = await connectorCall({ presentation_id: connector.presentation_id });
+  assert.equal(downloads - beforeDeck, 1);
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+  assert.equal(deck.presentationId, connector.presentation_id);
+  assert.equal(deck.title, 'Test deck');
+  assert.deepEqual(deck.pageSize, single.pageSize);
+  assert.equal(deck.nextOffset, null);
+  assert.deepEqual(deck.slides.map(item => item.objectId), ['p', 'second']);
+  assert.deepEqual(deck.slides[0].pageElements, []);
+  const { schemaVersion, state, representation, coordinateUnit, pageSize, nextOffset, ...second } = single;
+  assert.deepEqual(deck.slides[1], second);
+  await rewriteFixture();
+  assert.deepEqual(await connectorCall({ presentation_url: url, fields: null, offset: 1 }), { ...deck, slides: [second] });
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+  await rewriteFixture();
+  assert.deepEqual(await connectorCall({ ...connector, view: 'slides' }), {
     schemaVersion: 1, state: 'ready', representation: 'pptx_export', nextOffset: null,
     items: [{ slide: 2, slideId: 'second', url, title: 'Second', text: 'Body comes first\nSecond\nMerged\nMerged',
       tables: [{ rows: tableRows }, { rows: tableRows }] }],
@@ -4667,7 +4705,12 @@ test('native slide links map to PPTX positions only while the browser order is u
   const changing = await connectorCall({ presentation_url: url, slide_object_id: 'second' });
   assert.equal(changing.code, 'EDITORS_EXPORT_UNVERIFIED');
   assert.equal(changing.stage, 'document_read');
-  assert.equal(changing.items, undefined);
+  assert.equal(changing.pageElements, undefined);
+  assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
+  await rewriteFixture();
+  const changingDeck = await connectorCall({ presentation_id: connector.presentation_id });
+  assert.equal(changingDeck.code, 'EDITORS_EXPORT_UNVERIFIED');
+  assert.equal(changingDeck.slides, undefined);
   assert.deepEqual(orderedOffsets.splice(0), [0, 1, 0]);
 
 
@@ -4812,6 +4855,23 @@ test('connector presentation tables, outline and text read the whole deck from a
   });
   assert.deepEqual(second.offsets, [0, 1, 0]);
 
+  // The same anchor pins the selection on both requests. For full pages
+  // the offset is a slide count, even though each page contains two objects.
+  const deckInput = { ...input, fields: null };
+  const pageOne = await fixture().run(deckInput);
+  assert.equal(pageOne.nextOffset, 1);
+  assert.deepEqual(pageOne.slides.map(item => item.objectId), ['first']);
+  const pageTwo = await fixture().run({ ...deckInput, offset: pageOne.nextOffset });
+  assert.equal(pageTwo.nextOffset, null);
+  assert.deepEqual(pageTwo.slides.map(item => item.objectId), ['second']);
+  for (const [result, width] of [[pageOne, 75], [pageTwo, 120]]) {
+    const [shape, frame] = result.slides[0].pageElements;
+    assert.equal(shape.text, 'Same title');
+    assert.equal(frame.exportId, '4');
+    assert.deepEqual(frame.table.columnWidths, [width]);
+    assert.equal(frame.table.rows[0][0].text, text);
+  }
+
   const wrongFile = fixture({ wrongFile: true });
   await assert.rejects(wrongFile.run(input), { code: 'EDITORS_TARGET_UNVERIFIED' });
   assert.equal(wrongFile.downloads(), 0);
@@ -4943,7 +5003,9 @@ test('connector presentation fields return only projected evidence from the exac
     'slides.slideProperties', 'slides(slideProperties(layoutObjectId))']) {
     assert.equal((await run({ presentation_id: presentationId, fields })).code, 'EDITORS_UI_UNSUPPORTED');
   }
-  assert.equal((await run({ presentation_id: presentationId })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await run({ presentation_id: presentationId, fields: '' })).code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal((await run({ presentation_id: 'unrelated_deck_123', presentation_url: shared })).code,
+    'EDITORS_TARGET_INVALID');
   assert.equal((await run({ presentation_url: shared, fields: 'pageSize(width(unit),height,' })).code, 'EDITORS_SPEC_INVALID');
   assert.equal((await run({ presentation_id: 'unrelated_deck_123', presentation_url: shared, fields: 'title' })).code,
     'EDITORS_TARGET_INVALID');

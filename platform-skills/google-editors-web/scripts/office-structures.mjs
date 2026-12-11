@@ -1848,16 +1848,40 @@ export function exportedSlideCopyEvidenceInOrder(archive, expectedCount) {
   });
 }
 
-export function exportedSlidePage(archive, position, expectedCount) {
+function* pageElements(tree, position, xml) {
+  // The frame and its cells must come from this same slide. Duplicate names,
+  // identical content and group nesting make a name or ordinal join unsafe.
+  // The compact elements view deliberately avoids expanding large tables.
+  let tables;
+  for (const element of exportedSlideElements(tree, position)) {
+    if (element.kind === 'table' && xml !== undefined) {
+      tables ??= new Map(drawingTables(xml, new Map(slideTableFrames(tree, tree.contentOffset)))
+        .map(({ exportId, rows, columnWidths, rowHeights }) => [exportId, { rows, columnWidths, rowHeights }]));
+      element.table = tables.get(element.exportId);
+      if (!element.table) invalid();
+    }
+    yield element;
+  }
+}
+
+export function exportedPresentationPages(archive, expectedCount) {
   const read = openOfficeParts(archive);
-  const slide = completePresentationParts(read, expectedCount)[position - 1];
-  if (!slide) throw Error('EDITORS_RANGE_INVALID');
-  // Parse the properties and element tree from the same internal slide
-  // part so the page can't combine records from different snapshots.
-  const xml = read(slide.file);
+  const parts = completePresentationParts(read, expectedCount);
+  // Open the archive and resolve the native order once. Pagination can stop
+  // before parsing the remaining slides, and a slide lookup visits only its
+  // own part. A page must never combine objects from separate downloads.
   return {
-    ...exportedSlideProperties(read, slide.file, xml), pageSize: presentationPageSize(read),
-    elements: exportedSlideElements(slideShapeTree(xml, 'p:sld'), position),
+    pageSize: presentationPageSize(read),
+    pageAt(position, { includeTables = false } = {}) {
+      const slide = parts[position - 1];
+      if (!slide) throw Error('EDITORS_RANGE_INVALID');
+      const xml = read(slide.file);
+      const tree = slideShapeTree(xml, 'p:sld');
+      return {
+        ...exportedSlideProperties(read, slide.file, xml),
+        elements: pageElements(tree, position, includeTables ? xml : undefined),
+      };
+    },
   };
 }
 
