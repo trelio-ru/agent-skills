@@ -55,14 +55,15 @@ metadata:
   A1/R1C1 без имени и gid для `spreadsheet_id`/`spreadsheet_url` — первый видимый лист.
 - `read-workbook-structure` — `spreadsheet_id`/`spreadsheet_url`, `charts_only`, `include_conditional_format_rules`.
   `includeSheetIds` — ссылки видимых листов, `limit` — размер страницы,
-  `view: "named-ranges"` — имена из XLSX.
+  `view: "named-ranges"` — имена XLSX.
 - `read-workbook-format-rules` — условные правила, `read-workbook-charts` —
-  диаграммы и их вкладки. `exportId` локален. Фильтр обеих команд — `sheet`.
+  диаграммы с листами и локальным `exportId`. Фильтр — `sheet`.
 - `read-sheet-cells` — `sheet` + `range` или `ranges` с именами листов.
-  Для `ranges` базовая маска `cell_fields` — `userEnteredValue,userEnteredFormat`.
-  Также `note,effectiveValue,formattedValue,hyperlink` (внешняя ссылка XLSX),
-  `effectiveFormat(textFormat,numberFormat)` без условных правил.
-  Флаги — `includeAnnotations`, `includeValidation`, `includeFormatting`.
+  Для `ranges` по умолчанию `cell_fields: "userEnteredValue,userEnteredFormat"`.
+  Также `note,effectiveValue,formattedValue,hyperlink` (внешний URL),
+  `effectiveFormat(textFormat,numberFormat)` без условных правил и
+  `dataValidation(condition,strict,showCustomUi,inputMessage)`.
+  Без маски — `includeValidation` (правила XLSX), `includeAnnotations`, `includeFormatting`.
 - `read-document-structure` по `url` и `tabId?` читает DOCX.
   `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
   С `document_id`/`document_url` доступны `tables` и `text`
@@ -83,14 +84,12 @@ metadata:
   `nextOffset` считает слайды или объекты выбранной страницы. Для текста и таблиц
   одного слайда задай `view: "slides"`.
 - `nextOffset` → `spec.offset` при тех же аргументах. После правок читай заново.
-- Для обзора папки или `root` используй `list-drive-folder-page {url,limit}`.
-  Для одной ссылки вызови `resolve-drive-folder-item {url,name,rowIndex}`.
-  `list-drive-folder {url,top_k?}` копирует ссылки по одной.
+- Папка или `root` — `list-drive-folder-page {url,limit}`. Одна ссылка —
+  `resolve-drive-folder-item {url,name,rowIndex}`, по одной — `list-drive-folder {url,top_k?}`.
 - `search-drive` (`item_type: folder|document|image`), `recent-drive-files`,
   `list-shared-drives`: ID и ссылки.
-  `special_filter_query_str` поддерживает точный MIME Docs, Sheets и Slides.
-  `sharedWithMe` открывает список «Доступные мне» и сочетается с точным MIME.
-  `nextCursor` передавай как `cursor` в той же сессии и области.
+  `special_filter_query_str` — точный MIME Docs, Sheets, Slides и/или
+  `sharedWithMe` («Доступные мне»). `nextCursor` → `cursor` в той же сессии и области.
 - `download-drive-original`: квитанция оригинала по `/file/d/…/view`.
 - `fetch-drive-file {url}`: текст Docs/Sheets/Slides/TXT или до 100 потомков.
   Sheets: указанный gid или все видимые листы, значения XLSX с адресами.

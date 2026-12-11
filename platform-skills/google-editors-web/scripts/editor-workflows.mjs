@@ -1300,6 +1300,7 @@ const sheetValueFields = ['numberValue', 'boolValue', 'stringValue'];
 const sheetCellObjects = {
   userEnteredValue: [...sheetValueFields, 'formulaValue'], effectiveValue: sheetValueFields,
   userEnteredFormat: sheetFormatFields, effectiveFormat: sheetFormatFields,
+  dataValidation: ['condition.type', 'condition.values.userEnteredValue', 'inputMessage', 'strict', 'showCustomUi'],
 };
 const sheetCellLeaves = ['note', 'hyperlink', 'formattedValue',
   ...Object.entries(sheetCellObjects).flatMap(([key, fields]) => fields.map(field => key + '.' + field))];
@@ -11073,13 +11074,13 @@ async function workbookTextFromExport(editor, { gid }, archive) {
   return { ...result, text: lines.join('\n') };
 }
 
-function sheetCellReadFingerprint(archive, ranges, cellFields) {
+function sheetCellReadFingerprint(archive, { ranges, cellFields, cellPaths }) {
   const hash = createHash('sha256');
   // Compare only the requested rectangles. Ignore package timestamps and
   // unrelated edits while rejecting observable changes to the paired cells.
   // Keep the unprojected values and styles that can affect CSV display, and
   // restrict annotations to the fields requested alongside that display.
-  const options = { includeFormatting: true, annotationFields: cellFields,
+  const options = { includeFormatting: true, annotationFields: cellFields, cellPaths,
     includeEffectiveFormat: cellFields?.has('effectiveFormat') };
   for (const cell of exportedSheetCellRanges(archive, ranges, options)) hash.update(JSON.stringify(cell) + '\n');
   return hash.digest('hex');
@@ -11100,7 +11101,7 @@ async function readSheetCellDisplay(editor, spec, archive) {
     if (!groups.has(label)) groups.set(label, []);
     groups.get(label).push({ index, address: range.range });
   }
-  const before = sheetCellReadFingerprint(archive, spec.ranges, spec.cellFields);
+  const before = sheetCellReadFingerprint(archive, spec);
   const displayedRanges = [];
   for (const [label, targets] of groups) {
     await selectSheetForRead(editor, label, async () => tabs);
@@ -11119,7 +11120,7 @@ async function readSheetCellDisplay(editor, spec, archive) {
     }
   }
   const after = await officeExport(editor, 'xlsx');
-  if (sheetCellReadFingerprint(after, spec.ranges, spec.cellFields) !== before) {
+  if (sheetCellReadFingerprint(after, spec) !== before) {
     throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
   }
   return { archive: after, displayedRanges };

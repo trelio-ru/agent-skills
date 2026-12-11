@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import { lettersForColumn, parseRange, parseValueRange } from './editor-data.mjs';
 import { openOfficeParts, xmlAttributes, decodeXml, worksheetFormulaReader } from './office-export.mjs';
+import { translateSharedFormula } from './xlsx-formula-translation.mjs';
 
 const invalid = () => { throw Error('EDITORS_OFFICE_EXPORT_INVALID'); };
 const tag = /<\/?([A-Za-z_][\w:.-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>/gu;
@@ -377,17 +378,12 @@ function* worksheetValidationRules(worksheet, bounds) {
     const extended = name === 'x14:dataValidation';
     const references = (extended ? textOf(first(inner, 'xm:sqref')) : attributes.sqref)?.trim();
     if (!references) invalid();
-    const ranges = references.split(/\s+/u).flatMap(reference => {
-      const overlap = worksheetIntersection(reference, bounds);
-      if (!overlap) return [];
-      const start = lettersForColumn(overlap.left) + overlap.top;
-      const end = lettersForColumn(overlap.right) + overlap.bottom;
-      return [start === end ? start : `${start}:${end}`];
-    });
-    if (!ranges.length) continue;
-    // Rules exist independently of any stored cell in sheetData. Return each
-    // rule with its clipped rectangles, without making a copy for every cell.
-    const rule = { kind: 'dataValidation', ranges };
+    const addresses = references.split(/\s+/u);
+    const rectangles = addresses.map(reference => worksheetIntersection(reference, bounds)).filter(Boolean);
+    if (!rectangles.length) continue;
+    // Relative operands are based on the first *original* coordinate. A
+    // slice can start in a later rectangle or omit the anchor altogether.
+    const rule = {};
     for (const field of validationAttributes) {
       if (Object.hasOwn(attributes, field)) rule[field] = attributes[field];
     }
@@ -395,7 +391,101 @@ function* worksheetValidationRules(worksheet, bounds) {
       const formula = extended ? first(first(inner, `x14:${field}`)?.inner ?? '', 'xm:f') : first(inner, field);
       if (formula) rule[field] = textOf(formula);
     }
-    yield rule;
+    yield { rule, rectangles, anchor: addresses[0] };
+  }
+}
+
+function validationRange({ top, bottom, left, right }) {
+  const start = lettersForColumn(left) + top;
+  const end = lettersForColumn(right) + bottom;
+  return start === end ? start : `${start}:${end}`;
+}
+
+const numberValidations = new Map([
+  ['between', 'NUMBER_BETWEEN'], ['notBetween', 'NUMBER_NOT_BETWEEN'],
+  ['equal', 'NUMBER_EQ'], ['notEqual', 'NUMBER_NOT_EQ'],
+  ['greaterThan', 'NUMBER_GREATER'], ['greaterThanOrEqual', 'NUMBER_GREATER_THAN_EQ'],
+  ['lessThan', 'NUMBER_LESS'], ['lessThanOrEqual', 'NUMBER_LESS_THAN_EQ'],
+]);
+
+function validationCondition(rule, anchor, withValues) {
+  const { type, formula1, formula2, operator = 'between' } = rule;
+  const unsupported = () => { throw Error('EDITORS_EXPORT_UNVERIFIED'); };
+  // Excel embeds a literal list in a single quoted formula. Split once per
+  // rule, keeping spaces, repeated values and escaped quotes in source order.
+  if (type === 'list' && /^"(?:[^"]|"")*"$/u.test(formula1)) {
+    const list = { type: 'ONE_OF_LIST' };
+    if (withValues) list.values = formula1.slice(1, -1).replaceAll('""', '"').split(',')
+      .map(userEnteredValue => ({ userEnteredValue }));
+    return () => list;
+  }
+  let conditionType;
+  if (type === 'list') {
+    // A named range or an Excel expression such as INDIRECT is not a
+    // verified A1 list source. Keep it available in the raw range result.
+    const address = formula1?.replace(/^=/u, '').replace(/^(?:'[^'[\]]+(?:''[^'[\]]*)*'|[\p{L}\p{N}_.]+)!/u, '');
+    try { parseValueRange(address, { maximumCells: Infinity }); } catch { unsupported(); }
+    conditionType = 'ONE_OF_RANGE';
+  } else if (type === 'custom') conditionType = 'CUSTOM_FORMULA';
+  else if (type === 'decimal') conditionType = numberValidations.get(operator);
+  // For example, mapping "whole" to NUMBER_* would silently drop the
+  // integer restriction. Independent fields such as strict remain readable.
+  if (!conditionType) unsupported();
+  if (!withValues) return () => ({ type: conditionType });
+  const operands = conditionType.endsWith('_BETWEEN') ? [formula1, formula2] : [formula1];
+  const { startRow, startColumn } = parseRange(anchor, { maximumCells: Infinity });
+  return (row, column) => ({
+    type: conditionType,
+    values: operands.map(operand => {
+      if (!operand?.trim()) unsupported();
+      if (type === 'decimal' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/u.test(operand)) {
+        return { userEnteredValue: operand };
+      }
+      const expression = translateSharedFormula(operand.replace(/^=/u, ''), column - startColumn, row - startRow);
+      if (!expression) unsupported();
+      return { userEnteredValue: '=' + expression };
+    }),
+  });
+}
+
+function addCellValidations(annotations, worksheet, bounds, paths) {
+  // Project before expanding rectangles. This also lets a CSV read compare
+  // precisely the requested validation fields across its two XLSX snapshots.
+  const wants = field => !paths || paths.has('dataValidation.' + field);
+  const withValues = wants('condition.values.userEnteredValue');
+  for (const { rule, rectangles, anchor } of worksheetValidationRules(worksheet, bounds)) {
+    const condition = wants('condition.type') || withValues ? validationCondition(rule, anchor, withValues) : undefined;
+    const common = {};
+    if (wants('strict')) common.strict = ['1', 'true'].includes(rule.showErrorMessage)
+      && (rule.errorStyle ?? 'stop') === 'stop';
+    // In XLSX showDropDown=true suppresses the arrow, whereas Sheets
+    // showCustomUi=true displays the list's dropdown control.
+    if (wants('showCustomUi') && rule.type === 'list') common.showCustomUi = !['1', 'true'].includes(rule.showDropDown);
+    if (wants('inputMessage') && rule.prompt !== undefined && ['1', 'true'].includes(rule.showInputMessage)) {
+      common.inputMessage = rule.prompt;
+    }
+    if (!condition && !Object.keys(common).length) continue;
+    const covered = new Set();
+    for (const { top, bottom, left, right } of rectangles) {
+      for (let row = top; row <= bottom; row++) {
+        for (let column = left; column <= right; column++) {
+          const address = lettersForColumn(column) + row;
+          // A union may repeat an address. Separate rules at one address
+          // cannot establish which one supplies the single CellData field.
+          if (covered.has(address)) continue;
+          covered.add(address);
+          const entry = annotations.get(address) ?? {};
+          if (entry.dataValidation) throw Error('EDITORS_EXPORT_UNVERIFIED');
+          const dataValidation = { ...common };
+          if (condition) {
+            const { type, values } = condition(row, column);
+            dataValidation.condition = { ...(wants('condition.type') && { type }), ...(withValues && { values }) };
+          }
+          entry.dataValidation = dataValidation;
+          annotations.set(address, entry);
+        }
+      }
+    }
   }
 }
 
@@ -468,6 +558,9 @@ function selectedCellData(item, fields, displayed, paths) {
     if (selected) result[field] = selected;
     else delete result[field];
   }
+  // Validation paths have already selected the evidence needed for this
+  // cell. Keep repeated condition values as an ordered array.
+  if (fields.has('dataValidation') && item.dataValidation) result.dataValidation = item.dataValidation;
   return Object.keys(result).length > 1 ? result : undefined;
 }
 
@@ -805,7 +898,7 @@ function worksheetColumnStyles(worksheet, { startColumn, endColumn }) {
 }
 
 function* sheetCells(read, part, worksheet, range, {
-  includeAnnotations = false, includeValidation = false, includeFormatting = false, cellFields, displayedRanges,
+  includeAnnotations = false, includeValidation = false, includeFormatting = false, cellFields, cellPaths, displayedRanges,
   annotationFields = cellFields, includeEffectiveFormat = cellFields?.has('effectiveFormat'), ...rangeOptions
 } = {}) {
   const bounds = parseRange(range, rangeOptions);
@@ -820,9 +913,11 @@ function* sheetCells(read, part, worksheet, range, {
   }
   const includeNotes = annotationFields ? annotationFields.has('note') : includeAnnotations;
   const includeHyperlinks = annotationFields ? annotationFields.has('hyperlink') : includeAnnotations;
+  const includeCellValidation = annotationFields?.has('dataValidation');
   const annotations = includeNotes || includeHyperlinks
     ? worksheetCellAnnotations(read, part, worksheet, bounds, { includeNotes, includeHyperlinks })
-    : includeEffectiveFormat ? new Map() : undefined;
+    : includeEffectiveFormat || includeCellValidation ? new Map() : undefined;
+  if (includeCellValidation) addCellValidations(annotations, worksheet, bounds, cellPaths);
   const annotatedEntries = annotations ? [] : undefined;
   const includeValues = !cellFields || cellFields.has('userEnteredValue');
   const includeEffective = cellFields?.has('effectiveValue');
@@ -950,7 +1045,7 @@ function* sheetCells(read, part, worksheet, range, {
     }
   }
   if (annotatedEntries) {
-    // Notes and hyperlink ranges may cover cells with no <c> entry at all.
+    // Notes, hyperlinks and validation may cover cells with no <c> entry.
     // Merge those cells in physical order before the caller applies its offset.
     for (const [cell, fields] of annotations) {
       const { startRow: row, startColumn: column } = parseRange(cell);
@@ -959,7 +1054,13 @@ function* sheetCells(read, part, worksheet, range, {
     annotatedEntries.sort((left, right) => left.row - right.row || left.column - right.column);
     for (const { entry } of annotatedEntries) yield entry;
   }
-  if (includeValidation) yield* worksheetValidationRules(worksheet, bounds);
+  if (includeValidation) {
+    // Range-level consumers (including write read-back) keep the original
+    // XLSX operands and one record per rule, even for an entire column.
+    for (const { rule, rectangles } of worksheetValidationRules(worksheet, bounds)) {
+      yield { kind: 'dataValidation', ranges: rectangles.map(validationRange), ...rule };
+    }
+  }
 }
 
 const wordText = xml => flatText(xml, 'w:t', { 'w:tab': '\t', 'w:br': '\n', 'w:cr': '\n' });

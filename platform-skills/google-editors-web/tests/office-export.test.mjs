@@ -5703,6 +5703,8 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
       + '<row r="5" s="1" customFormat="1"><c r="A5" s="1"/><c r="B5" s="3"/></row>'
       + '<row r="6"><c r="A6" s="0"/><c r="B6" s="4"/><c r="C6" s="5"/></row></sheetData>'
       + '<conditionalFormatting sqref="D2"><cfRule type="expression" dxfId="0"><formula>TRUE</formula></cfRule></conditionalFormatting>'
+      + '<dataValidations><dataValidation type="list" sqref="B2 D4:F4" showErrorMessage="1" showDropDown="true"'
+      + ' showInputMessage="1" prompt="Select a value"><formula1>"Open,Closed"</formula1></dataValidation></dataValidations>'
       + '<hyperlinks><hyperlink ref="B2" r:id="web"/><hyperlink ref="H7" location="Adjacent!B2"/></hyperlinks></worksheet>',
     'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="2"><c r="B2"><v>10</v></c></row>'
       + '<row r="8"><c r="H8"><f t="shared" si="9"/><v>17</v></c><c r="I8" t="e"><v>#N/A</v></c>'
@@ -5969,6 +5971,35 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
   assert.equal((await run({ ...visible, ranges: ["'O''Reilly'!E6"] })).code, 'EDITORS_EXPORT_UNVERIFIED',
     'the inherited format of an unstored cell changed between exports');
   workbookAfterCsv = undefined;
+  const validation = { ...input, ranges: ["'O''Reilly'!B2", "'O''Reilly'!D4:F4", 'Adjacent!B2'],
+    cell_fields: 'dataValidation,note,userEnteredValue.formulaValue' };
+  const values = [{ userEnteredValue: 'Open' }, { userEnteredValue: 'Closed' }];
+  const dataValidation = { condition: { type: 'ONE_OF_LIST', values }, strict: true, showCustomUi: false,
+    inputMessage: 'Select a value' };
+  assert.deepEqual((await run(validation)).items, [
+    { rangeIndex: 1, sheet: "O'Reilly", range: 'B2', cell: 'B2', note: 'First tab',
+      userEnteredValue: { formulaValue: '=A2+1' }, dataValidation },
+    ...['D4', 'E4', 'F4'].map(cell => ({ rangeIndex: 2, sheet: "O'Reilly", range: 'D4:F4', cell,
+      ...(cell === 'D4' && { note: 'Note on empty cell' }), dataValidation })),
+    { rangeIndex: 3, sheet: 'Adjacent', range: 'B2', cell: 'B2', note: 'Second tab' },
+  ]);
+  assert.deepEqual((await run({ ...validation, offset: 3,
+    cell_fields: 'dataValidation(condition(values/userEnteredValue),showCustomUi)' })).items, [
+    { rangeIndex: 2, sheet: "O'Reilly", range: 'D4:F4', cell: 'F4',
+      dataValidation: { condition: { values }, showCustomUi: false } },
+    { rangeIndex: 3, sheet: 'Adjacent', range: 'B2', empty: true },
+  ], 'the unstored cell counts once, and a missing rule on another sheet stays absent');
+  const pairedRule = { ...visible, cell_fields: 'formattedValue,dataValidation.condition' };
+  csvReads.length = 0;
+  workbookAfterCsv = fixtureArchive({ ...parts, 'xl/worksheets/sheet1.xml':
+    parts['xl/worksheets/sheet1.xml'].replace('Open,Closed', 'Changed,Closed') });
+  assert.equal((await run(pairedRule)).code, 'EDITORS_EXPORT_UNVERIFIED', 'the list changed during the CSV download');
+  csvReads.length = 0;
+  assert.deepEqual((await run({ ...pairedRule, cell_fields: 'formattedValue,dataValidation.condition.type' })).items, [
+    { rangeIndex: 1, sheet: "O'Reilly", range: 'B2', cell: 'B2', formattedValue: '5,00',
+      dataValidation: { condition: { type: 'ONE_OF_LIST' } } },
+  ], 'a type-only request is independent of the list contents');
+  workbookAfterCsv = undefined;
   const defaultItems = combined.flatMap(({ note, ...item }) =>
     item.userEnteredValue || item.userEnteredFormat || item.empty ? [item] : []);
   const defaultResult = { ...envelope, rangeCount: 3, items: defaultItems };
@@ -5982,6 +6013,7 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
   }
   const beforeInvalid = nav.length;
   for (const cell_fields of ['', 'note,', 'format', 'userEnteredFormat(textFormat()', 'effectiveFormat(textFormat(noSuchField))',
+    'dataValidation(condition/values/numberValue)', 'dataValidation.errorStyle',
     'effectiveFormat(borders(right(colorStyle(rgbColor(blue,)))))', 'effectiveValue.formulaValue', 'note(stringValue)', ['note']]) {
     assert.equal((await run({ ...input, cell_fields })).code, 'EDITORS_SPEC_INVALID');
   }
@@ -6081,6 +6113,40 @@ test('XLSX validation rules clip disjoint areas and preserve both standard and e
       showErrorMessage: 'true', formula1: '1', formula2: '10' },
     { kind: 'dataValidation', ranges: ['B2'], type: 'custom', formula1: 'AND(B2>1,B2<8)' },
   ]);
+});
+
+test('Sheets CellData validation keeps the original formula anchor across disjoint rectangles and slices', () => {
+  const archive = fixtureArchive({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="Rules" r:id="rules"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rules" Type="ooxml/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet><sheetData/><dataValidations>'
+      + '<dataValidation type="list" sqref="A1:A1048576 A3" showErrorMessage="1" errorStyle="warning">'
+      + '<formula1>"Yes, No,""maybe"""</formula1></dataValidation>'
+      + '<dataValidation type="decimal" sqref="B2:B5"><formula1>-3.50</formula1><formula2>$A2</formula2></dataValidation>'
+      + '<dataValidation type="decimal" operator="greaterThanOrEqual" sqref="C3"><formula1>0</formula1></dataValidation>'
+      + '<dataValidation type="list" sqref="D2:D5"><formula1>&apos;O&apos;&apos;Reilly&apos;!$E$1:$E$8</formula1></dataValidation>'
+      + '<dataValidation type="whole" sqref="H2" showErrorMessage="true"><formula1>9</formula1></dataValidation>'
+      + '<dataValidation type="list" sqref="I2"><formula1>INDIRECT("B2")</formula1></dataValidation>'
+      + '<dataValidation type="custom" sqref="J2"><formula1>Table1[amount]</formula1></dataValidation>'
+      + '<dataValidation type="custom" sqref="F4"><formula1>TRUE</formula1></dataValidation>'
+      + '</dataValidations><extLst><ext><x14:dataValidations><x14:dataValidation type="custom">'
+      + '<x14:formula1><xm:f>AND($B2&gt;1,C$2&lt;8)</xm:f></x14:formula1><xm:sqref>E2 F3:F4</xm:sqref>'
+      + '</x14:dataValidation></x14:dataValidations></ext></extLst></worksheet>',
+  });
+  const read = (range, fields) => [...exportedSheetCellRanges(archive, [{ sheet: 'Rules', range }],
+    { cellFields: new Set(['dataValidation']), cellPaths: fields && new Set(fields) })];
+  const condition = (type, ...values) => ({ type, values: values.map(userEnteredValue => ({ userEnteredValue })) });
+  assert.deepEqual(read('A3:F3').map(({ cell, dataValidation }) => [cell, dataValidation]), [
+    ['A3', { condition: condition('ONE_OF_LIST', 'Yes', ' No', '"maybe"'), showCustomUi: true, strict: false }],
+    ['B3', { condition: condition('NUMBER_BETWEEN', '-3.50', '=$A3'), strict: false }],
+    ['C3', { condition: condition('NUMBER_GREATER_THAN_EQ', '0'), strict: false }],
+    ['D3', { condition: condition('ONE_OF_RANGE', "='O''Reilly'!$E$1:$E$8"), showCustomUi: true, strict: false }],
+    ['F3', { condition: condition('CUSTOM_FORMULA', '=AND($B3>1,D$2<8)'), strict: false }],
+  ]);
+  for (const cell of ['F4', 'H2', 'I2', 'J2']) assert.throws(() => read(cell), /EDITORS_EXPORT_UNVERIFIED/u);
+  assert.deepEqual(read('H2', ['dataValidation.strict'])[0].dataValidation, { strict: true });
+  assert.deepEqual(read('J2', ['dataValidation.condition.type'])[0].dataValidation, { condition: { type: 'CUSTOM_FORMULA' } });
+  assert.equal(read('A3', ['dataValidation.inputMessage'])[0].empty, true);
 });
 
 test('XLSX conditional formatting preserves rule scopes, priorities, styles and color stops', () => {
