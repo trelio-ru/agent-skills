@@ -15,11 +15,13 @@
 Адрес — `id`/`url`, `document_id`/`document_url`,
 `spreadsheet_id`/`spreadsheet_url` или `presentation_id`/`presentation_url`.
 В `url` подходят и ссылки Диска `/open?id=…` и `/file/d/…/view`.
-Для коннектора передавай `nextPageToken` как `page_token` (сначала `null`).
-Размер задаёт `page_size`. Прежние поля — `limit` и `cursor` из `nextCursor`.
-Размер 10, максимум 20. Сохраняй файл и сессию. `include_deleted: true`
-недоступно. Структурированная карточка содержит видимую привязку, текст,
-ответы и время в отображении Google. Иначе читай `displayText` с `textLimited`.
+`page_size` — 10, максимум 20. Передавай `nextPageToken` как `page_token`
+(сначала `null`) в том же файле и сессии. Прежние поля — `limit` и `cursor`
+из `nextCursor`. `include_deleted: true` недоступно. Карточка даёт привязку,
+текст, ответы и время Google либо `displayText` с `textLimited`.
+В Таблицах `sheetCellRange` даёт имя листа и A1. Для gid сверь имя с
+`read-workbook-structure {url,includeSheetIds:true}` той же книги.
+Панель показывает и другие листы.
 
 `list-file-revisions` принимает `{fileId, pageSize?, pageToken?}` или
 `{url, limit?, cursor?}`. Команда сверяет ID и выбирает штатную историю.

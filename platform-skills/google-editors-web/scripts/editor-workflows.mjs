@@ -7537,7 +7537,23 @@ function discussionPanel(frame, kind) {
     && discussionScopes[kind].some(label => lines.includes(label));
 }
 
-function discussionCard({ label, itemText, itemTextLimited }) {
+// "All sheets" shows threads from other tabs, even when the editor URL
+// contains a gid. Only the card can identify the sheet by name. Keep the
+// displayed anchor for review when it isn't a complete cell reference.
+function discussionSheetRange(anchorText) {
+  const [sheet, separator, range, extra] = anchorText.split('\n');
+  if (!sheet || separator !== '·' || !range || extra !== undefined) return null;
+  try {
+    // Nothing is being downloaded from this range. A large rectangle
+    // needs valid endpoints, but no cell-count limit for a value read.
+    parseRange(range, { maximumCells: Infinity });
+  } catch {
+    return null;
+  }
+  return `'${sheet.replaceAll("'", "''")}'!${range}`;
+}
+
+function discussionCard({ label, itemText, itemTextLimited }, kind) {
   const native = /(?:Статус комментария|Comment status): ([^.]+)\.\s*(?:Автор|Author): (.*?)\.\s*(?:(?:Ответов|Replies): (\d+)|(\d+) (?:ответ(?:а|ов)?|repl(?:y|ies)))\./iu.exec(label);
   const state = native?.[1], author = native?.[2], replyCount = native ? Number(native[3] ?? native[4]) : undefined;
   const result = { accessibleLabel: label, displayText: itemText,
@@ -7562,7 +7578,9 @@ function discussionCard({ label, itemText, itemTextLimited }) {
     text: lines.slice(start + 2, entries[index + 1]).join('\n'),
   }));
   if (messages.some(message => !message.text)) return result;
-  return { ...result, anchorText: lines.slice(0, root).join('\n'), comment: messages[0], replies: messages.slice(1) };
+  const anchorText = lines.slice(0, root).join('\n');
+  const sheetCellRange = kind === 'spreadsheets' && discussionSheetRange(anchorText);
+  return { ...result, anchorText, ...(sheetCellRange && { sheetCellRange }), comment: messages[0], replies: messages.slice(1) };
 }
 
 async function fileDiscussionToolbar(editor) {
@@ -7671,7 +7689,7 @@ async function readFileComments(editor, opened, spec) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   const end = Math.min(target, ordered.length);
-  return page(ordered.slice(after, end).map(discussionCard),
+  return page(ordered.slice(after, end).map(item => discussionCard(item, spec.kind)),
     moreInPanel || end < ordered.length ? `${end}.${prefixHash(end)}` : null);
 }
 

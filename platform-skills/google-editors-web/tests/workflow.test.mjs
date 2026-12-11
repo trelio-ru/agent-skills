@@ -4860,6 +4860,46 @@ test('comments read the exact editor panel and group replies before issuing a bo
   assert.throws(() => parser(command, { url: folderUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
+test('Sheets discussions keep each visible sheet name and A1 range independent of the active gid', async () => {
+  const command = 'read-file-comments';
+  const url = 'https://docs.google.com/spreadsheets/d/syntheticSheet123456/edit#gid=17';
+  const anchors = ["Q1's! Plan\n·\nC8", 'Другой лист\n·\nC8', 'Archive\n·\nA1:Z1000',
+    'No sheet', 'Other\n·\nC0', 'Other\n·\nC8\nExtra', 'Other\n·\nC8'];
+  const cards = anchors.map((anchor, index) => ({
+    role: 'listitem', itemTop: 16 + index * 80, x: 110, y: 120 + 80 * index,
+    label: 'Comment status: Open. Author: Reviewer. Replies: 1.',
+    itemText: `${anchor}\nReviewer\n13:05 Today\nQuestion\nReader\n13:06 Today\nAnswer`,
+    itemTextLimited: index === anchors.length - 1,
+  }));
+  const perform = async (operation, args) => {
+    assert.ok(['navigate', 'read-text'].includes(operation), 'reading the visible names needs no tab change or export');
+    const list = args.controlView === 'list-items';
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', documentReference: url,
+      title: 'Review', frameId: 'native', scanLimited: false, nextControlsOffset: null,
+      text: list ? '' : 'All comments\nFor you\nAll types\nAll sheets', controls: list ? cards : [],
+      ...(list && { listViewport: { top: 0, remaining: 0, height: 720 } }) };
+  };
+  const read = opts => executeWorkflow(command, parser(command, { spreadsheet_url: url, ...opts }), perform);
+  const head = await read({ page_size: 1 });
+  const tail = await read({ page_token: head.nextPageToken });
+  assert.equal(tail.nextPageToken, null);
+  const items = [...head.items, ...tail.items];
+  assert.deepEqual(items.map(item => item.sheetCellRange), [
+    "'Q1''s! Plan'!C8", "'Другой лист'!C8", "'Archive'!A1:Z1000", undefined, undefined, undefined, undefined,
+  ]);
+  assert.equal(items[0].replies[0].text, 'Answer');
+  assert.ok(items.every(item => !Object.hasOwn(item, 'gid') && !Object.hasOwn(item, 'sheetId')));
+  assert.equal(items[4].anchorText, anchors[4]);
+  assert.equal(items[6].textLimited, true);
+  // The address can be passed back into the existing single-cell parser.
+  // This is parsing only. No comment is posted during the read.
+  const batch = parser('bulk-update-file-comments', { url, comments: [
+    { sheet_cell_range: items[0].sheetCellRange, content: 'Test' },
+  ] });
+  assert.equal(batch.comments[0].sheet, "Q1's! Plan");
+  assert.equal(batch.comments[0].address, 'C8');
+});
+
 test('ordinary Drive comments use the exact preview and read only proved comment cards', async () => {
   const command = 'read-file-comments';
   const id = 'synthetic_drive_pdf_1234';
