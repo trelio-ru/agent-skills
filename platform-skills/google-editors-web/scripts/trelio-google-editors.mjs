@@ -428,11 +428,11 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && host.VISUAL_EPUB_ATTACHMENT_API !== 'trelio.visual-epub-attachment/v1') {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (driveRowCommands.includes(operation) && (!rowControls || operation === 'resolve-drive-folder-item' && !captureCopyLink)) {
+    if (driveRowCommands.includes(operation) && (!rowControls || parsed.spec.collection && !exactDriveRows
+      || operation === 'resolve-drive-folder-item' && !captureCopyLink)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     if (operation === 'list-drive-folder-page' && (host.VISUAL_ROW_VIEWPORT_API !== 'trelio.visual-row-viewport/v1'
-      || parsed.spec.collection && host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1'
       || parsed.spec.includeLinks && !captureCopyLink)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }

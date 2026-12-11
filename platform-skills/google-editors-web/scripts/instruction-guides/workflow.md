@@ -29,16 +29,16 @@
 приветственный баннер Диска в этой папке. `nextOffset` продолжает текущий
 видимый список через `read-text --offset` в той же сессии. Прокрутка может открыть новые строки.
 
-`list-drive-folder {url,top_k?}` читает прямых потомков папки или `root`
-в личной сессии. Выдаёт тип, ID и ссылки. Размер 20, максимум 100.
-`list-drive-folder-page {url,page_size?,page_token?}` продолжает
-`next_page_token` в той же папке и сессии. Первый `page_token` — `null`.
-Форма `{url,limit?,cursor?,includeLinks?,includeDetails?}` продолжает
-`nextCursor` как `cursor`. `includeLinks` даёт ссылки и ID, `includeDetails` —
-видимые `properties` папки, поиска и «Недавних». Пустая папка даёт `rowCount: 0`.
-`list-drive-folder-items` с `{url, offset?}` читает видимые строки.
-`resolve-drive-folder-item` с `{url, name, rowIndex}` копирует ссылку одной
-строки. Перед изменениями используй полученный ID и URL файла.
+Для обзора папки или `root` читай `list-drive-folder-page {url,limit?,cursor?}`
+по `nextCursor`. `includeDetails` даёт видимые свойства, `includeLinks` — ID и ссылки.
+Пустая папка даёт `rowCount: 0`. Для одной ссылки передай точное имя и позицию
+в `resolve-drive-folder-item {url,name,rowIndex}`. Перед правкой сверь ID и URL.
+`list-drive-folder-items {url,offset?}` читает видимые строки папки.
+
+`list-drive-folder {url,top_k?}` копирует ссылки по одной, обычно 20, максимум 100.
+Продолжай через `list-drive-folder-page {url,page_size,page_token}` в той же
+папке и личной сессии. В `page_token` передай `next_page_token` или `nextCursor`
+после обзора без ссылок. Для первой страницы укажи `null`.
 
 `download-drive-original` принимает `{url, title?}` для обычного файла
 Диска. Используй ссылку файла из `resolve-drive-folder-item` или исходную

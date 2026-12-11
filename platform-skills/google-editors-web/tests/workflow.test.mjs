@@ -5664,8 +5664,28 @@ test('the materialized Drive folder CLI lists immediate children and keeps conne
   }
   assert.equal((await run({ url: docUrl, top_k: 2 }, list)).code, 'EDITORS_TARGET_INVALID');
   assert.equal(visited.length, beforeInvalid, 'invalid parent and arguments never reach Chromium');
+  // A cheap first page may be followed by one linked page and another
+  // names-only page. The shared cursor never needs links for skipped rows.
+  const beforeSlice = copied.length;
+  const head = await run({ url: folderUrl, limit: 1 });
+  const middle = await run({ url: folderUrl, page_size: 1, page_token: head.nextCursor });
+  const tail = await run({ url: folderUrl, limit: 1, cursor: middle.next_page_token });
+  assert.deepEqual([...head.items, ...middle.items, ...tail.items].map(row => row.rowIndex), [1, 2, 3]);
+  assert.equal(tail.nextCursor, null);
+  assert.deepEqual(copied.slice(beforeSlice), [docUrl]);
+  const single = { url: 'root', name: 'Same display name', rowIndex: 2 };
+  const resolve = 'resolve-drive-folder-item';
+  const target = await run(single, resolve);
+  assert.equal(target.url, docUrl);
+  assert.equal(target.rowIndex, 2);
+  assert.deepEqual(copied.slice(beforeSlice), [docUrl, docUrl]);
+  assert.equal((await run({ ...single, name: 'Previous name' }, resolve)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal((await run({ ...single, rowIndex: 4 }, resolve)).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.equal((await run(single, resolve, true)).code, 'EDITORS_GUEST_READ_ONLY');
   redirect = true;
   const beforeRedirect = copied.length;
+  assert.equal(beforeRedirect, beforeSlice + 2);
+  assert.equal((await run(single, resolve)).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal((await run({ url: folderUrl }, list)).code, 'EDITORS_TARGET_UNVERIFIED');
   assert.equal(copied.length, beforeRedirect, 'a different parent is rejected before resolving rows');
 });
@@ -5702,6 +5722,7 @@ test('My Drive mounts more rows at the bottom and revalidates the prefix before 
   const url = 'https://drive.google.com/drive/my-drive';
   const names = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'];
   let position = 0, mounted = 3, replacePrefix = false, didGrow = false, selected = 0;
+  const copied = [];
   const perform = async (operation, args) => {
     if (operation === 'navigate') {
       assert.equal(args.url, url);
@@ -5717,7 +5738,11 @@ test('My Drive mounts more rows at the bottom and revalidates the prefix before 
         didGrow = true;
       }
     }
-    if (operation === 'click') selected++;
+    if (operation === 'click') selected = args.y / 10;
+    if (operation === 'capture-copy-link') {
+      copied.push(selected);
+      return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: docUrl };
+    }
     const readingRows = args.controlView === 'rows';
     return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private', pageVerified: true,
       frameId: 'root-page-' + position, title: 'My Drive – Google Drive', text: '',
@@ -5725,9 +5750,10 @@ test('My Drive mounts more rows at the bottom and revalidates the prefix before 
       ...(readingRows ? { rowViewport: { top: position * 40, remaining: (mounted - 1 - position) * 40, height: 80, rowCount: mounted },
         controls: names.slice(0, mounted).map((label, index) => ({
           role: 'row', label: replacePrefix && didGrow && index === 0 ? 'Replaced before the overlap' : label,
-          rowIndex: index + 1, x: 10, y: (index + 1) * 10,
+          rowIndex: index + 1, x: 10, y: (index + 1) * 10, selected: selected === index + 1,
         })).slice(position, position + 2) }
-        : { controls: [{ role: 'radio', label: 'List', checked: true, x: 2, y: 1 }] }) };
+        : { controls: [{ role: 'radio', label: 'List', checked: true, x: 2, y: 1 },
+          { role: 'button', label: 'Copy link', x: 90, y: 9 }] }) };
   };
   const run = input => executeWorkflow(command, parser(command, { url: 'root', ...input }), perform);
   const first = await run({ limit: 3 });
@@ -5741,7 +5767,13 @@ test('My Drive mounts more rows at the bottom and revalidates the prefix before 
   assert.equal(position, 5, 'the final names-only page reached the bottom');
   replacePrefix = true;
   await assert.rejects(run({ limit: 5 }), /EDITORS_TARGET_UNVERIFIED/u);
+  const resolve = 'resolve-drive-folder-item';
+  const target = parser(resolve, { url: 'root', rowIndex: 5, name: 'Fifth' });
+  await assert.rejects(executeWorkflow(resolve, target, perform), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(selected, 0, 'a changed prefix stops before selecting any file');
+  replacePrefix = false;
+  assert.equal((await executeWorkflow(resolve, target, perform)).url, docUrl);
+  assert.deepEqual(copied, [5], 'resolve mounts the next batch without copying links for the preceding rows');
 });
 
 test('renaming an original Drive file pins its viewer and saves its own native dialog once', async () => {

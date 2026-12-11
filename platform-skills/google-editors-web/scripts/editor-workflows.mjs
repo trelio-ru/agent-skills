@@ -2210,7 +2210,8 @@ export function parseWorkflow(name, raw) {
     && Object.hasOwn(spec, 'newTitle') && !validNewTitle(spec.newTitle, 'drive-file')) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
-  if (['list-drive-folder-page', 'upload-drive-file'].includes(name) && [myDrive, 'root'].includes(spec.url)) {
+  if (['list-drive-folder-page', 'resolve-drive-folder-item', 'upload-drive-file'].includes(name)
+    && [myDrive, 'root'].includes(spec.url)) {
     // My Drive has no folder ID in its URL. The host pins each observation
     // and the chooser input to this exact page in the selected personal session.
     return { ...spec, kind: 'drive-folder', url: myDrive, collection: true };
@@ -8255,6 +8256,17 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
 
 async function driveFolderRows(editor, opened, spec, resolveLink) {
   editor.stage = 'drive_rows';
+  if (resolveLink && spec.collection) {
+    // Reopening My Drive can unload the batch that contained the requested
+    // row. Let the usual names-only scan mount it and check the prefix on
+    // growth. Only the requested position may trigger Copy link, even when
+    // several files have the same title or the same bytes.
+    const page = await driveOrderedPage(editor, opened, { ...spec, limit: spec.rowIndex }, { includeLinks: false });
+    if (page.items[spec.rowIndex - 1]?.name !== spec.name) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    return driveRowReference(editor, spec.name, spec.rowIndex, page.rowCount);
+  }
   await openDriveList(editor, opened);
   if (!resolveLink) {
     const frame = await editor.observe({ controlView: 'rows', controlOffset: spec.offset ?? 0 });
@@ -11468,7 +11480,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'search-drive' && (spec.searchMimeType || spec.hydrationSeconds !== undefined)) {
     return readDriveSearchPage(editor, opened, spec, internalDriveText);
   }
-  if (name === 'list-drive-folder-page' || driveCollectionCommands.includes(name) || spec.collection) {
+  if (name === 'list-drive-folder-page' || driveCollectionCommands.includes(name)) {
     // Each link requires its own selection and Copy link in Chromium.
     // The short interactive page belongs to Search and Recent only. Folder
     // listings, internal lookups and connector pages keep their own limits.

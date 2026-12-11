@@ -81,9 +81,9 @@ metadata:
   одного слайда задай `view: "slides"`.
 - Передавай `nextOffset` в `spec.offset` с теми же аргументами.
   После изменения файла начни чтение заново.
-- `list-drive-folder {url,top_k?}` и `list-drive-folder-page`: папка или `root`.
-  `includeLinks` даёт ID и ссылки, `includeDetails` — свойства.
-  `resolve-drive-folder-item`: точное имя и позиция.
+- Для обзора папки или `root` используй `list-drive-folder-page {url,limit}`.
+  Для одной ссылки вызови `resolve-drive-folder-item {url,name,rowIndex}`.
+  `list-drive-folder {url,top_k?}` копирует ссылки по одной.
 - `search-drive` (`item_type: folder|document|image`), `recent-drive-files`,
   `list-shared-drives`: ID и ссылки.
   `special_filter_query_str` поддерживает точный MIME Docs, Sheets и Slides.
