@@ -259,6 +259,81 @@ class MessageWorkflowsTests(unittest.TestCase):
             self.call(M.command_reply_async, "reply", "--chat", "old_group", "--message-id", "42", "--message", "Ответ", "--confirm")
         self.assertEqual(self.client.send_message.await_count, 2)
 
+    def test_photo_delivery_converts_webp_and_rechecks_native_message(self):
+        from PIL import Image
+        from telethon import types
+        from telethon.client.uploads import UploadMethods
+
+        path = pathlib.Path(self.temp) / "attachment.webp"
+        Image.new("RGB", (81, 144), (12, 125, 224)).save(path, lossless=True)
+        original = path.read_bytes()
+        destination = self.message(99, message="Фото", photo=tl_type("Photo")(id=777))
+        destination.media = tl_type("MessageMediaPhoto")(photo=destination.photo)
+
+        async def send(_entity, caption, *, file, **_options):
+            # Exercise the actual SDK's upload classification behind the CLI.
+            # Only upload transport and the provider response are simulated.
+            with Image.open(io.BytesIO(file.getvalue())) as png:
+                self.assertEqual((png.format, png.size, png.getpixel((40, 70))),
+                                 ("PNG", (81, 144), (12, 125, 224)))
+            upload = NS(upload_file=mock.AsyncMock(return_value=types.InputFile(10, 1, "photo.png", "")))
+            _, native, _ = await UploadMethods._file_to_media(upload, file)
+            self.assertIsInstance(native, types.InputMediaUploadedPhoto)
+            self.assertEqual(caption, "Фото")
+            return destination
+
+        self.client.send_message.side_effect = send
+        result = self.call(M.command_send_async, "send", "--chat", "old_group", "--file", str(path),
+                           "--as-photo", "--message", "Фото", "--confirm")
+        self.assertEqual((result["messageId"], result["mediaType"]), (99, "photo"))
+        self.assertEqual(self.client.reads, [(peer_id(self.group), 99)])
+        self.assertEqual(path.read_bytes(), original)
+
+        # A sticker can have the right caption, sender and file bytes and still
+        # be the wrong delivery. Keep its known ID; never retry the send here.
+        destination.media = tl_type("MessageMediaDocument")(document=TL(id=888))
+        destination.photo = None
+        destination.document = destination.sticker = destination.media.document
+        with self.assertRaises(M.TelegramRuntimeError) as failed:
+            self.call(M.command_send_async, "send", "--chat", "old_group", "--file", str(path),
+                      "--as-photo", "--message", "Фото", "--confirm")
+        self.assertEqual(failed.exception.details["messageId"], 99)
+        self.assertEqual(self.client.send_message.await_count, 2)
+        row = M.public_message(destination)
+        self.assertEqual((row["mediaType"], row["isSticker"]), ("document", True))
+
+    def test_reply_delivers_png_as_photo_to_the_selected_message(self):
+        from PIL import Image
+        path = pathlib.Path(self.temp) / "screen.png"
+        Image.new("RGB", (81, 144)).save(path)
+        self.message()
+        after = self.message(99, message="", photo=tl_type("Photo")(id=12), reply_to_msg_id=42)
+        after.media = tl_type("MessageMediaPhoto")(photo=after.photo)
+        self.client.send_message.return_value = after
+        result = self.call(M.command_reply_async, "reply", "--chat", "old_group",
+                           "--message-id", "42", "--file", str(path), "--as-photo", "--confirm")
+        self.assertEqual(self.client.send_message.await_args.kwargs["reply_to"], 42)
+        self.assertEqual(result["message"]["mediaType"], "photo")
+        self.assertIn((peer_id(self.group), 99), self.client.reads)
+
+    def test_file_send_preserves_sdk_mode_unless_requested(self):
+        from PIL import Image
+        path = pathlib.Path(self.temp) / "attachment.webp"
+        Image.new("RGB", (20, 20)).save(path, "WEBP")
+        msg = self.message(99, media=tl_type("MessageMediaDocument")(), document=TL(id=2))
+        self.client.send_message.return_value = msg
+        result = self.call(M.command_send_async, "send", "--chat", "old_group",
+                           "--file", str(path), "--confirm")
+        self.assertEqual(self.client.send_message.await_args.kwargs["file"], str(path))
+        self.assertEqual(result["mediaType"], "document")
+        self.assertFalse(self.client.reads)
+
+        path.write_text("invalid image")
+        with self.assertRaisesRegex(M.TelegramRuntimeError, "readable JPEG"):
+            self.call(M.command_send_async, "send", "--chat", "old_group",
+                      "--file", str(path), "--as-photo", "--confirm")
+        self.assertEqual(self.client.send_message.await_count, 1)
+
     def test_reply_respects_read_only_policy_before_connecting(self):
         with mock.patch.object(M, "load_policy", return_value={"sendMode": "read-only"}):
             with self.assertRaisesRegex(M.TelegramRuntimeError, "read-only"):

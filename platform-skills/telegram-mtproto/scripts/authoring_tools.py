@@ -79,6 +79,15 @@ def verify_delivery(message, args, r):
     # A missing webpage alone never proves that preview was requested. This
     # check verifies a requested suppression; enabling preview cannot force
     # Telegram to generate a card for an unsupported URL.
+    if getattr(args, "as_photo", False):
+        # A sticker and a web page with a preview both have visible pixels.
+        # Only the native photo message confirms the requested delivery mode.
+        media = getattr(message, "media", None)
+        if type(media).__name__ != "MessageMediaPhoto" or type(getattr(media, "photo", None)).__name__ != "Photo":
+            raise r.TelegramRuntimeError(
+                f"Telegram did not confirm a photo for message {message.id}; check that message before retrying.",
+                code="TELEGRAM_ACTION_OUTCOME_UNKNOWN", details={"messageId": message.id},
+            )
     if getattr(args, "silent", False) and getattr(message, "silent", None) is not True:
         raise r.TelegramRuntimeError("Telegram did not confirm silent delivery; do not retry automatically.")
     if getattr(args, "no_link_preview", False) and type(getattr(message, "media", None)).__name__ == "MessageMediaWebPage":
@@ -86,7 +95,7 @@ def verify_delivery(message, args, r):
 
 
 async def delivery_readback(client, entity, message, args, r):
-    if not delivery_options(args):
+    if not delivery_options(args) and not getattr(args, "as_photo", False):
         return message
     # UpdateShortSentMessage lacks silent metadata. Read the exact history or
     # queue entry rather than rejecting/claiming success from that short reply.
@@ -178,6 +187,31 @@ def topic_state(row, r, c):
             "iconColor": getattr(row, "icon_color", None), "iconEmojiId": str(getattr(row, "icon_emoji_id", None))}
 
 
+def photo_upload(data, name, r):
+    # The ordinary Telethon uploader selects its MTProto constructor from the
+    # extension. Decode the source before choosing that name. WebP must contain
+    # actual PNG bytes on upload, even for an opaque RGB image that fits the
+    # SDK dimensions and would otherwise pass through its resizer unchanged.
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+            if getattr(image, "n_frames", 1) != 1:
+                raise r.TelegramRuntimeError("A photo requires one still image.")
+            if image.format == "WEBP":
+                buffer = io.BytesIO()
+                ImageOps.exif_transpose(image).save(buffer, "PNG")
+                buffer.seek(0)
+                extension = ".png"
+            else:
+                buffer = io.BytesIO(data)
+                extension = ".jpg" if image.format == "JPEG" else ".png"
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        raise r.TelegramRuntimeError("Select a readable JPEG, PNG or WebP image for --as-photo.") from error
+    buffer.name = str(Path(name).with_suffix(extension))
+    return buffer
+
+
 def freeze_file(args, r):
     path = Path(args.file).expanduser()
     if "://" in args.file or path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
@@ -189,9 +223,15 @@ def freeze_file(args, r):
     photo = ((path.suffix.lower() in {".jpg", ".jpeg"} and data.startswith(b"\xff\xd8\xff"))
              or (path.suffix.lower() == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n")))
     video = path.suffix.lower() == ".mp4" and len(data) >= 12 and data[4:8] == b"ftyp"
-    mode = "photo" if photo and not args.as_file else "video" if video and not args.as_file else "document"
-    buffer = io.BytesIO(data)
-    buffer.name = path.name
+    if getattr(args, "as_photo", False):
+        mode = "photo"
+        buffer = photo_upload(data, path.name, r)
+    else:
+        mode = "photo" if photo and not args.as_file else "video" if video and not args.as_file else "document"
+        buffer = io.BytesIO(data)
+        buffer.name = path.name
+    # The selected-author preview binds the original bytes and delivery type,
+    # including when the single upload uses the in-memory PNG representation.
     return buffer, {"fileName": path.name, "sizeBytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "mediaType": mode}
 
 

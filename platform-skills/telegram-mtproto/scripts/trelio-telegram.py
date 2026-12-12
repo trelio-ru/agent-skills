@@ -2904,6 +2904,9 @@ def public_message(
         "textTruncated": text_truncated,
         "hasMedia": message.media is not None,
         "mediaType": message_media_type(message),
+        # Stickers are Telegram documents. Keep the existing document kind for
+        # filters and clients, and expose the more specific provider attribute.
+        **({"isSticker": True} if getattr(message, "sticker", None) else {}),
         "threadId": message_thread_id(message),
         "fileName": optional_bounded_string(
             getattr(getattr(message, "file", None), "name", None),
@@ -5374,6 +5377,7 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
     # split an oversized answer into a text send followed by a second upload.
     if document and len(expected_text.encode("utf-16-le")) // 2 > 1024:
         raise TelegramRuntimeError("Document caption exceeds its bound.", code="TELEGRAM_OWNER_REPLY_INPUT_INVALID")
+    photo_upload = None
     frozen_document = freeze_owner_reply_document(document) if document and verify_message_id is None else None
     selected_author = getattr(args, "send_as", None) is not None
     quoted = getattr(args, "quote_text", None) is not None
@@ -5478,6 +5482,9 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
 
         options = {"reply_to": target.id, "file": args.file, "parse_mode": None if exact_reference else TELEGRAM_TEXT_PARSE_MODE,
                    **import_authoring_tools().delivery_options(args)}
+        if getattr(args, "as_photo", False):
+            photo_upload, _ = import_authoring_tools().freeze_file(args, sys.modules[__name__])
+            options["file"] = photo_upload
         if rich_owner:
             # Parse exactly once, pass native entities to the existing SDK
             # sender. It must not parse the rendered text a second time.
@@ -5518,11 +5525,15 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
                 "retryPolicy": "Do not retry automatically after an ambiguous failure."}
     except Exception as error:
         if started:
+            if isinstance(error, TelegramRuntimeError) and error.code == "TELEGRAM_ACTION_OUTCOME_UNKNOWN":
+                raise
             raise TelegramRuntimeError("Telegram reply result is ambiguous. Read the exact chat/queue; do not retry or change transport.") from error
         if isinstance(error, TelegramRuntimeError):
             raise
         raise TelegramRuntimeError("Cannot validate the Telegram reply target; nothing was sent.") from error
     finally:
+        if photo_upload is not None:
+            photo_upload.close()
         if frozen_document is not None:
             frozen_document.close()
         try:
@@ -6590,6 +6601,8 @@ def outgoing_text(args: argparse.Namespace) -> str:
         text = args.message or ""
     if len(text) > MAX_MESSAGE_CHARS:
         raise TelegramRuntimeError(f"Telegram text exceeds {MAX_MESSAGE_CHARS} characters.")
+    if getattr(args, "as_photo", False) and not args.file:
+        raise TelegramRuntimeError("--as-photo requires --file.")
     if not text and not args.file:
         raise TelegramRuntimeError("send requires --message, --message-file or --file.")
     return text
@@ -6759,6 +6772,7 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             # give us better evidence about an earlier dispatch failure.
             with contextlib.suppress(Exception):
                 await client.disconnect()
+    photo_upload = None
     mutation_started = False
     try:
         await ensure_authorized(client)
@@ -6776,6 +6790,9 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             "parse_mode": TELEGRAM_TEXT_PARSE_MODE,
             **import_authoring_tools().delivery_options(args),
         }
+        if getattr(args, "as_photo", False):
+            photo_upload, _ = import_authoring_tools().freeze_file(args, sys.modules[__name__])
+            send_options["file"] = photo_upload
         if schedule_at is not None:
             # Re-check immediately before the decisive RPC. A timestamp that
             # was safe before login/peer resolution may now be close enough
@@ -6791,6 +6808,7 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             "chat": public_entity(entity),
             **({"conversationReference": conversation} if conversation is not None else {}),
             "messageId": sent.id,
+            **({"mediaType": message_media_type(sent) if getattr(sent, "media", None) else None} if args.file else {}),
             "parseMode": TELEGRAM_TEXT_PARSE_MODE_NAME,
             "policyMode": mode,
             "retryPolicy": "Do not retry automatically after an ambiguous failure.",
@@ -6821,6 +6839,8 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             code="TELEGRAM_ACTION_OUTCOME_UNKNOWN" if mutation_started else None,
         ) from error
     finally:
+        if photo_upload is not None:
+            photo_upload.close()
         try:
             await client.disconnect()
         except Exception as error:
@@ -8144,6 +8164,7 @@ def build_parser() -> argparse.ArgumentParser:
     reply_body.add_argument("--message")
     reply_body.add_argument("--message-file")
     reply.add_argument("--file")
+    reply.add_argument("--as-photo", action="store_true", help="Send a local JPEG, PNG or still WebP as a Telegram photo")
     reply.add_argument("--schedule-at")
     reply.add_argument("--confirm", action="store_true")
     import_authoring_tools().delivery_parsers(reply)
@@ -8236,6 +8257,7 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--message")
     send.add_argument("--message-file")
     send.add_argument("--file")
+    send.add_argument("--as-photo", action="store_true", help="Send a local JPEG, PNG or still WebP as a Telegram photo")
     send.add_argument(
         "--schedule-at",
         help="Future RFC 3339 timestamp with seconds and an explicit UTC offset or Z",
