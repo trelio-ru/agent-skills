@@ -2906,6 +2906,16 @@ async function materializeFetchFixture(t, { driveScratch = true, nativeScratch =
   return { directory, host, run };
 }
 
+const wordMainType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml';
+function docxFixture(body, type = wordMainType) {
+  return fixtureArchive({
+    '_rels/.rels': '<Relationships><Relationship Id="main" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+    '[Content_Types].xml': '<Types><Override PartName="/word/document.xml" ContentType="' + type + '"/></Types>',
+    'word/document.xml': '<w:document><w:body>' + body + '</w:body></w:document>',
+    'word/header1.xml': '<w:hdr><w:p><w:r><w:t>Header outside body</w:t></w:r></w:p></w:hdr>',
+  });
+}
+
 test('materialized fetch reads the original Word main body from a Drive viewer or Office editing mode', async t => {
   const { directory, host, run } = await materializeFetchFixture(t);
   const id = 'synthetic_word_original', viewer = 'https://drive.google.com/file/d/' + id + '/view';
@@ -2914,13 +2924,6 @@ test('materialized fetch reads the original Word main body from a Drive viewer o
   const open = 'https://drive.google.com/open?id=' + id + '&' + key;
   const input = { url: viewer + '?' + key };
   const wordMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  const mainType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml';
-  const docx = (body, type = mainType) => fixtureArchive({
-    '_rels/.rels': '<Relationships><Relationship Id="main" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
-    '[Content_Types].xml': '<Types><Override PartName="/word/document.xml" ContentType="' + type + '"/></Types>',
-    'word/document.xml': '<w:document><w:body>' + body + '</w:body></w:document>',
-    'word/header1.xml': '<w:hdr><w:p><w:r><w:t>Header outside body</w:t></w:r></w:p></w:hdr>',
-  });
   const paragraph = text => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
   const table = cells => '<w:tbl><w:tr>' + cells.map(cell => '<w:tc>' + cell + '</w:tc>').join('') + '</w:tr></w:tbl>';
   const longRun = 'a'.repeat(1499) + '🌍end';
@@ -2929,7 +2932,7 @@ test('materialized fetch reads the original Word main body from a Drive viewer o
     + paragraph(longRun);
   const text = 'one\t&\ntwo\n\nbefore\nnested\nafter\tright\n' + longRun;
   const filePath = join(directory, 'office.download');
-  let bytes = docx(body), mimeType = wordMime, redirected = false, foreignAfterDownload = false;
+  let bytes = docxFixture(body), mimeType = wordMime, redirected = false, foreignAfterDownload = false;
   let page, menu, serial = 0, downloads = 0, sent, navigations = [];
   host.useFixture(async ({ operation, args }) => {
     if (operation === 'navigate') {
@@ -2968,11 +2971,11 @@ test('materialized fetch reads the original Word main body from a Drive viewer o
   assert.equal(downloads, 2);
   redirected = false;
   for (const [archive, mime, code] of [
-    [docx(paragraph('x'.repeat(14_000))), wordMime, 'EDITORS_RESULT_TOO_LARGE'],
-    [docx(paragraph('partial') + '<w:altChunk r:id="embedded"/>'), wordMime, 'EDITORS_UI_UNSUPPORTED'],
-    [docx(body, mainType + '.wrong'), wordMime, 'EDITORS_EXPORT_UNVERIFIED'],
+    [docxFixture(paragraph('x'.repeat(14_000))), wordMime, 'EDITORS_RESULT_TOO_LARGE'],
+    [docxFixture(paragraph('partial') + '<w:altChunk r:id="embedded"/>'), wordMime, 'EDITORS_UI_UNSUPPORTED'],
+    [docxFixture(body, wordMainType + '.wrong'), wordMime, 'EDITORS_EXPORT_UNVERIFIED'],
     [Buffer.from('plain text'), 'application/octet-stream', 'EDITORS_EXPORT_UNVERIFIED'],
-    [docx(body), 'application/pdf', 'EDITORS_UI_UNSUPPORTED'],
+    [docxFixture(body), 'application/pdf', 'EDITORS_UI_UNSUPPORTED'],
   ]) {
     bytes = archive;
     mimeType = mime;
@@ -5288,7 +5291,8 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   const receiptDir = join(directory, 'attachments');
   await mkdir(receiptDir);
   const bytes = Buffer.from('new revision bytes');
-  const previousBytes = Buffer.from('selected prior revision');
+  let previousBytes = Buffer.from('selected prior revision'), previousName = 'previous.txt';
+  let previousMime = 'application/octet-stream';
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   await writeFile(file, bytes);
   const saved = join(receiptDir, '8e308965-a56c-42d2-8e88-37dbd34f627a.txt');
@@ -5389,11 +5393,11 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
       await writeFile(saved, content);
       return { ...ready, kind: 'trelio.browser-file/v1', reason: 'none', sizeBytes: content.length,
         sha256: wrongBytes ? '0'.repeat(64) : digest, expiresAt: Date.now() + 60_000,
-        mimeType: historical ? 'application/octet-stream' : 'text/plain', filePath: saved };
+        mimeType: historical ? previousMime : 'text/plain', filePath: saved };
     }
     const rows = args.controlView === 'rows';
     const items = Array.from({ length: versions }, (_, index) =>
-      [index === 0 ? 'Current version' : `Version ${versions - index}`, index === 0 ? name : 'previous.txt',
+      [index === 0 ? 'Current version' : `Version ${versions - index}`, index === 0 ? name : previousName,
         `13:0${versions - index}`, 'QA Editor'].join('\n'));
     // The first observation after the wheel still shows the previous button.
     // A second wheel at that point would skip the oldest row.
@@ -5530,6 +5534,51 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   await assert.rejects(list({ pageToken: first.nextCursor }), /EDITORS_TARGET_UNVERIFIED/u);
   await assert.rejects(fetch(), /EDITORS_TARGET_UNVERIFIED/u);
   assert.equal(oldDownloads, 1, 'a stale revision reference cannot download a different version');
+  // A file can be replaced and renamed. The selected history row names
+  // a Word original, while the current bytes are plain text and the local
+  // receipt path ends in .txt.
+  previousName = 'Original.DOCX';
+  const wordRevision = (await list({ pageSize: 10 })).items.at(-1);
+  const oldText = 'first🌍\nleft\tright';
+  const wordBody = '<w:p><w:r><w:t>first🌍</w:t></w:r></w:p><w:tbl><w:tr>'
+    + ['left', 'right'].map(value => '<w:tc><w:p><w:r><w:t>' + value + '</w:t></w:r></w:p></w:tc>').join('')
+    + '</w:tr></w:tbl>';
+  previousBytes = docxFixture(wordBody);
+  const readWordRevision = (extra = {}) => packaged.runEditors(['fetch-drive-file-version', '--spec',
+    JSON.stringify({ url: original, revisionRef: wordRevision.revisionRef, ...extra })], {
+    TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostFile,
+  });
+  const firstWord = await readWordRevision({ limit: 6 });
+  assert.equal(firstWord.text, 'first🌍');
+  assert.equal(firstWord.nextOffset, 6);
+  assert.equal(firstWord.representation, 'docx_main_body_text');
+  assert.equal(firstWord.id, fileId);
+  assert.equal(firstWord.revisionRef, wordRevision.revisionRef);
+  assert.equal(firstWord.displayedAuthor, wordRevision.displayedAuthor);
+  assert.equal(firstWord.displayedDate, wordRevision.displayedDate);
+  assert.equal(firstWord.fileName, previousName);
+  previousMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const continued = await readWordRevision({ offset: firstWord.nextOffset });
+  assert.equal(firstWord.text + continued.text, oldText);
+  assert.equal(continued.nextOffset, null);
+  await assert.rejects(readFile(saved), { code: 'ENOENT' });
+
+  const raw = await readWordRevision({ view: 'original' });
+  assert.equal(raw.sha256, createHash('sha256').update(previousBytes).digest('hex'));
+  assert.deepEqual(await readFile(raw.filePath), previousBytes);
+  wrongBytes = true;
+  const corrupt = await readWordRevision();
+  assert.equal(corrupt.state, 'error');
+  assert.equal(corrupt.text, undefined);
+  wrongBytes = false;
+  previousMime = 'application/pdf';
+  assert.equal((await readWordRevision()).code, 'EDITORS_EXPORT_UNAVAILABLE');
+  previousMime = 'application/octet-stream';
+  previousBytes = docxFixture(wordBody, 'application/xml');
+  assert.equal((await readWordRevision()).code, 'EDITORS_EXPORT_UNVERIFIED');
+  previousBytes = docxFixture(wordBody + '<w:altChunk r:id="embedded"/>');
+  assert.equal((await readWordRevision()).code, 'EDITORS_UI_UNSUPPORTED');
+
   wrongBytes = true;
   const unknown = await update({ fileId: original, file_uri: file, name: updatedName });
   assert.equal(unknown.outcome, 'unknown');

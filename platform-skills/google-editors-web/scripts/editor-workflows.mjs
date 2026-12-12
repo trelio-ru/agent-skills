@@ -9443,20 +9443,26 @@ async function fetchDriveFileVersion(editor, spec) {
     await list.observe();
   }
   if (spec.view === 'original') return saved;
-  // Drive can serve a numbered revision with a generic binary MIME. Use the
-  // name shown on the selected history row only for explicitly textual file
-  // types. The download receipt, size, digest and UTF-8 bytes are independently
-  // checked before they can become a text result.
-  const textMimes = ['text/plain', 'text/csv'];
-  const hasTextType = textMimes.includes(saved.mimeType)
-    || saved.mimeType === 'application/octet-stream' && /\.(?:txt|csv)$/iu.test(version.fileName);
+  // The current filename can differ from the selected version. Only its
+  // history card can disambiguate a generic download MIME. A Word revision
+  // must also identify its main document part inside the verified archive.
+  const opaque = saved.mimeType === 'application/octet-stream';
+  const wordDocument = /\.docx$/iu.test(version.fileName) && (opaque || saved.mimeType === downloadFormats.docx.mime);
+  const plainText = ['text/plain', 'text/csv'].includes(saved.mimeType) || opaque && /\.(?:txt|csv)$/iu.test(version.fileName);
   const bytes = await readExportBytes(saved, saved.mimeType, editor.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
-  if (!hasTextType) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', 'drive_version_text');
+  if (!wordDocument && !plainText) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', 'drive_version_text');
   let content;
-  try { content = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'drive_version_text'); }
+  try {
+    content = wordDocument ? originalDocxBodyText(bytes) : new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (error) {
+    // Embedded alternative content cannot be rendered by the native-body
+    // reader. Keep that distinct from an invalid archive or malformed UTF-8.
+    const code = ['EDITORS_UI_UNSUPPORTED', 'EDITORS_RESULT_TOO_LARGE'].includes(error.message) ? error.message : 'EDITORS_EXPORT_UNVERIFIED';
+    throw new EditorFailure(code, 'drive_version_text');
+  }
   if (content.includes('\0')) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'drive_version_text');
-  const page = documentSection(content, spec.offset ?? 0, spec.limit ?? Infinity, 'drive_revision_text');
+  const representation = wordDocument ? 'docx_main_body_text' : 'drive_revision_text';
+  const page = documentSection(content, spec.offset ?? 0, spec.limit ?? Infinity, representation);
   return { kind: 'drive-file', id: spec.id, url: spec.url, revisionRef: spec.revisionRef, ...version, ...page };
 }
 
