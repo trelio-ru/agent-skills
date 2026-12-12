@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { lettersForColumn, parseRange, parseValueRange } from './editor-data.mjs';
-import { openOfficeParts, xmlAttributes, decodeXml, worksheetFormulaReader } from './office-export.mjs';
+import { openOfficeParts, xmlAttributes, decodeXml, worksheetFormulaReader, readPresentationSlideText } from './office-export.mjs';
 import { translateSharedFormula } from './xlsx-formula-translation.mjs';
 
 const invalid = () => { throw Error('EDITORS_OFFICE_EXPORT_INVALID'); };
@@ -1607,17 +1607,55 @@ export function* exportedDocumentTextRuns(archive) {
   yield* wordBlockTextRuns(documentBody(read), readLink);
 }
 
+/** Resolve internal relationships relative to the declaring part, inside the
+ * downloaded archive only. Original Office files may use arbitrary part names.
+ * The two standard type URIs cover Transitional and Strict OOXML packages. */
+function originalOfficeTargets(read, source, type) {
+  const part = source ? posix.join(posix.dirname(source), '_rels', posix.basename(source) + '.rels') : '_rels/.rels';
+  const targets = new Map();
+  for (const { attributes: { Type, Id, Target, TargetMode } } of read.has(part) ? relationshipRecords(read, part) : []) {
+    if (Type !== 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/' + type
+        && Type !== 'http://purl.oclc.org/ooxml/officeDocument/relationships/' + type) continue;
+    if (!Id || targets.has(Id) || !Target || TargetMode && TargetMode !== 'Internal'
+        || /^[a-z][a-z0-9+.-]*:|^\/\/|[?#\\]/iu.test(Target)) invalid();
+    const target = Target.startsWith('/') ? Target.slice(1) : posix.join(posix.dirname(source), Target);
+    targets.set(Id, target);
+  }
+  return targets;
+}
+
+function originalOfficeMain(read, contentType) {
+  const main = originalOfficeTargets(read, '', 'officeDocument');
+  if (main.size !== 1) invalid();
+  const [part] = main.values();
+  const types = first(read('[Content_Types].xml'), 'Types');
+  const matches = types && nodes(types.inner, 'Override').filter(node => node.attributes.PartName === '/' + part);
+  if (matches?.length !== 1 || matches[0].attributes.ContentType !== contentType) invalid();
+  return { part, xml: read(part) };
+}
+
+export function originalPptxSlideText(archive) {
+  const read = openOfficeParts(archive);
+  const { part, xml } = originalOfficeMain(read, 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml');
+  const presentation = first(xml, 'p:presentation');
+  if (!presentation) invalid();
+  // Only the main slide list defines the order. Other structures (e.g.
+  // extensions and custom shows) do not describe additional slides.
+  const list = first(presentation.inner, 'p:sldIdLst');
+  const links = originalOfficeTargets(read, part, 'slide');
+  return readPresentationSlideText(list?.inner ?? '', links, target => {
+    const slide = first(read(target), 'p:sld');
+    if (!slide) invalid();
+    return slide.inner;
+  });
+}
+
 /** Project the stored Word main body. Paragraphs, nested table rows and cells
  * keep their document order. Run boundaries affect styling, not the text. */
 export function originalDocxBodyText(archive) {
   const read = openOfficeParts(archive);
-  const main = relationshipRecords(read, '_rels/.rels').filter(link => link.attributes.Type?.endsWith('/officeDocument'));
-  if (main.length !== 1 || main[0].attributes.TargetMode === 'External') invalid();
-  const part = main[0].attributes.Target?.replace(/^\//u, '');
-  const types = first(read('[Content_Types].xml'), 'Types');
-  const contentType = types && nodes(types.inner, 'Override').find(node => node.attributes.PartName === '/' + part);
-  if (contentType?.attributes.ContentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml') invalid();
-  const document = first(read(part), 'w:document');
+  const { xml } = originalOfficeMain(read, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml');
+  const document = first(xml, 'w:document');
   const body = document && first(document.inner, 'w:body');
   if (!body) invalid();
   function blocks(fragment) {

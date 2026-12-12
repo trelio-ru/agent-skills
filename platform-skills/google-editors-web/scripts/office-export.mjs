@@ -224,10 +224,16 @@ export function selectExportedSlideText(archive) {
     const target = link.Target.replace(/^\//u, '');
     links.set(link.Id, target.startsWith('ppt/') ? target : posix.join('ppt', target));
   }
+  return readPresentationSlideText(read('ppt/presentation.xml'), links, read);
+}
+
+// Native exports and originals use the same presentation order, paragraph
+// boundaries and aggregate byte budget after resolving their own slide parts.
+export function readPresentationSlideText(presentation, links, read) {
   const slides = [];
   let textBytes = 0;
   const seen = new Set();
-  for (const [, tag] of read('ppt/presentation.xml').matchAll(/<p:sldId\s+([^<>]+)\/?>/gu)) {
+  for (const [, tag] of presentation.matchAll(/<p:sldId\s+([^<>]+)\/?>/gu)) {
     const target = links.get(attributes(tag)['r:id']);
     if (!target || seen.has(target)) fail();
     seen.add(target);

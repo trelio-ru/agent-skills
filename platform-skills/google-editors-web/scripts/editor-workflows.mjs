@@ -2,7 +2,7 @@ import { MAX_RETURNED_CELLS, MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange
   wholeSheetValueRange } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentParagraphStyleReader, exportedDocumentSections,
-  exportedDocumentStructure, exportedDocumentTextRuns, originalDocxBodyText,
+  exportedDocumentStructure, exportedDocumentTextRuns, originalDocxBodyText, originalPptxSlideText,
   exportedDocumentParagraphPrefix, exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize,
   exportedPresentationSlideCount, exportedPresentationStructure,
   exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideCopyEvidenceInOrder, exportedPresentationPages,
@@ -7704,8 +7704,8 @@ async function exportDocumentText(editor, documentTabScope = 'current', openedFi
   return readTextExport(receipt, 'text/plain', editor.sessionId);
 }
 
-async function officeExport(editor, format, documentTabScope) {
-  const receipt = await download(editor, format, { consumeInternally: true, documentTabScope });
+async function officeExport(editor, format, documentTabScope, openedFileMenuLabel) {
+  const receipt = await download(editor, format, { consumeInternally: true, documentTabScope, openedFileMenuLabel });
   return readExportBytes(receipt, downloadFormats[format].mime, editor.sessionId, 20 * 1024 * 1024);
 }
 
@@ -8984,9 +8984,9 @@ function requireDriveFileReceipt(result, stage) {
 
 function originalTextFormat(frame) {
   const name = visibleEditorTitle(frame.title, 'drive-file');
-  // An opaque receipt may represent either format. Use the complete title
+  // An opaque receipt does not identify its format. Use the complete title
   // of the exact Drive viewer, never the temporary or suggested filename.
-  return name !== frame.title && /\.(txt|docx)$/iu.exec(name)?.[1]?.toLowerCase();
+  return name !== frame.title && /\.(txt|docx|pptx)$/iu.exec(name)?.[1]?.toLowerCase();
 }
 
 async function downloadDriveOriginal(editor, temporaryOriginal = false, textFormat) {
@@ -9045,23 +9045,27 @@ async function readDriveOriginalText(editor, opened, expectedFormat) {
   const format = originalTextFormat(opened);
   if (!format || expectedFormat && expectedFormat !== format) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
   const receipt = await downloadDriveOriginal(editor, true, format);
-  const mimeType = format === 'docx' ? downloadFormats.docx.mime : 'text/plain';
+  const mimeType = downloadFormats[format].mime;
   if (receipt.mimeType !== mimeType && receipt.mimeType !== 'application/octet-stream') {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
   }
   let text;
   try {
-    text = format === 'docx'
-      ? originalDocxBodyText(await readExportBytes(receipt, receipt.mimeType, editor.sessionId, 20 * 1024 * 1024))
-      : await readTextExport(receipt, receipt.mimeType, editor.sessionId);
+    if (format === 'txt') text = await readTextExport(receipt, receipt.mimeType, editor.sessionId);
+    else {
+      const bytes = await readExportBytes(receipt, receipt.mimeType, editor.sessionId, 20 * 1024 * 1024);
+      text = format === 'docx' ? originalDocxBodyText(bytes) : originalPptxSlideText(bytes);
+    }
   } catch (error) {
-    throw new EditorFailure(error.message === 'EDITORS_UI_UNSUPPORTED' ? error.message : 'EDITORS_EXPORT_UNVERIFIED', stage);
+    const code = ['EDITORS_UI_UNSUPPORTED', 'EDITORS_RESULT_TOO_LARGE'].includes(error.message) ? error.message : 'EDITORS_EXPORT_UNVERIFIED';
+    throw new EditorFailure(code, stage);
   }
   if (text.includes('\0')) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
   // The fetch input has no character cursor. A partial text response would
   // look complete to a caller that has no way to request the remaining bytes.
   if (Buffer.byteLength(JSON.stringify(text)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
-  return { text, representation: format === 'docx' ? 'docx_main_body_text' : 'drive_original_text', id: editor.spec.id, url: editor.url };
+  const representation = { txt: 'drive_original_text', docx: 'docx_main_body_text', pptx: 'pptx_slide_text' }[format];
+  return { text, representation, id: editor.spec.id, url: editor.url };
 }
 
 // 28 KiB encodes as 38,232 ASCII bytes and leaves room for the result fields
@@ -11814,7 +11818,7 @@ async function readConnectorDocumentText(editor, spec, openedFileMenuLabel) {
   return { ...page, ...documentSection(text, offset, limit) };
 }
 
-async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opened, filmstripScroll) {
+async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opened, filmstripScroll, openedFileMenuLabel) {
   if (name === 'get-document') {
     const fields = spec.metadataFields;
     const title = fields.includes('title') ? visibleEditorTitle(opened.title, 'document') : undefined;
@@ -11892,9 +11896,9 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   const allTabs = spec.documentTabScope === 'all';
   try {
-    if (spec.connectorDocumentText) return await readConnectorDocumentText(editor, spec);
+    if (spec.connectorDocumentText) return await readConnectorDocumentText(editor, spec, openedFileMenuLabel);
     const presentation = name === 'read-presentation';
-    const document = presentation ? selectExportedSlideText(await officeExport(editor, 'pptx'))
+    const document = presentation ? selectExportedSlideText(await officeExport(editor, 'pptx', undefined, openedFileMenuLabel))
       : await exportDocumentText(editor, spec.documentTabScope);
     const representation = presentation ? 'pptx_slide_text' : 'plain_text_export';
     const target = presentation ? {} : documentTabEvidence(editor, spec.documentTabScope);
@@ -11995,26 +11999,25 @@ async function readDriveViewerText(editor, current, internalDriveText) {
     if (!internalDriveText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'drive_original_text');
     return readDriveOriginalText(file, verified);
   }
-  if (link.kind === 'document') {
-    // Drive opens Office originals and native Docs on the same editor URL.
-    // The existing conversion command identifies the Office editor even when
-    // the title omits the extension. Never invoke it or treat a native Google
-    // Doc named *.docx as a downloaded Word file.
+  const officeKind = link.kind === 'document' ? 'docx' : link.kind === 'presentation' ? 'pptx' : undefined;
+  if (officeKind) {
+    // The editor URL and title can both look native. The visible Save-as
+    // conversion distinguishes Office compatibility mode without changing it.
     const fileMenu = await file.menuControl('file', () => file.localized(UI.file, 'menuitem', true));
     if (fileMenu.item) {
       await file.click(fileMenu);
-      const conversion = await file.localized(officeImport.docx.convert, 'menuitem', true);
+      const conversion = await file.localized(officeImport[officeKind].convert, 'menuitem', true);
       if (conversion.item) {
         if (!internalDriveText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'drive_original_text');
         // The user supplied a Drive file link. Its exact viewer, including
         // the original resource key, downloads the stored bytes in this session.
         const viewer = new Editor(editor.perform, editor.spec, editor.platform, true);
         viewer.pinSession(conversion.frame);
-        return readDriveOriginalText(viewer, await viewer.reopen(), 'docx');
+        return readDriveOriginalText(viewer, await viewer.reopen(), officeKind);
       }
-      // The native Docs reader starts at File → Download. Continue from the
-      // open menu and let it observe a fresh Download control on the same ID.
-      return readConnectorDocumentText(file, spec, fileMenu.item.label);
+      // Native Docs and Slides export from this same open File menu. A
+      // second click on File would dismiss it before Download is observed.
+      return readDirectDocument(operation, file, spec, false, verified, undefined, fileMenu.item.label);
     }
   }
   return readDirectDocument(operation, file, spec, false, verified);

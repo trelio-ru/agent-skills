@@ -2916,7 +2916,7 @@ test('materialized fetch reads the original Word main body from a Drive viewer o
   const wordMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   const mainType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml';
   const docx = (body, type = mainType) => fixtureArchive({
-    '_rels/.rels': '<Relationships><Relationship Id="main" Type="urn:synthetic/officeDocument" Target="word/document.xml"/></Relationships>',
+    '_rels/.rels': '<Relationships><Relationship Id="main" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
     '[Content_Types].xml': '<Types><Override PartName="/word/document.xml" ContentType="' + type + '"/></Types>',
     'word/document.xml': '<w:document><w:body>' + body + '</w:body></w:document>',
     'word/header1.xml': '<w:hdr><w:p><w:r><w:t>Header outside body</w:t></w:r></w:p></w:hdr>',
@@ -2980,6 +2980,95 @@ test('materialized fetch reads the original Word main body from a Drive viewer o
   }
   foreignAfterDownload = true;
   assert.equal((await run(input)).code, 'EDITORS_TARGET_UNVERIFIED');
+});
+
+test('materialized Drive fetch reads original PowerPoint bytes in slide order and preserves native Slides export', async t => {
+  const { directory, host, run } = await materializeFetchFixture(t);
+  const id = 'synthetic_powerpoint_original';
+  const viewer = 'https://drive.google.com/file/d/' + id + '/view';
+  const input = { url: viewer + '?resourcekey=0-synthetic' };
+  const open = 'https://drive.google.com/open?id=' + id + '&resourcekey=0-synthetic';
+  const slideEditor = 'https://docs.google.com/presentation/d/' + id + '/edit';
+  const officeRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+  const mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  // The original has a relocated main part and a decoy at the usual path.
+  // The native export uses the usual layout, with the same ordered text.
+  function deck({ original = true, type = mime + '.main+xml', rel = officeRel + 'officeDocument',
+    mode = '', secondText = 'second &amp; final', externalSlide = false, wrongSlideRoot = false } = {}) {
+    const folder = original ? 'custom' : 'ppt';
+    const name = original ? 'deck.xml' : 'presentation.xml';
+    const main = folder + '/' + name;
+    const second = original ? 'pages/conclusion.xml' : 'ppt/slides/slide2.xml';
+    const slide = text => '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>' + text
+      + '</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>';
+    return fixtureArchive({
+      '_rels/.rels': '<Relationships><Relationship Id="main" Type="' + rel + '" Target="/' + main + '"' + mode + '/></Relationships>',
+      '[Content_Types].xml': '<Types><Override PartName="/' + main + '" ContentType="' + type + '"/></Types>',
+      'ppt/presentation.xml': '<p:presentation/>',
+      [main]: '<p:presentation><p:sldIdLst><p:sldId id="300" r:id="later"/><p:sldId id="301" r:id="first"/></p:sldIdLst></p:presentation>',
+      [folder + '/_rels/' + name + '.rels']: '<Relationships><Relationship Id="first" Type="' + officeRel + 'slide" Target="slides/slide1.xml"/>'
+        + '<Relationship Id="later" Type="' + officeRel + 'slide" Target="/' + second + '"'
+        + (externalSlide ? ' TargetMode="External"' : '') + '/></Relationships>',
+      [folder + '/slides/slide1.xml']: slide('first'),
+      [second]: wrongSlideRoot ? '<p:notes><a:p><a:r><a:t>note</a:t></a:r></a:p></p:notes>' : slide(secondText),
+      [folder + '/notesSlides/notesSlide1.xml']: slide('private-looking synthetic note outside the slide list'),
+    });
+  }
+  const filePath = join(directory, 'office.download');
+  let route, page, menu, serial = 0, bytes, mimeType, navigations, clicked, downloads;
+  host.useFixture(async ({ operation, args }) => {
+    if (operation === 'navigate') {
+      navigations.push(args.url);
+      assert.ok([open, input.url].includes(args.url));
+      page = args.url === open && route !== 'viewer' ? slideEditor : viewer;
+      menu = 'closed';
+    } else if (operation === 'click') {
+      assert.equal(page, slideEditor);
+      clicked.push(args.x);
+      if (args.x === 1 && menu === 'closed') menu = 'file';
+      else if (args.x === 2 && menu === 'file' && route === 'native') menu = 'formats';
+      else assert.fail('unexpected click on File or the conversion action');
+    } else if (operation === 'download-attachment') {
+      downloads++;
+      assert.equal(args.x, page === viewer ? 4 : 3);
+      assert.equal(args.temporaryMimeType, page === viewer ? null : mime);
+      await writeFile(filePath, bytes, { mode: 0o600 });
+      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'original', filePath, mimeType,
+        sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
+    } else assert.equal(operation, 'read-text');
+    const control = (label, x, role = 'menuitem') => ({ label, role, x, y: 1 });
+    const controls = page === viewer ? [control('Download', 4, 'button')] : menu === 'closed' ? [control('File', 1)]
+      : menu === 'file' ? [route === 'office' ? control('Save as Google Slides', 5) : control('Download ►', 2)]
+      : [control('Microsoft PowerPoint (.pptx)', 3)];
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'original', frameId: String(++serial),
+      documentReference: page ?? viewer, title: page === viewer ? 'Deck.PPTX – Google Drive' : 'Deck.PPTX – Google Slides',
+      controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)), nextControlsOffset: null, scanLimited: false };
+  });
+  const fetch = async (target, archive, media) => {
+    route = target; bytes = archive; mimeType = media; navigations = []; clicked = []; downloads = 0;
+    return run(target === 'office' ? { url: open } : input);
+  };
+  for (const target of ['viewer', 'office', 'native']) {
+    const result = await fetch(target, deck({ original: target !== 'native' }), target === 'office' ? 'application/octet-stream' : mime);
+    assert.deepEqual(result, { state: 'ready', schemaVersion: 1, representation: 'pptx_slide_text', text: 'second & final\n\nfirst',
+      ...(target !== 'native' && { id, url: viewer }) });
+    assert.equal(downloads, 1);
+    assert.deepEqual(navigations, target === 'office' ? [open, input.url] : [open]);
+    assert.deepEqual(clicked, target === 'viewer' ? [] : target === 'office' ? [1] : [1, 2]);
+  }
+  for (const [options, media, code] of [
+    [{ type: mime + '.wrong' }, mime, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ rel: officeRel + 'slide' }, mime, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ mode: ' TargetMode="External"' }, 'application/octet-stream', 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ externalSlide: true }, mime, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ wrongSlideRoot: true }, mime, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{}, 'application/zip', 'EDITORS_UI_UNSUPPORTED'],
+    [{ secondText: 'x'.repeat(14_001) }, mime, 'EDITORS_RESULT_TOO_LARGE'],
+    [{ secondText: 'x'.repeat(2 * 1024 * 1024) }, mime, 'EDITORS_RESULT_TOO_LARGE'],
+  ]) {
+    assert.equal((await fetch('viewer', deck(options), media)).code, code);
+    assert.equal(downloads, 1);
+  }
 });
 
 test('materialized fetch routes only verified editor text and returns untampered file receipts', async t => {

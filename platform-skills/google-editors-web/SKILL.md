@@ -93,7 +93,7 @@ metadata:
   Страница — `--spec` с `visibility` (`visible|hidden`), `limit`, `cursor`.
 - `nextCursor` → `cursor` в той же сессии и области.
 - `download-drive-original` — квитанция по `/file/d/…/view`.
-- `fetch-drive-file {url}`: текст Docs/Sheets/Slides/TXT/DOCX или до 100 потомков.
+- `fetch-drive-file {url}`: текст Docs/Sheets/Slides/TXT/DOCX/PPTX или до 100 потомков.
   Sheets: указанный gid или все видимые листы, значения XLSX с адресами.
   `download_raw_file: true`: Base64 до 28 КиБ, `include_base64: false` — квитанция.
   `raw_export_mime_type`: явный формат редактора.
