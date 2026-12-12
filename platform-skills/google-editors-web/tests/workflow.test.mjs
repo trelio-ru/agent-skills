@@ -4469,25 +4469,27 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
   const command = 'copy-sheet-to-spreadsheet';
   const book = 'https://docs.google.com/spreadsheets/d/target_workbook_01/edit';
   const old = book + '#gid=8', newTab = book + '#gid=11';
-  const native = { spreadsheet_id: 'synthetic_sheet_1234', sheet_id: 0, destination_spreadsheet_id: 'target_workbook_01' };
+  const native = { spreadsheet_id: 'synthetic_sheet_1234', sheet_id: 23, destination_spreadsheet_id: 'target_workbook_01' };
+  const source = sheetUrl.replace('#gid=0', '#gid=23');
   const { spec } = parseCommand([command, '--spec', JSON.stringify(native)]);
   assert.deepEqual(spec, parser(command, { url: native.spreadsheet_id, sheetId: native.sheet_id,
     destinationUrl: native.destination_spreadsheet_id }));
-  assert.equal(spec.url, sheetUrl);
+  assert.equal(spec.url, source);
   assert.throws(() => parser(command, { url: sheetUrl, sheetId: 1, destinationUrl: book }), /EDITORS_TARGET_INVALID/u);
   for (const extra of [{ spreadsheet_id: sheetUrl }, { sheet_id: null }, { sheet_id: '0' }, { sheet_id: -1 },
     { destination_spreadsheet_id: book }, { destinationUrl: book }]) {
     assert.throws(() => parser(command, { ...native, ...extra }), /EDITORS_SPEC_INVALID/u);
   }
 
-  for (const [label, verified, autoSelected, refuseFirstClick = false, opensNewTab = false] of [
-    ['explicit selection', true, false],
-    ['automatic selection with the Russian button name', true, true],
-    ['new observation after a proven refusal before dispatch', true, true, true],
-    ['mismatched picker field', false, false],
-    ['the picker opens the copy and the menu omits the active tab', true, false, false, true],
+  for (const [label, { verified = true, autoSelected, refuseFirstClick, opensNewTab, exactLinks }] of [
+    ['explicit selection', {}],
+    ['automatic selection with the Russian button name', { autoSelected: true }],
+    ['new observation after a proven refusal before dispatch', { autoSelected: true, refuseFirstClick: true }],
+    ['mismatched picker field', { verified: false }],
+    ['the picker opens the copy and the menu omits the active tab', { opensNewTab: true }],
+    ['explicit nonzero gids when a different destination tab is already open', { opensNewTab: true, exactLinks: true }],
   ]) await t.test(label, async () => {
-    let url = old, page = 'book', input = '', created = 0, selected = 0, serial = 0, frameId, actions;
+    let url = exactLinks ? book + '#gid=37' : old, page = 'book', input = '', created = 0, selected = 0, serial = 0, frameId, actions;
     let selectedPanelReads = 0, searchAttempts = 0, insertAttempts = 0;
     const insertLabel = autoSelected ? 'Вставить 1 объект' : 'Insert';
     const owner = 'synthetic picker owner';
@@ -4501,7 +4503,7 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
       };
       if (page === 'book' || page === 'allSheets') {
         add('menuitem', 'File');
-        add('button', 'All sheets', () => { page = 'allSheets'; });
+        add('button', 'All sheets', () => { assert.equal(url, old); page = 'allSheets'; });
         if (created) add('button', 'Copy of Source tab', () => { url = newTab; });
       }
       if (page === 'allSheets') {
@@ -4528,7 +4530,7 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
       if (page === 'copied') add('button', 'Open', () => { url = opensNewTab ? newTab : old; page = 'book'; });
       frameId = 'picker-frame-' + ++serial;
       return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: owner, frameId, documentReference: url,
-        title: (url === sheetUrl ? 'Source book' : 'Destination book') + ' - Google Sheets',
+        title: (url === source ? 'Source book' : 'Destination book') + ' - Google Sheets',
         nextControlsOffset: null, scanLimited: false, text: page === 'copied' ? 'Open the copied sheet' : '',
         controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
         ...(args.embeddedControlPath && { embeddedControlPath: args.embeddedControlPath }),
@@ -4536,7 +4538,7 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
     };
     const perform = async (operation, args) => {
       if (operation === 'navigate') {
-        assert.ok([book, old, sheetUrl].includes(args.url));
+        assert.ok([book, old, source].includes(args.url));
         url = args.url === book ? (opensNewTab && created ? newTab : old) : args.url;
         page = 'book';
       } else if (['click', 'key', 'type-text'].includes(operation)) {
@@ -4555,7 +4557,7 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
           assert.equal(page, 'picker');
           input = args.text;
         } else if (args.key === 'Alt+Shift+S') {
-          assert.equal(url, sheetUrl);
+          assert.equal(url, source);
           page = 'sheetMenu';
         } else if (args.key === 'Enter') {
           assert.equal(input, book);
@@ -4565,7 +4567,8 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
       }
       return observed(args);
     };
-    const result = executeWorkflow(command, spec, perform, { platform: 'linux' });
+    const request = exactLinks ? parser(command, { url: source, destinationUrl: old }) : spec;
+    const result = executeWorkflow(command, request, perform, { platform: 'linux' });
     if (verified) assert.deepEqual(await result, { outcome: 'verified', kind: 'spreadsheets', url: newTab,
       id: 'target_workbook_01', sheet: 'Copy of Source tab' });
     else await assert.rejects(result, error => error.code === 'EDITORS_TARGET_UNVERIFIED' && error.outcome === 'not_dispatched');
@@ -4575,6 +4578,31 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
     assert.equal(insertAttempts, verified ? (refuseFirstClick ? 2 : 1) : 0);
     if (autoSelected) assert.equal(selectedPanelReads, refuseFirstClick ? 3 : 2);
   });
+});
+
+test('existing-sheet copy stops before the picker if navigation cannot establish the destination tab', async () => {
+  const command = 'copy-sheet-to-spreadsheet';
+  const book = 'https://docs.google.com/spreadsheets/d/target_workbook_01/edit';
+  const source = sheetUrl.replace('#gid=0', '#gid=23');
+  for (const [destinationUrl, observed, stage] of [
+    [book + '#gid=8', book + '#gid=37', 'document_navigation'],
+    [book, book, 'sheet_destination_baseline'],
+  ]) {
+    let address = source;
+    const calls = [];
+    const perform = async (operation, args) => {
+      calls.push(operation);
+      if (operation === 'navigate') {
+        assert.equal(args.url, destinationUrl);
+        address = observed;
+      } else assert.equal(operation, 'read-text');
+      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'copy target fixture',
+        frameId: String(calls.length), documentReference: address };
+    };
+    await assert.rejects(executeWorkflow(command, parser(command, { url: source, destinationUrl }), perform),
+      { code: 'EDITORS_TARGET_UNVERIFIED', stage, outcome: 'not_dispatched' });
+    assert.deepEqual(calls, ['read-text', 'navigate', 'read-text']);
+  }
 });
 
 test('an in-place copy compares both menus from the source gid when another tab was active', async () => {

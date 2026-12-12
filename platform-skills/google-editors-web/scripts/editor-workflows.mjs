@@ -4300,8 +4300,10 @@ async function copySheetToSpreadsheet(editor, spec) {
   // The visible rows of All sheets can depend on the active tab. Compare
   // both inventories from the source gid when copying inside its workbook.
   const target = sameBook ? editor : new Editor(editor.perform, spec.destination, editor.platform, false);
+  // A destination link with a gid picks the tab for both inventories. A
+  // workbook-only destination can reuse whichever of its tabs is already open.
+  const initial = await target.openExactEditor(!new URL(target.url).hash);
   target.stage = 'sheet_destination_baseline';
-  const initial = await target.openExactEditor(!sameBook);
   target.requireActiveSheet();
   const title = visibleEditorTitle(initial.title, 'spreadsheets');
   const before = await listSheetMenuNames(target);
