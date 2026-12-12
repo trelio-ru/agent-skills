@@ -130,7 +130,7 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
   await writeFile(hiddenFirstPath, hiddenFirst);
   const command = 'read-sheet-range';
   const execute = (args, { showSelected = true, changeAfter = false, changeAfterCsv = false, actions = [],
-    firstHidden = false, revealAt, blockRedirectAfter } = {}) => {
+    firstHidden = false, revealAt, blockRedirectAfter, csvText } = {}) => {
     let view = 'editor', serial = 0, address = url, active = 'Current', revealed = false, redirectBlocked = false;
     const identity = () => ({ state: 'ready', reason: 'none', sessionId: 'native-test', documentReference: address });
     const controls = {
@@ -195,7 +195,7 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
         if (changeAfterCsv) address = url.replace('gid=99', 'gid=25');
         redirectBlocked = blockRedirectAfter === 'csv';
         return { ...identity(), kind: 'trelio.browser-inline-text/v1', mimeType: 'text/csv',
-          text: active === 'First' ? '\n99\n' : 'header,ignore,extra\n"007","a\nb",,far-right\n\n0\n,,\n' };
+          text: csvText ?? (active === 'First' ? '\n99\n' : 'header,ignore,extra\n"007","a\nb",,far-right\n\n0\n,,\n') };
       }
       assert.equal(params.x, 3);
       assert.equal(params.inlineMimeType, undefined);
@@ -260,7 +260,35 @@ test('range reads select an exact XLSX tab and preserve formula text, scalar typ
   assert.equal(lastPage.pageRange, 'A502:E681');
   assert.equal(lastPage.nextOffset, null);
   assert.deepEqual(lastPage.values, Array.from({ length: 180 }, () => ['', '', '', '', '']));
-  await assert.rejects(execute({ ...active, range: 'Starting_At_Two', offset: 0 }), /EDITORS_RANGE_INVALID/u);
+  const openActions = [];
+  assert.deepEqual(await execute({ ...active, range: 'Starting_At_Two', offset: 0 }, { actions: openActions }), {
+    sheet: 'Current', range: 'Starting_At_Two', resolvedRange: 'A2:E', representation: 'xlsx_formulas',
+    values: [[7, '=A2+3', '001', '', false], ['', '', '', '', ''], ['', '', 'tail', '', '']],
+    pageRange: 'A2:E4', nextOffset: null,
+  });
+  assert.deepEqual(openActions, ['xlsx']);
+  // Only Z9000 is occupied. The page must still include column Y and every
+  // blank physical row from the requested start, while AA stays trimmed.
+  const sparse = await execute({ ...active, range: 'Y:AA', offset: 0 });
+  assert.equal(sparse.pageRange, 'Y1:Z833');
+  assert.equal(sparse.nextOffset, 833);
+  assert.deepEqual(sparse.values, Array.from({ length: 833 }, () => ['', '']));
+  const tail = await execute({ ...active, range: 'Y:AA', offset: 8998, value_render_option: 'UNFORMATTED_VALUE' });
+  assert.equal(tail.pageRange, 'Y8999:Z9000');
+  assert.equal(tail.nextOffset, null);
+  assert.deepEqual(tail.values, [['', ''], ['', 77]]);
+  await assert.rejects(execute({ ...active, range: 'Y:AA', offset: 9000 }), /EDITORS_RANGE_INVALID/u);
+  const empty = await execute({ ...active, range: 'E5:E', offset: 0 });
+  assert.deepEqual([empty.values, empty.pageRange, empty.nextOffset], [[], null, null]);
+  // One long displayed row per output page. Resume at the next physical row
+  // even when the cell count would have allowed the whole range in one page.
+  const displayedRange = { url, range: 'B2:D', offset: 0 };
+  const cell = 'ab'.repeat(3600);
+  const csvText = 'ignored\n,' + cell + '\n,,' + cell + '\n,,,,outside\n';
+  const displayStart = await execute(displayedRange, { csvText });
+  assert.deepEqual([displayStart.pageRange, displayStart.nextOffset, displayStart.values], ['B2:C2', 1, [[cell, '']]]);
+  const displayEnd = await execute({ ...displayedRange, offset: displayStart.nextOffset }, { csvText });
+  assert.deepEqual([displayEnd.pageRange, displayEnd.nextOffset, displayEnd.values], ['B3:C3', null, [['', cell]]]);
   const displayedActions = [];
   assert.deepEqual(await execute({ url, range: "'First'" }, { actions: displayedActions }), {
     sheet: 'First', range: "'First'", representation: 'displayed_values', values: [[''], ['99']],

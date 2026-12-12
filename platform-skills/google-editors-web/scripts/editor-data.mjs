@@ -61,21 +61,29 @@ export function wholeSheetValueRange() {
   return { startRow: 1, startColumn: 1, endRow: MAX_WORKSHEET_ROWS, endColumn: MAX_WORKSHEET_COLUMNS, open: true };
 }
 
-export function projectOpenRange({ startRow, startColumn, endRow, endColumn }) {
+export function projectOpenRange({ startRow, startColumn, endRow, endColumn }, page) {
   const occupied = [];
-  let height = 0, width = 0;
+  const firstRow = page?.firstRow ?? startRow;
+  const lastRow = page?.lastRow ?? endRow;
+  let lastOccupiedRow = startRow - 1, width = 0;
   return {
+    get lastOccupiedRow() { return lastOccupiedRow; },
     add(row, column, value) {
       if (value === '' || value == null || row < startRow || row > endRow || column < startColumn || column > endColumn) return;
-      const y = row - startRow, x = column - startColumn;
-      height = Math.max(height, y + 1);
-      width = Math.max(width, x + 1);
-      // Bound the rectangular result before storing more cells or allocating
-      // blank gaps. Do not silently crop a sparse value beyond the limit.
-      if (height * width > MAX_RETURNED_CELLS) throw Error('EDITORS_RESULT_TOO_LARGE');
-      occupied.push([y, x, value]);
+      lastOccupiedRow = Math.max(lastOccupiedRow, row);
+      width = Math.max(width, column - startColumn + 1);
+      // Even an entirely blank page can precede data. Observe the extent
+      // across the requested columns, retaining values only for this window.
+      // Its declared width already bounded the number of rows before the scan.
+      if (page) {
+        if (row < firstRow || row > lastRow) return;
+      } else if ((lastOccupiedRow - startRow + 1) * width > MAX_RETURNED_CELLS) {
+        throw Error('EDITORS_RESULT_TOO_LARGE');
+      }
+      occupied.push([row - firstRow, column - startColumn, value]);
     },
     finish() {
+      const height = Math.max(0, Math.min(lastOccupiedRow, lastRow) - firstRow + 1);
       const values = Array.from({ length: height }, () => Array(width).fill(''));
       for (const [row, column, value] of occupied) values[row][column] = value;
       return values;
@@ -144,7 +152,7 @@ export async function readTextExport(receipt, mimeType, sessionId) {
 export function sliceCsv(text, range, options) {
   const bounds = options?.openRange ?? parseRange(range, options);
   const { startColumn, startRow, endColumn, endRow } = bounds;
-  const openRange = bounds.open ? projectOpenRange(bounds) : undefined;
+  const openRange = options?.projector ?? (bounds.open ? projectOpenRange(bounds) : undefined);
   if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_TEXT_EXPORT_BYTES || text.includes('\0')) {
     throw new Error('EDITORS_CSV_INVALID');
   }

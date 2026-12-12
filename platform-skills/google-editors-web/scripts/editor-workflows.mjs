@@ -1256,15 +1256,19 @@ function useSpreadsheetTabNavigation(link) {
   link.navigationUrl = navigation.href;
 }
 
-function sheetRangePage(range, offset) {
-  const { startRow, endRow, startColumn, endColumn } = parseRange(range, { maximumCells: Infinity });
+function sheetRangeReadBounds(range, offset) {
+  const bounds = range === undefined ? wholeSheetValueRange()
+    : parseValueRange(range, offset === undefined ? undefined : { maximumCells: Infinity });
+  const result = bounds.open ? { openRange: bounds } : {};
+  if (offset === undefined) return result;
+  const { startRow, endRow, startColumn, endColumn } = bounds;
   const rowsPerPage = Math.floor(MAX_RETURNED_CELLS / (endColumn - startColumn + 1));
   const firstRow = startRow + offset;
-  // Narrow the finite rectangle before either reader allocates cells. The
-  // offset advances by physical rows, including rows with no exported cells.
+  // Offsets always count physical rows. An open column range uses this
+  // window for storage and the source export to locate its last occupied row.
   if (firstRow > endRow || rowsPerPage === 0) throw new EditorFailure('EDITORS_RANGE_INVALID');
-  return { firstRow, lastRow: Math.min(endRow, firstRow + rowsPerPage - 1), endRow,
-    firstColumn: lettersForColumn(startColumn), lastColumn: lettersForColumn(endColumn) };
+  return { ...result, page: { firstRow, lastRow: Math.min(endRow, firstRow + rowsPerPage - 1), endRow,
+    firstColumn: lettersForColumn(startColumn), lastColumn: lettersForColumn(endColumn) } };
 }
 
 function sheetRangePageAddress(page, lastRow = page.lastRow) {
@@ -1308,10 +1312,7 @@ function parseSheetRangeRead(spec) {
     ? lettersForColumn(Number(r1c1[2])) + r1c1[1]
       + (r1c1[3] ? ':' + lettersForColumn(Number(r1c1[4])) + r1c1[3] : '')
     : target.range;
-  const bounds = offset === undefined ? parseValueRange(a1) : undefined;
-  return { ...common, range: a1,
-    ...(bounds?.open && { openRange: bounds }),
-    ...(offset !== undefined && { page: sheetRangePage(a1, offset) }),
+  return { ...common, range: a1, ...sheetRangeReadBounds(a1, offset),
     firstSheet: url === undefined && !new URL(link.url).hash };
 }
 
@@ -7462,12 +7463,10 @@ function resolveSheetRangeReference(editor, spec, archive, tabs) {
   }
   const tab = tabs.find(item => item.name === sheet);
   if (!tab || tab.chartSheet) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-  if (spec.offset !== undefined) return { tab, range, page: sheetRangePage(range, spec.offset) };
-  const bounds = range === undefined ? wholeSheetValueRange() : parseValueRange(range);
-  return { tab, range, openRange: bounds.open ? bounds : undefined };
+  return { tab, range, ...sheetRangeReadBounds(range, spec.offset) };
 }
 
-async function readXlsxRange(editor, spec, archive, resolved) {
+async function readXlsxRange(editor, spec, archive, resolved, openRange) {
   archive ??= await officeExport(editor, 'xlsx');
   // XLSX contains the whole verified book. Look up a requested title or the
   // first visible tab directly in that snapshot. To use a supplied gid we
@@ -7485,7 +7484,6 @@ async function readXlsxRange(editor, spec, archive, resolved) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
   const { startRow, endRow, startColumn, endColumn } = spec.openRange ?? parseRange(spec.range);
-  const openRange = spec.openRange && projectOpenRange(spec.openRange);
   const values = openRange ? undefined
     : Array.from({ length: endRow - startRow + 1 }, () => Array(endColumn - startColumn + 1).fill(''));
   const range = openRange
@@ -7521,7 +7519,8 @@ async function readSheetRange(editor, spec, findRows) {
     spec = { ...spec, sheetName: resolved.tab.name, range: resolved.range ?? requestedRange,
       openRange: resolved.openRange, page: resolved.page };
   }
-  if (spec.page) spec = { ...spec, range: sheetRangePageAddress(spec.page) };
+  const projector = spec.openRange && projectOpenRange(spec.openRange, spec.page);
+  if (spec.page && !projector) spec = { ...spec, range: sheetRangePageAddress(spec.page) };
   let sheet = spec.sheet;
   if (!typed && (spec.sheetName != null || spec.firstSheet)) {
     editor.stage = 'sheet_range_target';
@@ -7549,10 +7548,10 @@ async function readSheetRange(editor, spec, findRows) {
   let values, representation = 'displayed_values';
   if (typed) {
     editor.stage = 'sheet_range_values';
-    ({ sheet, values, representation } = await readXlsxRange(editor, spec, archive, resolved));
+    ({ sheet, values, representation } = await readXlsxRange(editor, spec, archive, resolved, projector));
   } else {
     const csv = await download(editor, 'csv', { inlineCsv: true });
-    values = sliceCsv(csv.text, spec.range, { openRange: spec.openRange });
+    values = sliceCsv(csv.text, spec.range, { openRange: spec.openRange, projector });
   }
   let result = values;
   if (findRows) {
@@ -7563,11 +7562,17 @@ async function readSheetRange(editor, spec, findRows) {
   if (spec.page) {
     // The byte budget can end a page before the cell budget. Advance only
     // over rows actually returned, so the next call resumes at the first unread row.
+    if (spec.offset && !values.length) throw new EditorFailure('EDITORS_RANGE_INVALID', editor.stage);
     const { items } = pageExport(values);
     const lastRow = spec.page.firstRow + items.length - 1;
+    const endRow = projector?.lastOccupiedRow ?? spec.page.endRow;
+    // Open reads omit globally empty trailing columns, including on pages
+    // whose own rows are blank. Their address must describe the actual matrix.
+    const page = projector && items.length ? { ...spec.page,
+      lastColumn: lettersForColumn(spec.openRange.startColumn + items[0].length - 1) } : spec.page;
     return { sheet, range: requestedRange, ...(resolved?.range && { resolvedRange: resolved.range }),
-      representation, values: items, pageRange: sheetRangePageAddress(spec.page, lastRow),
-      nextOffset: lastRow < spec.page.endRow ? spec.offset + items.length : null };
+      representation, values: items, pageRange: items.length ? sheetRangePageAddress(page, lastRow) : null,
+      nextOffset: lastRow < endRow ? spec.offset + items.length : null };
   }
   if (Buffer.byteLength(JSON.stringify(result)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE');
   return { sheet, range: requestedRange, ...(resolved?.range && { resolvedRange: resolved.range }),

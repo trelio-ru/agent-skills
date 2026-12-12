@@ -165,7 +165,7 @@ test('range pages reassemble 680 physical rows and 11 columns on the exact named
   for (const [range, invalidOffset, code] of [
     ['B1129:L1808', 680, 'EDITORS_RANGE_INVALID'],
     ['A1:ZZZ2', 0, 'EDITORS_RANGE_INVALID'],
-    ['A:B', 0, 'EDITORS_RANGE_INVALID'],
+    ['2:7', 0, 'EDITORS_RANGE_INVALID'],
     ['A1:B2', -1, 'EDITORS_SPEC_INVALID'],
     ['A1:B2', 0.5, 'EDITORS_SPEC_INVALID'],
   ]) {

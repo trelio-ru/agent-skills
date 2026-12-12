@@ -49,9 +49,9 @@ metadata:
 
 Точный URL — в JSON. Выгружай в той же сессии.
 
-- `read-sheet-range` — `A:C`, `2:7`, `A5:B`, имя диапазона, вкладка в кавычках.
+- `read-sheet-range`: A1/R1C1, `A:C`, `A5:B` — `offset: 0` → `nextOffset`.
+  Также `2:7`, имя диапазона, вкладка в кавычках.
   A1/R1C1 без имени и gid для `spreadsheet_id`/`spreadsheet_url` — первый видимый лист.
-  A1/R1C1 `offset: 0` → `nextOffset`.
 - `read-workbook-structure` — `spreadsheet_id`/`spreadsheet_url`, `charts_only`, `include_conditional_format_rules`.
   `includeSheetIds` — ссылки видимых листов, `limit` — размер страницы,
   `view: "named-ranges"` — имена XLSX.
