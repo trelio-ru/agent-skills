@@ -5237,9 +5237,17 @@ test('connector presentation tables, outline and text read the whole deck from a
     export function runVisualSession({ operation, args }) { return run(operation, args); }
   `);
   const host = await import(adapter);
+  const packageRoot = join(directory, 'stock-presentation-package');
+  const artifact = JSON.parse(buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url))).packageBytes);
+  for (const file of artifact.files) {
+    const target = join(packageRoot, file.path);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, Buffer.from(file.contentBase64, 'base64'));
+  }
+  const { runEditors: runPackaged } = await import(pathToFileURL(join(packageRoot, 'trelio-google-editors.mjs')).href);
   const runConnector = async (nativeCommand, browser, spec) => {
     host.useFixture(browser.perform);
-    return runEditors([nativeCommand, '--spec', JSON.stringify(spec)], {
+    return runPackaged([nativeCommand, '--spec', JSON.stringify(spec)], {
       TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: adapter.href,
     });
   };
@@ -5342,6 +5350,146 @@ test('connector presentation tables, outline and text read the whole deck from a
   assert.equal((await runText(fixture({ bytes: oversized }), positions)).code, 'EDITORS_RESULT_TOO_LARGE');
   const repeatedPart = fixture({ bytes: deckBytes(text, undefined, 'slide2.xml') });
   assert.equal((await runText(repeatedPart, positions)).code, 'EDITORS_OFFICE_EXPORT_INVALID');
+
+  function viewerNavigation(pinned, fault) {
+    const base = fixture(), keys = [], visits = [], observedAfterKey = [];
+    const readOnly = 'Только просмотр. Режим';
+    const original = pinned.replace('?resourcekey=0-tables', '');
+    let reference = original, serial = 0, checkedFrame, stripReads = 0;
+    const edgeReads = [], exportSelections = [];
+    async function perform(op, args) {
+      const sessionId = fault === 'other-session' && keys.length ? 'other-viewer' : 'connector-slides';
+      if (op === 'navigate') {
+        assert.equal(args.url, pinned, 'both entry and restoration retain the complete authorized URL');
+        if (visits.length) assert.equal(observedAfterKey[keys.length], reference,
+          'restoration requires an observation of the current selection after the last key');
+        visits.push(args.url);
+        reference = original;
+        return { state: 'ready', sessionId, documentReference: reference };
+      }
+      const documentReference = fault === 'other-file' && keys.length
+        ? `${presentationUrl.replace('synthetic_deck_1234', 'different_deck_1234')}#slide=id.first` : reference;
+      const frame = { state: 'ready', sessionId, documentReference, frameId: 'viewer-' + ++serial,
+        scanLimited: false, nextControlsOffset: null, nextOffset: null, controls: [], text: '' };
+      if (op === 'read-text') {
+        checkedFrame = undefined;
+        if (args.readOrderedItems) {
+          if (fault === 'prefix-reordered') return { ...frame, orderedItems: { ids: ['second'], total: 1,
+            selectedId: 'second', offset: 0, orderSha256: 'a'.repeat(64) } };
+          return frame;
+        }
+        if (args.controlMatch) {
+          assert.equal(args.controlMatch.role, 'scrollport');
+          stripReads++;
+          if (fault === 'unavailable-strip') return { state: 'error', sessionId, reason: 'operation_failed' };
+          if (fault === 'incomplete-strip') return { ...frame, scanLimited: true };
+          return frame;
+        }
+        if (args.controlQuery === readOnly) {
+          assert.ok(stripReads > 0);
+          const editable = fault === 'editable' || fault === 'changed-mode' && keys.length > 0;
+          const control = editable ? { role: 'button', label: 'Редактирование. Режим' }
+            : fault === 'wrong-role' ? { role: 'link', label: readOnly }
+            : { role: 'button', label: readOnly };
+          checkedFrame = control.role === 'button' && control.label === readOnly ? frame.frameId : undefined;
+          observedAfterKey[keys.length] = reference;
+          if (keys.length === 3 || keys.length === 6) edgeReads.push({ at: keys.length, reference });
+          return { ...frame, controls: [{ ...control, x: 8, y: 1 }] };
+        }
+      }
+      if (op === 'key') {
+        assert.ok(checkedFrame && args.frameId === checkedFrame, 'each key requires the latest verified viewer control');
+        assert.equal(observedAfterKey[keys.length], reference, 'read the selection after the previous input');
+        checkedFrame = undefined;
+        keys.push(args.key);
+        const changedOrder = fault === 'reorder' && exportSelections.length;
+        if (args.key === 'Home') reference = changedOrder ? selectedUrl : firstUrl;
+        else {
+          assert.equal(args.key, 'ArrowDown');
+          if (fault === 'extra-slide' && exportSelections.length && reference === selectedUrl) reference = `${presentationUrl}#slide=id.third`;
+          else if (fault !== 'early-edge') reference = changedOrder ? firstUrl : selectedUrl;
+          if (fault === 'lost-reply') return { state: 'error', reason: 'operation_failed', sessionId };
+        }
+        // Acknowledgement deliberately carries the old anchor. Only a
+        // subsequent observation can establish where the viewer moved.
+        return frame;
+      }
+      assert.notEqual(op, 'scroll', 'no scroll target was attested');
+      if (op === 'download-attachment') {
+        exportSelections.push({ afterKeys: keys.length, reference });
+        if (fault === 'quota') return { state: 'error', sessionId, reason: 'attachment_limit_reached' };
+      }
+      const result = await base.perform(op, args);
+      return { ...result, sessionId, documentReference };
+    }
+    return { perform, keys, visits, edgeReads, exportSelections, selected: () => reference, downloads: base.downloads };
+  }
+  const viewerFirst = input.presentation_url.replace('#slide=id.second', '#slide=id.first');
+  for (const [run, wanted] of [[runText, firstText], [runOutline, expectedOutline]]) {
+    const viewer = viewerNavigation(viewerFirst);
+    assert.deepEqual(await run(viewer, { presentation_url: viewerFirst }), wanted);
+    assert.deepEqual(viewer.keys, ['Home', 'ArrowDown', 'ArrowDown', 'Home', 'ArrowDown', 'ArrowDown']);
+    for (const at of [3, 6]) assert.ok(viewer.edgeReads.some(read => read.at === at && read.reference === selectedUrl),
+      'a fresh read proves the last ArrowDown stayed on the last slide on both sides of the export');
+    assert.deepEqual(viewer.exportSelections, [{ afterKeys: 3, reference: firstUrl }]);
+    assert.deepEqual(viewer.visits, [viewerFirst, viewerFirst, viewerFirst]);
+    assert.equal(viewer.downloads(), 1);
+  }
+  for (const [fault, code] of [
+    ['editable', 'EDITORS_UI_UNSUPPORTED'], ['wrong-role', 'EDITORS_UI_UNSUPPORTED'],
+    ['unavailable-strip', 'EDITORS_BROWSER_UNAVAILABLE'], ['incomplete-strip', 'EDITORS_UI_UNSUPPORTED'],
+  ]) {
+    const viewer = viewerNavigation(input.presentation_url, fault);
+    const result = await runText(viewer, input);
+    assert.equal(result.code, code, fault);
+    assert.equal(result.slides, undefined);
+    assert.deepEqual(viewer.keys, []);
+    assert.deepEqual(viewer.exportSelections, []);
+  }
+  const quota = viewerNavigation(viewerFirst, 'quota');
+  const noExport = await runText(quota, { presentation_url: viewerFirst });
+  assert.equal(noExport.code, 'EDITORS_BROWSER_UNAVAILABLE');
+  assert.equal(noExport.slides, undefined);
+  assert.deepEqual(quota.exportSelections, [{ afterKeys: 3, reference: firstUrl }]);
+  assert.deepEqual(quota.keys, ['Home', 'ArrowDown', 'ArrowDown']);
+  const reorderedViewer = viewerNavigation(viewerFirst, 'reorder');
+  const changedAtExport = await runOutline(reorderedViewer, { presentation_url: viewerFirst });
+  assert.equal(changedAtExport.code, 'EDITORS_EXPORT_UNVERIFIED');
+  assert.equal(changedAtExport.slides, undefined);
+  assert.deepEqual(reorderedViewer.exportSelections, [{ afterKeys: 3, reference: firstUrl }]);
+  assert.equal(reorderedViewer.selected(), firstUrl);
+  const lostReply = viewerNavigation(viewerFirst, 'lost-reply');
+  const uncertainKey = await runText(lostReply, { presentation_url: viewerFirst });
+  assert.equal(uncertainKey.code, 'EDITORS_BROWSER_UNAVAILABLE');
+  assert.equal(uncertainKey.slides, undefined);
+  assert.deepEqual(lostReply.keys, ['Home', 'ArrowDown']);
+  assert.deepEqual(lostReply.visits, [viewerFirst, viewerFirst], 'read the changed selection before restoring it');
+  assert.deepEqual(lostReply.exportSelections, []);
+  const knownPrefix = viewerNavigation(input.presentation_url, 'prefix-reordered');
+  const shortOrder = await runText(knownPrefix, input);
+  assert.equal(shortOrder.code, 'EDITORS_UI_UNSUPPORTED');
+  assert.equal(shortOrder.slides, undefined);
+  assert.deepEqual(knownPrefix.keys, [], 'an initially usable orderedItems stays on the native filmstrip path');
+  assert.equal(knownPrefix.downloads(), 1);
+  for (const [fault, code, keys] of [
+    ['early-edge', 'EDITORS_EXPORT_UNVERIFIED', ['Home', 'ArrowDown']],
+    ['extra-slide', 'EDITORS_EXPORT_UNVERIFIED', ['Home', 'ArrowDown', 'ArrowDown', 'Home', 'ArrowDown', 'ArrowDown']],
+    ['changed-mode', 'EDITORS_UI_UNSUPPORTED', ['Home']],
+    ['other-session', 'EDITORS_SESSION_CHANGED', ['Home']],
+    ['other-file', 'EDITORS_TARGET_UNVERIFIED', ['Home']],
+  ]) {
+    const viewer = viewerNavigation(input.presentation_url, fault);
+    const result = await runOutline(viewer, input);
+    assert.equal(result.code, code, fault);
+    assert.equal(result.slides, undefined);
+    assert.deepEqual(viewer.keys, keys, fault);
+    if (fault === 'other-session' || fault === 'other-file') {
+      assert.deepEqual(viewer.visits, [input.presentation_url], 'never restore into a different session or file');
+    } else if (['early-edge', 'extra-slide'].includes(fault)) {
+      assert.deepEqual(viewer.visits, [input.presentation_url, input.presentation_url],
+        'a safe partial traversal restores the original anchor');
+    }
+  }
 });
 
 test('connector presentation fields return only projected evidence from the exact file and native filmstrip', async t => {

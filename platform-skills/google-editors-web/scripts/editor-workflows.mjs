@@ -10161,10 +10161,11 @@ async function readReorderedSlideOrder(editor, before, orderedItems) {
 
 const filmstripMatch = { role: 'scrollport', className: 'punch-filmstrip-scroll', descendantClass: 'punch-filmstrip-thumbnails' };
 
-async function observeFilmstrip(editor, reference) {
+async function observeFilmstrip(editor, reference, allowMissing = false) {
   const frame = await editor.observe({ controlMatch: filmstripMatch });
   if (frame.documentReference !== reference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const [point] = frame.controls;
+  if (allowMissing && !frame.scanLimited && frame.nextControlsOffset === null && frame.controls.length === 0) return null;
   if (frame.scanLimited || frame.controls.length !== 1 || point.role !== 'scrollport') {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   }
@@ -10216,6 +10217,71 @@ async function materializeSlideFilmstrip(editor, reference) {
   if (point.viewport.top !== initialTop) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
+async function readViewerSlideOrder(editor, reference, expectedIds) {
+  // Only this read may change the selection. Keep the outer editor pinned
+  // to the requested slide, and bind these navigation reads to its file and
+  // session. The confirmed viewer button is observed anew before each key.
+  const viewer = new Editor(editor.perform, { kind: 'presentation', url: editor.url }, editor.platform);
+  viewer.pinSession(editor);
+  viewer.stage = editor.stage;
+  const mode = 'Только просмотр. Режим';
+  async function selection() {
+    const { frame } = await viewer.control([mode], 'button', mode);
+    const id = nativeSlideAnchor(frame.documentReference);
+    if (!id || frame.documentReference !== `${editor.url}#slide=id.${id}`) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', viewer.stage);
+    }
+    return { id, frameId: frame.frameId };
+  }
+  const selectedId = nativeSlideAnchor(reference);
+  let position = await selection();
+  if (position.id !== selectedId) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', viewer.stage);
+  async function move(key) {
+    const { frameId } = position;
+    // A lost key receipt can follow a selection change. Never replay it or
+    // navigate on the assumption that the last verified frame is still ours.
+    position = undefined;
+    const result = await viewer.perform('key', { frameId, key });
+    if (result?.state === 'error' && ['stale_frame', 'operation_failed'].includes(result.reason)) {
+      // The key may have moved the selection despite a lost acknowledgement.
+      // A fresh confirmed viewer frame permits restoration, never another key.
+      viewer.pinSession(result);
+      position = await selection().catch(() => undefined);
+    }
+    viewer.acceptReady('key', result);
+    if (result.documentReference) viewer.verifyTarget(result);
+    position = await selection();
+  }
+  try {
+    await move('Home');
+    const slideIds = new Set();
+    for (;;) {
+      const { id } = position;
+      // Match the native ordered-items contract's maximum of 1,200 entries.
+      // On the second pass every position must still match its pre-export ID.
+      if (slideIds.size >= 1200 || slideIds.has(id) || expectedIds && expectedIds[slideIds.size] !== id) {
+        throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', viewer.stage);
+      }
+      slideIds.add(id);
+      await move('ArrowDown');
+      if (position.id === id) break;
+    }
+    if (!slideIds.has(selectedId) || expectedIds && slideIds.size !== expectedIds.length) {
+      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', viewer.stage);
+    }
+    return { slideIds: [...slideIds], total: slideIds.size, selectedId };
+  } finally {
+    // Recover the original selection only from a successfully read viewer
+    // frame in the same file/session. Preserve a resource key on navigation.
+    if (position && position.id !== selectedId) {
+      const target = new URL(editor.navigationUrl ?? editor.url);
+      target.hash = `slide=id.${selectedId}`;
+      const restored = await editor.navigate(target.href, { knownEditor: true });
+      if (restored.documentReference !== reference) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', viewer.stage);
+    }
+  }
+}
+
 async function readPresentationSnapshot(editor, { orderedItems, filmstripScroll, requireArchive }) {
   if (!filmstripScroll) {
     const order = await readVerifiedSlideOrder(editor, orderedItems);
@@ -10230,6 +10296,19 @@ async function readPresentationSnapshot(editor, { orderedItems, filmstripScroll,
   const selected = reference?.startsWith(prefix) ? nativeSlideAnchor(reference) : undefined;
   if (!selected || reference !== prefix + selected) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   const order = first.googleSlideMap ? await readVerifiedSlideOrder(editor, orderedItems, first) : undefined;
+  if (!order && !await observeFilmstrip(editor, reference, true)) {
+    // The viewer offers neither the ordered list nor a usable scroll target.
+    // Surround one export with two native navigation passes: a same-length
+    // reordering by another editor must not pair old text with different IDs.
+    const before = await readViewerSlideOrder(editor, reference);
+    editor.stage = 'document_read';
+    const archive = await officeExport(editor, 'pptx');
+    if (exportedPresentationSlideCount(archive) !== before.total) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+    editor.stage = 'slide_order';
+    await readViewerSlideOrder(editor, reference, before.slideIds);
+    editor.stage = 'document_read';
+    return { order: before, archive };
+  }
   editor.stage = 'document_read';
   // The Office export provides the total, while only the native filmstrip
   // can prove the selected object and IDs. A virtualized prefix is usable
