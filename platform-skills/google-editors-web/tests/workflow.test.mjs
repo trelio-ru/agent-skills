@@ -7889,6 +7889,9 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   const file = join(directory, 'source.bin');
   const filePath = join(directory, 'download.bin');
   await Promise.all([writeFile(file, contents), writeFile(filePath, contents)]);
+  const attachments = join(directory, 'attachments');
+  await mkdir(attachments);
+  const retainedPath = join(attachments, 'e2b9f4dc-b0ca-405e-a800-d5d53c6bd73f.bin');
   const copyUrl = 'https://drive.google.com/file/d/new_attachment_1234/view';
   const spec = parser('upload-drive-file', { url: folderUrl, file });
   const myDrive = 'https://drive.google.com/drive/my-drive';
@@ -7973,7 +7976,8 @@ test('Drive connector upload keeps both originals and checks a new ID against th
       text: renameOpen ? 'Rename\nCancel\nOK' : dialog ? `A file named "${basename(chosenFile)}" already exists.` : '', controls,
       ...(viewport && args.controlView === 'rows' && { rowViewport: viewport }) };
   };
-  let readBacks = 0, navigations = 0;
+  let readBacks = 0, navigations = 0, retainedReads = 0;
+  let temporaryFailure, storedContents = contents;
   async function perform(op, args) {
     if (op === 'navigate') {
       navigations++;
@@ -8031,7 +8035,18 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     }
     if (op === 'download-attachment') {
       readBacks++;
+      assert.equal(page, 'file');
+      if (args.preparedAttachment) {
+        assert.equal(temporaryFailure, 'attachment_unsupported');
+        assert.equal(Object.hasOwn(args, 'temporaryMimeType'), false);
+        retainedReads++;
+        await writeFile(retainedPath, storedContents);
+        return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', filePath: retainedPath,
+          mimeType: 'application/octet-stream', expiresAt: Date.now() + 60_000, sizeBytes: storedContents.length,
+          sha256: createHash('sha256').update(storedContents).digest('hex') };
+      }
       assert.equal(args.temporaryMimeType, null);
+      if (temporaryFailure) return { state: 'error', sessionId: 'private', reason: temporaryFailure };
       return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'private', filePath,
         mimeType: 'application/octet-stream', expiresAt: Date.now() + 60_000, ...source, ...(wrongBytes ? { sha256: 'b'.repeat(64) } : {}) };
     }
@@ -8043,7 +8058,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   const hostFile = pathToFileURL(join(directory, 'protected-host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT', 'EMBEDDED_PICKER',
     'DOCUMENT_REFERENCE', 'ROW_CONTROLS', 'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE',
-    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD', 'LABELLED_BUTTON'];
+    'FILE_UPLOAD_RECEIPT', 'ATTACHMENT_FILE', 'TEMPORARY_DOWNLOAD', 'PREPARED_ATTACHMENT', 'LABELLED_BUTTON'];
   await writeFile(new URL(hostFile), features.map(feature =>
     visualHostMarker(feature, feature === 'TEMPORARY_DOWNLOAD' ? 2 : undefined)).join('\n') + `
     let driver;
@@ -8090,6 +8105,26 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2, name: 'source (1).bin', url: copyUrl,
     parentUrl: myDrive, outcome: 'verified', ...source });
   assert.deepEqual([uploads, keeps, saves, readBacks], [1, 1, 1, 3]);
+  // A preparation redirect can be unsupported for temporary downloads even
+  // when the same viewer can deliver its original to the retained receiver.
+  temporaryFailure = 'attachment_unsupported';
+  for (const [bytes, matches] of [[contents, true], [Buffer.from([4, 3, 2, 1]), false]]) {
+    reset();
+    storedContents = bytes;
+    const before = readBacks;
+    const result = await upload({ file_uri: file, file_name: requestedName });
+    assert.equal(result.outcome, matches ? 'verified' : 'unknown');
+    assert.equal(matches ? result.url : result.reference.url, copyUrl);
+    if (matches) assert.deepEqual([result.sizeBytes, result.sha256], [source.sizeBytes, source.sha256]);
+    assert.deepEqual([uploads, keeps, saves, readBacks - before, renameSaves], [1, 1, 1, 2, matches ? 1 : 0]);
+    await assert.rejects(readFile(retainedPath), { code: 'ENOENT' }, 'the internal receipt is consumed after checking its bytes');
+  }
+  reset();
+  temporaryFailure = 'document_blocked';
+  const refused = await upload({ file_uri: file });
+  assert.deepEqual([refused.outcome, refused.browser.reason, refused.reference.url], ['unknown', 'document_blocked', copyUrl]);
+  assert.deepEqual([uploads, retainedReads], [1, 2], 'an access refusal must never select another receiver');
+  temporaryFailure = undefined;
   reset();
   leavesRootAfterNew = true;
   await assert.rejects(run(rootSpec), { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });

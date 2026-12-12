@@ -9030,8 +9030,8 @@ async function downloadDriveOriginal(editor, temporaryOriginal = false, textForm
           return editor.perform('download-attachment', {
             frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y,
             // The viewer can use the same signed preparation step as the
-            // version menu. Internal reads must keep the private temporary
-            // receiver, which has a separate, mutually exclusive input shape.
+            // version menu. It is mutually exclusive with the temporary
+            // receiver used for inline reads and initial upload verification.
             ...(temporaryOriginal ? { temporaryMimeType: null } : editor.preparedAttachment ? { preparedAttachment: true } : {}),
           });
         }
@@ -9668,7 +9668,19 @@ async function uploadDriveFile(editor, opened, spec, { verifyOriginalBytes = tru
           const target = new Editor(editor.perform, editorLink(viewer, 'drive-file'), editor.platform, true);
           target.sessionId = editor.sessionId;
           await target.reopen();
-          const saved = await downloadDriveOriginal(target, true);
+          let saved;
+          try {
+            saved = await downloadDriveOriginal(target, true);
+          } catch (error) {
+            if (error.code !== 'EDITORS_EXPORT_UNVERIFIED' || error.browser?.operation !== 'download-attachment'
+              || error.browser.reason !== 'attachment_unsupported') throw error;
+            // Drive can require its signed preparation hop for an original
+            // the temporary receiver cannot download. Read the same viewer's
+            // Download control again. Only the download changes receivers:
+            // the upload is already committed and must never be dispatched again.
+            target.preparedAttachment = editor.preparedAttachment;
+            saved = await downloadDriveOriginal(target);
+          }
           await readExportBytes(saved, saved.mimeType, target.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
           if (saved.sha256 !== expected.sha256 || saved.sizeBytes !== expected.sizeBytes) throw Error('outgoing bytes differ');
           const identity = { kind: 'drive-file', id: reference.id, url: viewer, parentUrl: editor.url,
