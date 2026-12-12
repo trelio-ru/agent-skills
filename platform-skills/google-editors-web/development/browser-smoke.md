@@ -2852,14 +2852,28 @@ SHA-256 пакета — `3027968aca36fbe610ceeaed5e4372ae0bdb046aec809cb4313635
 ### Первое чтение и поиск строк после публикации
 
 В выбранном личном Chromium 2.0.0 команда `read-sheet-range` прочитала
-6 строк и 6 столбцов в `'Class Data'!A1:F6` публичной учебной книги Google.
-На том же диапазоне `search-sheet-rows` получила через защищённый stdin
-запрос `English`, колонки F, A и `max_matching_rows: 2`. Ответ `ready`
+6 строк и 6 столбцов в `'Class Data'!A1:F6` публичной
+[учебной книги Google](https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0).
+Команде `search-sheet-rows` передали через защищённый stdin имя вкладки `Class Data`,
+тот же диапазон, запрос `English`, колонки F, A и `max_matching_rows: 2`. Ответ `ready`
 указал `matchingRows: 3`, вернул заголовок в порядке F, A и строки 2 и 4.
 Автоматическая сверка с отдельным чтением подтвердила число совпадений,
 заголовок и обе строки. Результат содержал `truncated_rows`, одно пропущенное
 совпадение и `next_page` с диапазоном `A6:F6` и `header_row: 1`.
 
-При запросе этой страницы команда вернула `EDITORS_EXPORT_UNAVAILABLE` на этапе
+При запросе второй страницы с именем вкладки команда вернула `EDITORS_EXPORT_UNAVAILABLE` на этапе
 `sheet_search_values`. Отдельное чтение с увеличенным лимитом вернуло тот же код
-на этапе `sheet_search_target`. Подтверждена только первая страница.
+на этапе `sheet_search_target`.
+
+В том же личном Chromium обе страницы вернули `ready` при выборе вкладки
+по точному `spreadsheet_url` с `#gid=0`. Через защищённый stdin передали
+`sheet_name: null`, `range: "A1:F6"`, `header_row: 1`, `query: "English"`,
+`return_columns: ["F", "A"]`, `max_matching_rows: 2` и `include_header_row: true`.
+Первая страница вернула `matchingRows: 3`, заголовок из строки 1 и строки 2 и 4.
+Поля продолжения `next_page` (`sheet_name: null`, `header_row: 1`, `range: "A6:F6"`)
+наложили на исходные параметры без других изменений. Вторая страница вернула
+`matchingRows: 1`, только строку 6, `includedHeaderRow: null` и `next_page: null`.
+
+По независимому подписанному чтению `read-sheet-range` того же диапазона
+программно вычислили все три совпадения (строки 2, 4 и 6) и сверили
+значения F и A в заголовке и в каждом результате обеих страниц.
