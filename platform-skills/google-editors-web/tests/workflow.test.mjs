@@ -1131,10 +1131,11 @@ test('the packaged shared drive list reads the independently verified hidden cat
 
   function fixture({ title = 'Скрытые общие диски', destination = hidden, available = ids,
     visibleRows = visibleIds, cold = false, missing = false, pageVerified = true, navigationRoles = ['link'],
-    emptyWithoutGrid = false, changeSession = false } = {}) {
-    let active, pending, selected, focusedFrame, latestFrame, sequence = 0;
+    emptyWithoutGrid = false, changeSession = false, viewportRows = 10, extraSelected = false,
+    shiftedSelectionPage = false } = {}) {
+    let active, pending, selected, focusedFrame, latestFrame, latestRows, sequence = 0;
     const followed = [], reads = [], opened = [], navigated = [], scrolls = [];
-    const viewportRows = 10, rowHeight = 30;
+    const rowHeight = 30;
     const currentRows = () => active === hidden ? available : visibleRows;
     let start = 0;
     host.useFixture(async ({ operation, args, semanticControls, presentation }) => {
@@ -1178,7 +1179,7 @@ test('the packaged shared drive list reads the independently verified hidden cat
         // Unhide control must never be actuated.
         assert.ok(active === visible || active === hidden);
         assert.equal(args.frameId, latestFrame);
-        assert.ok(args.x > start && args.x <= Math.min(start + viewportRows, currentRows().length) && args.y === 1);
+        assert.ok(latestRows.includes(args.x) && args.y === 1, 'row coordinates belong to this controls page');
         selected = args.x;
         return frame;
       }
@@ -1212,13 +1213,19 @@ test('the packaged shared drive list reads the independently verified hidden cat
       if (emptyWithoutGrid) return { ...frame, pageVerified: active === visible || pageVerified };
       if (selected !== undefined) focusedFrame = frame.frameId;
       const rows = currentRows();
+      // The visual host returns at most 40 plain row controls per read. An
+      // identical title keeps both pages even when the skill filters by name.
+      const offset = args.controlOffset ?? 0;
+      const mounted = rows.slice(start, start + viewportRows);
+      latestRows = mounted.slice(offset, offset + 40).map((_, index) => start + offset + index + 1);
       return { ...frame, pageVerified: active === visible || pageVerified,
-        rowViewport: { rowCount: rows.length, top: start * rowHeight, height: viewportRows * rowHeight,
+        nextControlsOffset: offset + 40 < mounted.length ? offset + 40 : null,
+        rowViewport: { rowCount: rows.length,
+          top: start * rowHeight + (shiftedSelectionPage && selected !== undefined && offset ? rowHeight : 0),
+          height: viewportRows * rowHeight,
           remaining: Math.max(0, rows.length - start - viewportRows) * rowHeight },
-        controls: rows.slice(start, start + viewportRows).map((_, index) => {
-          const row = start + index + 1;
-          return { role: 'row', label: name, rowIndex: row, selected: row === selected, x: row, y: 1 };
-        }) };
+        controls: latestRows.map(row => ({ role: 'row', label: name, rowIndex: row,
+          selected: row === selected || extraSelected && selected !== undefined && row === 41, x: row, y: 1 })) };
     });
     return { followed, reads, opened, navigated, scrolls };
   }
@@ -1269,6 +1276,21 @@ test('the packaged shared drive list reads the independently verified hidden cat
   assert.ok(combined.scrolls.some(delta => delta > 0) && combined.scrolls.some(delta => delta < 0));
   assert.deepEqual(combined.followed, [hidden]);
   assert.deepEqual(combined.navigated, [...Array(many.length + 1).fill(visible), hidden]);
+  // A tall viewport can straddle the host's 40-control boundary, while a
+  // longer catalogue also needs a real scroll. Only the exact singly selected
+  // drive may receive Enter, including when another page contains its namesake.
+  const dense = Array.from({ length: 45 }, (_, i) => 'synthetic_dense_drive_' + i);
+  const twoControlPages = fixture({ visibleRows: dense, viewportRows: 41 });
+  assert.deepEqual((await listAll()).drives?.map(drive => drive.id), [...dense, ...ids]);
+  assert.deepEqual(twoControlPages.opened, [...dense, ...ids]);
+  assert.ok(twoControlPages.scrolls.length > 0);
+  for (const options of [{ extraSelected: true }, { shiftedSelectionPage: true }]) {
+    const changed = fixture({ visibleRows: dense, viewportRows: 41, ...options });
+    const unsafe = await listAll();
+    assert.equal(unsafe.code, 'EDITORS_TARGET_UNVERIFIED');
+    assert.equal(unsafe.drives, undefined);
+    assert.deepEqual(changed.opened, []);
+  }
   const paged = fixture({ visibleRows: many });
   const bounded = await run({});
   assert.equal(bounded.visibility, 'visible');

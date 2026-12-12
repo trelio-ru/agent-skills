@@ -8382,6 +8382,26 @@ async function scrollDriveRows(editor, frame, deltaY, controlView = 'rows') {
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 }
 
+// A single physical viewport can span several host replies. Keep those replies
+// together only while the native row count and scroll position stay fixed.
+// The last page owns the current frame for a wheel or keyboard action.
+async function driveRowPages(editor, first, args) {
+  const pages = [first];
+  const viewport = first.rowViewport;
+  let frame = first;
+  if (frame.scanLimited) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  while (frame.nextControlsOffset !== null) {
+    if (viewport?.rowCount === undefined || viewport.busy) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    frame = await editor.observe({ ...args, controlOffset: frame.nextControlsOffset });
+    if (frame.scanLimited || frame.rowViewport?.top !== viewport.top
+      || frame.rowViewport.rowCount !== viewport.rowCount || frame.rowViewport.busy) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    pages.push(frame);
+  }
+  return pages;
+}
+
 async function driveOrderedPage(editor, opened, spec, { includeLinks = true, navigationLinks } = {}) {
   editor.stage = 'drive_rows';
   const folder = spec.kind === 'drive-folder';
@@ -8486,17 +8506,9 @@ async function driveOrderedPage(editor, opened, spec, { includeLinks = true, nav
     // Drive can expose an unindexed column header as a row. The sequence
     // and declared row count below still detect missing indexed records.
     const indexed = controls => spec.collection ? controls.filter(row => row.rowIndex !== undefined) : controls;
-    const visible = [...indexed(frame.controls)];
-    // The host can return several control pages for one unusually tall viewport.
-    // All of them must still describe the same scroll position and list size.
-    const top = frame.rowViewport.top;
-    while (frame.nextControlsOffset !== null) {
-      frame = await editor.observe({ controlView, controlOffset: frame.nextControlsOffset });
-      if (frame.scanLimited || frame.rowViewport?.top !== top || frame.rowViewport.rowCount !== count || frame.rowViewport.busy) {
-        throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-      }
-      visible.push(...indexed(frame.controls));
-    }
+    const pages = await driveRowPages(editor, frame, { controlView });
+    const visible = pages.flatMap(page => indexed(page.controls));
+    frame = pages.at(-1);
     visible.sort((a, b) => a.rowIndex - b.rowIndex);
     let previous = 0;
     for (const { rowIndex, label, cells } of visible) {
@@ -8581,41 +8593,57 @@ async function driveFolderRows(editor, opened, spec, resolveLink) {
 
 async function selectDriveRow(editor, name, rowIndex, expectedCount) {
   const match = rows => rows.filter(item => item.role === 'row' && item.rowIndex === rowIndex && item.label === name);
-  let rowFrame = await editor.observe({ controlView: 'rows', controlQuery: name });
-  let rows = match(rowFrame.controls);
-  if (!rows.length && !rowFrame.scanLimited && rowFrame.nextControlsOffset === null
-    && rowFrame.rowViewport?.rowCount >= rowIndex) {
-    // A name filter only sees the current viewport. Use unfiltered rows as
-    // wheel targets and stop when the exact position is in view. A different
-    // name at that position must still fail before selecting anything.
-    const count = rowFrame.rowViewport.rowCount;
-    rowFrame = await editor.observe({ controlView: 'rows' });
-    while (!rowFrame.scanLimited && rowFrame.nextControlsOffset === null
-      && rowFrame.rowViewport?.rowCount === count && !rowFrame.rowViewport.busy) {
-      const positions = rowFrame.controls.filter(row => !editor.spec.collection || row.rowIndex !== undefined).map(row => row.rowIndex);
+  let args = { controlView: 'rows', controlQuery: name };
+  let pages = await driveRowPages(editor, await editor.observe(args), args);
+  let frame = pages.at(-1);
+  let rows = pages.flatMap(page => match(page.controls));
+  if (!rows.length && frame.rowViewport?.rowCount >= rowIndex) {
+    // The title filter sees only the current viewport. Inspect all mounted
+    // positions before deciding which way to scroll when a page ends at 40.
+    const count = frame.rowViewport.rowCount;
+    args = { controlView: 'rows' };
+    frame = await editor.observe(args);
+    while (frame.rowViewport?.rowCount === count && !frame.rowViewport.busy) {
+      pages = await driveRowPages(editor, frame, args);
+      frame = pages.at(-1);
+      const positions = pages.flatMap(page => page.controls)
+        .filter(row => !editor.spec.collection || row.rowIndex !== undefined).map(row => row.rowIndex);
       if (!positions.length || positions.some(index => index === undefined)) break;
       const direction = rowIndex > Math.max(...positions) ? 1 : rowIndex < Math.min(...positions) ? -1 : 0;
-      const { top, remaining, height } = rowFrame.rowViewport;
+      const { top, remaining, height } = frame.rowViewport;
       const distance = Math.min(1600, Math.max(1, Math.floor(height / 2)), direction < 0 ? top : remaining);
       if (!direction || !distance) break;
-      rowFrame = await scrollDriveRows(editor, rowFrame, direction * distance);
+      frame = await scrollDriveRows(editor, frame, direction * distance);
     }
-    if (rowFrame.rowViewport?.rowCount !== count || rowFrame.rowViewport.busy) {
+    if (frame.rowViewport?.rowCount !== count || frame.rowViewport.busy) {
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     }
-    rows = match(rowFrame.controls);
+    rows = pages.flatMap(page => match(page.controls));
   }
-  if (rows.length !== 1 || rowFrame.nextControlsOffset !== null || rowFrame.scanLimited
-    || expectedCount !== undefined && (rowFrame.rowViewport?.rowCount !== expectedCount || rowFrame.rowViewport.busy)) {
+  if (rows.length !== 1 || expectedCount !== undefined && (frame.rowViewport?.rowCount !== expectedCount || frame.rowViewport.busy)) {
     throw new EditorFailure(rows.length > 1 ? 'EDITORS_TARGET_AMBIGUOUS' : 'EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
-  await editor.click({ frame: rowFrame, item: rows[0] });
+  // Coordinates from an earlier controls page cannot be used with the last
+  // frame. Reacquire the target page only when the exact match was on it.
+  if (!frame.controls.includes(rows[0])) {
+    const index = pages.findIndex(page => page.controls.includes(rows[0]));
+    const previous = frame.rowViewport;
+    frame = await editor.observe({ ...args, ...(index > 0 && { controlOffset: pages[index - 1].nextControlsOffset }) });
+    rows = match(frame.controls);
+    if (frame.scanLimited || rows.length !== 1 || frame.rowViewport?.top !== previous.top
+      || frame.rowViewport.rowCount !== previous.rowCount || frame.rowViewport.busy) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+  }
+  await editor.click({ frame, item: rows[0] });
   const verifySelected = async () => {
-    const frame = await editor.observe({ controlView: 'rows' });
-    const selected = match(frame.controls);
-    if (frame.nextControlsOffset !== null || frame.scanLimited || selected.length !== 1 || selected[0].selected !== true
-      || expectedCount !== undefined && (frame.rowViewport?.rowCount !== expectedCount || frame.rowViewport.busy)
-      || frame.controls.filter(item => item.selected).length !== 1) {
+    const args = { controlView: 'rows' };
+    const pages = await driveRowPages(editor, await editor.observe(args), args);
+    const frame = pages.at(-1);
+    const controls = pages.flatMap(page => page.controls);
+    const selected = match(controls);
+    if (selected.length !== 1 || selected[0].selected !== true || controls.filter(item => item.selected).length !== 1
+      || expectedCount !== undefined && (frame.rowViewport?.rowCount !== expectedCount || frame.rowViewport.busy)) {
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     }
     return frame;
