@@ -2283,6 +2283,66 @@ test('connector Replace all verifies exact scope, total occurrences and ordered 
   ]) assert.throws(() => parse(options), { code: 'EDITORS_SPEC_INVALID' });
 });
 
+test('one verified Google Docs tab gives identical current/all Find and direct TXT scopes', async t => {
+  const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const cli = await documentInputCli(t, command, { packaged: true, extraCapabilities: ['ORDERED_DOCUMENT_TREE'] });
+  const legacy = await documentInputCli(t, command, { packaged: true });
+  const run = async ({ all = false, ids = ['fixture'], selectedId = 'fixture', incomplete = false,
+    changedDialog = false, russian = false, tree = true } = {}) => {
+    const fake = await docsFixture(t, { initial: 'Alpha Alpha', targetReference: url, openedReference: url,
+      nativeReplaceAll: true, internalText: true });
+    const request = { replaceAllText: { containsText: { text: 'Alpha', matchCase: true }, replaceText: 'Beta',
+      ...(!all && { tabsCriteria: { tabIds: [tabId] } }) } };
+    const input = { document_url: url, requests: [request] };
+    const perform = async (op, args) => {
+      if (op !== 'read-text') return fake.perform(op, args);
+      if (args.readOrderedItems) {
+        assert.deepEqual(args, { readOrderedItems: true, offset: 0 });
+        const editorFrame = await fake.perform(op, {});
+        assert.ok(editorFrame.controls.some(item => item.label === 'Rename'), 'inspect the tree outside the modal');
+        return { ...editorFrame, scanLimited: incomplete, orderedItems: { ids, total: ids.length, selectedId, offset: 0 } };
+      }
+      const observed = await fake.perform(op, args);
+      if (observed.controls?.some(item => item.label === 'Rename')) {
+        observed.controls.push({ role: 'button', label: 'Hide tabs and outlines' });
+      } else if (observed.controls?.some(item => item.label === 'Match case')) {
+        const [title, find, replace, match] = russian
+          ? ['Найти и заменить', 'Найти', 'Заменить на', 'Учитывать регистр']
+          : ['Find and replace', 'Find', 'Replace with', 'Match case'];
+        const count = observed.text ? [observed.text] : [];
+        observed.text = [title, find, ...count, replace,
+          ...(changedDialog && args.checks ? ['Search', 'Unknown selection'] : []), match].join('\n');
+        // The dialog text is complete even if the background controls paginate.
+        if (!args.controlQuery) observed.nextControlsOffset = 40;
+      }
+      return observed;
+    };
+    // The packaged provider must opt in using the protected host's versioned
+    // tree capability, while the older host keeps its original refusal.
+    const result = (tree ? cli : legacy)({ perform }, input);
+    return { run: result, fake };
+  };
+  for (const all of [false, true]) {
+    const { run: result, fake } = await run({ all, russian: all });
+    assert.equal((await result).batch.occurrencesChanged, 2);
+    assert.equal(fake.state().document, 'Beta Beta');
+    assert.equal(fake.state().writes, 1);
+  }
+  for (const options of [{ ids: ['fixture', 'other'] }, { selectedId: 'other' },
+    { incomplete: true }, { changedDialog: true }, { tree: false }]) {
+    const { run: result, fake } = await run(options);
+    const refused = await result;
+    assert.equal(refused.code, 'EDITORS_FIND_MODE_UNVERIFIED');
+    assert.equal(refused.outcome, 'not_dispatched');
+    assert.equal(fake.state().writes, 0);
+  }
+  const multi = await run({ all: true, ids: ['fixture', 'other'] });
+  const refused = await multi.run;
+  assert.equal(refused.code, 'EDITORS_EXPORT_UNVERIFIED');
+  assert.equal(refused.outcome, 'not_dispatched');
+  assert.equal(multi.fake.state().writes, 0);
+});
+
 test('connector literal Replace all verifies the inactive case toggle, Unicode matches and the full result', async t => {
   const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
   const request = (text, replaceText, matchCase) => ({ replaceAllText: {

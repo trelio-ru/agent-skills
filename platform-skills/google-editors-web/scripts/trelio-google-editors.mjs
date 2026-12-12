@@ -523,7 +523,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
         driveCollectionControls, driveFolderDetails, labelledButton, temporaryDownloads, pdfFormDownload,
         temporaryPdfFormDownload,
         preparedAttachment, internalDriveText: temporaryOriginal && originalAttachment,
-        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, driveRootPicker, revisionHistory, filmstripScroll,
+        controlMatchEnabled, selectedControlMatch, orderedItemsEnabled, documentTree, driveRootPicker, revisionHistory, filmstripScroll,
         nativeSheetMenu: host.VISUAL_ALT_SHIFT_S_API === 'trelio.visual-alt-shift-s/v1',
         moveDispatchDeadline, slideSelectionMarker,
       });

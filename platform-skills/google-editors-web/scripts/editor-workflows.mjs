@@ -5670,9 +5670,36 @@ function documentSearchScope(frame) {
     choices: [...docsCurrentTabLabels, ...docsAllTabLabels] };
 }
 
-async function selectDocumentSearchScope(editor, requestedLabel) {
-  const frame = await editor.observe();
-  const scope = documentSearchScope(frame);
+function scopeFreeDocumentFindDialog(frame) {
+  if (frame.scanLimited || frame.nextOffset !== null) return false;
+  const lines = (frame.text?.split('\n') ?? []).map(displayText);
+  return docsFindScopeUi.some((ui, i) => {
+    const header = lines.indexOf(ui.heading);
+    if (header < 0 || lines.indexOf(ui.heading, header + 1) !== -1 || lines[header + 1] !== ui.find) return false;
+    const replacement = header + (/^\d+\s+(?:из|of)\s+\d+$/u.test(lines[header + 2] ?? '') ? 3 : 2);
+    // On the one-tab layout, Match case follows Replace with directly. This
+    // visible sequence still identifies the form when background controls paginate.
+    return lines[replacement] === ui.replacement && lines[replacement + 1] === UI.matchCase[i]
+      && !frame.controls.some(item => item.role === 'combobox' && item.label === ui.selector
+        || docsSelectedSearchScope(item) && (docsCurrentSearchTab.test(item.label) || docsAllSearchTabs.test(item.label)));
+  });
+}
+
+async function selectDocumentSearchScope(editor, requestedLabel, matchCase, searchByRegex) {
+  let frame = await editor.observe();
+  let scope = documentSearchScope(frame);
+  if (!scope && editor.documentTree && scopeFreeDocumentFindDialog(frame)) {
+    // A modal can hide the native tab tree. Close it before entering any
+    // values, verify its sole selected tab, then reopen in the same editor.
+    // Re-read the layout because the reopened form can have a scope selector.
+    await editor.closeFindDialog();
+    if (await onlyDocumentTab(editor)) {
+      await editor.openFindDialog(matchCase, searchByRegex);
+      frame = await editor.observe();
+      scope = documentSearchScope(frame);
+      if (!scope && scopeFreeDocumentFindDialog(frame)) return true;
+    }
+  }
   if (!scope) throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
   if (requestedLabel.test(scope.label)) return;
   if (scope.selector) {
@@ -5703,14 +5730,15 @@ async function applyDocumentReplacement(editor, spec, before, expected, { scope,
   const searchByRegex = spec.searchByRegex ?? false;
   await editor.openFindDialog(matchCase, searchByRegex);
   const scopeLabel = scope === 'all' ? docsAllSearchTabs : docsCurrentSearchTab;
-  if (scope) await selectDocumentSearchScope(editor, scopeLabel);
+  const onlyTab = scope && await selectDocumentSearchScope(editor, scopeLabel, matchCase, searchByRegex);
   const search = await editor.setField(UI.find, spec.search, 'search');
   const replacement = await editor.setField(UI.replacement, spec.replacement, 'replacement');
   // Use one frame for the input check, mode, count and final button. Its token
   // is consumed on dispatch, so no other observations may intervene.
   const result = await editor.count([search, replacement], matchCase, searchByRegex);
   if (result.count !== count) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS');
-  if (scope && !scopeLabel.test(documentSearchScope(result.frame)?.label ?? '')) {
+  if (scope && !(scopeLabel.test(documentSearchScope(result.frame)?.label ?? '')
+    || onlyTab && scopeFreeDocumentFindDialog(result.frame))) {
     throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
   }
   if (before === expected) {
@@ -6282,6 +6310,7 @@ async function download(editor, format,
     ...(svgThumbnail !== undefined && { svgThumbnail }),
   });
   let result = await request(control);
+  let directAllTabs = false;
   if (editor.spec.kind === 'document') {
     // Older layouts download from the format menu immediately. In the
     // tabbed layout the same click opens a native dialog and no file link
@@ -6295,9 +6324,7 @@ async function download(editor, format,
         confirmedScope = true;
       }
     }
-    if (documentTabScope === 'all' && result?.state === 'ready' && !confirmedScope) {
-      throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
-    }
+    directAllTabs = documentTabScope === 'all' && result?.state === 'ready' && !confirmedScope;
   }
   // A viewer may offer PPTX yet fail to deliver a native file. This refusal
   // allows visible reading. A receipt with a mismatched session, media type
@@ -6327,6 +6354,11 @@ async function download(editor, format,
   // Compare canonical identities from the control and the read-back.
   // If a selector was previously absent, it cannot silently change here.
   if (editor.url !== source) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  // Only a receipt bound to this exact editor plus the complete singleton
+  // tab tree can stand in for the missing "All tabs" choice on direct TXT.
+  if (directAllTabs && !(format === 'txt' && editor.documentTree && await onlyDocumentTab(editor))) {
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
   return receipt;
 }
 
@@ -11439,6 +11471,19 @@ async function documentTabOrder(editor) {
   return order;
 }
 
+async function onlyDocumentTab(editor) {
+  const stage = editor.stage;
+  try {
+    const order = await documentTabOrder(editor);
+    return order.total === 1 && order.ids[0] === order.selectedId;
+  } catch (error) {
+    // A closed/partial tree does not establish one tab. Preserve target,
+    // access and session failures in their original diagnostic form.
+    if (error.code === 'EDITORS_UI_UNSUPPORTED') return false;
+    throw error;
+  } finally { editor.stage = stage; }
+}
+
 async function visitDocumentTabs(editor, order, visit) {
   const original = editor.url;
   const { url } = documentTabEvidence(editor, 'all');
@@ -12258,7 +12303,7 @@ export async function executeWorkflow(name, spec, perform, {
   platform = process.platform, driveCollectionControls = false, driveFolderDetails = true, labelledButton = true,
   temporaryDownloads = false, preparedAttachment = false, internalDriveText = false, pdfFormDownload = true,
   temporaryPdfFormDownload = false, controlMatchEnabled = false,
-  selectedControlMatch = false, orderedItemsEnabled = false, driveRootPicker = false, revisionHistory = true,
+  selectedControlMatch = false, orderedItemsEnabled = false, documentTree = false, driveRootPicker = false, revisionHistory = true,
   nativeSheetMenu = true, moveDispatchDeadline = Infinity, filmstripScroll = false, slideSelectionMarker = false,
 } = {}) {
   if (!workflowCommands.includes(name)) throw new EditorFailure('EDITORS_SPEC_INVALID');
@@ -12270,6 +12315,7 @@ export async function executeWorkflow(name, spec, perform, {
   editor.temporaryDownloads = temporaryDownloads;
   editor.preparedAttachment = preparedAttachment;
   editor.controlMatchEnabled = controlMatchEnabled;
+  editor.documentTree = documentTree;
   editor.moveDispatchDeadline = moveDispatchDeadline;
   editor.slideSelectionMarker = slideSelectionMarker;
   if (name === 'read-drive-profile') return readDriveProfile(editor);
