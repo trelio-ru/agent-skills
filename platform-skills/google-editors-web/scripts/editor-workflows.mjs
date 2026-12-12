@@ -3884,9 +3884,11 @@ async function addSheet(editor) {
         editor.url = target;
         editor.navigationUrl = navigation?.href;
         await editor.waitForSave(after);
-        const verified = await editor.reopen();
-        const selected = verified.controls.filter(item => item.role === 'option' && item.selected === true);
-        return { outcome: 'verified', sheet: selected.length === 1 ? selected[0].label : null, url: editor.url };
+        await editor.reopen();
+        // Reopening the exact gid proves the new tab. Page-wide selected
+        // options include the font and carry no sheet-selector identity.
+        // Batch add independently verifies the name against its XLSX baseline.
+        return { outcome: 'verified', sheet: null, url: editor.url };
       }
       await delay(250);
     } while (performance.now() < until);

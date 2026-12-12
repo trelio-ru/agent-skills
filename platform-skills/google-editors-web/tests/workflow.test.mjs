@@ -4009,14 +4009,18 @@ test('adding a sheet verifies its new gid and never repeats the creation click',
     }
     // First the new tab renders while the URL still points to the old gid.
     if (created && ++tabReads > 2) address = newUrl;
-    const labels = ['Add sheet', 'Sheet1', 'Document status: Saved to Drive', ...(created && tabReads > 1 ? ['Sheet2'] : [])];
+    const controls = [{ label: 'Add sheet', role: 'button', x: 0, y: 1 },
+      { label: 'Document status: Saved to Drive', role: 'button', x: 1, y: 1 },
+      { label: 'Список Масштаб. Выбран пункт 100%.', role: 'combobox', x: 2, y: 1 },
+      { label: 'Список Шрифт. Выбран пункт По умолчанию (Arial).', role: 'option', selected: true, x: 3, y: 1 },
+      { label: 'Список Размер шрифта. Выбран пункт 10.', role: 'combobox', x: 4, y: 1 }];
     return { ...base, documentReference: address, frameId: String(++frameId),
-      controls: labels.map((label, x) => ({ label, role: 'button', x, y: 1 })).filter(item =>
-        !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
+      text: created && tabReads > 1 ? 'Лист1\nЛист2' : 'Лист1',
+      controls: controls.filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase())) };
   };
   const spec = parseWorkflow('add-sheet', JSON.stringify({ url: sheetUrl, title: 'Fixture' }));
-  // The new tab is verified by gid even when Google only exposes a generic
-  // button with no selected state for the newly added label.
+  // The font is the only selected option. The tab names in the page text
+  // have no selection state, so neither the option nor text identifies a gid.
   assert.deepEqual(await executeWorkflow('add-sheet', spec, perform),
     { outcome: 'verified', sheet: null, url: newUrl });
   assert.deepEqual(calls, ['open old', 'add', 'open new']);
