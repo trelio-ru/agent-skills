@@ -2,7 +2,7 @@ import { MAX_RETURNED_CELLS, MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange
   wholeSheetValueRange } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentParagraphStyleReader, exportedDocumentSections,
-  exportedDocumentStructure, exportedDocumentTextRuns, originalDocxBodyText, originalPptxSlideText,
+  exportedDocumentStructure, exportedDocumentTextRuns, originalDocxBodyText, originalPptxSlideText, originalXlsxCellText,
   exportedDocumentParagraphPrefix, exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize,
   exportedPresentationSlideCount, exportedPresentationStructure,
   exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideCopyEvidenceInOrder, exportedPresentationPages,
@@ -9001,7 +9001,7 @@ function originalTextFormat(frame) {
   const name = visibleEditorTitle(frame.title, 'drive-file');
   // An opaque receipt does not identify its format. Use the complete title
   // of the exact Drive viewer, never the temporary or suggested filename.
-  return name !== frame.title && /\.(txt|docx|pptx)$/iu.exec(name)?.[1]?.toLowerCase();
+  return name !== frame.title && /\.(txt|docx|xlsx|pptx)$/iu.exec(name)?.[1]?.toLowerCase();
 }
 
 async function downloadDriveOriginal(editor, temporaryOriginal = false, textFormat) {
@@ -9064,23 +9064,25 @@ async function readDriveOriginalText(editor, opened, expectedFormat) {
   if (receipt.mimeType !== mimeType && receipt.mimeType !== 'application/octet-stream') {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
   }
-  let text;
+  let projection;
   try {
-    if (format === 'txt') text = await readTextExport(receipt, receipt.mimeType, editor.sessionId);
+    if (format === 'txt') projection = { text: await readTextExport(receipt, receipt.mimeType, editor.sessionId),
+      representation: 'drive_original_text' };
     else {
       const bytes = await readExportBytes(receipt, receipt.mimeType, editor.sessionId, 20 * 1024 * 1024);
-      text = originalOfficeText[format].extract(bytes);
+      projection = format === 'xlsx' ? { ...originalXlsxCellText(bytes), representation: 'xlsx_stored_cells' }
+        : { text: originalOfficeText[format].extract(bytes), representation: originalOfficeText[format].representation };
     }
   } catch (error) {
     const code = ['EDITORS_UI_UNSUPPORTED', 'EDITORS_RESULT_TOO_LARGE'].includes(error.message) ? error.message : 'EDITORS_EXPORT_UNVERIFIED';
     throw new EditorFailure(code, stage);
   }
+  const { text } = projection;
   if (text.includes('\0')) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
   // The fetch input has no character cursor. A partial text response would
   // look complete to a caller that has no way to request the remaining bytes.
   if (Buffer.byteLength(JSON.stringify(text)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
-  const representation = originalOfficeText[format]?.representation ?? 'drive_original_text';
-  return { text, representation, id: editor.spec.id, url: editor.url };
+  return { ...projection, id: editor.spec.id, url: editor.url };
 }
 
 // 28 KiB encodes as 38,232 ASCII bytes and leaves room for the result fields
@@ -11735,14 +11737,14 @@ async function readDocumentTablesByTab(editor, spec) {
   return { representation: 'docx_export', documentTabScope: scope, ...documentTabEvidence(editor, scope), ...page.result };
 }
 
-async function readOfficeStructure(name, editor, spec, opened) {
+async function readOfficeStructure(name, editor, spec, opened, openedFileMenuLabel) {
   if (name === 'read-workbook-format-rules' || name === 'read-workbook-charts') {
     const archive = await officeExport(editor, 'xlsx');
     const read = name === 'read-workbook-charts' ? exportedWorkbookCharts : exportedWorkbookFormatRules;
     return { representation: 'xlsx_export', ...pageExport(read(archive, spec.sheet), spec.offset) };
   }
   if (name === 'read-workbook-structure' || name === 'read-sheet-cells') {
-    const archive = await officeExport(editor, 'xlsx');
+    const archive = await officeExport(editor, 'xlsx', undefined, openedFileMenuLabel);
     if (spec.workbookText) return workbookTextFromExport(editor, spec.workbookText, archive);
     if (spec.view === 'named-ranges') {
       return { representation: 'xlsx_export', ...pageExport(exportedWorkbookNamedRanges(archive), spec.offset) };
@@ -11914,7 +11916,7 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
   if (name === 'read-presentation-structure') return spec.presentationFields
     ? readConnectorPresentation(editor, spec, opened, orderedItemsEnabled, filmstripScroll)
     : readPresentationStructure(editor, spec, orderedItemsEnabled, filmstripScroll, opened);
-  if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec, opened);
+  if (officeStructuralReads.includes(name)) return readOfficeStructure(name, editor, spec, opened, openedFileMenuLabel);
   if (spec.view) return visibleDocumentPage(editor, spec.view);
   const allTabs = spec.documentTabScope === 'all';
   try {
@@ -12052,7 +12054,7 @@ async function readDriveViewerText(editor, current, internalDriveText) {
     if (!internalDriveText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'drive_original_text');
     return readDriveOriginalText(file, verified);
   }
-  const officeKind = link.kind === 'document' ? 'docx' : link.kind === 'presentation' ? 'pptx' : undefined;
+  const officeKind = { document: 'docx', spreadsheets: 'xlsx', presentation: 'pptx' }[link.kind];
   if (officeKind) {
     // The editor URL and title can both look native. The visible Save-as
     // conversion distinguishes Office compatibility mode without changing it.
@@ -12068,7 +12070,7 @@ async function readDriveViewerText(editor, current, internalDriveText) {
         viewer.pinSession(conversion.frame);
         return readDriveOriginalText(viewer, await viewer.reopen(), officeKind);
       }
-      // Native Docs and Slides export from this same open File menu. A
+      // Native editors export from this same open File menu. A
       // second click on File would dismiss it before Download is observed.
       return readDirectDocument(operation, file, spec, false, verified, undefined, fileMenu.item.label);
     }

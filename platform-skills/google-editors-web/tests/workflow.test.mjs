@@ -3096,6 +3096,111 @@ function pptxFixture({ original = true, type = presentationMime + '.main+xml', r
   });
 }
 
+test('materialized Drive fetch reads original Excel cells and stored formulas from exact receipt parts', async t => {
+  const { directory, host, run } = await materializeFetchFixture(t);
+  const id = 'synthetic_original_excel', viewer = 'https://drive.google.com/file/d/' + id + '/view';
+  const key = 'resourcekey=0-synthetic', input = { url: viewer + '?' + key };
+  const open = 'https://drive.google.com/open?id=' + id + '&' + key;
+  const office = 'https://docs.google.com/spreadsheets/d/' + id + '/edit#gid=33';
+  const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const link = (id, type, target, extra = '') => '<Relationship Id="' + id + '" Type="' + rel + type + '" Target="' + target + '"' + extra + '/>';
+  const grid = cells => '<worksheet xmlns="' + ns + '"><sheetData>' + cells + '</sheetData></worksheet>';
+  function original({ type = mime + '.main+xml', rootType = 'officeDocument', mode = '', stringIndex = '0',
+    formula = '<f>A3+1</f>', extra = '', sharedTarget = '../texts/data.xml', defaultType = false, prefix = '', extraLink = '' } = {}) {
+    return fixtureArchive({
+      '_rels/.rels': '<Relationships>' + link('root', rootType, 'custom/book.xml', mode) + '</Relationships>',
+      '[Content_Types].xml': '<Types><Default Extension="xml" ContentType="' + mime + '.main+xml"/>'
+        + (defaultType ? '' : '<Override PartName="/custom/book.xml" ContentType="' + type + '"/>') + '</Types>',
+      'xl/workbook.xml': '<workbook/>', // Unrelated conventional path must not supply the workbook.
+      'custom/book.xml': ('<workbook xmlns' + (prefix ? ':' + prefix : '') + '="' + ns + '" xmlns:r="' + rel.slice(0, -1) + '"><sheets>'
+        + '<sheet name="Ordered" r:id="later"/><sheet name="Empty" r:id="first"/><sheet name="Secret" state="hidden" r:id="secret"/>'
+        + '<sheet name="Chart" r:id="graph"/></sheets></workbook>').replace(/<(\/?)(workbook|sheets|sheet)\b/gu,
+          (_, end, name) => '<' + end + (prefix ? prefix + ':' : '') + name),
+      'custom/_rels/book.xml.rels': '<Relationships>' + link('first', 'worksheet', '/grids/empty.xml')
+        + link('secret', 'worksheet', '/grids/private.xml') + link('later', 'worksheet', '../grids/data.xml')
+        + link('graph', 'chartsheet', '/chart.xml') + link('ss', 'sharedStrings', sharedTarget) + extraLink + '</Relationships>',
+      'chart.xml': '<chartsheet xmlns="' + ns + '"/>',
+      'grids/private.xml': grid('<row><c t="str"><v>unlisted</v></c></row>'), 'grids/empty.xml': grid(''),
+      'texts/data.xml': '<sst xmlns="' + ns + '"><si><r><t>North</t></r><r><t> &amp; South</t></r>'
+        + '<rPh sb="0" eb="2"><t>phonetic</t></rPh></si></sst>',
+      'grids/data.xml': grid('<row r="2"><c r="B2" t="s"><v>' + stringIndex + '</v></c><c/><c t="inlineStr"><is><t/></is></c>'
+        + '<c r="F2" t="inlineStr"><is><r><t>line&#10;</t></r><r><t>two</t></r></is></c></row>'
+        + '<row><c><v>9007199254740993</v></c><c t="b"><v>0</v></c><c>' + formula + '<v>2</v></c>'
+        + '<c><f>NOW()</f><v/></c><c t="e"><v>#N/A</v></c>' + extra + '</row>'),
+    });
+  }
+  const filePath = join(directory, 'office.download');
+  let bytes = original(), mimeType = mime, route = 'viewer', page, menu, navigations = [], foreign = false, downloaded = false;
+  host.useFixture(async ({ operation, args }) => {
+    if (operation === 'navigate') {
+      assert.ok([open, input.url].includes(args.url));
+      navigations.push(args.url);
+      page = route === 'office' && args.url === open ? office : viewer;
+      menu = false;
+      downloaded = false;
+    } else if (operation === 'click') {
+      assert.equal(page, office);
+      assert.equal(args.x, 1, 'only open File; never convert the original');
+      menu = true;
+    } else if (operation === 'download-attachment') {
+      assert.equal(page, viewer);
+      assert.equal(args.temporaryMimeType, null);
+      downloaded = true;
+      await writeFile(filePath, bytes, { mode: 0o600 });
+      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'original', filePath, mimeType,
+        sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
+    } else assert.equal(operation, 'read-text');
+    const controls = page === office ? [{ role: 'menuitem', label: menu ? 'Save as Google Sheets' : 'File', x: menu ? 2 : 1, y: 1 }]
+      : [{ role: 'button', label: 'Download', x: 3, y: 1 }];
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'original', frameId: 'current',
+      documentReference: foreign && downloaded ? viewer.replace(id, 'synthetic_foreign') : page ?? viewer,
+      title: page === office ? 'Book – Google Sheets' : 'Book.XLSX – Google Drive',
+      controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)), nextControlsOffset: null, scanLimited: false };
+  });
+  const expected = { schemaVersion: 1, state: 'ready', id, url: viewer, representation: 'xlsx_stored_cells',
+    scope: 'visible_workbook', omittedHiddenSheets: 1, omittedChartTabs: 1, text: [
+      '["Ordered"]', 'B2\t"North & South"', 'D2\t""', 'F2\t"line\\ntwo"', 'A3\t{"number":"9007199254740993"}',
+      'B3\tfalse', 'C3\t{"formula":"=A3+1","cached":{"number":"2"}}', 'D3\t{"formula":"=NOW()"}',
+      'E3\t{"error":"#N/A"}', '["Empty"]',
+    ].join('\n') };
+  assert.deepEqual(await run(input), expected);
+  route = 'office';
+  mimeType = 'application/octet-stream';
+  navigations = [];
+  assert.deepEqual(await run(input), expected);
+  assert.deepEqual(navigations, [open, input.url]);
+  route = 'viewer';
+  for (const [parameters, code] of [
+    [{ type: mime + '.wrong' }, 'EDITORS_EXPORT_UNVERIFIED'], [{ rootType: 'worksheet' }, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ mode: ' TargetMode="External"' }, 'EDITORS_EXPORT_UNVERIFIED'], [{ stringIndex: '1' }, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ sharedTarget: 'https://example.invalid/strings.xml' }, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ extraLink: link('later', 'styles', '/style.xml') }, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ sharedTarget: '../../outside.xml' }, 'EDITORS_EXPORT_UNVERIFIED'],
+    [{ formula: '<f t="dataTable"/>' }, 'EDITORS_UI_UNSUPPORTED'], [{ formula: '<f t="shared" si="0"/>' }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ formula: '<f t="array" ref="C3:D3">A3+1</f>' }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ extra: '<c t="str"><v>' + 'x'.repeat(14000) + '</v></c>' }, 'EDITORS_RESULT_TOO_LARGE'],
+  ]) {
+    bytes = original(parameters);
+    assert.equal((await run(input)).code, code);
+  }
+  // The repository's independently authored SEO workbook uses a default
+  // main ContentType and prefixed spreadsheet elements. Keep that real
+  // writer layout here without a test dependency on a second provider.
+  bytes = original({ defaultType: true, prefix: 'x' });
+  assert.deepEqual(await run(input), expected);
+  bytes = original({ extra: '<c t="str"><v>_x005F_x0041_</v></c><c t="d"><v>2026-01-02T00:00:00Z</v></c>'
+    + '<c t="str"><f>IF(A1=1,&quot;&quot;,&quot;x&quot;)</f><v/></c>' });
+  const typed = await run(input);
+  assert.ok(typed.text.includes('F3\t"_x0041_"\nG3\t{"date":"2026-01-02T00:00:00Z"}'
+    + '\nH3\t' + JSON.stringify({ formula: '=IF(A1=1,"","x")', cached: '' })));
+  mimeType = 'application/pdf';
+  assert.equal((await run(input)).code, 'EDITORS_UI_UNSUPPORTED');
+  foreign = true;
+  assert.equal((await run(input)).code, 'EDITORS_TARGET_UNVERIFIED');
+});
+
 test('materialized Drive fetch reads original PowerPoint bytes in slide order and preserves native Slides export', async t => {
   const mime = presentationMime;
   const { directory, host, run } = await materializeFetchFixture(t);

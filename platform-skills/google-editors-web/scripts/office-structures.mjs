@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import { lettersForColumn, parseRange, parseValueRange } from './editor-data.mjs';
 import { openOfficeParts, xmlAttributes, decodeXml, worksheetFormulaReader, readPresentationSlideText } from './office-export.mjs';
-import { translateSharedFormula } from './xlsx-formula-translation.mjs';
+import { MAX_XLSX_COLUMN, MAX_XLSX_ROW, translateSharedFormula } from './xlsx-formula-translation.mjs';
 
 const invalid = () => { throw Error('EDITORS_OFFICE_EXPORT_INVALID'); };
 const tag = /<\/?([A-Za-z_][\w:.-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>/gu;
@@ -1612,26 +1612,193 @@ export function* exportedDocumentTextRuns(archive) {
  * The two standard type URIs cover Transitional and Strict OOXML packages. */
 function originalOfficeTargets(read, source, type) {
   const part = source ? posix.join(posix.dirname(source), '_rels', posix.basename(source) + '.rels') : '_rels/.rels';
-  const targets = new Map();
+  const targets = new Map(), ids = new Set();
   for (const { attributes: { Type, Id, Target, TargetMode } } of read.has(part) ? relationshipRecords(read, part) : []) {
+    // IDs are unique within the relationship part, including links of other
+    // types. A duplicate target key cannot identify a worksheet or slide.
+    if (!Id || ids.has(Id)) invalid();
+    ids.add(Id);
     if (Type !== 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/' + type
         && Type !== 'http://purl.oclc.org/ooxml/officeDocument/relationships/' + type) continue;
-    if (!Id || targets.has(Id) || !Target || TargetMode && TargetMode !== 'Internal'
+    if (!Target || TargetMode && TargetMode !== 'Internal'
         || /^[a-z][a-z0-9+.-]*:|^\/\/|[?#\\]/iu.test(Target)) invalid();
-    const target = Target.startsWith('/') ? Target.slice(1) : posix.join(posix.dirname(source), Target);
+    const target = posix.normalize(Target.startsWith('/') ? Target.slice(1) : posix.join(posix.dirname(source), Target));
+    if (target === '..' || target.startsWith('../')) invalid();
     targets.set(Id, target);
   }
   return targets;
 }
 
-function originalOfficeMain(read, contentType) {
+function originalOfficeMain(read, contentType, { allowExtensionDefault = false } = {}) {
   const main = originalOfficeTargets(read, '', 'officeDocument');
   if (main.size !== 1) invalid();
   const [part] = main.values();
   const types = first(read('[Content_Types].xml'), 'Types');
-  const matches = types && nodes(types.inner, 'Override').filter(node => node.attributes.PartName === '/' + part);
+  let matches = types && nodes(types.inner, 'Override').filter(node => node.attributes.PartName === '/' + part);
+  // Some Excel writers declare the workbook through the default for its
+  // extension. An explicit part override always wins, including a wrong one.
+  if (allowExtensionDefault && matches?.length === 0) {
+    const extension = posix.extname(part).slice(1).toLowerCase();
+    matches = nodes(types.inner, 'Default').filter(node => node.attributes.Extension?.toLowerCase() === extension);
+  }
   if (matches?.length !== 1 || matches[0].attributes.ContentType !== contentType) invalid();
   return { part, xml: read(part) };
+}
+
+const spreadsheetNamespaces = new Set(['http://schemas.openxmlformats.org/spreadsheetml/2006/main',
+  'http://purl.oclc.org/ooxml/spreadsheetml/main']);
+const officeRelNamespaces = new Set(['http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+  'http://purl.oclc.org/ooxml/officeDocument/relationships']);
+const unsupportedWorkbook = () => { throw Error('EDITORS_UI_UNSUPPORTED'); };
+// ST_Xstring escapes UTF-16 code units. A literal escape starts with an
+// escaped underscore, so decode once without revisiting the replacement.
+const originalXstring = value => value.replace(/_x([0-9a-f]{4})_/giu, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+
+// Original Office writers choose their own prefixes. Resolve just the
+// elements used by the projection and carry their in-scope namespaces.
+function spreadsheetChildren(parent) {
+  return children(parent.inner).map(node => {
+    const declarations = Object.entries(node.attributes).filter(([key]) => key === 'xmlns' || key.startsWith('xmlns:'));
+    const namespaces = declarations.length ? { ...parent.namespaces, ...Object.fromEntries(declarations) } : parent.namespaces;
+    const colon = node.name.indexOf(':');
+    const ns = namespaces?.[colon < 0 ? 'xmlns' : 'xmlns:' + node.name.slice(0, colon)];
+    const name = localName(node.name);
+    if (name === 'AlternateContent') unsupportedWorkbook();
+    return { ...node, name: spreadsheetNamespaces.has(ns) ? name : null, namespaces };
+  });
+}
+function spreadsheetChild(parent, name) {
+  const matches = spreadsheetChildren(parent).filter(child => child.name === name);
+  if (matches.length > 1) invalid();
+  return matches[0];
+}
+
+function spreadsheetText(node) {
+  if (node.inner.includes('<')) unsupportedWorkbook();
+  return originalXstring(textOf(node));
+}
+
+function originalStringItem(item) {
+  let text = '';
+  for (const child of spreadsheetChildren(item)) {
+    if (child.name === 't') text += spreadsheetText(child);
+    else if (child.name === 'r') {
+      const t = spreadsheetChild(child, 't');
+      if (!t) invalid();
+      text += spreadsheetText(t);
+    } else if (!['rPh', 'phoneticPr'].includes(child.name)) unsupportedWorkbook();
+  }
+  return text;
+}
+
+function originalStoredCell(cell, sharedString) {
+  const fields = spreadsheetChildren(cell);
+  const formula = fields.find(f => f.name === 'f'), raw = fields.find(f => f.name === 'v'), inline = fields.find(f => f.name === 'is');
+  if (fields.some(f => !['f', 'v', 'is', 'extLst'].includes(f.name))) unsupportedWorkbook();
+  if (new Set(fields.map(f => f.name)).size !== fields.length || raw && inline) invalid();
+  if (cell.attributes.vm !== undefined || cell.attributes.cm !== undefined) unsupportedWorkbook();
+  const type = cell.attributes.t ?? 'n';
+  let value;
+  if (type === 'inlineStr') {
+    if (raw || formula) invalid();
+    if (inline) value = originalStringItem(inline);
+  } else {
+    if (inline) invalid();
+    if (!['n', 's', 'str', 'b', 'd', 'e'].includes(type)) unsupportedWorkbook();
+    if (raw && (raw.inner !== '' || type === 'str')) {
+      const stored = spreadsheetText(raw);
+      if (type === 's') value = sharedString(integer(stored));
+      else if (type === 'str') value = stored;
+      else if (type === 'b') {
+        if (!['0', '1', 'true', 'false'].includes(stored)) invalid();
+        value = ['1', 'true'].includes(stored);
+      } else if (type === 'n') {
+        // Preserve the decimal as written, including precision exceeding
+        // JavaScript's Number. A style may display this number as a date.
+        if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u.test(stored)) invalid();
+        value = { number: stored };
+      } else value = type === 'e' ? { error: stored } : { date: stored };
+    }
+  }
+  if (!formula) return value;
+  // A shared follower, array or data table needs more than its own XML
+  // expression. A normal formula's absent cache never establishes zero.
+  if ((formula.attributes.t ?? 'normal') !== 'normal' || formula.inner.includes('<')) unsupportedWorkbook();
+  if (!formula.inner) invalid();
+  return { formula: '=' + textOf(formula), ...(value !== undefined && { cached: value }) };
+}
+
+/** Read the stored grid from the original package, even when Google opened
+ * it in Office editing mode. No formula evaluation or display formatting. */
+export function originalXlsxCellText(archive) {
+  const read = openOfficeParts(archive);
+  const { part, xml } = originalOfficeMain(read, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+    { allowExtensionDefault: true });
+  const workbook = spreadsheetChild({ inner: xml }, 'workbook');
+  const sheets = workbook && spreadsheetChild(workbook, 'sheets');
+  if (!sheets) invalid();
+  const grids = originalOfficeTargets(read, part, 'worksheet'), charts = originalOfficeTargets(read, part, 'chartsheet');
+  const lines = [], names = new Set(), targets = new Set();
+  let stringTable, omittedHiddenSheets = 0, omittedChartTabs = 0, bytes = 2;
+  const append = line => {
+    bytes += Buffer.byteLength(JSON.stringify(line)) - 2 + (lines.length ? 2 : 0);
+    if (bytes > 14_000) throw Error('EDITORS_RESULT_TOO_LARGE');
+    lines.push(line);
+  };
+  function sharedString(index) {
+    if (!stringTable) {
+      const refs = originalOfficeTargets(read, part, 'sharedStrings');
+      if (refs.size !== 1) invalid();
+      const [target] = refs.values();
+      const table = spreadsheetChild({ inner: read(target) }, 'sst');
+      if (!table) invalid();
+      stringTable = spreadsheetChildren(table).filter(node => node.name === 'si');
+    }
+    if (stringTable[index] === undefined) invalid();
+    // Decode each used shared string once, even when many cells refer to it.
+    if (typeof stringTable[index] !== 'string') stringTable[index] = originalStringItem(stringTable[index]);
+    return stringTable[index];
+  }
+  for (const sheet of spreadsheetChildren(sheets)) {
+    if (sheet.name !== 'sheet') unsupportedWorkbook();
+    const ids = Object.entries(sheet.attributes).filter(([key]) => key.endsWith(':id')
+      && officeRelNamespaces.has(sheet.namespaces['xmlns:' + key.slice(0, -3)]));
+    if (ids.length !== 1) invalid();
+    const id = ids[0][1], state = sheet.attributes.state ?? 'visible';
+    const name = sheet.attributes.name && originalXstring(sheet.attributes.name);
+    const target = grids.get(id) ?? charts.get(id);
+    if (!target || !read.has(target) || grids.has(id) && charts.has(id) || targets.has(target) || !name || names.has(name)
+      || !['visible', 'hidden', 'veryHidden'].includes(state)) invalid();
+    targets.add(target);
+    names.add(name);
+    if (state !== 'visible') { omittedHiddenSheets++; continue; }
+    if (charts.has(id)) { omittedChartTabs++; continue; }
+    const grid = spreadsheetChild({ inner: read(target) }, 'worksheet');
+    const data = grid && spreadsheetChild(grid, 'sheetData');
+    if (!data) invalid();
+    append('[' + JSON.stringify(name) + ']');
+    let previousRow = 0;
+    for (const row of spreadsheetChildren(data)) {
+      if (row.name !== 'row') unsupportedWorkbook();
+      const rowIndex = integer(row.attributes.r, previousRow + 1);
+      if (rowIndex <= previousRow || rowIndex > MAX_XLSX_ROW) invalid();
+      previousRow = rowIndex;
+      let previousColumn = 0;
+      for (const cell of spreadsheetChildren(row)) {
+        if (cell.name === 'extLst') continue;
+        if (cell.name !== 'c') unsupportedWorkbook();
+        const address = cell.attributes.r ?? lettersForColumn(previousColumn + 1) + rowIndex;
+        const { startRow, startColumn } = parseRange(address);
+        if (startRow !== rowIndex || startColumn <= previousColumn || startColumn > MAX_XLSX_COLUMN
+          || address !== lettersForColumn(startColumn) + rowIndex) invalid();
+        previousColumn = startColumn;
+        const value = originalStoredCell(cell, sharedString);
+        if (value !== undefined) append(address + '\t' + JSON.stringify(value));
+      }
+    }
+  }
+  if (!names.size) invalid();
+  return { text: lines.join('\n'), scope: 'visible_workbook', omittedHiddenSheets, omittedChartTabs };
 }
 
 export function originalPptxSlideText(archive) {
