@@ -7665,13 +7665,16 @@ test('Drive general access reads the exact native dialog without changing its au
     const perform = async (op, args) => {
       calls.push(op);
       if (op === 'click') {
-        assert.deepEqual(args, { frameId: 'native', x: 30, y: 30, expectedButtonLabel: opener });
+        // A marked frame can only dispatch its original point. A second
+        // label-based selector would cause the real host to refuse the click.
+        assert.deepEqual(args, { frameId: 'matched', x: 30, y: 30 });
         assert.equal(panel, false, 'opening is the only permitted click');
         panel = true;
         if (lost) return { state: 'error', sessionId: 'private-test', reason: 'response_lost' };
       } else if (op === 'navigate') assert.equal(args.url, navigate);
       else assert.equal(op, 'read-text');
-      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-test', frameId: 'native',
+      return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-test',
+        frameId: args?.controlMatch?.labels.includes(opener) ? 'matched' : 'native',
         documentReference: wrongFile ? sheetUrl.replace('1234', '9999')
           : foreign && panel ? sheetUrl.replace('#gid=0', '#gid=8') : sheetUrl, title: title + ' - Google Sheets',
         // Chromium can paint the dialog while exposing neither its text nor its controls.

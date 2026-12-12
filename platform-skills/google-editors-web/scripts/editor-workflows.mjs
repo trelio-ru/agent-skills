@@ -3556,7 +3556,13 @@ async function openDriveShareDialog(editor, labelledButton, { visualReview, veri
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   }
   const [{ label, x, y }] = opening;
-  try { await editor.call('click', { frameId: frame.frameId, x, y, expectedButtonLabel: label }); }
+  // controlMatch already binds the node and its point. The host refreshes that
+  // binding before pressing and rejects extra click fields on a marked frame.
+  // Only an ordinary toolbar observation needs a label to re-find the button.
+  try {
+    await editor.call('click', { frameId: frame.frameId, x, y,
+      ...(requireFileToolbar && { expectedButtonLabel: label }) });
+  }
   catch (error) {
     // A lost reply can leave the intended dialog open. A different owner
     // session or a manual handoff stops the flow even if the old tab returns.
