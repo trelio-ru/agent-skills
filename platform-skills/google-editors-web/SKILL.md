@@ -124,7 +124,7 @@ metadata:
 - История версий и `read-file-comments` — по `guides`.
 - `bulk-update-file-comments` для Sheets: `parameters.skillInput` с `url` или
   `id` и до 20 `comments:[{content,sheet_cell_range:"'Лист 1'!C7"}]`.
-  Одна ячейка и одна строка до 512 символов. Сверка — `read-file-comments`.
+  Одна ячейка (`C7`, `C7:C7`), строка до 512 символов. Сверка — `read-file-comments`.
 - `create-drive-folder`: `{name, parent_folder?}` или `{newTitle, url?}`.
   Родитель — ссылка, ID, `root` или `null` («Мой диск»). Результат — `parentUrl`, `url`.
   При `unknown` перечитай родителя без повтора.

@@ -2393,12 +2393,12 @@ function plainWordFixture(text, prefix = '', renderRuns = paragraph => wordRunFi
 }
 
 // Exercise the real provider entry point with process-local synthetic IO.
-async function documentInputCli(t, command = 'insert-document-text', { packaged = false } = {}) {
+async function documentInputCli(t, command = 'insert-document-text', { packaged = false, extraCapabilities = [] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'editors-doc-stdin-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const modulePath = join(directory, 'protected-host.mjs');
   const capabilities = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
-    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD']
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD', ...extraCapabilities]
     .map(name => visualHostMarker(name));
   await writeFile(modulePath, [...capabilities, 'let driver;',
     'export function bind(value) { driver = value; }',
@@ -6200,19 +6200,20 @@ test('the materialized comment CLI accepts typed editor IDs and keeps the browse
   }
 });
 
-test('Sheets comment batch binds one publication click to the selected cell and verifies the entire discussion delta', async () => {
+test('Sheets comment batch binds one publication click to the selected cell and verifies the entire discussion delta', async t => {
   const command = 'bulk-update-file-comments';
   const url = 'https://docs.google.com/spreadsheets/d/syntheticSheet123456/edit#gid=17';
+  const sheet = "Q1's! Plan";
   const headers = 'Комментарии\nВсе комментарии\nКомментарии для вас\nВсе типы\nВсе листы';
   const card = (address, content) => ({
     label: 'Комментарии. Статус комментария: Открытое. Автор: Reviewer. Ответов: 0. Новых ответов: 0.',
-    itemText: `Лист 1\n·\n${address}\nReviewer\n13:05 Сегодня\n${content}`,
+    itemText: `${sheet}\n·\n${address}\nReviewer\n13:05 Сегодня\n${content}`,
   });
-  const input = { url, comments: [{ content: 'Точный текст', sheet_cell_range: "'Лист 1'!$c$7" },
-    { content: 'Вторая запись', sheet_cell_range: "'Лист 1'!C8" }] };
+  const input = { url, comments: [{ content: 'Точный текст', sheet_cell_range: "'Q1''s! Plan'!$c$7" },
+    { content: 'Вторая запись', sheet_cell_range: "'Q1''s! Plan'!C8" }] };
   const spec = parser(command, input);
   assert.deepEqual(spec.comments.map(step => step.address), ['C7', 'C8']);
-  for (const step of [{ sheet_cell_range: 'A1' }, { sheet_cell_range: "'Лист 1'!C7:D7" }, { anchor: 'opaque' },
+  for (const step of [{ sheet_cell_range: 'A1' }, { sheet_cell_range: "'Q1''s! Plan'!C7:D7" }, { anchor: 'opaque' },
     { content: 'two\nlines' }, { content: 'double  space' }]) {
     assert.throws(() => parser(command, { ...input, comments: [{ ...input.comments[0], ...step }] }), /EDITORS_(?:SPEC|RANGE)_INVALID/u);
   }
@@ -6220,7 +6221,7 @@ test('Sheets comment batch binds one publication click to the selected cell and 
   assert.throws(() => parser(command, { ...input, id: 'differentFile12345' }), /EDITORS_TARGET_INVALID/u);
 
   function fixture({ loseFirstReply = false, changePrior = false, wrongAnchor = false, wrongBody = false,
-    unavailablePanel = false, unexpectedGid = false } = {}) {
+    unavailablePanel = false, unexpectedGid = false, wrongSelection = false, platform = 'linux' } = {}) {
     const stored = [card('A1', 'Старый комментарий'), card('C7', 'Точный текст')];
     const control = (label, role, x, properties = {}) => ({ label, role, x, y: 30, ...properties });
     const clicks = [];
@@ -6253,7 +6254,10 @@ test('Sheets comment batch binds one publication click to the selected cell and 
           if (loseFirstReply && stored.length === 3) return { state: 'error', sessionId: 'private-test', reason: 'stale_frame' };
         }
       }
-      if (operation === 'key') assert.ok(['Control+A', 'Enter'].includes(args.key));
+      if (operation === 'key') {
+        assert.ok([platform === 'darwin' ? 'Meta+A' : 'Control+A', 'Enter'].includes(args.key));
+        if (wrongSelection && field === 'name' && args.key === 'Enter') address = 'C9';
+      }
       if (operation === 'type-text') {
         assert.ok(field === 'name' || (field === 'body' && draft));
         if (field === 'name') address = args.text;
@@ -6264,7 +6268,7 @@ test('Sheets comment batch binds one publication click to the selected cell and 
       const visibleCards = stalePanel ? [] : stored;
       const controls = list ? visibleCards.map((item, index) => ({ ...item, role: 'listitem', x: 8, y: 80 + index * 35, itemTop: index * 35 }))
         : [control('Показать все комментарии', 'button', 1), control('Sheet address', 'textbox', 2),
-          control('Вставка', 'menuitem', 3), control('Лист 1', 'option', 7, { selected: true }),
+          control('Вставка', 'menuitem', 3), control(sheet, 'option', 7, { selected: true }),
           ...(insert ? [control('Комментарий Ctrl+Alt+M', 'menuitem', 4)] : []),
           ...(draft ? [control('Комментарий', 'textbox', 5), control('Добавить комментарий', 'button', 6)] : []),
         ].filter(item => !args.controlQuery || item.label.toLowerCase().includes(args.controlQuery.toLowerCase()));
@@ -6276,12 +6280,43 @@ test('Sheets comment batch binds one publication click to the selected cell and 
         fieldChecks: args.checks?.map(check => ({ id: check.id, state: check.values.includes(values[check.label]) ? 'matches' : 'mismatch' })),
       };
     }
-    return { clicks, stored, navigations, run: () => executeWorkflow(command, spec, perform, { platform: 'linux' }) };
+    return { clicks, stored, navigations, perform, run: () => executeWorkflow(command, spec, perform, { platform }) };
   }
+  await t.test('protected stdin maps single-cell A1 rectangles to one verified comment', async t => {
+    const cli = await documentInputCli(t, command, { packaged: true,
+      extraCapabilities: ['TABLE_PASTE', 'LIST_ITEMS', 'LABELLED_BUTTON'] });
+    const batch = range => ({ url, comments: [{ content: 'Вторая запись', sheet_cell_range: "'Q1''s! Plan'!" + range }] });
+    for (const range of ['C8', 'C8:C8', '$C$8:C8']) {
+      const current = fixture({ loseFirstReply: true, platform: process.platform });
+      const result = await cli(current, batch(range));
+      assert.equal(result.outcome, 'verified', range);
+      assert.deepEqual(result.batch.created, [{ sheet, address: 'C8', url }]);
+      assert.equal(current.clicks.filter(x => x === 6).length, 1);
+      assert.deepEqual(current.stored, [card('A1', 'Старый комментарий'), card('C7', 'Точный текст'),
+        card('C8', 'Вторая запись')]);
+    }
+    const unselected = fixture({ wrongSelection: true, platform: process.platform });
+    const selection = await cli(unselected, batch('C8:C8'));
+    assert.equal(selection.code, 'EDITORS_TARGET_UNVERIFIED');
+    assert.equal(selection.outcome, 'not_dispatched');
+    assert.ok(!unselected.clicks.includes(6));
+    const misplaced = fixture({ wrongAnchor: true, platform: process.platform });
+    assert.equal((await cli(misplaced, batch('$C$8:C8'))).outcome, 'unknown');
+    assert.equal(misplaced.clicks.filter(x => x === 6).length, 1);
+    // Validate the entire batch before opening Sheets, including a bad second item.
+    let operations = 0;
+    for (const range of ['C8:D8', 'C8:C9']) {
+      const input = { url, comments: [...batch('C8:C8').comments, ...batch(range).comments] };
+      const rejected = await cli({ perform() { operations++; } }, input);
+      assert.equal(rejected.code, 'EDITORS_RANGE_INVALID');
+      assert.equal(rejected.outcome, 'not_dispatched');
+    }
+    assert.equal(operations, 0);
+  });
   const complete = fixture({ loseFirstReply: true });
   const result = await complete.run();
   assert.equal(result.outcome, 'verified');
-  assert.deepEqual(result.batch.created, ['C7', 'C8'].map(address => ({ sheet: 'Лист 1', address, url })));
+  assert.deepEqual(result.batch.created, ['C7', 'C8'].map(address => ({ sheet, address, url })));
   assert.equal(complete.clicks.filter(x => x === 6).length, 2, 'one submission per verified step even when an acknowledgement is lost');
   assert.deepEqual(complete.stored.slice(0, 2), [card('A1', 'Старый комментарий'), card('C7', 'Точный текст')]);
   const recovered = fixture({ unavailablePanel: true });

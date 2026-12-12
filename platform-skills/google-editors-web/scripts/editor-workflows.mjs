@@ -1333,13 +1333,12 @@ function parseSheetCommentBatch({ url, id, comments, replies, resolutions, ...re
     if (Object.keys(rest).length || !literalText(content, 512) || displayText(content) !== content
       || anchor != null || quote != null || slide != null) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const target = qualifiedSheetRange(selector);
-    // The proven Sheets anchor is a single cell. A multi-cell address could
-    // silently create a discussion at the first cell of the selection.
-    if (!target || !/^\$?[A-Za-z]{1,3}\$?[1-9]\d{0,7}$/u.test(target.range)) {
-      throw new EditorFailure('EDITORS_RANGE_INVALID');
-    }
-    const address = target.range.replaceAll('$', '').toUpperCase();
-    parseRange(address);
+    if (!target) throw new EditorFailure('EDITORS_RANGE_INVALID');
+    // Sheets anchors a discussion to one physical cell. Let the shared A1
+    // parser accept equivalent endpoints, then use the same address for the
+    // name box and the new thread's read-back.
+    const { startColumn, startRow } = parseRange(target.range, { maximumCells: 1 });
+    const address = lettersForColumn(startColumn) + startRow;
     return { sheet: target.sheet, address, content };
   });
   return { ...link, comments: steps };
