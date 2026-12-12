@@ -3,7 +3,7 @@ name: yandex-wordstat
 description: Read Yandex Wordstat keyword frequencies, related searches, time series, and regional statistics through the user's signed-in browser; export CSV reports from the web interface.
 metadata:
   catalog_title: "Яндекс Вордстат"
-  catalog_description: "Частотность и похожие запросы, динамика спроса и статистика по регионам. Вход через Яндекс ID в отдельном окне Трелио."
+  catalog_description: "Частотность и похожие запросы, динамика спроса и статистика по регионам. Вход через Яндекс ID в отдельном окне Fippo."
 ---
 
 # Яндекс Вордстат

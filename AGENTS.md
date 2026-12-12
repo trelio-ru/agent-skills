@@ -76,7 +76,9 @@ It never adds login to taskCommands, imports a human session or supplies secrets
 See [setup contract](docs/agent-skill-connections.md#signed-human-input-setup).
 
 Метаданные каталога: [source-поля и catalog-requirements.json](README.md#метаданные-каталога).
-Сохраняй technical description и body; human copy берётся из catalog_title/catalog_description.
+В карточках (catalog_title, catalog_description) и подсказках подключения
+(connectionLabel) используй публичное имя Fippo. При правке метаданных
+сохраняй technical description и body.
 Новая публикация задаёт reviewed English `release.routingSummary` в release.json:
 12–180 ASCII-символов о возможностях, отдельно от карточки и поисковых слов.
 

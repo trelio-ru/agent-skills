@@ -3,7 +3,7 @@ name: perplexity-search
 description: Ищет публичную информацию через сайт Perplexity, уточняет вопросы в той же беседе и возвращает ответ с проверяемыми источниками. Используй для явно выбранного Perplexity или дополнительной проверки через него; не подменяй запрошенный другой поисковый сервис.
 metadata:
   catalog_title: "Perplexity Search"
-  catalog_description: "Поиск через Perplexity в Chromium Trelio без окна, без API-ключа. Уточняет вопросы в одной беседе и возвращает прямые ссылки на источники."
+  catalog_description: "Поиск через Perplexity в Chromium Fippo без окна, без API-ключа. Уточняет вопросы в одной беседе и возвращает прямые ссылки на источники."
 ---
 
 # Perplexity Search

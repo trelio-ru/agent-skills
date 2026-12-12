@@ -1,6 +1,6 @@
-# Trelio Agent Skills
+# Fippo Agent Skills
 
-Публичный репозиторий общих provider Agent Skills Trelio.
+Публичный репозиторий общих provider Agent Skills Fippo.
 Инструкции, runtime-код, тесты и инструменты сборки публикуются отдельно от
 корпоративных навыков, личных подключений и production signing.
 
@@ -13,7 +13,7 @@ Telegram Web, WhatsApp, Instagram, факсимиле для документо�
 читай его `SKILL.md`.
 
 [Проверка доменов](platform-skills/regru-domain-check/SKILL.md) проверяет `.ru`,
-`.рф` и `.com` в гостевом браузере Trelio и показывает цену регистрации,
+`.рф` и `.com` в гостевом браузере Fippo и показывает цену регистрации,
 если Рег.ру вывел её для точного имени. Аккаунт Рег.ру не нужен.
 
 [Право РФ — открытые источники](platform-skills/pravo-rf-open-sources/SKILL.md)
@@ -37,7 +37,7 @@ instruction-only навык для поручений официальному �
 навыка Telegram MTProto, Telegram Web или MAX. Сам не устанавливает зависимость,
 не хранит сессию и не запускает фонового исполнителя. Публично заявленные
 возможности проверяются в конкретном аккаунте; source не означает публикацию
-или назначение в live каталоге Trelio.
+или назначение в live каталоге Fippo.
 
 Локальная расшифровка использует GigaAM-v4 RNN-T для вероятной русской речи
 и Whisper Small для других языков и повторной попытки. Обе модели работают на CPU.
@@ -52,7 +52,7 @@ Nemotron 3 Diarization по умолчанию выдаёт отдельную �
 targets: macOS Apple Silicon (Whisper с macOS 14), Windows x64, Linux x64 (glibc).
 Инварианты установки, приватного хранения и восстановления –
 [в контракте навыка](platform-skills/audio-transcription/references/workflow.md).
-Для точных весов GigaAM-v3 и GigaAM-v4 есть резервное HTTPS-зеркало Trelio
+Для точных весов GigaAM-v3 и GigaAM-v4 есть резервное HTTPS-зеркало Fippo
 с проверкой размера и SHA-256. При отказе пакетных реестров установщики используют
 [общее зеркало зависимостей](docs/dependency-mirror.md) с теми же lock-файлами и хешами.
 
@@ -76,7 +76,7 @@ targets: macOS Apple Silicon (Whisper с macOS 14), Windows x64, Linux x64 (glib
 ВКонтакте использует визуальный host API >=3.34.32: поиск, страницы,
 сообщества и диалоги по отрисованному тексту и PNG, обязательный вход через VK ID,
 защищённый локальный snapshot и отдельный личный account. Разделы VK доступны
-по задаче пользователя. Для переходов по ссылкам навык использует Chromium Trelio.
+по задаче пользователя. Для переходов по ссылкам навык использует Chromium Fippo.
 Исходящие originals любых форматов выбираются через штатную кнопку вложения,
 по одному или несколько; сохраняются исходные имена и байты. Допустимость
 конкретного типа определяет VK. Доступность действия определяется его интерфейсом.
@@ -86,7 +86,7 @@ targets: macOS Apple Silicon (Whisper с macOS 14), Windows x64, Linux x64 (glib
 доказывают текущую совместимость живого VK: до signed release нужен live smoke.
 
 [Instagram](platform-skills/instagram-web/SKILL.md) открывает Direct, профили,
-публикации и Reels в скрытом Chromium Trelio. Навигация, ввод и вложения
+публикации и Reels в скрытом Chromium Fippo. Навигация, ввод и вложения
 используют штатный интерфейс выбранного аккаунта. Для прямых ссылок доступно
 чтение текста с проверкой адреса документа.
 Гостевой профиль изолирован от личного. При необходимости пользователь входит
@@ -94,16 +94,16 @@ targets: macOS Apple Silicon (Whisper с macOS 14), Windows x64, Linux x64 (glib
 Кандидат требует host 3.35.11+ и живой проверки до публикации.
 
 [Google: поиск и ИИ](platform-skills/google-ai-search/SKILL.md) объединяет обычную
-выдачу и AI Mode в управляемом Chromium Trelio. Уточнения остаются в текущей
+выдачу и AI Mode в управляемом Chromium Fippo. Уточнения остаются в текущей
 AI-беседе. Общая пауза между отправками учитывает время проверки источников.
 [Браузерная проверка](platform-skills/google-ai-search/development/browser-smoke.md).
 
 [Ozon для покупателя](platform-skills/ozon-buyer-search/SKILL.md) использует
-покупательский интерфейс Ozon в управляемом Chromium Trelio. Гость может
+покупательский интерфейс Ozon в управляемом Chromium Fippo. Гость может
 сравнивать товары. Личный аккаунт нужен для заказов и сохранённых адресов.
 
 [Google Календарь](platform-skills/google-calendar-web/SKILL.md)
-(`google-calendar-web`) использует отдельный управляемый браузер Trelio без
+(`google-calendar-web`) использует отдельный управляемый браузер Fippo без
 Google API. Обычная работа скрыта; вход выполняется человеком в видимом окне,
 авторизация сохраняется в защищённом локальном снимке. Доступны расписание,
 свободное время и управление событиями с проверкой календаря, timezone и результата.
@@ -128,12 +128,12 @@ headless Chromium. Команды читают диапазоны и форму�
 [Яндекс Диск, Документы, Таблицы и Презентации](platform-skills/yandex-editors-web/SKILL.md)
 открывает общие ссылки без входа. Личный аккаунт Яндекса даёт доступ к поиску
 на своём Диске и редакторам. Просмотр холста и загрузка оригиналов идут через
-Chromium Trelio.
+Chromium Fippo.
 
-GigaChat, Perplexity, DeepSeek и Алиса используют Chromium Trelio без окна.
+GigaChat, Perplexity, DeepSeek и Алиса используют Chromium Fippo без окна.
 Связанные вопросы остаются в одной беседе, а ссылки из ответов проверяются
 на страницах источников. Яндекс также показывает обычную поисковую выдачу.
-Для входа или CAPTCHA по правилам сайта открывается видимое окно Trelio.
+Для входа или CAPTCHA по правилам сайта открывается видимое окно Fippo.
 После сохранения навык проверяет доступ в обычном режиме. Точный сценарий
 описан в инструкциях
 [GigaChat](platform-skills/gigachat/SKILL.md),
@@ -141,19 +141,19 @@ GigaChat, Perplexity, DeepSeek и Алиса используют Chromium Treli
 [DeepSeek](platform-skills/deepseek-search/SKILL.md) и
 [Яндекса](platform-skills/yandex-search/SKILL.md).
 
-Стандарт для публичных и приватных браузерных навыков Trelio – обычные HTTP(S)
+Стандарт для публичных и приватных браузерных навыков Fippo – обычные HTTP(S)
 ссылки и редиректы, загрузка и скачивание через файловые команды навыка.
 Тот же Chromium и способ входа работают во всех поддерживаемых клиентах.
 
 [КонсультантПлюс](platform-skills/consultant-plus/SKILL.md) использует тот же
 Chromium для поиска, проверки редакций и сохранения правовых источников.
 Ручной вход выполняется в видимом окне навыка. Для повторного входа можно
-сохранить логин и пароль в защищённой локальной форме Trelio.
+сохранить логин и пароль в защищённой локальной форме Fippo.
 [ВКонтакте](platform-skills/vk/SKILL.md) сохраняет ручной вход через VK ID и
 открывает рабочие страницы без окна.
 
 Текущую доступность подписанного навыка ВК Реклама определяет live каталог
-Trelio, а не наличие исходников. Для новых функций чтения нужен безопасный
+Fippo, а не наличие исходников. Для новых функций чтения нужен безопасный
 GET smoke; новые записи проверяются только на отдельно разрешённых тестовых
 объектах без запуска показов.
 Метаданные счётчика в сегменте сопоставляются по публичному params.source_id,
@@ -177,7 +177,7 @@ Top goal привязка используют scoped plan/apply из
 
 Корпоративные 1С и устаревший Telegram-пилот сюда не входят. История начинается
 с отобранного source snapshot; исторические release tags сохраняют первоначальную
-provenance. Текущие опубликованные версии и подключения Trelio не меняются от
+provenance. Текущие опубликованные версии и подключения Fippo не меняются от
 переноса исходников. Новый tag не создаётся только ради изменения repository.
 
 `platform-skills/tools/` содержит детерминированный builder и регрессии.
@@ -198,7 +198,7 @@ application identity перед подписью final package. Полные pro
 ## Метаданные каталога
 
 В `SKILL.md` технический `description` описывает выбор навыка агентом.
-Короткие человекочитаемые название и описание Trelio хранятся отдельно в том же
+Короткие человекочитаемые название и описание Fippo хранятся отдельно в том же
 frontmatter:
 
 ```yaml
@@ -238,14 +238,14 @@ Browser/backend/host/private tools получают generated exact copy; отд
 Не добавляй company content, пути, endpoint или новые поля без изменения контракта.
 Проверяй условия по полному workflow и входу навыка; local session сама по себе
 не доказывает обязательность аккаунта. Общий validator —
-`platform-skills/tools/catalog-requirements.mjs`; Trelio получает generated copy.
+`platform-skills/tools/catalog-requirements.mjs`; Fippo получает generated copy.
 
 JSON не включается в SKILL.md, model instructions или executable package.
 Publisher читает его из того же exact source commit и связывает с reviewed
 catalog metadata plan. Старый tag без файла сохраняет live requirements;
 невалидный файл блокирует публикацию. Для metadata-only правки после merge
 используется `ops/scripts/sync_agent_skill_catalog_requirements.mjs` репозитория
-Trelio: clean merged public source → source SHA/live catalog CAS plan → exact
+Fippo: clean merged public source → source SHA/live catalog CAS plan → exact
 hash apply → read-back. Текущие live title/description сохраняются. Version/tag
 навыка, runtime и продуктовый релиз для такой правки не создаются; одна правка
 source сама по себе ещё не изменяет live каталог.
