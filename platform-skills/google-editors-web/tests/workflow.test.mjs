@@ -7866,6 +7866,8 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     assert.throws(() => parser('upload-drive-file', { url, file, newTitle: '' }), /EDITORS_SPEC_INVALID/u);
   }
   let page = 'folder', dialog = false, chosen = false, selected = false, saved = false, menuOpen = false;
+  const settings = 'https://drive.google.com/drive/settings';
+  let settingsVisits = 0, conversionEnabled = true, correctSettings = true, settingsSession = 'private';
   let destination = folderUrl, leavesRootAfterNew = false, wrongParent = false;
   let uploads = 0, keeps = 0, saves = 0, wrongBytes = false, discardKeep = false;
   const requestedName = 'verified name.bin';
@@ -7886,13 +7888,18 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     page = 'folder';
     dialog = chosen = selected = saved = menuOpen = renameOpen = false;
     uploads = keeps = saves = completing = renameSaves = 0;
-    viewportTop = rowScrolls = 0;
+    viewportTop = rowScrolls = settingsVisits = 0;
     orderedSelection = undefined;
     title = uploadedName;
     renameInput = undefined;
   };
   const frame = args => {
     let controls;
+    if (page === 'settings') return {
+      kind: 'trelio.browser-text/v1', state: 'ready', sessionId: settingsSession, pageUrl: correctSettings ? settings : myDrive, frameId: 'settings',
+      pageVerified: args.expectedPageUrl === settings && correctSettings, nextControlsOffset: null, scanLimited: false,
+      controls: [{ role: 'checkbox', label: 'Convert uploads to Google Docs editor format', checked: conversionEnabled }],
+    };
     const files = ordered && page === 'folder' ? orderedFiles() : null;
     const viewport = files && { rowCount: files.length, top: viewportTop,
       remaining: Math.max(0, (files.length - 3) * 48 - viewportTop), height: 144 };
@@ -7935,9 +7942,11 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   async function perform(op, args) {
     if (op === 'navigate') {
       navigations++;
-      assert.ok([copyUrl, destination].includes(args.url));
-      page = args.url === copyUrl ? 'file' : 'folder';
+      assert.ok([copyUrl, destination, settings].includes(args.url));
+      page = args.url === settings ? 'settings' : args.url === copyUrl ? 'file' : 'folder';
+      if (page === 'settings') settingsVisits++;
     }
+    if (page === 'settings') assert.ok(['navigate', 'read-text'].includes(op), 'the account preference is read-only');
     if (op === 'upload-files-with-receipt') {
       uploads++;
       assert.deepEqual(args.files, [chosenFile]);
@@ -8086,7 +8095,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     const priorReads = readBacks;
     assert.deepEqual(await upload({ source_file: chosenFile, upload_mode: importMode }, importCommand),
       { schemaVersion: 1, state: 'ready', ...identity, name: 'source', outcome: 'verified' });
-    assert.deepEqual([uploads, keeps, saves, renameSaves, readBacks - priorReads], [1, 1, 1, 1, 1]);
+    assert.deepEqual([settingsVisits, uploads, keeps, saves, renameSaves, readBacks - priorReads], [0, 1, 1, 1, 1, 1]);
   }
   reset();
   wrongBytes = true;
@@ -8095,9 +8104,40 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   assert.equal(mismatch.reference.url, copyUrl);
   assert.deepEqual([uploads, renameSaves], [1, 0]);
 
+  wrongBytes = false;
+  for (const [extension, editorKind] of [['DOCX', 'document'], ['xlsx', 'spreadsheets'], ['pptx', 'presentation']]) {
+    chosenFile = join(directory, 'source.' + extension);
+    await writeFile(chosenFile, contents);
+    uploadedName = 'source (1).' + extension;
+    ordinaryReference = `https://docs.google.com/${editorKind}/d/new_attachment_1234/edit`;
+    const input = { source_file: chosenFile, upload_mode: importMode };
+    reset();
+    conversionEnabled = true;
+    const blocked = await upload(input, importCommand);
+    assert.deepEqual([blocked.code, blocked.stage, blocked.outcome], ['EDITORS_UI_UNSUPPORTED', 'office_import_mode', 'not_dispatched']);
+    assert.deepEqual([settingsVisits, uploads, menuOpen, renameSaves], [1, 0, false, 0]);
+    reset();
+    conversionEnabled = false;
+    const before = readBacks;
+    assert.deepEqual(await upload(input, importCommand), { schemaVersion: 1, state: 'ready', ...identity, name: 'source', outcome: 'verified' });
+    assert.deepEqual([settingsVisits, uploads, keeps, saves, renameSaves, readBacks - before], [1, 1, 1, 1, 1, 1]);
+  }
+  for (const [correctPage, checked, code] of [[true, undefined, 'EDITORS_UI_UNSUPPORTED'], [false, false, 'EDITORS_TARGET_UNVERIFIED']]) {
+    reset();
+    correctSettings = correctPage;
+    conversionEnabled = checked;
+    const result = await upload({ source_file: chosenFile, upload_mode: importMode }, importCommand);
+    assert.deepEqual([result.code, result.stage, result.outcome, uploads], [code, 'office_import_mode', 'not_dispatched', 0]);
+  }
+  reset();
+  correctSettings = true;
+  conversionEnabled = false;
+  settingsSession = 'another-session';
+  const switched = await upload({ source_file: chosenFile, upload_mode: importMode }, importCommand);
+  assert.deepEqual([switched.code, switched.outcome, uploads], ['EDITORS_SESSION_CHANGED', 'not_dispatched', 0]);
+
   (await import(hostFile)).useOrderedRows();
   ordered = true;
-  wrongBytes = false;
   chosenFile = file;
   uploadedName = basename(file);
   reset();

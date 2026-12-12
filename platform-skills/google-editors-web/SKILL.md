@@ -114,7 +114,8 @@ metadata:
   `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`. Результат — новый gid.
 - `upload-drive-file` — защищённый ввод и сверка байтов по `guides`.
   `import-office-file {source_file,parent_folder_id?,title?}` — загрузка
-  с автоконвертацией Диска. `upload_mode:"keep_source_file_type"` — оригинал.
+  с автоконвертацией Диска. `upload_mode:"keep_source_file_type"` — оригинал,
+  для DOCX, XLSX и PPTX требуется выключенная автоконвертация.
   `{url,file,newTitle?}` — DOCX, XLSX, PPTX с копией. При `unknown` перечитай папку.
   `convert-office-file {url, originalUrl, originalName, newTitle?}`
   преобразует уже загруженный оригинал без новой загрузки.

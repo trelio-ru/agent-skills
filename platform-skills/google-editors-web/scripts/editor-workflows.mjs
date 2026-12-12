@@ -9800,17 +9800,19 @@ async function importOfficeFile(folder, opened, spec) {
   return convertUploadedOfficeFile(folder, original, spec);
 }
 
-async function importNativeOfficeFile(folder, spec) {
-  // Drive's upload preference creates one native file. Save-as creates a
-  // second file. Read the preference on the same personal session and do
-  // not change an account-wide setting for an individual import.
+async function requireOfficeUploadConversion(folder, expected) {
+  // The chooser applies this account preference as soon as it accepts the
+  // file. Reading it in the same session avoids creating the opposite type.
   const settings = new Editor(folder.perform, { kind: 'drive-settings', url: driveSettings, collection: true }, folder.platform);
   settings.stage = 'office_import_mode';
   const frame = await settings.reopen();
   const { item } = await settings.localized(UI.driveConvertUploads, 'checkbox', true, frame);
-  if (item?.checked !== true) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', settings.stage);
-
+  if (item?.checked !== expected) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', settings.stage);
   folder.pinSession(frame);
+}
+
+async function importNativeOfficeFile(folder, spec) {
+  await requireOfficeUploadConversion(folder, true);
   const opened = await folder.reopen();
   const reference = await uploadDriveFile(folder, opened, spec, { verifyOriginalBytes: false });
   const format = officeImport[spec.nativeImport];
@@ -12267,6 +12269,11 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);
   if (name === 'import-office-file' && spec.nativeImport) return importNativeOfficeFile(editor, spec);
+  if (name === 'import-office-file' && spec.keepSourceFileType && officeFormat(basename(spec.file))) {
+    // DOCX/XLSX/PPTX share the native conversion route. Keep the existing
+    // byte-verified upload for other formats whose preference effect is unverified.
+    await requireOfficeUploadConversion(editor, false);
+  }
   const selectedModeRead = name === 'get-document' && (spec.nestedMode || spec.documentMode)
     && new URL(spec.url).searchParams.has('tab');
   // Keep the live View menu if the requested tab is already open. An
