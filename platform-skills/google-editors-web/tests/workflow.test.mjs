@@ -8038,7 +8038,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   assert.deepEqual(await upload(connector), { schemaVersion: 1, state: 'ready',
     kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2, name: 'source (1).bin', url: copyUrl,
     parentUrl: folderUrl, outcome: 'verified', ...source });
-  assert.deepEqual([uploads, keeps, saves, readBacks], [1, 1, 1, 1]);
+  assert.deepEqual([settingsVisits, uploads, keeps, saves, readBacks], [0, 1, 1, 1, 1], 'a binary upload skips the Office preference');
   reset();
   discardKeep = true;
   await assert.rejects(run(), error => error.outcome === 'unknown');
@@ -8110,17 +8110,27 @@ test('Drive connector upload keeps both originals and checks a new ID against th
     await writeFile(chosenFile, contents);
     uploadedName = 'source (1).' + extension;
     ordinaryReference = `https://docs.google.com/${editorKind}/d/new_attachment_1234/edit`;
-    const input = { source_file: chosenFile, upload_mode: importMode };
-    reset();
-    conversionEnabled = true;
-    const blocked = await upload(input, importCommand);
-    assert.deepEqual([blocked.code, blocked.stage, blocked.outcome], ['EDITORS_UI_UNSUPPORTED', 'office_import_mode', 'not_dispatched']);
-    assert.deepEqual([settingsVisits, uploads, menuOpen, renameSaves], [1, 0, false, 0]);
-    reset();
-    conversionEnabled = false;
-    const before = readBacks;
-    assert.deepEqual(await upload(input, importCommand), { schemaVersion: 1, state: 'ready', ...identity, name: 'source', outcome: 'verified' });
-    assert.deepEqual([settingsVisits, uploads, keeps, saves, renameSaves, readBacks - before], [1, 1, 1, 1, 1, 1]);
+    // Google receives the source filename at the chooser. A requested Drive
+    // name without an Office extension takes effect only after byte verification.
+    for (const [entry, input, name, parentUrl] of [
+      [command, { ...connector, file_uri: chosenFile, file_name: requestedName }, requestedName, folderUrl],
+      [importCommand, { source_file: chosenFile, upload_mode: importMode }, 'source', myDrive],
+    ]) {
+      destination = parentUrl;
+      reset();
+      conversionEnabled = true;
+      wrongBytes = true;
+      const blocked = await upload(input, entry);
+      assert.deepEqual([blocked.code, blocked.stage, blocked.outcome, settingsVisits, uploads],
+        ['EDITORS_UI_UNSUPPORTED', 'office_import_mode', 'not_dispatched', 1, 0], entry);
+      assert.deepEqual([menuOpen, renameSaves], [false, 0]);
+      reset();
+      conversionEnabled = false;
+      wrongBytes = false;
+      const before = readBacks;
+      assert.deepEqual(await upload(input, entry), { schemaVersion: 1, state: 'ready', ...identity, parentUrl, name, outcome: 'verified' });
+      assert.deepEqual([settingsVisits, uploads, keeps, saves, renameSaves, readBacks - before], [1, 1, 1, 1, 1, 1]);
+    }
   }
   for (const [correctPage, checked, code] of [[true, undefined, 'EDITORS_UI_UNSUPPORTED'], [false, false, 'EDITORS_TARGET_UNVERIFIED']]) {
     reset();
@@ -8133,8 +8143,10 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   correctSettings = true;
   conversionEnabled = false;
   settingsSession = 'another-session';
-  const switched = await upload({ source_file: chosenFile, upload_mode: importMode }, importCommand);
-  assert.deepEqual([switched.code, switched.outcome, uploads], ['EDITORS_SESSION_CHANGED', 'not_dispatched', 0]);
+  for (const [entry, input] of [[importCommand, { source_file: chosenFile, upload_mode: importMode }], [command, { file_uri: chosenFile }]]) {
+    const switched = await upload(input, entry);
+    assert.deepEqual([switched.code, switched.outcome, uploads], ['EDITORS_SESSION_CHANGED', 'not_dispatched', 0]);
+  }
 
   (await import(hostFile)).useOrderedRows();
   ordered = true;

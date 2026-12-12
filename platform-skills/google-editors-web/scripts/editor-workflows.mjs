@@ -12348,9 +12348,10 @@ export async function executeWorkflow(name, spec, perform, {
   }
   if (name === 'rename-file' && spec.openByDriveId) return renameByDriveId(editor, spec, labelledButton);
   if (name === 'import-office-file' && spec.nativeImport) return importNativeOfficeFile(editor, spec);
-  if (name === 'import-office-file' && spec.keepSourceFileType && officeFormat(basename(spec.file))) {
-    // DOCX/XLSX/PPTX share the native conversion route. Keep the existing
-    // byte-verified upload for other formats whose preference effect is unverified.
+  const uploadsOriginal = name === 'upload-drive-file' || name === 'import-office-file' && spec.keepSourceFileType;
+  if (uploadsOriginal && officeFormat(basename(spec.file))) {
+    // Both routes promise the source bytes. Drive applies its conversion
+    // preference to the chooser filename, before any requested rename.
     await requireOfficeUploadConversion(editor, false);
   }
   const selectedModeRead = name === 'get-document' && (spec.nestedMode || spec.documentMode)
@@ -12361,7 +12362,7 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'search-sheet-rows') return searchSheetRows(editor, spec);
   if (name === 'read-sheet-range' || name === 'find-sheet-rows') return readSheetRange(editor, spec, name === 'find-sheet-rows');
   if (name === 'read-drive-folder') return readDriveFolder(editor, opened, spec.offset);
-  if (name === 'upload-drive-file' || name === 'import-office-file' && spec.keepSourceFileType) {
+  if (uploadsOriginal) {
     return uploadDriveFile(editor, opened, spec, { orderedCandidates: driveCollectionControls && selectedControlMatch });
   }
   if (name === 'create-drive-folder') return createDriveFolder(editor, opened, spec);
