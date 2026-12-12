@@ -237,7 +237,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (operation === 'doctor') return { schemaVersion: 1, skillVersion: SKILL_VERSION,
       minimumHostVersion: MINIMUM_HOST_VERSION, connection: 'not_checked', browser: 'not_checked' };
     if (operation === 'guides') {
-      const guides = await Promise.all(['workflow.md', 'visual-editing.md'].map(async name => {
+      const guides = await Promise.all(['workflow.md', 'visual-editing.md', 'drive-deletion.md'].map(async name => {
         const path = await realpath(fileURLToPath(new URL(`./instruction-guides/${name}`, import.meta.url)));
         const source = await readFile(path);
         return { path, sizeBytes: source.length, sha256: createHash('sha256').update(source).digest('hex') };

@@ -85,8 +85,8 @@ metadata:
   `slide_object_id` — страница, `view: "slides"` — текст и таблицы слайда.
   `nextOffset` — слайды/объекты.
 - `nextOffset` → `spec.offset` при тех же аргументах. После правок читай заново.
-- Папка или `root` — `list-drive-folder-page {url,limit}`, ссылки — `list-drive-folder {url,top_k?}`.
-  `resolve-drive-folder-item {url,name,rowIndex}` даёт ссылку. Для сверки объекта вместо `rowIndex` задай `fileId`.
+- Папка/`root` — `list-drive-folder-page`, ссылки — `list-drive-folder`.
+  `resolve-drive-folder-item`: `rowIndex` для ссылки, `fileId` для проверки ID.
 - `search-drive` (`item_type: folder|document|image`), `recent-drive-files`.
   `special_filter_query_str`: MIME Docs/Sheets/Slides, `sharedWithMe`, `name = '…'`, `modifiedTime` (`<`, `>`, RFC 3339).
 - `list-shared-drives` — все общие диски, включая скрытые (`hidden: true`).
@@ -97,12 +97,11 @@ metadata:
   Sheets: указанный gid или все видимые листы, значения XLSX с адресами.
   `download_raw_file: true`: Base64 до 28 КиБ, `include_base64: false` — квитанция.
   `raw_export_mime_type`: явный формат редактора.
-- `read-drive-metadata` — `{url}` или `{fileId,fields?}` для ID/ссылки.
-  `view: "access"` сверяет «Доступно только вам». `general_access` читает режим диалога.
-  `share-drive-file` и `verify-drive-share` используют приватный stdin с точным адресом.
-  `fields: "trashed"` — статус. `view: "trash"` — ID в Корзине. `sizeBytes` — байты.
+- `read-drive-metadata`: `{url}` / `{fileId,fields?}`. `sizeBytes` — байты.
+  `view: "access"` — «Доступно только вам», `general_access` — режим.
+  `fields: "trashed"` — состояние, `view: "trash"` — ID в Корзине.
 - `read-drive-profile` — имя и адрес аккаунта.
-- `rename-file`, `move-drive-file` — ID или ссылка, сверка по `guides`.
+- `share-drive-file`, `verify-drive-share`, `rename-file`, `move-drive-file` и удаление навсегда — по `guides`.
 - В Корзину — `trash-drive-file {url, folderUrl?}`.
 - `create-file {mime_type, title, parent_folder_id?}` сверяет новый ID в папке.
 - `copy-file {url, new_title?, parent_folder?}`. Папка файла — `sourceFolderUrl` или «Показать путь к файлу».

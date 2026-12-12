@@ -1599,6 +1599,28 @@ test('folder trash confirms the exact folder in the native Trash even when openi
   assert.deepEqual(old.navigated, []);
 });
 
+test('signed guides deliver the individual Trash confirmation and its click receipt', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-trash-guide-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const { guides } = await packaged.runEditors(['guides'], {});
+  // Follow the same inventory as the agent. A protocol left only in the
+  // maintainer smoke notes cannot guide an irreversible signed-browser click.
+  const guide = guides.find(entry => basename(entry.path) === 'drive-deletion.md');
+  assert.ok(guide, 'signed guides must include the individual Trash workflow');
+  const route = await readFile(guide.path, 'utf8');
+  const markers = ['прямому поручению пользователя', 'read-drive-metadata', 'permanentDeleteControl',
+    'read-text', 'Выбран 1 объект', 'Очистить корзину', 'screenshot', 'Удалить навсегда?',
+    'Это действие нельзя отменить.', '«Удалить» и «Отмена»', 'один раз нажми «Удалить»',
+    'самого `click`', 'Файл удален навсегда.', 'unknown', 'не повторяй нажатие'];
+  let next = 0;
+  for (const marker of markers) {
+    const index = route.indexOf(marker, next);
+    assert.ok(index >= next, `missing or out-of-order marker: ${marker}`);
+    next = index + marker.length;
+  }
+});
+
 test('Trash preflight reads the individual action for an exact ID among duplicate names', async t => {
   const command = 'read-drive-metadata';
   const id = 'synthetic_document_1234';
