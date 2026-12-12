@@ -288,6 +288,10 @@ test('the packaged CLI exposes only declared passive commands and never returns 
   const { runEditors, parseCommand } = await import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')));
   const descriptor = JSON.parse(await readFile(join(directory,'trelio-assistant-execution.json'),'utf8'));
   const catalog = await runEditors(['commands'], {});
+  // Releasing new package bytes also changes the runtime version reported by
+  // its entrypoint. Check the packed executable, which is what the host runs.
+  const doctor = await runEditors(['doctor'], {});
+  assert.equal(doctor.skillVersion, artifact.skill.runtimeVersion);
   assert.equal(descriptor.schemaVersion, 3);
   // The host rejects the whole policy above 64 prefixes. The interactive CLI
   // can still offer its longer catalog without admitting it to autonomous tasks.

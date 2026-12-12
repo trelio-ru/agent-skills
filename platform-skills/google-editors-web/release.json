@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-editors-web",
-    "version": "1.4.2",
-    "summary": "Восстановлена совместимость навыка Google Диска и редакторов с текущим браузерным рантаймом.",
+    "version": "2.0.0",
+    "summary": "Точечные правки Документов и Таблиц теперь вызываются через edit. Исправлен защищённый ввод для добавления и поиска строк. В Таблицах большие диапазоны читаются по частям, в Документах абзацы возвращаются с границами UTF-16, а в Презентациях можно пакетно заменять текст. Поиск Диска поддерживает точное имя, время изменения и PDF.",
     "routingSummary": "Search Google Drive and read folders, work with Docs and Sheets, and read, create, rename, and export Google Slides."
   },
   "connection": {
@@ -17,7 +17,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.4.2",
+    "version": "2.0.0",
     "minimumHostVersion": "3.40.34",
     "entrypoint": { "path": "trelio-google-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

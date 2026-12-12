@@ -39,15 +39,15 @@ metadata:
 и доступные `browser.httpStatus` и `browser.detail`. Без деталей `unknown` и
 `operation_failed` означают общий сбой. Этап `document_read` идёт после проверки URL.
 
-Типовые действия и пакеты выполняй готовыми командами. Для редких действий и
-при сбое до записи работай сам в той же сессии по свежему `read-text` или снимку.
+Для типовых операций используй готовые команды. В остальных случаях и при сбое
+до записи работай в той же сессии по свежему `read-text` или снимку.
 Сверяй аккаунт, ID, вкладку и границы записи. После возможной записи только сверяй
 итог. Без сверки верни `unknown`. `open-manual` по просьбе передаёт окно человеку.
 Закрой только свою сессию.
 
 ## Файлы и папки
 
-Точный URL — в JSON. Выгрузка в той же сессии.
+Точный URL — в JSON. Выгружай в той же сессии.
 
 - `read-sheet-range` — `A:C`, `2:7`, `A5:B`, имя диапазона, вкладка в кавычках.
   A1/R1C1 без имени и gid для `spreadsheet_id`/`spreadsheet_url` — первый видимый лист.
@@ -130,8 +130,8 @@ metadata:
   Родитель — ссылка, ID, `root` или `null` («Мой диск»). Результат — `parentUrl`, `url`.
   При `unknown` перечитай родителя без повтора.
 
-JSON передавай в `parameters.skillInput`. В `arguments` — команда без
-`--input-stdin`. Пример для `edit` — `["edit","insert-document-text"]`.
+JSON — в `parameters.skillInput`. В CLI 2.x добавь `edit` перед именем точечной
+правки: `["edit","insert-document-text"]`. Хост добавляет `--input-stdin`.
 - `batch-update-presentation`: `replaceAllText` всей презентации.
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
   `appendCells`, `updateCells`, `repeatCell` (поля `userEnteredFormat` вместе:
