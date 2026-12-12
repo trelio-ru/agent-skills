@@ -161,6 +161,10 @@ export class EditorFailure extends Error {
   }
 }
 
+// Only a recognized Google sign-in page can start a new login window for a
+// saved account. Other manual-input failures can describe an editor dialog.
+class GoogleSignInRequired extends EditorFailure {}
+
 export function browserFailure(operation, result) {
   // The host validates visual statuses and diagnostic enums before returning
   // them. Project only those structural fields: browser results can also carry
@@ -2830,7 +2834,7 @@ class Editor {
     // or a usable frameId. call() checks the owner before we trust the title.
     const location = await this.call('read-text', { includeControls: false });
     if (!location.documentReference && googleSignInPage(location)) {
-      throw new EditorFailure('EDITORS_MANUAL_INPUT_REQUIRED', this.stage, 'not_dispatched',
+      throw new GoogleSignInRequired('EDITORS_MANUAL_INPUT_REQUIRED', this.stage, 'not_dispatched',
         browserFailure('read-text', rejected ?? location));
     }
     return location.pageUrl;
@@ -2854,7 +2858,13 @@ class Editor {
     if (observed?.state === 'error' && observed.reason === 'stale_frame') {
       // A redirect to the account chooser also rejects both URL-bound
       // observations. Keep the original refusal unless we identify sign-in.
-      await this.readDriveLocation(observed);
+      const actual = await this.readDriveLocation(observed);
+      if (this.spec.kind === 'drive-profile' && actual === DRIVE + '/drive/u/0/my-drive') {
+        // Drive can insert the default account slot while opening My Drive.
+        // Match controls against that exact URL, including on the next read.
+        this.collectionPageUrl = actual;
+        return this.observe();
+      }
     }
     return this.verifyTarget(this.acceptReady('read-text', observed));
   }
@@ -11934,9 +11944,18 @@ async function readDirectDocument(name, editor, spec, orderedItemsEnabled, opene
   }
 }
 
-async function readDriveProfile(editor) {
+async function readDriveProfile(editor, liveOwnerState) {
   editor.stage = 'drive_profile';
-  await editor.reopen();
+  if (liveOwnerState) {
+    // Even saved_unverified can describe a live tab. Preserve it in place.
+    // After normal manual completion, the same owner remains but its visible
+    // browser is stopped; it needs to reopen My Drive from the saved profile.
+    try { await editor.observeNavigation(); }
+    catch (error) {
+      if (liveOwnerState !== 'saved_unverified' || error.browser?.reason !== 'session_closed') throw error;
+      await editor.reopen();
+    }
+  } else await editor.reopen();
   // The account link belongs to the exact Drive page in the signed owner
   // session. Reading its visible label leaves the account switcher unopened.
   const accountLabel = /^(?:Google Account|Аккаунт Google):\s+(.+)\s+\(([^()\s@]+@[^()\s@]+)\)(?:,.*)?$/u;
@@ -11952,6 +11971,28 @@ async function readDriveProfile(editor) {
     await delay(120);
   } while (performance.now() < until);
   throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+}
+
+export async function setupDriveAccount(perform, loginArgs, exactPageControls) {
+  const status = await perform('status', {});
+  if (status.state === 'not_configured') return perform('setup', loginArgs);
+  if (status.state === 'manual_input_required' && status.reason === 'none') {
+    // Re-present the human's existing tab, which may already be past sign-in.
+    return perform('show-login', {});
+  }
+  if (!['saved_unverified', 'ready'].includes(status.state)) return status;
+  if (!exactPageControls) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+
+  const editor = new Editor(perform, parseWorkflow('read-drive-profile', '{}'), process.platform, false);
+  if (status.sessionId) editor.pinSession(status);
+  try {
+    await readDriveProfile(editor, status.sessionId ? status.state : undefined);
+  } catch (error) {
+    if (error instanceof GoogleSignInRequired) return perform('setup', loginArgs);
+    throw error;
+  }
+  // The account link confirmed login; setup reports browser readiness only.
+  return { kind: 'trelio.visual-browser/v1', state: 'ready', reason: 'none', sessionId: editor.sessionId };
 }
 
 async function readDriveSearchText(source, url, ordinaryFile) {

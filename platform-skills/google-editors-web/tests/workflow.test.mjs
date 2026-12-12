@@ -1773,6 +1773,91 @@ test('Drive profile reads the current account link in the exact private page wit
   }
 });
 
+test('account setup opens sign-in only for a new profile or a confirmed Google chooser', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'editor-drive-setup-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const markers = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'EXACT_PAGE_CONTROLS'];
+  await writeFile(new URL(hostUrl), markers.map(name => visualHostMarker(name)).join('\n') + `
+    let perform;
+    export function useFixture(value) { perform = value; }
+    export function runVisualSession(input) { return perform(input); }
+  `);
+  const host = await import(hostUrl);
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl };
+  const drive = 'https://drive.google.com/drive/my-drive';
+  const slot = 'https://drive.google.com/drive/u/0/my-drive';
+  const sessionId = 'original-owner';
+  const browser = { kind: 'trelio.visual-browser/v1', state: 'ready', reason: 'none', sessionId };
+  const saved = { kind: browser.kind, state: 'saved_unverified', reason: 'none', hasStoredSession: true };
+  const manual = { ...browser, state: 'manual_input_required', manualWindowPresentation: 'focused' };
+  const stale = { ...browser, state: 'error', reason: 'stale_frame' };
+  const chooser = { ...browser, kind: 'trelio.browser-text/v1', title: 'Вход – Аккаунты Google' };
+  const login = parseCommand(['setup']).args;
+  const calls = [];
+  function setup(status, read) {
+    calls.length = 0;
+    host.useFixture(({ operation, args }) => {
+      calls.push(operation);
+      if (operation === 'status') return status;
+      if (operation === 'show-login') { assert.deepEqual(args, {}); return manual; }
+      if (operation === 'setup') { assert.deepEqual(args, login); return manual; }
+      if (operation === 'navigate') { assert.equal(args.url, drive); return browser; }
+      assert.equal(operation, 'read-text');
+      return read(args);
+    });
+    return packaged.runEditors(['setup'], env);
+  }
+  for (const [status, page, expected] of [[saved, drive, ['status', 'navigate', 'read-text', 'read-text']],
+    [browser, drive, ['status', 'read-text', 'read-text']],
+    [{ ...saved, sessionId }, drive, ['status', 'read-text', 'read-text']],
+    [browser, slot, ['status', 'read-text', 'read-text', 'read-text', 'read-text', 'read-text']]]) {
+    assert.deepEqual(await setup(status, args => {
+      if (!args.expectedPageUrl) return { ...browser, pageUrl: slot };
+      if (args.expectedPageUrl !== page) return stale;
+      return { ...browser, kind: 'trelio.browser-text/v1', pageVerified: true, nextControlsOffset: null,
+        controls: args.controlQuery === 'Google Account'
+          ? [{ role: 'link', label: 'Google Account: Private Person (private@example.test)' }] : [] };
+    }), browser);
+    assert.deepEqual(calls, expected);
+  }
+
+  // After normal manual completion, status can retain its owner while the
+  // visible process is already stopped. That saved profile reopens headless.
+  assert.deepEqual(await setup({ ...saved, sessionId }, args => {
+    if (!calls.includes('navigate')) return { ...browser, state: 'error', reason: 'session_closed' };
+    return { ...browser, pageVerified: true, nextControlsOffset: null,
+      controls: args.controlQuery ? [{ role: 'link', label: 'Google Account: A (a@example.test)' }] : [] };
+  }), browser);
+  assert.deepEqual(calls, ['status', 'read-text', 'navigate', 'read-text', 'read-text']);
+  assert.deepEqual(await setup({ state: 'not_configured', reason: 'none' }), manual);
+  assert.deepEqual(calls, ['status', 'setup']);
+  assert.deepEqual(await setup(manual), manual);
+  assert.deepEqual(calls, ['status', 'show-login']);
+  const dialog = { ...browser, state: 'manual_input_required', reason: 'site_dialog_document_unverified' };
+  for (const status of [dialog, { state: 'preparing', reason: 'none' }, { state: 'error', reason: 'storage_unavailable' }]) {
+    assert.deepEqual(await setup(status), status);
+    assert.deepEqual(calls, ['status']);
+  }
+  for (const status of [saved, browser]) {
+    assert.deepEqual(await setup(status, args => args.expectedPageUrl ? stale : chooser), manual);
+    assert.equal(calls.filter(op => op === 'setup').length, 1);
+    assert.equal(calls.at(-1), 'setup');
+  }
+  for (const [read, code] of [
+    [args => args.expectedPageUrl ? stale : { ...chooser, documentReference: docUrl }, 'EDITORS_BROWSER_UNAVAILABLE'],
+    [args => args.expectedPageUrl ? stale : { ...chooser, title: 'My Drive' }, 'EDITORS_BROWSER_UNAVAILABLE'],
+    [args => args.expectedPageUrl ? stale : { ...chooser, sessionId: 'other-owner' }, 'EDITORS_SESSION_CHANGED'],
+    [() => ({ ...browser, state: 'error', reason: 'document_blocked' }), 'EDITORS_DOCUMENT_BLOCKED'],
+    [() => dialog, 'EDITORS_MANUAL_INPUT_REQUIRED'],
+  ]) {
+    assert.equal((await setup(browser, read)).code, code);
+    assert.ok(calls.every(op => ['status', 'read-text'].includes(op)));
+  }
+});
+
 test('Drive distinguishes a signed-out redirect from stale list data without trusting the diagnostic page', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'editor-drive-login-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMoveLabels, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseDriveFetch, parseWorkflow, pickerFieldLabels, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
+import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMoveLabels, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseDriveFetch, parseWorkflow, pickerFieldLabels, setupDriveAccount, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
 export const SKILL_VERSION = '2.0.0';
@@ -410,8 +410,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     if (operation === 'trash-drive-file' && (!exactDriveRows || !selectedControlMatch)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (operation === 'read-drive-profile'
-      && host.VISUAL_EXACT_PAGE_CONTROLS_API !== 'trelio.visual-exact-page-controls/v1') throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    const exactPageControls = host.VISUAL_EXACT_PAGE_CONTROLS_API === 'trelio.visual-exact-page-controls/v1';
+    if (operation === 'read-drive-profile' && !exactPageControls) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     // At My Drive there is no folder ID. The same observation has to attest
     // the root page and the typed name before it can authorize the Save click.
     if (operation === 'create-drive-folder' && parsed.spec.collection
@@ -508,6 +508,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       ...(guest ? { externalNavigation: false } : tablePaste ? { tablePaste: true } : {}),
       operation: op, args, env });
     dispatched = true;
+    if (operation === 'setup') return await setupDriveAccount(perform, parsed.args, exactPageControls);
     if (parsed.spec) {
       const labelledButton = host.VISUAL_LABELLED_BUTTON_API === 'trelio.visual-labelled-button/v1';
       const driveFolderDetails = rowControls && labelledButton;
