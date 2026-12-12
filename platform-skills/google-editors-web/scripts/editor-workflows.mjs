@@ -8982,6 +8982,11 @@ function requireDriveFileReceipt(result, stage) {
   throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', preload ? 'drive_download_preload' : stage);
 }
 
+const originalOfficeText = {
+  docx: { extract: originalDocxBodyText, representation: 'docx_main_body_text' },
+  pptx: { extract: originalPptxSlideText, representation: 'pptx_slide_text' },
+};
+
 function originalTextFormat(frame) {
   const name = visibleEditorTitle(frame.title, 'drive-file');
   // An opaque receipt does not identify its format. Use the complete title
@@ -9054,7 +9059,7 @@ async function readDriveOriginalText(editor, opened, expectedFormat) {
     if (format === 'txt') text = await readTextExport(receipt, receipt.mimeType, editor.sessionId);
     else {
       const bytes = await readExportBytes(receipt, receipt.mimeType, editor.sessionId, 20 * 1024 * 1024);
-      text = format === 'docx' ? originalDocxBodyText(bytes) : originalPptxSlideText(bytes);
+      text = originalOfficeText[format].extract(bytes);
     }
   } catch (error) {
     const code = ['EDITORS_UI_UNSUPPORTED', 'EDITORS_RESULT_TOO_LARGE'].includes(error.message) ? error.message : 'EDITORS_EXPORT_UNVERIFIED';
@@ -9064,7 +9069,7 @@ async function readDriveOriginalText(editor, opened, expectedFormat) {
   // The fetch input has no character cursor. A partial text response would
   // look complete to a caller that has no way to request the remaining bytes.
   if (Buffer.byteLength(JSON.stringify(text)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
-  const representation = { txt: 'drive_original_text', docx: 'docx_main_body_text', pptx: 'pptx_slide_text' }[format];
+  const representation = originalOfficeText[format]?.representation ?? 'drive_original_text';
   return { text, representation, id: editor.spec.id, url: editor.url };
 }
 
@@ -9444,16 +9449,17 @@ async function fetchDriveFileVersion(editor, spec) {
   }
   if (spec.view === 'original') return saved;
   // The current filename can differ from the selected version. Only its
-  // history card can disambiguate a generic download MIME. A Word revision
-  // must also identify its main document part inside the verified archive.
+  // history card can disambiguate a generic download MIME. The Office reader
+  // then verifies the matching main part inside these exact revision bytes.
   const opaque = saved.mimeType === 'application/octet-stream';
-  const wordDocument = /\.docx$/iu.test(version.fileName) && (opaque || saved.mimeType === downloadFormats.docx.mime);
+  const format = /\.(docx|pptx)$/iu.exec(version.fileName)?.[1].toLowerCase();
+  const office = format && (opaque || saved.mimeType === downloadFormats[format].mime) ? originalOfficeText[format] : undefined;
   const plainText = ['text/plain', 'text/csv'].includes(saved.mimeType) || opaque && /\.(?:txt|csv)$/iu.test(version.fileName);
   const bytes = await readExportBytes(saved, saved.mimeType, editor.sessionId, 20 * 1024 * 1024, { allowEmpty: true });
-  if (!wordDocument && !plainText) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', 'drive_version_text');
+  if (!office && !plainText) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', 'drive_version_text');
   let content;
   try {
-    content = wordDocument ? originalDocxBodyText(bytes) : new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    content = office ? office.extract(bytes) : new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch (error) {
     // Embedded alternative content cannot be rendered by the native-body
     // reader. Keep that distinct from an invalid archive or malformed UTF-8.
@@ -9461,7 +9467,7 @@ async function fetchDriveFileVersion(editor, spec) {
     throw new EditorFailure(code, 'drive_version_text');
   }
   if (content.includes('\0')) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', 'drive_version_text');
-  const representation = wordDocument ? 'docx_main_body_text' : 'drive_revision_text';
+  const representation = office?.representation ?? 'drive_revision_text';
   const page = documentSection(content, spec.offset ?? 0, spec.limit ?? Infinity, representation);
   return { kind: 'drive-file', id: spec.id, url: spec.url, revisionRef: spec.revisionRef, ...version, ...page };
 }

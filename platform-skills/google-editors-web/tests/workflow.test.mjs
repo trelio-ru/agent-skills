@@ -2985,38 +2985,40 @@ test('materialized fetch reads the original Word main body from a Drive viewer o
   assert.equal((await run(input)).code, 'EDITORS_TARGET_UNVERIFIED');
 });
 
+const officeRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+const presentationMime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+// The original has a relocated main part and a decoy at the usual path.
+// The native export uses the usual layout, with the same ordered text.
+function pptxFixture({ original = true, type = presentationMime + '.main+xml', rel = officeRel + 'officeDocument',
+  mode = '', secondText = 'second &amp; final', externalSlide = false, wrongSlideRoot = false } = {}) {
+  const folder = original ? 'custom' : 'ppt';
+  const name = original ? 'deck.xml' : 'presentation.xml';
+  const main = folder + '/' + name;
+  const second = original ? 'pages/conclusion.xml' : 'ppt/slides/slide2.xml';
+  const slide = text => '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>' + text
+    + '</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>';
+  return fixtureArchive({
+    '_rels/.rels': '<Relationships><Relationship Id="main" Type="' + rel + '" Target="/' + main + '"' + mode + '/></Relationships>',
+    '[Content_Types].xml': '<Types><Override PartName="/' + main + '" ContentType="' + type + '"/></Types>',
+    'ppt/presentation.xml': '<p:presentation/>',
+    [main]: '<p:presentation><p:sldIdLst><p:sldId id="300" r:id="later"/><p:sldId id="301" r:id="first"/></p:sldIdLst></p:presentation>',
+    [folder + '/_rels/' + name + '.rels']: '<Relationships><Relationship Id="first" Type="' + officeRel + 'slide" Target="slides/slide1.xml"/>'
+      + '<Relationship Id="later" Type="' + officeRel + 'slide" Target="/' + second + '"'
+      + (externalSlide ? ' TargetMode="External"' : '') + '/></Relationships>',
+    [folder + '/slides/slide1.xml']: slide('first'),
+    [second]: wrongSlideRoot ? '<p:notes><a:p><a:r><a:t>note</a:t></a:r></a:p></p:notes>' : slide(secondText),
+    [folder + '/notesSlides/notesSlide1.xml']: slide('private-looking synthetic note outside the slide list'),
+  });
+}
+
 test('materialized Drive fetch reads original PowerPoint bytes in slide order and preserves native Slides export', async t => {
+  const mime = presentationMime;
   const { directory, host, run } = await materializeFetchFixture(t);
   const id = 'synthetic_powerpoint_original';
   const viewer = 'https://drive.google.com/file/d/' + id + '/view';
   const input = { url: viewer + '?resourcekey=0-synthetic' };
   const open = 'https://drive.google.com/open?id=' + id + '&resourcekey=0-synthetic';
   const slideEditor = 'https://docs.google.com/presentation/d/' + id + '/edit';
-  const officeRel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
-  const mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
-  // The original has a relocated main part and a decoy at the usual path.
-  // The native export uses the usual layout, with the same ordered text.
-  function deck({ original = true, type = mime + '.main+xml', rel = officeRel + 'officeDocument',
-    mode = '', secondText = 'second &amp; final', externalSlide = false, wrongSlideRoot = false } = {}) {
-    const folder = original ? 'custom' : 'ppt';
-    const name = original ? 'deck.xml' : 'presentation.xml';
-    const main = folder + '/' + name;
-    const second = original ? 'pages/conclusion.xml' : 'ppt/slides/slide2.xml';
-    const slide = text => '<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>' + text
-      + '</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>';
-    return fixtureArchive({
-      '_rels/.rels': '<Relationships><Relationship Id="main" Type="' + rel + '" Target="/' + main + '"' + mode + '/></Relationships>',
-      '[Content_Types].xml': '<Types><Override PartName="/' + main + '" ContentType="' + type + '"/></Types>',
-      'ppt/presentation.xml': '<p:presentation/>',
-      [main]: '<p:presentation><p:sldIdLst><p:sldId id="300" r:id="later"/><p:sldId id="301" r:id="first"/></p:sldIdLst></p:presentation>',
-      [folder + '/_rels/' + name + '.rels']: '<Relationships><Relationship Id="first" Type="' + officeRel + 'slide" Target="slides/slide1.xml"/>'
-        + '<Relationship Id="later" Type="' + officeRel + 'slide" Target="/' + second + '"'
-        + (externalSlide ? ' TargetMode="External"' : '') + '/></Relationships>',
-      [folder + '/slides/slide1.xml']: slide('first'),
-      [second]: wrongSlideRoot ? '<p:notes><a:p><a:r><a:t>note</a:t></a:r></a:p></p:notes>' : slide(secondText),
-      [folder + '/notesSlides/notesSlide1.xml']: slide('private-looking synthetic note outside the slide list'),
-    });
-  }
   const filePath = join(directory, 'office.download');
   let route, page, menu, serial = 0, bytes, mimeType, navigations, clicked, downloads;
   host.useFixture(async ({ operation, args }) => {
@@ -3052,7 +3054,7 @@ test('materialized Drive fetch reads original PowerPoint bytes in slide order an
     return run(target === 'office' ? { url: open } : input);
   };
   for (const target of ['viewer', 'office', 'native']) {
-    const result = await fetch(target, deck({ original: target !== 'native' }), target === 'office' ? 'application/octet-stream' : mime);
+    const result = await fetch(target, pptxFixture({ original: target !== 'native' }), target === 'office' ? 'application/octet-stream' : mime);
     assert.deepEqual(result, { state: 'ready', schemaVersion: 1, representation: 'pptx_slide_text', text: 'second & final\n\nfirst',
       ...(target !== 'native' && { id, url: viewer }) });
     assert.equal(downloads, 1);
@@ -3069,7 +3071,7 @@ test('materialized Drive fetch reads original PowerPoint bytes in slide order an
     [{ secondText: 'x'.repeat(14_001) }, mime, 'EDITORS_RESULT_TOO_LARGE'],
     [{ secondText: 'x'.repeat(2 * 1024 * 1024) }, mime, 'EDITORS_RESULT_TOO_LARGE'],
   ]) {
-    assert.equal((await fetch('viewer', deck(options), media)).code, code);
+    assert.equal((await fetch('viewer', pptxFixture(options), media)).code, code);
     assert.equal(downloads, 1);
   }
 });
@@ -5293,6 +5295,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   const bytes = Buffer.from('new revision bytes');
   let previousBytes = Buffer.from('selected prior revision'), previousName = 'previous.txt';
   let previousMime = 'application/octet-stream';
+  let visibleVersion, downloadVersion, versionTwoBytes;
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   await writeFile(file, bytes);
   const saved = join(receiptDir, '8e308965-a56c-42d2-8e88-37dbd34f627a.txt');
@@ -5331,7 +5334,8 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
       else if (args.expectedButtonLabel) {
         assert.equal(menu, 3);
         assert.equal(selected, 2);
-        assert.equal(args.expectedButtonLabel, 'More actions for version 1');
+        assert.equal(args.expectedButtonLabel, `More actions for version ${visibleVersion}`);
+        downloadVersion = visibleVersion;
         menu = 4;
       } else {
         assert.equal(selected, 2, 'file actions must use the exact matched ID');
@@ -5388,7 +5392,8 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
         }
         if (concurrentRevision) versions += 1;
       }
-      const content = historical ? previousBytes : bytes;
+      const historicalContent = downloadVersion === 2 ? versionTwoBytes : previousBytes;
+      const content = historical ? historicalContent : bytes;
       const digest = createHash('sha256').update(content).digest('hex');
       await writeFile(saved, content);
       return { ...ready, kind: 'trelio.browser-file/v1', reason: 'none', sizeBytes: content.length,
@@ -5401,7 +5406,7 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
         `13:0${versions - index}`, 'QA Editor'].join('\n'));
     // The first observation after the wheel still shows the previous button.
     // A second wheel at that point would skip the oldest row.
-    const visibleVersion = viewsAfterScroll !== undefined && viewsAfterScroll++ > 0 ? 1 : 2;
+    visibleVersion = viewsAfterScroll !== undefined && viewsAfterScroll++ > 0 ? 1 : 2;
     const controls = rows ? [1, 2].map(position => ({ role: 'row', label: name, rowIndex: position,
       selected: selected === position, x: position, y: 100 })) : page.href === original
       ? renameDialog
@@ -5544,10 +5549,11 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
     + ['left', 'right'].map(value => '<w:tc><w:p><w:r><w:t>' + value + '</w:t></w:r></w:p></w:tc>').join('')
     + '</w:tr></w:tbl>';
   previousBytes = docxFixture(wordBody);
-  const readWordRevision = (extra = {}) => packaged.runEditors(['fetch-drive-file-version', '--spec',
-    JSON.stringify({ url: original, revisionRef: wordRevision.revisionRef, ...extra })], {
+  const readRevision = (revision, extra = {}) => packaged.runEditors(['fetch-drive-file-version', '--spec',
+    JSON.stringify({ url: original, revisionRef: revision.revisionRef, ...extra })], {
     TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostFile,
   });
+  const readWordRevision = extra => readRevision(wordRevision, extra);
   const firstWord = await readWordRevision({ limit: 6 });
   assert.equal(firstWord.text, 'first🌍');
   assert.equal(firstWord.nextOffset, 6);
@@ -5578,6 +5584,40 @@ test('ordinary Drive versions select the exact ID, read an older row, and verify
   assert.equal((await readWordRevision()).code, 'EDITORS_EXPORT_UNVERIFIED');
   previousBytes = docxFixture(wordBody + '<w:altChunk r:id="embedded"/>');
   assert.equal((await readWordRevision()).code, 'EDITORS_UI_UNSUPPORTED');
+
+  // Two distinct historical rows have the same PowerPoint filename. Opening
+  // by name or switching to the current TXT bytes would give the wrong text.
+  const currentDownloadsBeforeDecks = currentDownloads;
+  previousName = 'Slides.PPTX';
+  previousBytes = pptxFixture({ secondText: 'old🌍' });
+  versionTwoBytes = pptxFixture({ secondText: 'revised' });
+  const history = (await list({ pageSize: 10 })).items;
+  const olderDeck = history.at(-1), newerDeck = history.at(-2);
+  assert.notEqual(olderDeck.revisionRef, newerDeck.revisionRef);
+  const oldPage = await readRevision(olderDeck, { limit: 4 });
+  assert.equal(oldPage.text, 'old🌍');
+  assert.equal(oldPage.nextOffset, 4);
+  assert.equal(oldPage.representation, 'pptx_slide_text');
+  assert.equal(oldPage.id, fileId);
+  assert.equal(oldPage.fileName, previousName);
+  assert.equal(oldPage.revisionRef, olderDeck.revisionRef);
+  assert.equal(oldPage.displayedDate, olderDeck.displayedDate);
+  assert.equal(oldPage.displayedAuthor, olderDeck.displayedAuthor);
+  previousMime = presentationMime;
+  const remainder = await readRevision(olderDeck, { offset: oldPage.nextOffset });
+  assert.equal(oldPage.text + remainder.text, 'old🌍\n\nfirst');
+  assert.equal(remainder.nextOffset, null);
+  const newer = await readRevision(newerDeck);
+  assert.equal(newer.text, 'revised\n\nfirst');
+  assert.equal(newer.revisionRef, newerDeck.revisionRef);
+  assert.equal(currentDownloads, currentDownloadsBeforeDecks);
+  await assert.rejects(readFile(saved), { code: 'ENOENT' });
+
+  previousMime = 'application/pdf';
+  assert.equal((await readRevision(olderDeck)).code, 'EDITORS_EXPORT_UNAVAILABLE');
+  previousMime = 'application/octet-stream';
+  previousBytes = docxFixture(wordBody);
+  assert.equal((await readRevision(olderDeck)).code, 'EDITORS_EXPORT_UNVERIFIED');
 
   wrongBytes = true;
   const unknown = await update({ fileId: original, file_uri: file, name: updatedName });

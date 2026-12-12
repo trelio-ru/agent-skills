@@ -81,8 +81,8 @@ ID обычного файла. `folderUrl` ограничивает поиск.
 Даты и авторы — из Google. `nextCursor` для того же файла и сессии.
 `fetch-drive-file-version` принимает `{url, revisionRef, folderUrl?, view?, offset?, limit?}`.
 `revisionRef` учитывает ID, порядок истории и сессию. `view: "original"`
-даёт файл с SHA-256. По умолчанию `"text"` читает TXT/CSV (UTF-8) или тело
-DOCX с датой и автором выбранной версии. При `drive_download_preload`
+даёт файл с SHA-256. По умолчанию `"text"` читает TXT/CSV (UTF-8), тело DOCX или текст
+слайдов PPTX с датой и автором версии. При `drive_download_preload`
 сверь историю по ID в новой сессии.
 `upload-drive-file-version`: `{url,file,folderUrl?}` или
 `{fileId,file_uri,folderUrl?,name?,addParents?,removeParents?}` через
