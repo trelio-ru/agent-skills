@@ -39,11 +39,10 @@ metadata:
 и доступные `browser.httpStatus` и `browser.detail`. Без деталей `unknown` и
 `operation_failed` означают общий сбой. Этап `document_read` идёт после проверки URL.
 
-Для типовых операций используй готовые команды. В остальных случаях и при сбое
-до записи работай в той же сессии по свежему `read-text` или снимку.
-Сверяй аккаунт, ID, вкладку и границы записи. После возможной записи только сверяй
-итог. Без сверки верни `unknown`. `open-manual` по просьбе передаёт окно человеку.
-Закрой только свою сессию.
+Начни с готовой команды. Если её нет или сбой до записи, используй свежий
+`read-text` или снимок той же сессии. Сверяй аккаунт, ID, вкладку и область.
+После возможной записи только проверь итог. Без подтверждения верни `unknown`.
+По просьбе передай окно через `open-manual`. Закрой только свою сессию.
 
 ## Файлы и папки
 
@@ -101,7 +100,8 @@ metadata:
   `view: "access"` — «Доступно только вам», `general_access` — режим.
   `fields: "trashed"` — состояние, `view: "trash"` — ID в Корзине.
 - `read-drive-profile` — имя и адрес аккаунта.
-- `share-drive-file`, `verify-drive-share`, `rename-file`, `move-drive-file` и удаление навсегда — по `guides`.
+- `share-drive-file`, `verify-drive-share`, `rename-file`, `move-drive-file` — по `guides`.
+- Только по прямому поручению — `edit restrict-drive-link` и `edit delete-file` по `guides`.
 - В Корзину — `trash-drive-file {url, folderUrl?}`.
 - `create-file {mime_type, title, parent_folder_id?}` сверяет новый ID в папке.
 - `copy-file {url, new_title?, parent_folder?}`. Папка файла — `sourceFolderUrl` или «Показать путь к файлу».
@@ -110,8 +110,7 @@ metadata:
 - `duplicate-sheet-in-new-spreadsheet` — `{url, sheet, newTitle, newSheetName?}`
   или `spreadsheet_id`/`spreadsheet_url`, `source_sheet_name`, `new_file_name`,
   `new_sheet_name?`. При `null` сохраняется имя вкладки.
-- `copy-sheet-to-spreadsheet` — `{url, sheetId?, destinationUrl}` или
-  `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`. Результат — новый gid.
+- `copy-sheet-to-spreadsheet` — по `guides` или `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`.
 - `upload-drive-file` — защищённый ввод и сверка байтов по `guides`.
   `import-office-file {source_file,parent_folder_id?,title?,upload_mode?}` —
   нативный импорт или оригинал по `guides`.
@@ -131,7 +130,7 @@ metadata:
 
 JSON — в `parameters.skillInput`. В CLI 2.x добавь `edit` перед именем точечной
 правки: `["edit","insert-document-text"]`. Хост добавляет `--input-stdin`.
-- `batch-update-presentation`: `replaceAllText` всей презентации.
+- `batch-update-presentation` — `replaceAllText` всей презентации или операции со слайдами по `guides`.
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
   `appendCells`, `updateCells`, `repeatCell` (поля `userEnteredFormat` вместе:
   `textFormat(bold,italic,underline,strikethrough)`, `horizontalAlignment`, `verticalAlignment`),

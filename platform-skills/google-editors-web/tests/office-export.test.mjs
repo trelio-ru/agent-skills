@@ -4013,11 +4013,11 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     thirdSlide = false, deleteConflict, copyConflict, keepCopySourceSelected = false, delayedCopyReference = false, changedSelectionAfterOpening = false,
     fiveSlides = false, nestedMoveMenu = false, moveConflict, moveConflictAt = 1, unavailableAfterMoves,
     wrongMoveShortcut = false, focusRequired = false, delayedMoveReference = false, requiresFreshDeck = false,
-    unavailableMoveExport = false, generatedObjectNames = false, replaceMode } = {}) {
+    unavailableMoveExport = false, generatedObjectNames = false, replaceMode, googleLayout } = {}) {
     const stack = ['first', 'second', 'third', 'fourth', 'fifth'].slice(0, singleSlide ? 1 : fiveSlides ? 5 : thirdSlide ? 3 : 2);
     const states = new Map([['first', true], ['second', false], ['third', true]]);
     const backgrounds = new Map([['first', '102030'], ['second', '405060'], ['third', '708090']]);
-    const layouts = new Map(stack.map(id => [id, id === 'first' && nonblankFirst ? 2 : 1]));
+    const layouts = new Map(stack.map(id => [id, googleLayout || id === 'first' && nonblankFirst ? 2 : 1]));
     const texts = new Map([['first', 'First'], ['second', 'Second 📊'], ['third', 'Third']]);
     const notes = new Map([['second', 'Speaker notes']]);
     const tableTexts = new Map([['second', 'Table cell']]);
@@ -4032,13 +4032,13 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
     let filmstripFocused = false, awaitingReopen = false, refusePendingExport = false;
     const english = locale === 'en';
     const edit = english ? 'Edit' : 'Правка';
-    const findReplace = english ? 'Find and replace' : 'Найти и заменить';
+    const findReplace = (english ? 'Find and replace' : 'Найти и заменить') + (replaceMode === 'slides-menu' ? ' ⌘+Shift+H' : '');
     const formControls = [
       { name: 'find', role: 'textbox', label: english ? 'Find' : 'Найти' },
       { name: 'replacement', role: 'textbox', label: english ? 'Replace with' : 'Заменить на' },
       { name: 'case', role: 'checkbox', label: english ? 'Match case' : 'Учитывать регистр' },
       { name: 'submit', role: 'button', label: english ? 'Replace all' : 'Заменить все' },
-      { name: 'done', role: 'button', label: english ? 'Done' : 'Готово' },
+      { name: 'done', role: 'button', label: english ? 'Done' : 'Закрыть' },
     ].map((item, index) => ({ ...item, x: index + 10, y: 20 }));
     const replaceValue = value => {
       const source = matchCase ? value : value.toLowerCase();
@@ -4106,7 +4106,8 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         if (page === 'replace') {
           const count = [...texts.values(), ...tableTexts.values()].reduce((sum, value) => sum + replaceValue(value).count, 0)
             + Number(replaceMode === 'wrong-count');
-          return { ...identity(), kind: 'trelio.browser-text/v1', frameId, text: count ? `1 ${english ? 'of' : 'из'} ${count}` : '',
+          const current = replaceMode === 'slides-menu' ? 0 : 1;
+          return { ...identity(), kind: 'trelio.browser-text/v1', frameId, text: count ? `${current} ${english ? 'of' : 'из'} ${count}` : '',
             controls: formControls.map(({ name, ...item }) => name === 'case' ? { ...item, checked: matchCase } : item),
             fieldChecks: args.checks?.map(({ id, values }) => ({ id, state: fields[id === 'search' ? 'find' : id] === values[0] ? 'matches' : 'mismatch' })),
             scanLimited: false, nextOffset: null, nextControlsOffset: null };
@@ -4117,6 +4118,7 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           editor: args.controlMatch?.id === 'docs-file-menu' ? english ? 'File' : 'Файл' : args.controlQuery === 'Ctrl+M' ? newSlide
             : replaceMode && (args.controlMatch?.id === 'docs-edit-menu' || !args.controlMatch) ? edit : slideMenu,
           edit: findReplace,
+          layoutPicker: 'Blank',
           slide: move ? move.label : nestedMoveMenu && (!focusRequired || filmstripFocused)
             && !args.controlMatch ? moveSubmenu
             : args.controlMatch?.labels?.includes(deleteLabel) ? deleteLabel
@@ -4133,6 +4135,10 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         const found = available && (!args.controlMatch?.labels || args.controlMatch.labels.includes(seenLabel));
         const hit = { role: seenLabel === newSlide ? 'button' : 'menuitem', label: seenLabel, x: 10, y: 20 };
         const controls = !found ? [] : page === 'slide' && ambiguousItem ? [hit, { ...hit, y: 30 }] : [hit];
+        if (page === 'editor' && googleLayout && !args.controlMatch) {
+          controls.push({ role: 'button', label: 'Выбрать макет нового слайда', x: 30, y: 20 });
+        }
+        if (page === 'layoutPicker' && googleLayout === 'duplicate') controls.push({ ...hit, y: 30 });
         return { ...identity(), kind: 'trelio.browser-text/v1', title: 'Deck - Google Slides', frameId, controls,
           ...(page === 'slide' && wrongMenuTarget ? { documentReference: link('first') } : {}),
           scanLimited: false, nextControlsOffset: null };
@@ -4162,19 +4168,31 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
       }
       if (operation === 'key') {
         assert.equal(args.key, 'Escape');
-        assert.ok(page === 'slide' || page === 'move-submenu');
+        assert.ok(page === 'slide' || page === 'move-submenu' || page === 'layoutPicker');
         dismissed.push(selected);
         page = 'editor';
         return identity();
       }
       if (operation === 'click') {
-        if (args.expectedButtonLabel) {
-          assert.equal(seenLabel, newSlide);
-          assert.equal(args.expectedButtonLabel, newSlide);
+        if (page === 'editor' && googleLayout && args.x === 30) {
+          page = 'layoutPicker';
+          if (changedSelectionAfterOpening) selected = stack.find(id => id !== selected);
+          return identity();
+        }
+        if (args.expectedButtonLabel || page === 'layoutPicker') {
+          if (page === 'layoutPicker') {
+            assert.equal(seenLabel, 'Blank');
+            assert.equal(marked, true);
+            assert.equal(args.expectedButtonLabel, undefined);
+          } else {
+            assert.equal(seenLabel, newSlide);
+            assert.equal(args.expectedButtonLabel, newSlide);
+          }
           const id = 'new-' + (insertions.length + 1);
           insertions.push({ anchor: selected, id });
           stack.splice(stack.indexOf(selected) + 1, 0, id);
-          layouts.set(id, wrongNewLayout ? 2 : layouts.get(selected));
+          layouts.set(id, wrongNewLayout ? 2 : page === 'layoutPicker' ? 1 : layouts.get(selected));
+          page = 'editor';
           states.set(id, false);
           selected = id;
           return lostReply ? { ...identity(), state: 'error', reason: 'response_lost' } : identity();
@@ -4249,8 +4267,11 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
           if (badOrder) stack.reverse();
           page = 'editor';
           if (lostReply) return { ...identity(), state: 'error', reason: 'response_lost' };
-        } else if (page === 'editor' && seenLabel === edit) page = 'edit';
-        else if (page === 'edit' && seenLabel === findReplace) page = 'replace';
+        } else if (page === 'editor' && seenLabel === edit) {
+          // A marked click on the Slides toolbar can acknowledge the click
+          // without opening the submenu. Require a visible Edit menu here.
+          if (!marked || replaceMode !== 'slides-menu') page = 'edit';
+        } else if (page === 'edit' && seenLabel === findReplace) page = 'replace';
         else if (page === 'editor' && seenLabel === slideMenu) {
           counts.menus++;
           // The live editor acknowledged the marked top-level click without
@@ -4311,11 +4332,17 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
         const tableName = generatedObjectNames ? generatedName(i + 10) : tableNames.get(id);
         files[`ppt/slides/${part}`] = `<p:sld show="${invalidExport && i === 0 ? 'unknown' : Number(!pptxStates.get(id))}">`
           + '<p:cSld>' + background + '<p:spTree>' + (content ? shape(content, i + 2, 'title', shapeName) : '')
-          + (tableText ? table(tableText, i + 10, tableName) : '') + '</p:spTree></p:cSld></p:sld>';
+          + (tableText ? table(tableText, i + 10, tableName) : '')
+          + (googleLayout === 'slide-footer' && id.startsWith('new-') ? shape('', 9, 'ftr') : '') + '</p:spTree></p:cSld></p:sld>';
         files[`ppt/slides/_rels/${part}.rels`] = wrap(relationships);
       }
       for (const n of [1, 2]) {
-        files[`ppt/slideLayouts/slideLayout${n}.xml`] = `<p:sldLayout type="${n === 1 ? 'blank' : 'title'}">` + tree + '</p:sldLayout>';
+        const slots = ['dt', 'ftr', 'sldNum'];
+        if (n === 2 || googleLayout === 'body') slots.unshift('title', 'body');
+        const template = googleLayout ? `<p:cSld name="${n === 1 ? 'BLANK' : 'OBJECT'}"><p:spTree>`
+          + slots.map((type, i) => shape('', i + 2, type)).join('') + '</p:spTree></p:cSld>' : tree;
+        files[`ppt/slideLayouts/slideLayout${n}.xml`] = `<p:sldLayout type="${n === 1 ? 'blank' : googleLayout ? 'obj' : 'title'}">`
+          + template + '</p:sldLayout>';
         files[`ppt/slideLayouts/_rels/slideLayout${n}.xml.rels`] = wrap([rel('master', 'slideMaster', '../slideMasters/slideMaster1.xml')]);
       }
       const bytes = fixtureArchive(files);
@@ -4340,6 +4367,12 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   assert.equal(replaceBrowser.tableTexts.get('second'), 'Grid cell');
   assert.equal(replaceBrowser.notes.get('second'), 'Speaker notes');
   assert.equal(replaceBrowser.replacements.length, 3);
+  const macDialog = fixture({ replaceMode: 'slides-menu', lostReply: true });
+  const oneStep = await run({ ...input, requests: [replaceText('first', 'First pass', false)] });
+  assert.equal(oneStep.outcome, 'verified');
+  assert.deepEqual(oneStep.replies, [{ replaceAllText: { occurrencesChanged: 1 } }]);
+  assert.equal(macDialog.texts.get('first'), 'First pass');
+  assert.equal(macDialog.replacements.length, 1, 'a lost reply must not replace the new text again');
   const countMismatch = fixture({ replaceMode: 'wrong-count' });
   const mismatch = await run({ ...input, requests: replacementRequests });
   assert.equal(mismatch.code, 'EDITORS_TARGET_AMBIGUOUS');
@@ -4393,6 +4426,38 @@ test('packaged Slides batches preflight mixed steps, verify the prefix and recon
   assert.deepEqual(partial.toggles, ['second', 'first']);
 
   const create = args => ({ createSlide: args ?? {} });
+  const explicitBlank = create({ slideLayoutReference: { predefinedLayout: 'BLANK' } });
+  for (const operation of ['batch-update-presentation', 'insert-presentation-slides']) {
+    // Both initial slides use OBJECT. A lost reply to the marked Blank
+    // item must not trigger the adjacent New slide button as a fallback.
+    const picker = fixture({ googleLayout: 'normal', lostReply: true });
+    const receipt = await run({ ...input, requests: [explicitBlank, create({ insertionIndex: 1 }), create()] },
+      environment, operation);
+    assert.equal(receipt.batch.verified, 3);
+    assert.deepEqual(picker.stack, ['first', 'new-2', 'second', 'new-1', 'new-3']);
+    assert.deepEqual(picker.insertions.map(step => step.anchor), ['second', 'first', 'new-1']);
+  }
+  const preflight = fixture({ googleLayout: 'normal' });
+  assert.equal((await run({ ...input, requests: [step('first', false), create()] })).batch.verified, 2);
+  assert.deepEqual(preflight.dismissed, ['second']);
+  for (const googleLayout of ['duplicate', 'body']) {
+    const rejected = fixture({ googleLayout });
+    const result = await run({ ...input, requests: [step('first', false), create()] });
+    assert.equal(result.code, 'EDITORS_UI_UNSUPPORTED');
+    assert.equal(result.batch.stoppedAt, 2);
+    assert.deepEqual(rejected.toggles, []);
+    assert.deepEqual(rejected.insertions, []);
+  }
+  const selection = fixture({ googleLayout: 'normal', changedSelectionAfterOpening: true });
+  assert.equal((await run({ ...input, requests: [create()] })).code, 'EDITORS_TARGET_UNVERIFIED');
+  assert.deepEqual(selection.insertions, []);
+  for (const googleLayout of ['wrong-layout', 'slide-footer']) {
+    const unverified = fixture({ googleLayout, lostReply: true, wrongNewLayout: googleLayout === 'wrong-layout' });
+    const failed = await run({ ...input, requests: [create(), explicitBlank] });
+    assert.equal(failed.code, 'EDITORS_ACTION_UNKNOWN');
+    assert.equal(failed.reference, link('new-1'));
+    assert.deepEqual(unverified.insertions, [{ anchor: 'second', id: 'new-1' }]);
+  }
   const mixed = { ...input, requests: [create({ insertionIndex: 1 }), step('second', true), create({ insertionIndex: 2 }), step('first', false)] };
   const browser = fixture({ lostReply: true });
   const combined = await run(mixed);

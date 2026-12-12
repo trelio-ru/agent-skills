@@ -545,8 +545,8 @@ export const workflowCommands = Object.freeze([
   'format-sheet-range',
   'list-drive-folder-items', 'list-drive-folder-page', 'resolve-drive-folder-item',
   'download-drive-original', 'upload-drive-file', 'import-office-file', 'convert-office-file', 'move-drive-file',
-  'trash-drive-file', 'prepare-delete-file',
-  'share-drive-file', 'verify-drive-share',
+  'trash-drive-file', 'prepare-delete-file', 'delete-file',
+  'share-drive-file', 'verify-drive-share', 'restrict-drive-link',
   'read-file-comments', 'bulk-update-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata',
   'list-drive-file-versions', 'fetch-drive-file-version', 'upload-drive-file-version',
   'search-drive', 'recent-drive-files', 'read-drive-profile', 'list-shared-drives',
@@ -1662,7 +1662,7 @@ function parseBlankSlideInsert(request) {
     throw new EditorFailure('EDITORS_SPEC_INVALID');
   }
   // Google assigns IDs in the toolbar flow. Only the API's default
-  // BLANK, or explicit BLANK, can be proven using the preceding layout.
+  // BLANK, or explicit BLANK, can be proven in the anchor's master.
   if (objectId || placeholders?.length || layout != null && layout.predefinedLayout !== 'BLANK') {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_plan');
   }
@@ -1957,12 +1957,17 @@ export function parseWorkflow(name, raw) {
     spec = { url: source, ...(title == null ? {} : { newTitle: title }),
       ...(parent == null ? {} : { destinationFolderUrl: parent }) };
   }
-  if (name === 'prepare-delete-file') {
-    const { url, ...extra } = spec;
-    if (typeof url !== 'string' || Object.keys(extra).length) throw new EditorFailure('EDITORS_SPEC_INVALID');
+  if (name === 'prepare-delete-file' || name === 'delete-file') {
+    const { url, title, ...extra } = spec;
+    // The title comes from the user's reviewed file. It binds the name in
+    // Google's final warning to the ID, even after a concurrent rename.
+    if (typeof url !== 'string' || Object.keys(extra).length || (name === 'delete-file'
+      ? !literalText(title) || displayText(title) !== title : title !== undefined)) {
+      throw new EditorFailure('EDITORS_SPEC_INVALID');
+    }
     const link = driveOrEditorLink(url);
     if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
-    return driveMetadataSpec(link);
+    return driveMetadataSpec(link, title);
   }
   if (name === 'read-drive-metadata' && Object.hasOwn(spec, 'fileId')) {
     const { fileId: url, fields, acknowledgeAbuse, ...extra } = spec;
@@ -1980,7 +1985,7 @@ export function parseWorkflow(name, raw) {
     }
     return { ...parseWorkflow(name, JSON.stringify({ url })), metadataFields: selected };
   }
-  if (name === 'remove-public-link-access') {
+  if (name === 'remove-public-link-access' || name === 'restrict-drive-link') {
     if (typeof spec.url !== 'string' || Object.keys(spec).length !== 1) throw new EditorFailure('EDITORS_SPEC_INVALID');
     const link = driveOrEditorLink(spec.url);
     if (link.kind === 'drive-folder') throw new EditorFailure('EDITORS_TARGET_INVALID');
@@ -3460,7 +3465,7 @@ function parseDriveShare(spec, verifyOnly) {
   return { ...target, email, permission, notifyPeople };
 }
 
-async function removeDrivePublicLinkAccess(editor, labelledButton) {
+async function removeDrivePublicLinkAccess(editor, labelledButton, restrict = false) {
   if (!editor.controlMatchEnabled || !labelledButton) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
   if (editor.spec.openByDriveId) {
     editor.stage = 'drive_general_access';
@@ -3476,6 +3481,9 @@ async function removeDrivePublicLinkAccess(editor, labelledButton) {
     resolved.pinSession(opened);
     editor = resolved;
   }
+  // Only an explicit protected edit permits a change. Keep the original
+  // --spec entry point passive, including for previously queued invocations.
+  if (restrict) return restrictDriveLink(editor, labelledButton);
   const result = await readDriveGeneralAccess(editor, labelledButton, { verifyPrivateOpener: true });
   if (result.visibleAccess.audience !== 'restricted') throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   // The dialog and the separately verified private toolbar agree. The
@@ -3488,59 +3496,100 @@ const nativeShareOpeners = Object.freeze({ role: 'button', labels: [
   'Share', 'Поделиться', 'Настройки доступа', ...privateEditorShareControl.labels,
 ] });
 const displayShareAudiences = new Map([
-  ['Restricted', 'restricted'], ['Доступ ограничен', 'restricted'], ['Ограниченный доступ', 'restricted'],
+  ['Restricted', 'restricted'], ['Доступ ограничен', 'restricted'], ['Доступ ограничен.', 'restricted'], ['Ограниченный доступ', 'restricted'],
   ['Anyone with the link', 'anyone_with_link'], ['Все, у кого есть ссылка', 'anyone_with_link'],
 ]);
 
 function visibleGeneralAccessDialog(frame, title) {
-  if (frame.scanLimited || frame.nextControlsOffset !== null || frame.nextOffset !== null) return null;
-  const lines = frame.text.split('\n').map(displayText);
+  const lines = driveShareLines(frame);
+  if (!lines) return null;
   const titleAt = driveShareTitleIndex(lines, title);
   const members = lines.flatMap((line, index) => shareMembersLabels.includes(line) ? [index] : []);
   const general = lines.flatMap((line, index) => shareGeneralLabels.includes(line) ? [index] : []);
-  const done = frame.controls.filter(item => item.role === 'button' && ['Done', 'Готово'].includes(item.label));
-  if (titleAt === -1 || members.length !== 1 || general.length !== 1 || done.length !== 1
+  const done = oneDriveControl(frame.controls, ['button'], ['Done', 'Готово']);
+  if (titleAt === -1 || members.length !== 1 || general.length !== 1 || !done
     || titleAt >= members[0] || members[0] >= general[0]) return null;
-  const mode = lines[general[0] + 1];
-  const matchingModes = frame.controls.filter(item => ['button', 'combobox'].includes(item.role) && displayShareAudiences.has(item.label));
+  const mode = oneDriveControl(frame.controls, ['button', 'combobox'], [...displayShareAudiences.keys()]);
   // The mode must agree with the rendered heading and one live control.
   // Neither this observation nor an empty roster establishes inheritance.
-  return matchingModes.length === 1 && matchingModes[0].label === mode ? displayShareAudiences.get(mode) : null;
+  if (!mode || mode.label !== lines[general[0] + 1]) return null;
+  return { frame, title, mode, audience: displayShareAudiences.get(mode.label),
+    lines, start: members[0], end: general[0], done: lines.indexOf(done.label, general[0] + 1) };
 }
 
-async function readDriveGeneralAccess(editor, labelledButton, { requireFileToolbar = false, verifyPrivateOpener = false } = {}) {
+async function openDriveShareDialog(editor, labelledButton, { visualReview, verifyPrivateOpener = false, opened } = {}) {
   if (!editor.controlMatchEnabled || !labelledButton) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-  const opened = await editor.openExactEditor();
+  opened ??= await editor.openExactEditor();
   editor.stage = 'drive_general_access';
   const title = visibleEditorTitle(opened.title, editor.spec.kind);
   if (!title) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-  let audience = visibleGeneralAccessDialog(opened, title);
-  // A pre-opened dialog can contain unsaved choices. Verification of an
-  // already-private file requires its native toolbar before a fresh open.
-  if (verifyPrivateOpener && audience) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-  if (!audience) {
-    const opener = verifyPrivateOpener ? privateEditorShareControl : nativeShareOpeners;
-    const frame = requireFileToolbar ? opened : await editor.observe({ controlMatch: opener });
-    const opening = frame.controls.filter(item => item.role === 'button' && opener.labels.includes(item.label));
-    const lines = driveShareLines(frame);
-    // The pending form can have a submit button labelled Share too. The
-    // verified reader must never press it when opening or reconciling access.
-    if (!lines || opening.length !== 1 || driveShareTitleIndex(lines, title) !== -1
-      || frame.controls.some(item => item.role === 'checkbox' && shareNotifyLabels.includes(item.label))
-      || requireFileToolbar && !oneShareControl(frame.controls, ['menuitem'], UI.file)) {
-      throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-    }
-    const [button] = opening;
-    const { label, x, y } = button;
-    try { await editor.call('click', { frameId: frame.frameId, x, y, expectedButtonLabel: label }); }
-    catch { /* The same read-only dialog can have opened despite a lost reply. */ }
-    await waitForDriveObservation(editor, await editor.observe(), current => {
-      audience = visibleGeneralAccessDialog(current, title);
-      return audience !== null;
-    });
+  let dialog = visibleGeneralAccessDialog(opened, title);
+  if (dialog) {
+    // A pre-opened dialog can contain unsaved choices. Verification of an
+    // already-private file requires its native toolbar before a fresh open.
+    if (verifyPrivateOpener) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+    return { ...dialog, preopened: true };
   }
+
+  const opener = verifyPrivateOpener ? privateEditorShareControl : nativeShareOpeners;
+  const requireFileToolbar = Boolean(visualReview);
+  const frame = requireFileToolbar ? opened : await editor.observe({ controlMatch: opener });
+  // The toolbar describes a public link even for discoverable files.
+  // The suffix can vary with its role. It identifies the button only,
+  // never the audience or the origin of the permission.
+  const linkCaption = /^(?:Опубликовать\. Все, у кого есть ссылка|Share\. Anyone with the link)(?:[ .,]|$)/u;
+  const opening = frame.controls.filter(item => item.role === 'button' && (opener.labels.includes(item.label)
+    || requireFileToolbar && linkCaption.test(item.label)));
+  if (opening.length !== 1 || requireFileToolbar && !oneDriveControl(frame.controls, ['menuitem'], UI.file)) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+
+  // Sheets exposes File and a descriptive Share button on page one of a
+  // longer toolbar. The host checks this exact label for uniqueness across
+  // the document at dispatch. Never extend this exception to a bare Share
+  // label (also a draft submit action), a clipped text or a partial roster.
+  const caption = opening[0].label;
+  const toolbarCaption = requireFileToolbar && (privateEditorShareControl.labels.includes(caption) || linkCaption.test(caption));
+  const lines = driveShareLines(frame, { allowMoreControls: toolbarCaption });
+  if (!lines || driveShareTitles(lines, title).length
+    || frame.controls.some(item => item.role === 'checkbox' && shareNotifyLabels.includes(item.label))) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  const [{ label, x, y }] = opening;
+  try { await editor.call('click', { frameId: frame.frameId, x, y, expectedButtonLabel: label }); }
+  catch (error) {
+    // A lost reply can leave the intended dialog open. A different owner
+    // session or a manual handoff stops the flow even if the old tab returns.
+    if (error.code === 'EDITORS_SESSION_CHANGED' || error.code === 'EDITORS_MANUAL_INPUT_REQUIRED') throw error;
+  }
+  let imageOnly;
+  try {
+    await waitForDriveObservation(editor, await editor.observe(), current => {
+      dialog = visibleGeneralAccessDialog(current, title);
+      imageOnly = !current.text.trim() && !current.controls.length;
+      return dialog !== null;
+    });
+  } catch (error) {
+    // Chromium may expose only the rendered dialog image. Leave it open
+    // for the signed screenshot step. No owner, audience or write can be
+    // inferred from a missing accessibility tree or the toolbar caption.
+    if (visualReview && imageOnly && error.code === 'EDITORS_UI_UNSUPPORTED') {
+      throw Object.assign(new EditorFailure(error.code, visualReview), { reference: editor.url });
+    }
+    throw error;
+  }
+  return dialog;
+}
+
+function generalAccessReceipt(editor, audience) {
+  // Keep the frame, member addresses and other dialog text strictly local.
   return { kind: editor.spec.kind, id: editor.spec.id, url: editor.url,
     visibleAccess: { audience, source: 'editor_share_dialog' } };
+}
+
+async function readDriveGeneralAccess(editor, labelledButton, options) {
+  const { audience } = await openDriveShareDialog(editor, labelledButton, options);
+  return generalAccessReceipt(editor, audience);
 }
 
 const addDrivePeople = ['Add people and groups', 'Add people, groups, and calendar events',
@@ -3549,29 +3598,28 @@ const shareNotifyLabels = ['Notify people', 'Уведомить пользова
 const shareMembersLabels = ['People with access', 'Пользователи с доступом'];
 const shareGeneralLabels = ['General access', 'Общий доступ'];
 
-function driveShareLines(frame) {
-  if (frame.scanLimited || frame.nextControlsOffset !== null || frame.nextOffset !== null) return null;
+function driveShareLines(frame, { allowMoreControls = false } = {}) {
+  if (frame.scanLimited || !allowMoreControls && frame.nextControlsOffset !== null || frame.nextOffset !== null) return null;
   return frame.text.split('\n').map(displayText).filter(Boolean);
 }
 
-function driveShareTitleIndex(lines, title) {
-  const titles = lines.flatMap((line, index) => {
+function driveShareTitles(lines, title) {
+  return lines.flatMap((line, index) => {
     if ([`Share "${title}"`, `Share “${title}”`, `Поделиться файлом «${title}»`,
       `Настройки доступа к файлу «${title}»`].includes(line)) return [index];
     return ['Share', 'Поделиться', 'Настройки доступа'].includes(line)
       && [`"${title}"`, `“${title}”`, `«${title}»`].includes(lines[index + 1]) ? [index + 1] : [];
   });
+}
+
+function driveShareTitleIndex(lines, title) {
+  const titles = driveShareTitles(lines, title);
   return titles.length === 1 ? titles[0] : -1;
 }
 
-function readDriveShareRoster(frame, title) {
-  const lines = driveShareLines(frame);
-  if (!lines || !visibleGeneralAccessDialog(frame, title)) return null;
-  const start = lines.findIndex(line => shareMembersLabels.includes(line));
-  const end = lines.findIndex(line => shareGeneralLabels.includes(line));
-  const controls = frame.controls.filter(item => item.role === 'button' && ['Done', 'Готово'].includes(item.label));
-  const done = controls.length === 1 ? lines.indexOf(controls[0].label, end + 1) : -1;
-  if (end <= start || done === -1) return null;
+function readDriveShareRoster(dialog) {
+  if (!dialog || dialog.done === -1) return null;
+  const { lines, start, end, done } = dialog;
   // Google renders these member cards as three lines. A clipped, grouped,
   // inherited or differently structured card cannot prove an exact roster.
   const cards = lines.slice(start + 1, end);
@@ -3586,7 +3634,7 @@ function readDriveShareRoster(frame, title) {
   return { members, general: lines.slice(end + 1, done).join('\n') };
 }
 
-function oneShareControl(controls, roles, labels) {
+function oneDriveControl(controls, roles, labels) {
   const matching = controls.filter(item => roles.includes(item.role) && labels.includes(item.label));
   return matching.length === 1 ? matching[0] : null;
 }
@@ -3598,7 +3646,7 @@ function exactRecipientOption(frame, email) {
     const label = displayText(item.label);
     const folded = label.toLowerCase();
     const named = folded.endsWith(' ' + email);
-    if (folded === email || named) {
+    if (folded === email || named && !folded.slice(0, -email.length).includes('@')) {
       matches.push({ item, recipientName: named ? label.slice(0, -email.length - 1) : label });
     }
   }
@@ -3614,8 +3662,8 @@ function shareRecipientDraft(frame, title, recipientName, email) {
     `Remove ${recipientName} (${email})`, `Удалить ${recipientName} (${email})`].map(label => label.toLowerCase());
   const recipientArea = lines.slice(titleAt + 1);
   const remove = frame.controls.filter(item => item.role === 'button' && /^(?:Remove|Удалить)(?:\s|$)/u.test(item.label));
-  const notify = oneShareControl(frame.controls, ['checkbox'], shareNotifyLabels);
-  const role = oneShareControl(frame.controls, ['button', 'combobox'], Object.values(driveShareRoles).flat());
+  const notify = oneDriveControl(frame.controls, ['checkbox'], shareNotifyLabels);
+  const role = oneDriveControl(frame.controls, ['button', 'combobox'], Object.values(driveShareRoles).flat());
   const firstOption = lines.findIndex((line, index) => index > titleAt
     && (shareNotifyLabels.includes(line) || line === role?.label));
   // A display name alone cannot identify a chip with the same name.
@@ -3623,23 +3671,102 @@ function shareRecipientDraft(frame, title, recipientName, email) {
   if (remove.length !== 1 || firstOption === -1 || !role || typeof notify?.checked !== 'boolean') return null;
   const labels = recipientArea.slice(0, firstOption - titleAt - 1).map(label => label.toLowerCase());
   const namedAddress = labelledAddress.includes(remove[0].label.toLowerCase());
-  if (!namedAddress && !labels.includes(email)) return null;
+  // The exact chip and its visible text must not contradict each other.
+  // A second address can otherwise turn a single-person grant into a batch.
+  const addresses = labels.filter(label => label.includes('@'));
+  if (addresses.some(label => label !== email) || addresses.length > 1
+    || !namedAddress && (remove[0].label.includes('@') || !addresses.length)) return null;
   return { notify, role };
+}
+
+async function openDriveRoster(editor, labelledButton, opened, visualReview = 'drive_share_visual_review') {
+  // The dialog, title and permissions must all come from one observation.
+  // A pre-opened roster suffices for visible, read-only inspection. It
+  // must not authorize any click that might persist unsaved changes.
+  const dialog = await openDriveShareDialog(editor, labelledButton, { visualReview, opened });
+  const roster = readDriveShareRoster(dialog);
+  if (!roster || opened && dialog.preopened) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  return { ...dialog, roster };
+}
+
+async function saveDriveSharing(editor, labelledButton, { frame, item }) {
+  // Selecting a mode can itself save the permission. Send exactly one
+  // click, even when Google or the host loses the reply. A changed target
+  // or owner session must not be navigated away for a read-back.
+  let response;
+  try {
+    response = await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y,
+      ...(item.role === 'button' ? { expectedButtonLabel: item.label } : {}) });
+  } catch (error) {
+    if (error.code === 'EDITORS_SESSION_CHANGED' || error.code === 'EDITORS_MANUAL_INPUT_REQUIRED') throw error;
+  }
+  if (response?.documentReference) editor.verifyTarget(response);
+  else await editor.observe();
+  // Only reopening the exact file distinguishes the saved permissions
+  // from unsaved dialog state. The toolbar check excludes draft buttons.
+  return openDriveRoster(editor, labelledButton, await editor.reopen());
+}
+
+async function restrictDriveLink(editor, labelledButton) {
+  const file = await editor.openExactEditor();
+  const title = visibleEditorTitle(file.title, editor.spec.kind);
+  editor.stage = 'drive_link_source';
+  // A shortcut to a file outside My Drive can have this exact title AND
+  // copied URL. Only a native row with the same data-id in the current
+  // account's root rules out a grant inherited from a parent folder.
+  const root = new Editor(editor.perform, copyFolderAddress('root'), editor.platform);
+  root.sessionId = editor.sessionId;
+  root.stage = editor.stage;
+  const opened = await root.reopen();
+  const account = await visibleDriveAccount(root);
+  if (!await findDriveChild(root, { id: editor.spec.id }, title, { requireNativeRow: true, opened })) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+
+  const before = await openDriveRoster(editor, labelledButton, await editor.reopen(), 'drive_link_visual_review');
+  const owners = [...before.roster.members].filter(([, member]) => member.permission === 'owner');
+  if (owners.length !== 1 || owners[0][0] !== account.emailAddress.toLowerCase()) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_link_owner');
+  }
+  if (before.audience === 'restricted') {
+    return { ...generalAccessReceipt(editor, before.audience), changed: false, outcome: 'unchanged' };
+  }
+
+  // This editing surface names the same file and offers a link-specific
+  // role. Unknown details, an inherited grant or a different audience do
+  // not identify a direct permission that this command can remove.
+  editor.stage = 'drive_link_source';
+  const [, role, ...details] = before.roster.general.split('\n');
+  if (before.audience !== 'anyone_with_link'
+    || ![...driveShareRoles.reader, ...driveShareRoles.commenter, ...driveShareRoles.writer].includes(role)
+    || details.some(line => !UI.driveCopyLink.includes(line))) {
+    throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
+  }
+  await editor.click({ frame: before.frame, item: before.mode });
+  const restricted = [...displayShareAudiences].filter(([, value]) => value === 'restricted').map(([label]) => label);
+  const menu = await editor.observe();
+  const option = oneDriveControl(menu.controls, ['menuitem', 'option'], restricted);
+  // A menu that redirects to the parent, changes the role or switches
+  // the roster while open cannot authorize an immediate permission edit.
+  if (!option || !isDeepStrictEqual(readDriveShareRoster(visibleGeneralAccessDialog(menu, before.title)), before.roster)) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
+
+  editor.stage = 'drive_link_readback';
+  try {
+    const after = await saveDriveSharing(editor, labelledButton, { frame: menu, item: option });
+    if (after.audience !== 'restricted' || !isDeepStrictEqual(after.roster.members, before.roster.members)) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    }
+    return { ...generalAccessReceipt(editor, after.audience), changed: true, outcome: 'verified' };
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_link_readback', 'unknown', error?.browser), { reference: editor.url });
+  }
 }
 
 async function shareDriveFile(editor, spec, labelledButton, verifyOnly) {
   const email = spec.email.toLowerCase();
-  const openRoster = async () => {
-    // Both the native editors and the Drive preview show a File menu on
-    // the exact document. A standalone Share button can belong to a draft.
-    await readDriveGeneralAccess(editor, labelledButton, { requireFileToolbar: true });
-    const frame = await editor.observe();
-    const title = visibleEditorTitle(frame.title, spec.kind);
-    const roster = readDriveShareRoster(frame, title);
-    if (!roster) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
-    return { frame, title, roster };
-  };
-  const { frame, title, roster: before } = await openRoster();
+  const { frame, title, roster: before, preopened } = await openDriveRoster(editor, labelledButton);
   const current = before.members.get(email)?.permission ?? null;
   const target = { kind: spec.kind, id: spec.id, url: editor.url };
   if (verifyOnly) return { ...target, visiblePermission: current, verification: 'drive_share_roster' };
@@ -3651,8 +3778,9 @@ async function shareDriveFile(editor, spec, labelledButton, verifyOnly) {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_share_existing_member');
   }
 
+  if (preopened) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   editor.stage = 'drive_share_recipient';
-  const address = oneShareControl(frame.controls, ['textbox', 'combobox'], addDrivePeople);
+  const address = oneDriveControl(frame.controls, ['textbox', 'combobox'], addDrivePeople);
   if (!address) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
   await editor.setField(addDrivePeople, spec.email, 'drive_share_recipient', { frame, item: address });
   let suggestion;
@@ -3664,51 +3792,51 @@ async function shareDriveFile(editor, spec, labelledButton, verifyOnly) {
   await editor.click({ frame: optionFrame, item: suggestion.item });
 
   editor.stage = 'drive_share_draft';
+  const desiredRole = driveShareRoles[spec.permission];
   let draft;
-  const observeDraft = async () => {
-    const frame = await editor.observe();
-    draft = shareRecipientDraft(frame, title, suggestion.recipientName, email);
-    if (!draft) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-    return frame;
+  const observeDraft = async (ready = () => true) => {
+    // Google renders a selected recipient, role and notification controls
+    // asynchronously. Wait for the new state without repeating the click.
+    // Once the notification checkbox appears, a conflicting chip is an
+    // identity failure, not a reason to keep interacting with this form.
+    return waitForDriveObservation(editor, await editor.observe(), frame => {
+      if (!frame.controls.some(item => item.role === 'checkbox' && shareNotifyLabels.includes(item.label))) return false;
+      draft = shareRecipientDraft(frame, title, suggestion.recipientName, email);
+      if (!draft) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+      return ready(draft);
+    });
   };
   let currentFrame = await observeDraft();
-  const desiredRole = driveShareRoles[spec.permission];
   if (!desiredRole.includes(draft.role.label)) {
     await editor.click({ frame: currentFrame, item: draft.role });
     const menu = await editor.observe();
     const item = !menu.scanLimited && menu.nextControlsOffset === null
-      && oneShareControl(menu.controls, ['menuitem', 'option'], desiredRole);
+      && oneDriveControl(menu.controls, ['menuitem', 'option'], desiredRole);
     if (!item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
     await editor.click({ frame: menu, item });
-    currentFrame = await observeDraft();
+    currentFrame = await observeDraft(current => desiredRole.includes(current.role.label));
   }
   if (draft.notify.checked !== spec.notifyPeople) {
     await editor.click({ frame: currentFrame, item: draft.notify });
-    currentFrame = await observeDraft();
+    currentFrame = await observeDraft(current => current.notify.checked === spec.notifyPeople);
   }
   const actionLabels = spec.notifyPeople ? ['Send', 'Отправить'] : ['Share', 'Поделиться'];
-  const submit = oneShareControl(currentFrame.controls, ['button'], actionLabels);
+  const submit = oneDriveControl(currentFrame.controls, ['button'], actionLabels);
   if (!submit || !desiredRole.includes(draft.role.label) || draft.notify.checked !== spec.notifyPeople) {
     throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
   }
 
   editor.stage = 'drive_share_readback';
   try {
-    try {
-      await editor.call('click', { frameId: currentFrame.frameId, x: submit.x, y: submit.y, expectedButtonLabel: submit.label });
-    } catch { /* The same read-back also resolves a lost submit response. */ }
-    // Reopen the exact file to read the saved roster. The toolbar check
-    // keeps the next open separate from the draft's identically named button.
-    await editor.reopen();
-    const { roster: after } = await openRoster();
+    const { roster: after } = await saveDriveSharing(editor, labelledButton, { frame: currentFrame, item: submit });
     if (after.general !== before.general || after.members.size !== before.members.size + 1
       || after.members.get(email)?.permission !== spec.permission
-      || [...before.members].some(([address, value]) => JSON.stringify(after.members.get(address)) !== JSON.stringify(value))) {
+      || [...before.members].some(([address, value]) => !isDeepStrictEqual(after.members.get(address), value))) {
       throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
     }
     return { ...result, outcome: 'verified', notificationRequested: spec.notifyPeople };
-  } catch {
-    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_share_readback', 'unknown'), { reference: target.url });
+  } catch (error) {
+    throw Object.assign(new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_share_readback', 'unknown', error?.browser), { reference: target.url });
   }
 }
 
@@ -4197,9 +4325,11 @@ async function findScrolledSheetMenuItem(editor, sheet, closed, unmatched) {
   return null;
 }
 
-async function listSheetMenuNames(editor) {
+async function listSheetMenuNames(editor, { allowMissing = false } = {}) {
   const original = new Set((await readVisibleMenuItems(editor)).map(sheetMenuItemIdentity));
-  await editor.click(await allSheetsButton(editor));
+  const menu = await allSheetsButton(editor, allowMissing);
+  if (!menu.item) return null;
+  await editor.click(menu);
   let names;
   try {
     // Keep only controls that appeared with the All sheets menu. Toolbar
@@ -4209,7 +4339,27 @@ async function listSheetMenuNames(editor) {
     const frame = await editor.observe();
     await editor.call('key', { frameId: frame.frameId, key: 'Escape' });
   }
+  if (!names.length && allowMissing) return null;
   if (!names.length || new Set(names).size !== names.length) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  return names;
+}
+
+async function copiedSheetInventory(editor) {
+  // The XML lists every sheet, including hidden ones. Count a previously
+  // hidden sheet as existing, even if somebody unhides it during the copy.
+  // Use only the names here. The browser has to establish the actual gid.
+  let tabs;
+  try { tabs = exportedWorkbookTabOrder(await officeExport(editor, 'xlsx')); }
+  catch (error) {
+    // An unreadable baseline stops before opening the picker. The caller
+    // maps this same failure after Insert to unknown without another click.
+    if (error instanceof EditorFailure) throw error;
+    throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', editor.stage);
+  }
+  const names = tabs.map(tab => displayText(tab.name));
+  if (!tabs.some(tab => tab.state === 'visible') || new Set(names).size !== names.length) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+  }
   return names;
 }
 
@@ -4305,7 +4455,15 @@ async function copySheetToSpreadsheet(editor, spec) {
   target.stage = 'sheet_destination_baseline';
   target.requireActiveSheet();
   const title = visibleEditorTitle(initial.title, 'spreadsheets');
-  const before = await listSheetMenuNames(target);
+  // All sheets may omit the active tab, leaving a one-tab destination
+  // with no entries. Use two matching native exports in this case, never
+  // an empty baseline or an export compared to a partial menu.
+  const menuNames = await listSheetMenuNames(target, { allowMissing: !sameBook });
+  if (!menuNames) {
+    target.temporaryDownloads = editor.temporaryDownloads;
+    target.controlMatchEnabled = editor.controlMatchEnabled;
+  }
+  const before = menuNames ?? await copiedSheetInventory(target);
   const former = target.url;
   if (!sameBook) {
     editor.sessionId = target.sessionId;
@@ -4357,7 +4515,7 @@ async function copySheetToSpreadsheet(editor, spec) {
       target.navigationUrl = navigation.href;
       await target.openExactEditor();
     }
-    const after = await listSheetMenuNames(target);
+    const after = menuNames ? await listSheetMenuNames(target) : await copiedSheetInventory(target);
     const added = after.filter(name => !before.includes(name));
     if (added.length !== 1 || before.some(name => !after.includes(name))) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', target.stage);
     const [sheet] = added;
@@ -8884,7 +9042,7 @@ async function matchSelectedDriveControl(list, id, role, labels, expectedPageUrl
 const driveTrashRestoreLabels = ['Restore', 'Restore from trash', 'Restore from bin',
   'Восстановить', 'Восстановить из корзины'];
 
-async function findDriveTrashEntry(viewer, title, labels) {
+async function findDriveTrashEntry(viewer, title, labels, remove = false) {
   const collection = { kind: 'drive-trash', url: driveTrash, collection: true };
   const list = new Editor(viewer.perform, collection, viewer.platform);
   list.sessionId = viewer.sessionId;
@@ -8892,28 +9050,82 @@ async function findDriveTrashEntry(viewer, title, labels) {
   const id = viewer.spec.id;
   let cursor;
   do {
-    const page = await driveOrderedPage(list, start, { ...collection, cursor }, { includeLinks: false });
-    for (const { name, rowIndex } of page.items) {
-      if (title !== undefined && name !== title) continue;
+    const page = await driveOrderedPage(list, start, { ...collection, cursor, ...(remove && { limit: Infinity }) }, { includeLinks: false });
+    // The confirmation names only one file and the subsequent list does
+    // not expose IDs. Preserve the complete set of other names for that
+    // read-back. Ordinary Trash lookups still resolve duplicates by ID.
+    const candidates = page.items.filter(item => title === undefined || item.name === title);
+    if (remove && candidates.length > 1) throw new EditorFailure('EDITORS_TARGET_AMBIGUOUS', 'drive_trash_selection');
+    const entry = (name, action) => remove
+      ? { title: name, list, action, remaining: page.items.map(item => item.name).filter(label => label !== name).sort() }
+      : { title: name };
+    for (const { name, rowIndex } of candidates) {
       list.stage = 'drive_trash_selection';
       await selectDriveRow(list, name, rowIndex, page.rowCount);
       // A name only finds candidates. The protected control must attest the
       // exact selected ID in the Trash and the individual action for that row.
-      if (await matchSelectedDriveControl(list, id, 'button', labels)) return { title: name };
+      const toolbar = await matchSelectedDriveControl(list, id, 'button', labels);
+      if (toolbar) return entry(name, toolbar);
       const more = await matchSelectedDriveControl(list, id, 'button', ['More actions', 'Другие действия']);
       if (!more) continue;
       await list.click(more);
-      if (!await matchSelectedDriveControl(list, id, 'menuitem', labels)) {
-        throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
-      }
-      return { title: name };
+      const item = await matchSelectedDriveControl(list, id, 'menuitem', labels);
+      if (!item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', list.stage);
+      return entry(name, item);
     }
     cursor = page.nextCursor;
   } while (cursor);
   return null;
 }
 
-async function readDriveTrashTarget(viewer, spec, selectedControlMatch, prepare) {
+const permanentDeleteReceipt = frame => frame.text?.split('\n').includes('Файл удален навсегда.');
+
+async function deleteTrashedDriveFile(spec, { list, action, title, remaining }) {
+  list.stage = 'drive_delete_confirmation';
+  // Only the individual action from the ID-bound row opens this modal.
+  // The host omits all text on controlMatch, so first inspect the complete
+  // warning, then bind the live Delete button to the sole selected ID again.
+  await list.click(action);
+  const modal = await waitForDriveObservation(list, await list.observe(), frame =>
+    frame.controls.some(item => item.role === 'button' && item.label === 'Удалить'));
+  const lines = modal.text.split('\n').map(displayText);
+  const cancel = oneDriveControl(modal.controls, ['button'], ['Отмена']);
+  const submit = oneDriveControl(modal.controls, ['button'], ['Удалить']);
+  const warning = `Объект "${title}" будет удален навсегда. Это действие нельзя отменить.`;
+  // The native dialog projects just the question, warning and two buttons.
+  // A background filename or a previous toast must not satisfy this check.
+  if (modal.scanLimited || modal.nextControlsOffset !== null || modal.nextOffset != null || !cancel || !submit
+    || lines[0] !== 'Удалить навсегда?' || lines.slice(1, -2).join(' ') !== warning
+    || lines.at(-2) !== cancel.label || lines.at(-1) !== submit.label) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
+  }
+  const confirm = await matchSelectedDriveControl(list, spec.id, 'button', ['Удалить']);
+  // Never reuse the first frame's coordinates. Compare them to the host's
+  // bound control so a new surface cannot substitute another Delete action.
+  if (!confirm || confirm.item.x !== submit.x || confirm.item.y !== submit.y) {
+    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', list.stage);
+  }
+
+  const target = spec.metadataTarget ?? { kind: spec.kind, url: spec.url };
+  try {
+    // A later toast or a missing row alone could be another user's action.
+    // The destructive click is never replayed, even if its response is lost.
+    const receipt = await list.click(confirm);
+    if (!permanentDeleteReceipt(receipt)) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
+    const page = await driveOrderedPage(list, receipt, { ...list.spec, limit: Infinity }, { includeLinks: false });
+    const names = page.items.map(item => item.name).sort();
+    if (names.length !== remaining.length || names.some((name, index) => name !== remaining[index])) {
+      throw new EditorFailure('EDITORS_TARGET_UNVERIFIED');
+    }
+    return { ...target, id: spec.id, title, permanentlyDeleted: true, outcome: 'verified' };
+  } catch (error) {
+    const failure = new EditorFailure('EDITORS_ACTION_UNKNOWN', 'drive_delete_readback', 'unknown', error?.browser);
+    failure.reference = target.url;
+    throw failure;
+  }
+}
+
+async function readDriveTrashTarget(viewer, spec, selectedControlMatch, operation) {
   viewer.stage = 'drive_trash_viewer';
   if (!selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', viewer.stage);
   if (spec.kind === 'drive-folder') {
@@ -8927,8 +9139,11 @@ async function readDriveTrashTarget(viewer, spec, selectedControlMatch, prepare)
 
   const { title, trashed } = await readDriveViewerTrashState(viewer);
   if (!trashed) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', viewer.stage);
-  const entry = await findDriveTrashEntry(viewer, title, ['Delete forever', 'Удалить навсегда']);
+  const remove = operation === 'delete-file';
+  const entry = await findDriveTrashEntry(viewer, title, ['Delete forever', 'Удалить навсегда'], remove);
   if (!entry) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', 'drive_trash_selection');
+  if (remove) return deleteTrashedDriveFile(spec, entry);
+  const prepare = operation === 'prepare-delete-file';
   return { ...(spec.metadataTarget ?? { kind: spec.kind, url: spec.url }), id: spec.id, title,
     trashed: true, permanentDeleteControl: prepare ? 'enabled' : 'visible',
     // The host excludes disabled native controls from this observation.
@@ -9787,11 +10002,17 @@ async function convertUploadedOfficeFile(folder, original, spec) {
     const warm = await source.reopen();
     await waitForDriveObservation(source, warm, frame => frame.nextControlsOffset !== null
       || frame.controls.some(item => item.role === 'menuitem' && UI.file.includes(item.label)));
-    await source.click(await source.localized(UI.file, 'menuitem'));
+    const file = () => source.localized(UI.file, 'menuitem');
     let action;
-    for (const label of convert) {
-      action = await source.control(convert, 'menuitem', label, undefined, true);
-      if (action.item) break;
+    if (kind === 'presentation') {
+      // The PowerPoint editor mounts File before its Save-as item. Wait
+      // for that item on the verified original, reusing its live frame.
+      // Only opening File is UI-only. Never pass Save-as to the opener.
+      action = await openReadOnlyMenuStage(source, file, () => findLocalizedControl(source, convert, 'menuitem'),
+        { timeout: 6_000 });
+    } else {
+      await source.click(await file());
+      action = await findLocalizedControl(source, convert, 'menuitem');
     }
     if (!action?.item) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', source.stage);
     source.stage = 'office_conversion_readback';
@@ -10000,26 +10221,65 @@ async function findNewSlideButton(editor) {
   throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
 }
 
-async function insertOneSlide(editor, before, position, orderedItems) {
+async function openBlankSlidePicker(editor, order, anchor, target, orderedItems) {
+  editor.stage = 'slide_insert_layout';
+  const opener = async () => {
+    // This is the dropdown beside New slide. The neighbouring Ctrl+M
+    // button would immediately insert another copy of the wrong layout.
+    const button = await editor.localized(['Выбрать макет нового слайда', 'Choose layout for new slide'], 'button');
+    if (button.frame.documentReference !== target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
+    return button;
+  };
+  // The Google layout is called Blank even in a Russian editor. Wait
+  // for the menu, then bind its live item to the still-selected anchor.
+  const labels = ['Blank'];
+  await openReadOnlyMenuStage(editor, opener, () => findLocalizedControl(editor, labels, 'menuitem'));
+  await verifySlideSelection(editor, order, anchor, target, orderedItems);
+  return markedSlideMenuItem(editor, labels, target);
+}
+
+function planBlankInsertion(editor, planned, position, index, pickers) {
+  const anchor = planned[Math.max(0, position - 1)];
+  if (!anchor) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_layout');
+  if (anchor.picker) {
+    if (!editor.controlMatchEnabled) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'slide_insert_layout');
+    if (!pickers.has(anchor.layout)) pickers.set(anchor.layout, { anchor, index });
+  }
+  // Future insertions following this one can use the main button, even
+  // when this anchor requires selecting Blank from a different layout.
+  planned.splice(position, 0, { layout: anchor.layout, empty: true });
+}
+
+async function preflightBlankPickers(editor, order, layouts, pickers, orderedItems, failure) {
+  // A missing menu on a later step must not strand earlier edits. Probe
+  // once per distinct master, using the original slide for a planned copy.
+  // For step zero the actual opening already happens before any write.
+  for (const { anchor, index } of pickers.values()) {
+    if (!index) continue;
+    try {
+      const id = order.slideIds[layouts.indexOf(anchor)];
+      const target = await selectSlideForMenu(editor, order, id, orderedItems);
+      const { frame } = await openBlankSlidePicker(editor, order, id, target, orderedItems);
+      await editor.call('key', { frameId: frame.frameId, key: 'Escape' });
+      order = { ...order, selectedId: id };
+    } catch (error) { throw failure(error, index); }
+  }
+  return order;
+}
+
+async function insertOneSlide(editor, before, position, orderedItems, picker = false) {
   editor.stage = 'slide_insert_anchor';
   const anchor = before.slideIds[position - 1];
-  const target = `${editor.url}#slide=id.${anchor}`;
-  if (before.selectedId !== anchor) {
-    const navigation = new URL(editor.navigationUrl ?? editor.url);
-    navigation.hash = `slide=id.${anchor}`;
-    await editor.navigate(navigation.href, { knownEditor: true });
-  }
-  const anchored = (await observeSlideOrder(editor, 0, orderedItems)).googleSlideMap;
-  if (!sameSlideStack(anchored, before) || anchored.selectedId !== anchor) {
-    throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
-  }
-  const { frame, item } = await findNewSlideButton(editor);
+  const target = await selectSlideForMenu(editor, before, anchor, orderedItems);
+  const { frame, item } = picker ? await openBlankSlidePicker(editor, before, anchor, target, orderedItems)
+    : await findNewSlideButton(editor);
   if (frame.documentReference !== target) throw new EditorFailure('EDITORS_TARGET_UNVERIFIED', editor.stage);
 
   editor.stage = 'slide_insert_readback';
   let browser, selectedByClick;
   try {
-    const receipt = await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label });
+    const receipt = picker ? await editor.click({ frame, item })
+      : await editor.call('click', { frameId: frame.frameId, x: item.x, y: item.y, expectedButtonLabel: item.label });
     const prefix = `${editor.url}#slide=id.`;
     const selected = receipt.documentReference?.startsWith(prefix) ? receipt.documentReference.slice(prefix.length) : '';
     if (/^[A-Za-z0-9_-]{1,120}$/u.test(selected) && !before.slideIds.includes(selected)) selectedByClick = selected;
@@ -10126,18 +10386,18 @@ async function insertPresentationSlides(editor, spec, orderedItemsEnabled, label
     catch (error) { throw failStep(error, 0); }
     // Model the sequence before the first write. A prior insertion can
     // become the anchor of a later insertion in the same request.
-    const planned = [...layouts];
+    const planned = [...layouts], pickers = new Map();
     for (const [index, position] of positions.entries()) {
-      const predecessor = planned[position - 1];
-      if (!predecessor) throw failStep(new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage), index);
-      planned.splice(position, 0, predecessor);
+      try { planBlankInsertion(editor, planned, position, index, pickers); }
+      catch (error) { throw failStep(error, index); }
     }
+    order = await preflightBlankPickers(editor, order, layouts, pickers, orderedItems, failStep);
   }
   for (const [index, position] of positions.entries()) {
     try {
       // Each post-write export also supplies the evidence for the next step.
       if (layouts && !layouts[position - 1]) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_layout');
-      const step = await insertOneSlide(editor, order, position, orderedItems);
+      const step = await insertOneSlide(editor, order, position, orderedItems, layouts?.[position - 1]?.picker);
       order = step.order;
       const url = `${spec.url}#slide=id.${step.slideId}`;
       if (spec.requireBlankLayout) {
@@ -10782,7 +11042,8 @@ async function createBatchSlide(editor, before, position, orderedItems) {
   // after that anchor first, so the native toolbar uses the same BLANK.
   const creationPosition = position === 0 ? 1 : position;
   if (!layouts[creationPosition - 1]) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_layout');
-  const { order: current, slideId } = await insertOneSlide(editor, order, creationPosition, orderedItems);
+  const { order: current, slideId } = await insertOneSlide(editor, order, creationPosition, orderedItems,
+    layouts[creationPosition - 1].picker);
   const url = `${editor.url}#slide=id.${slideId}`;
   editor.stage = 'slide_insert_layout';
   try {
@@ -10839,9 +11100,27 @@ function planSlideTextReplacement(slides, step) {
   return { expected, count };
 }
 
+async function openSlideFindDialog(editor, matchCase) {
+  // Like the Slide menu, the marked Edit menu in Slides can acknowledge
+  // its click without opening. Use the visible title in this deck and
+  // keep both menu transitions separate from any input or replacement.
+  const edit = () => editor.localized(UI.edit, 'menuitem');
+  const menu = await edit();
+  const language = Number(menu.item.label === UI.edit[1]);
+  const command = UI.findReplace[language], option = UI.matchCase[language];
+  const find = () => findLocalizedControl(editor, [command], 'menuitem', label => findMenu.test(label));
+  const item = await openReadOnlyMenuStage(editor, edit, find, { initial: menu });
+  // Wait for the form to mount and reuse the exact checkbox observation.
+  // count() checks that setting again alongside both fields and the button.
+  const toggle = await openReadOnlyMenuStage(editor, find,
+    () => findLocalizedControl(editor, [option], 'checkbox', label => labelledOption(label, option)), { initial: item });
+  if (typeof toggle.item.checked !== 'boolean') throw new EditorFailure('EDITORS_FIND_MODE_UNVERIFIED', editor.stage);
+  if (toggle.item.checked !== matchCase) await editor.click(toggle);
+}
+
 async function applySlideTextReplacement(editor, step, count, changed, readSnapshot, snapshot, expected) {
   editor.stage = 'slide_replace_dialog';
-  await editor.openFindDialog(step.matchCase);
+  await openSlideFindDialog(editor, step.matchCase);
   const search = await editor.setField(UI.find, step.search, 'search');
   const replacement = await editor.setField(UI.replacement, step.replacement, 'replacement');
   const current = await editor.count([search, replacement], step.matchCase);
@@ -10977,12 +11256,12 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
   catch (error) { throw failure(error, 0); }
   const planStates = [...snapshot.states];
   const planLayouts = hasInsertions ? [...snapshot.layouts] : null;
+  const pickers = new Map();
   for (const [index, step] of slideOperations.entries()) {
     const position = positions[index];
     if (step.kind === 'createSlide') {
-      const predecessor = planLayouts[Math.max(0, position - 1)];
-      if (!predecessor) throw failure(new EditorFailure('EDITORS_UI_UNSUPPORTED', 'slide_insert_layout'), index);
-      planLayouts.splice(position, 0, predecessor);
+      try { planBlankInsertion(editor, planLayouts, position, index, pickers); }
+      catch (error) { throw failure(error, index); }
       planStates.splice(position, 0, false);
     } else if (step.kind === 'deleteObject') {
       planLayouts?.splice(position, 1);
@@ -11002,9 +11281,10 @@ async function updatePresentationBatch(editor, spec, orderedItems, labelledButto
       planStates[position] = step.isSkipped;
     }
   }
+  snapshot.order = await preflightBlankPickers(editor, order, snapshot.layouts, pickers, orderedItems, failure);
   const firstMove = slideOperations.findIndex((step, index) => step.kind === 'createSlide' && positions[index] === 0);
   if (firstMove !== -1) {
-    try { snapshot.order = await preflightSlideMoveFirst(editor, order, orderedItems); }
+    try { snapshot.order = await preflightSlideMoveFirst(editor, snapshot.order, orderedItems); }
     catch (error) { throw failure(error, firstMove); }
   }
   for (const [index, step] of slideOperations.entries()) {
@@ -11448,9 +11728,12 @@ async function documentTabOrder(editor) {
     }
     await editor.click({ frame, item: frame.controls[0] });
   }
-  const openedSidebar = notice || !initial.controls.some(item => item.role === 'button' && UI.hideDocumentTabs.includes(item.label));
-  if (openedSidebar) {
-    await showDocumentTabs(editor);
+  if (notice || !initial.controls.some(item => item.role === 'button' && UI.hideDocumentTabs.includes(item.label))) {
+    // The sidebar can already be visible without a matching Hide button.
+    // Open it only if Docs offers Show. The signed tree below proves the
+    // complete order, even when neither toggle is exposed as a button.
+    const show = await editor.localized(UI.showDocumentTabs, 'button', true, notice ? undefined : initial);
+    if (show.item) await editor.click(show);
   }
   const { orderedItems: order, scanLimited, nextOffset } = await editor.observe({ readOrderedItems: true, offset: 0 });
   const current = documentTabEvidence(editor);
@@ -12099,6 +12382,10 @@ async function readDriveProfile(editor, liveOwnerState) {
       await editor.reopen();
     }
   } else await editor.reopen();
+  return visibleDriveAccount(editor);
+}
+
+async function visibleDriveAccount(editor) {
   // The account link belongs to the exact Drive page in the signed owner
   // session. Reading its visible label leaves the account switcher unopened.
   const accountLabel = /^(?:Google Account|Аккаунт Google):\s+(.+)\s+\(([^()\s@]+@[^()\s@]+)\)(?:,.*)?$/u;
@@ -12375,8 +12662,12 @@ export async function executeWorkflow(name, spec, perform, {
   if (name === 'move-drive-file') return moveDriveFile(editor, spec);
   if (name === 'trash-drive-file') return trashDriveFile(editor, spec, selectedControlMatch);
   if (name === 'remove-public-link-access') return removeDrivePublicLinkAccess(editor, labelledButton);
-  if (name === 'prepare-delete-file' || name === 'read-drive-metadata' && spec.view === 'trash') {
-    return readDriveTrashTarget(editor, spec, selectedControlMatch, name === 'prepare-delete-file');
+  if (name === 'restrict-drive-link') {
+    if (!driveCollectionControls || !selectedControlMatch) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    return removeDrivePublicLinkAccess(editor, labelledButton, true);
+  }
+  if (name === 'prepare-delete-file' || name === 'delete-file' || name === 'read-drive-metadata' && spec.view === 'trash') {
+    return readDriveTrashTarget(editor, spec, selectedControlMatch, name);
   }
   if (directRead) editor.stage = 'document_navigation';
   if (spec.view === 'next' || spec.view === 'previous') return visibleDocumentPage(editor, spec.view);

@@ -45,7 +45,10 @@ const presentationOrderedItems = {
   indexSeparator: '-',
 };
 const documentOrderedItems = {
-  root: [{ tag: 'div', role: 'tree', className: 'topLevelChapterContainerChaptered' }],
+  // The host accepts exactly one visible tree. Identify Docs tabs by their
+  // own containers and selected treeitem, independently of the layout class
+  // on the sidebar. An outline without chapter IDs cannot yield an order.
+  root: [{ tag: 'div', role: 'tree' }],
   item: { tag: 'div', className: 'chapter-container' },
   idPrefix: 'chapter-container-t.',
   selectionPath: [{ tag: 'div', className: 'chapter-item' },
@@ -87,7 +90,7 @@ const sheetAddressCommands = [...sheetEdits, 'bulk-update-file-comments', 'batch
 // The host admits at most 16 signed stdin prefixes. Only these interactive
 // edits share one prefix. Keep task commands and read-only checks separate so
 // an allowed background read cannot dispatch a write via a second argument.
-const interactiveEdits = [...sheetEdits, 'delete-document-range', 'insert-document-text'];
+const interactiveEdits = [...sheetEdits, 'delete-document-range', 'insert-document-text', 'restrict-drive-link', 'delete-file'];
 const privateInputCommands = [...clipboardCommands, 'bulk-update-file-comments', 'batch-update-spreadsheet',
   'replace-document-text-batch', 'search-sheet-rows',
   'upload-drive-file', 'upload-drive-file-version', 'import-office-file', 'copy-file-revision', 'insert-presentation-slides', 'batch-update-presentation',
@@ -403,11 +406,8 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       || host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if ((operation === 'prepare-delete-file' || operation === 'read-drive-metadata' && parsed.spec.view === 'trash')
-      && (!exactDriveRows || !selectedControlMatch)) {
-      throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
-    }
-    if (operation === 'trash-drive-file' && (!exactDriveRows || !selectedControlMatch)) {
+    if ((['trash-drive-file', 'prepare-delete-file', 'delete-file'].includes(operation)
+      || operation === 'read-drive-metadata' && parsed.spec.view === 'trash') && (!exactDriveRows || !selectedControlMatch)) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const exactPageControls = host.VISUAL_EXACT_PAGE_CONTROLS_API === 'trelio.visual-exact-page-controls/v1';

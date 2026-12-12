@@ -291,6 +291,8 @@ test('packed document readers bind whole-document fields and UTF-16 results to v
     const nav = [];
     host.useFixture(async ({ operation, args, referenceRoutes }) => {
       const rule = referenceRoutes.find(route => route.prefix === '/document/d/').orderedItems;
+      assert.deepEqual(rule.root, [{ tag: 'div', role: 'tree' }]);
+      assert.deepEqual(rule.item, { tag: 'div', className: 'chapter-container' });
       assert.equal(rule.idPrefix, 'chapter-container-t.');
       assert.equal(rule.selectionPath.at(-1).role, 'treeitem');
       assert.equal(rule.requireExpanded.className, 'chapterItemArrowContainer');
@@ -1631,7 +1633,7 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
   assert.equal(spec.url, viewer);
   assert.equal(parser(command, { url: folderUrl, view: 'trash' }).kind, 'drive-folder');
   const fixture = ({ menuOnly = false, foreign = false, noAction = false, liveFile = false, disabled = false,
-    emptyTrashOnly = false, wrongId = false, resourceKey } = {}) => {
+    emptyTrashOnly = false, wrongId = false, resourceKey, removal, duplicateName = !removal } = {}) => {
     let stage = 'viewer', selected, menuOpen = false, nonce = 0;
     const calls = [];
     async function perform(op, args) {
@@ -1651,7 +1653,19 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
       if (op === 'navigate') return list;
       if (op === 'click') {
         assert.equal(args.frameId, String(nonce - 1));
-        if (args.x === 95) {
+        if (args.x === 900 && removal) {
+          assert.equal(selected, 2);
+          assert.equal(stage, 'trash');
+          stage = 'confirmation';
+          calls.push('open');
+        } else if (args.x === 910 && removal) {
+          assert.equal(stage, 'confirmation');
+          assert.equal(calls.at(-1), 'bound');
+          calls.push('delete');
+          stage = 'after';
+          if (removal === 'lost') return { state: 'error', reason: 'lease_expired' };
+          return { ...list, text: removal === 'noToast' ? '' : 'Файл удален навсегда.' };
+        } else if (args.x === 95) {
           assert.ok(menuOnly && selected === 2);
           menuOpen = true;
           calls.push('more');
@@ -1665,9 +1679,19 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
       assert.equal(op, 'read-text');
       assert.equal(args.expectedPageUrl, activeTrash);
       if (args.controlView === 'rows') {
-        return { ...list, rowViewport: { top: 0, remaining: 0, height: 300, rowCount: 2 },
-          controls: [1, 2].map(rowIndex => ({ role: 'row', label: 'Fixture', rowIndex,
+        const rows = stage === 'after' && removal !== 'unchanged' ? [1] : [1, 2];
+        const other = stage === 'after' && removal === 'otherChanged' ? 'Another' : 'Other';
+        return { ...list, rowViewport: { top: 0, remaining: 0, height: 300, rowCount: rows.length },
+          controls: rows.map(rowIndex => ({ role: 'row', label: rowIndex === 2 || duplicateName ? 'Fixture' : other, rowIndex,
             x: rowIndex, y: 30, selected: selected === rowIndex })) };
+      }
+      if (stage === 'confirmation' && !args.controlMatch) {
+        const name = removal === 'differentTitle' ? 'Fixture (2)' : 'Fixture';
+        return { ...list, text: [...(removal === 'stale' ? ['Файл удален навсегда.'] : []),
+          'Удалить навсегда?', `Объект "${name}" будет удален навсегда. Это действие нельзя отменить.`,
+          'Отмена', 'Удалить'].join('\n'), controls: [
+          { role: 'button', label: 'Отмена', x: 909, y: 50 }, { role: 'button', label: 'Удалить', x: 910, y: 50 },
+        ] };
       }
       if (!args.controlMatch) return list;
       assert.deepEqual(args.controlMatch.requiredSelection, { role: 'row', attribute: 'data-id', value: id });
@@ -1675,6 +1699,15 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
       const { role, labels } = args.controlMatch;
       assert.ok(!labels.some(label => /empty|очистить/iu.test(label)));
       const choice = (label, x) => ({ ...list, controls: [{ role, label, x, y: 50 }] });
+      if (stage === 'confirmation') {
+        assert.deepEqual([role, labels], ['button', ['Удалить']]);
+        calls.push('bound');
+        if (removal === 'selectionChanged') return list;
+        const frame = choice('Удалить', removal === 'movedButton' ? 911 : 910);
+        if (removal === 'duplicateButton') frame.controls.push({ ...frame.controls[0], x: 911 });
+        if (removal === 'differentSession') frame.sessionId = 'other-session';
+        return frame;
+      }
       if (emptyTrashOnly) return choice('Empty trash', 900);
       if (menuOnly && role === 'button' && labels.includes('More actions')) return choice('More actions', 95);
       // Real controlMatch omits disabled controls from the projected frame.
@@ -1768,6 +1801,40 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
     const receipt = await prepare({ url: docUrl });
     assert.equal(receipt.code, scenario.menuOnly ? 'EDITORS_UI_UNSUPPORTED' : 'EDITORS_TARGET_UNVERIFIED');
     assert.equal(receipt.outcome, 'not_dispatched');
+  }
+
+  const remove = (value, extra = {}) => packaged.runEditors(['edit', 'delete-file', '--input-stdin'], { ...env, ...extra },
+    Readable.from([JSON.stringify(value)]));
+  const request = { url: docUrl, title: 'Fixture' };
+  host.useFixture(() => assert.fail('invalid deletion reached Chromium'));
+  assert.equal((await remove(request, { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.equal((await remove(request, { TRELIO_VISUAL_SESSION_MODULE_URL: oldUrl })).code, 'EDITORS_HOST_UPGRADE_REQUIRED');
+  for (const value of [{ url: docUrl }, { ...request, title: ' ' }, { ...request, confirmed: true }]) {
+    assert.equal((await remove(value)).code, 'EDITORS_SPEC_INVALID');
+  }
+  for (const url of [id, folderUrl]) assert.equal((await remove({ ...request, url })).code, 'EDITORS_TARGET_INVALID');
+  for (const menuOnly of [false, true]) {
+    const f = fixture({ menuOnly, removal: 'verified' });
+    host.useFixture(f.perform);
+    assert.deepEqual(await remove(request), { schemaVersion: 1, state: 'ready', kind: 'document', url: docUrl,
+      id, title: 'Fixture', outcome: 'verified', permanentlyDeleted: true });
+    assert.deepEqual(f.calls, ['navigate', 'read-text', 'select:2', ...(menuOnly ? ['more'] : []), 'open', 'bound', 'delete']);
+  }
+  for (const scenario of [{ duplicateName: true }, { wrongId: true }, { liveFile: true }, { emptyTrashOnly: true },
+    { removal: 'differentTitle' }, { removal: 'duplicateButton' }, { removal: 'selectionChanged' },
+    { removal: 'movedButton' }, { removal: 'differentSession' }, { removal: 'stale' }]) {
+    const f = fixture({ removal: 'verified', ...scenario });
+    host.useFixture(f.perform);
+    const result = await remove(request);
+    assert.equal(result.outcome, 'not_dispatched', JSON.stringify(scenario));
+    assert.ok(!f.calls.includes('delete'));
+  }
+  for (const removal of ['lost', 'noToast', 'unchanged', 'otherChanged']) {
+    const f = fixture({ removal });
+    host.useFixture(f.perform);
+    const result = await remove(request);
+    assert.deepEqual([result.code, result.outcome, result.reference], ['EDITORS_ACTION_UNKNOWN', 'unknown', docUrl]);
+    assert.equal(f.calls.filter(call => call === 'delete').length, 1);
   }
 });
 
@@ -2284,13 +2351,13 @@ test('connector Replace all verifies exact scope, total occurrences and ordered 
 });
 
 test('one verified Google Docs tab gives identical current/all Find and direct TXT scopes', async t => {
-  const command = 'replace-document-text-batch', tabId = 't.fixture', url = docUrl + '?tab=' + tabId;
+  const command = 'replace-document-text-batch', tabId = 't.0', url = docUrl + '?tab=' + tabId;
   const cli = await documentInputCli(t, command, { packaged: true, extraCapabilities: ['ORDERED_DOCUMENT_TREE'] });
   const legacy = await documentInputCli(t, command, { packaged: true });
-  const run = async ({ all = false, ids = ['fixture'], selectedId = 'fixture', incomplete = false,
-    changedDialog = false, russian = false, tree = true } = {}) => {
-    const fake = await docsFixture(t, { initial: 'Alpha Alpha', targetReference: url, openedReference: url,
-      nativeReplaceAll: true, internalText: true });
+  const run = async ({ all = false, ids = ['0'], selectedId = '0', incomplete = false, initial = 'Alpha Alpha',
+    changedDialog = false, russian = false, tree = true, withoutToggle = false, unavailable = false, unexpectedEdit } = {}) => {
+    const fake = await docsFixture(t, { initial, targetReference: url, openedReference: url,
+      nativeReplaceAll: true, internalText: true, errorAfterClick: 1, unexpectedEdit });
     const request = { replaceAllText: { containsText: { text: 'Alpha', matchCase: true }, replaceText: 'Beta',
       ...(!all && { tabsCriteria: { tabIds: [tabId] } }) } };
     const input = { document_url: url, requests: [request] };
@@ -2300,16 +2367,17 @@ test('one verified Google Docs tab gives identical current/all Find and direct T
         assert.deepEqual(args, { readOrderedItems: true, offset: 0 });
         const editorFrame = await fake.perform(op, {});
         assert.ok(editorFrame.controls.some(item => item.label === 'Rename'), 'inspect the tree outside the modal');
-        return { ...editorFrame, scanLimited: incomplete, orderedItems: { ids, total: ids.length, selectedId, offset: 0 } };
+        return { ...editorFrame, scanLimited: incomplete,
+          orderedItems: unavailable ? null : { ids, total: ids.length, selectedId, offset: 0 } };
       }
       const observed = await fake.perform(op, args);
       if (observed.controls?.some(item => item.label === 'Rename')) {
-        observed.controls.push({ role: 'button', label: 'Hide tabs and outlines' });
+        if (!withoutToggle) observed.controls.push({ role: 'button', label: 'Hide tabs and outlines' });
       } else if (observed.controls?.some(item => item.label === 'Match case')) {
         const [title, find, replace, match] = russian
           ? ['Найти и заменить', 'Найти', 'Заменить на', 'Учитывать регистр']
           : ['Find and replace', 'Find', 'Replace with', 'Match case'];
-        const count = observed.text ? [observed.text] : [];
+        const count = observed.text ? [russian ? observed.text.replace(' of ', ' из ') : observed.text] : [];
         observed.text = [title, find, ...count, replace,
           ...(changedDialog && args.checks ? ['Search', 'Unknown selection'] : []), match].join('\n');
         // The dialog text is complete even if the background controls paginate.
@@ -2323,24 +2391,34 @@ test('one verified Google Docs tab gives identical current/all Find and direct T
     return { run: result, fake };
   };
   for (const all of [false, true]) {
-    const { run: result, fake } = await run({ all, russian: all });
+    const { run: result, fake } = await run({ all });
     assert.equal((await result).batch.occurrencesChanged, 2);
     assert.equal(fake.state().document, 'Beta Beta');
     assert.equal(fake.state().writes, 1);
+    // Both paths refused the single-match smoke case before the first
+    // write. Keep both neighboring paragraphs in the TXT comparison.
+    const single = await run({ all, initial: 'Раз\nAlpha\nТри', russian: true, withoutToggle: true });
+    const response = await single.run;
+    assert.equal(response.verification, 'fresh_text_export');
+    assert.equal(response.batch.occurrencesChanged, 1);
+    assert.deepEqual(single.fake.state(), { document: 'Раз\nBeta\nТри', writes: 1, navigations: 0, exports: 2 });
   }
-  for (const options of [{ ids: ['fixture', 'other'] }, { selectedId: 'other' },
-    { incomplete: true }, { changedDialog: true }, { tree: false }]) {
+  for (const options of [{ ids: ['0', 'other'] }, { selectedId: 'other' },
+    { incomplete: true }, { changedDialog: true }, { tree: false }, { withoutToggle: true, unavailable: true }]) {
     const { run: result, fake } = await run(options);
     const refused = await result;
     assert.equal(refused.code, 'EDITORS_FIND_MODE_UNVERIFIED');
     assert.equal(refused.outcome, 'not_dispatched');
     assert.equal(fake.state().writes, 0);
   }
-  const multi = await run({ all: true, ids: ['fixture', 'other'] });
+  const multi = await run({ all: true, ids: ['0', 'other'] });
   const refused = await multi.run;
   assert.equal(refused.code, 'EDITORS_EXPORT_UNVERIFIED');
   assert.equal(refused.outcome, 'not_dispatched');
   assert.equal(multi.fake.state().writes, 0);
+  const conflict = await run({ all: true, withoutToggle: true, unexpectedEdit: ' concurrent edit' });
+  assert.equal((await conflict.run).outcome, 'unknown');
+  assert.equal(conflict.fake.state().writes, 1, 'a lost Replace all response allows only a fresh TXT read');
 });
 
 test('connector literal Replace all verifies the inactive case toggle, Unicode matches and the full result', async t => {
@@ -4528,7 +4606,7 @@ test('one-sheet copy uses the active gid and renames only the copied tab', async
 test('existing-sheet copy confirms the picker URL, then finds the new gid beside the original tabs', async t => {
   const command = 'copy-sheet-to-spreadsheet';
   const book = 'https://docs.google.com/spreadsheets/d/target_workbook_01/edit';
-  const old = book + '#gid=8', newTab = book + '#gid=11';
+  const newTab = book + '#gid=11';
   const native = { spreadsheet_id: 'synthetic_sheet_1234', sheet_id: 23, destination_spreadsheet_id: 'target_workbook_01' };
   const source = sheetUrl.replace('#gid=0', '#gid=23');
   const { spec } = parseCommand([command, '--spec', JSON.stringify(native)]);
@@ -4536,23 +4614,36 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
     destinationUrl: native.destination_spreadsheet_id }));
   assert.equal(spec.url, source);
   assert.throws(() => parser(command, { url: sheetUrl, sheetId: 1, destinationUrl: book }), /EDITORS_TARGET_INVALID/u);
+  assert.throws(() => parser(command, { url: source, destinationUrl: book + '?gid=1#gid=0' }), /EDITORS_TARGET_INVALID/u);
   for (const extra of [{ spreadsheet_id: sheetUrl }, { sheet_id: null }, { sheet_id: '0' }, { sheet_id: -1 },
     { destination_spreadsheet_id: book }, { destinationUrl: book }]) {
     assert.throws(() => parser(command, { ...native, ...extra }), /EDITORS_SPEC_INVALID/u);
   }
 
-  for (const [label, { verified = true, autoSelected, refuseFirstClick, opensNewTab, exactLinks }] of [
+  const directory = await mkdtemp(join(tmpdir(), 'sheet-copy-book-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const [label, { verified = true, autoSelected, refuseFirstClick, opensNewTab, exactLinks,
+    noRows, noMenu, concurrent, expired, repeatedGid, invalidExport }] of [
     ['explicit selection', {}],
     ['automatic selection with the Russian button name', { autoSelected: true }],
     ['new observation after a proven refusal before dispatch', { autoSelected: true, refuseFirstClick: true }],
     ['mismatched picker field', { verified: false }],
     ['the picker opens the copy and the menu omits the active tab', { opensNewTab: true }],
     ['explicit nonzero gids when a different destination tab is already open', { opensNewTab: true, exactLinks: true }],
+    ['the only tab is absent from All sheets with gid in both the query and hash',
+      { opensNewTab: true, noRows: true, autoSelected: true, repeatedGid: true }],
+    ['the singleton workbook export cannot be read before opening the picker', { noMenu: true, invalidExport: 1 }],
+    ['the workbook export cannot be read after a lost Insert response', { noMenu: true, invalidExport: 2 }],
+    ['the destination has no All sheets button', { noMenu: true }],
+    ['a second addition after a lost Insert response', { opensNewTab: true, noRows: true, concurrent: true }],
+    ['the session expires on Insert', { expired: true, autoSelected: true }],
   ]) await t.test(label, async () => {
+    const old = book + (repeatedGid ? '#gid=0' : '#gid=8');
     let url = exactLinks ? book + '#gid=37' : old, page = 'book', input = '', created = 0, selected = 0, serial = 0, frameId, actions;
     let selectedPanelReads = 0, searchAttempts = 0, insertAttempts = 0;
-    const insertLabel = autoSelected ? 'Вставить 1 объект' : 'Insert';
+    const insertLabel = autoSelected ? (noRows ? 'Вставить' : 'Вставить 1 объект') : 'Insert';
     const owner = 'synthetic picker owner';
+    const exports = [], afterExpiry = [];
     const observed = (args = {}) => {
       actions = new Map();
       const controls = [];
@@ -4562,17 +4653,19 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
         if (action) actions.set(x, action);
       };
       if (page === 'book' || page === 'allSheets') {
-        add('menuitem', 'File');
-        add('button', 'All sheets', () => { assert.equal(url, old); page = 'allSheets'; });
+        add('menuitem', 'File', () => { page = 'file'; });
+        if (!noMenu) add('button', 'All sheets', () => { assert.equal(url, old); page = 'allSheets'; });
         if (created) add('button', 'Copy of Source tab', () => { url = newTab; });
       }
       if (page === 'allSheets') {
         if (!opensNewTab || url === newTab) add('menuitem', 'Original tab');
-        if (opensNewTab) add('menuitem', 'Neighbor tab');
+        if (opensNewTab && !noRows) add('menuitem', 'Neighbor tab');
         if (created && (!opensNewTab || url !== newTab)) {
           add('menuitem', 'Copy of Source tab', () => { url = newTab; page = 'book'; });
         }
       }
+      if (page === 'file') add('menuitem', 'Download', () => { page = 'download'; });
+      if (page === 'download') add('menuitem', 'Microsoft Excel (.xlsx)');
       if (page === 'sheetMenu') add('menuitem', 'Copy to… ►', () => { page = 'copyChoice'; });
       if (page === 'copyChoice') add('menuitem', 'Existing spreadsheet', () => { page = 'picker'; });
       if (['picker', 'results', 'selected'].includes(page)) {
@@ -4583,7 +4676,7 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
           if (!autoSelected || selectedPanelReads > 1) add('button', insertLabel, () => {
             created++;
             page = 'copied';
-            return { state: 'error', reason: 'browser_process_lost' };
+            return { state: 'error', reason: expired ? 'lease_expired' : 'browser_process_lost' };
           });
         }
       }
@@ -4597,10 +4690,37 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
         fieldChecks: args.checks?.map(field => ({ id: field.id, state: verified && field.values[0] === input ? 'matches' : 'different' })) };
     };
     const perform = async (operation, args) => {
+      if (expired && created) {
+        afterExpiry.push(operation);
+        return { state: 'error', reason: 'lease_expired' };
+      }
       if (operation === 'navigate') {
         assert.ok([book, old, source].includes(args.url));
         url = args.url === book ? (opensNewTab && created ? newTab : old) : args.url;
         page = 'book';
+      } else if (operation === 'download-attachment') {
+        assert.equal(page, 'download');
+        assert.equal(args.frameId, frameId);
+        const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+        assert.equal(args.temporaryMimeType, mimeType);
+        exports.push(url);
+        // The XLSX sheet IDs deliberately differ from the native gids.
+        // The address of the new sheet must still come from Google.
+        const names = ['Original tab'];
+        if (created) names.push('Copy of Source tab');
+        if (created && concurrent) names.push('Another tab');
+        const bytes = invalidExport === exports.length ? fixtureArchive({ 'xl/workbook.xml': '<workbook/>' }) : fixtureArchive({
+          'xl/workbook.xml': '<workbook><sheets>' + names.map((name, i) =>
+            `<sheet name="${name}" sheetId="${i + 1}" r:id="r${i}"/>`).join('') + '</sheets></workbook>',
+          'xl/_rels/workbook.xml.rels': '<Relationships>' + names.map((_, i) =>
+            `<Relationship Id="r${i}" Type="ooxml/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') + '</Relationships>',
+          ...Object.fromEntries(names.map((_, i) => [`xl/worksheets/sheet${i + 1}.xml`, '<worksheet/>'])),
+        });
+        const filePath = join(directory, 'destination.xlsx');
+        await writeFile(filePath, bytes, { mode: 0o600 });
+        page = 'book';
+        return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: owner, filePath, mimeType,
+          sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
       } else if (['click', 'key', 'type-text'].includes(operation)) {
         assert.equal(args.frameId, frameId);
         if (operation === 'click') {
@@ -4627,15 +4747,28 @@ test('existing-sheet copy confirms the picker URL, then finds the new gid beside
       }
       return observed(args);
     };
-    const request = exactLinks ? parser(command, { url: source, destinationUrl: old }) : spec;
-    const result = executeWorkflow(command, request, perform, { platform: 'linux' });
-    if (verified) assert.deepEqual(await result, { outcome: 'verified', kind: 'spreadsheets', url: newTab,
+    const request = repeatedGid ? parser(command, { url: source.replace('#', '?gid=23#'), destinationUrl: book + '?gid=0#gid=0' })
+      : exactLinks ? parser(command, { url: source, destinationUrl: old }) : spec;
+    const result = executeWorkflow(command, request, perform, { platform: 'linux', temporaryDownloads: true });
+    if (invalidExport === 1) {
+      await assert.rejects(result, { code: 'EDITORS_EXPORT_UNVERIFIED', stage: 'sheet_destination_baseline', outcome: 'not_dispatched' });
+      assert.deepEqual(exports, [old]);
+      assert.equal(searchAttempts, 0);
+      assert.equal(insertAttempts, 0);
+      return;
+    }
+    if (concurrent || expired || invalidExport) {
+      await assert.rejects(result, { code: 'EDITORS_ACTION_UNKNOWN', outcome: 'unknown', reference: book });
+    } else if (verified) assert.deepEqual(await result, { outcome: 'verified', kind: 'spreadsheets', url: newTab,
       id: 'target_workbook_01', sheet: 'Copy of Source tab' });
     else await assert.rejects(result, error => error.code === 'EDITORS_TARGET_UNVERIFIED' && error.outcome === 'not_dispatched');
     assert.equal(created, Number(verified));
     assert.equal(selected, Number(verified && !autoSelected));
     assert.equal(searchAttempts, refuseFirstClick ? 2 : 1);
     assert.equal(insertAttempts, verified ? (refuseFirstClick ? 2 : 1) : 0);
+    assert.deepEqual(exports, noRows || noMenu ? [old, old] : [], 'compare both inventories on the same destination gid');
+    if (expired) assert.ok(afterExpiry.length && afterExpiry.every(op => op === 'read-text'),
+      'an expired session permits only passive read-back of the first attempt');
     if (autoSelected) assert.equal(selectedPanelReads, refuseFirstClick ? 3 : 2);
   });
 });
@@ -7631,6 +7764,121 @@ test('Drive general access reads the exact native dialog without changing its au
   assert.throws(() => parser(command, { url: folderUrl, view: 'general_access' }), /EDITORS_TARGET_INVALID/u);
 });
 
+test('a protected link restriction changes only direct link access on a native owned root file', async t => {
+  const title = 'Review', root = 'https://drive.google.com/drive/my-drive';
+  const directory = await mkdtemp(join(tmpdir(), 'editor-restrict-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const packaged = await materializeEditors(directory);
+  const hostUrl = pathToFileURL(join(directory, 'protected-host.mjs')).href;
+  const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
+    'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'CONTROL_MATCH', 'LABELLED_BUTTON', 'ROW_CONTROLS',
+    'ROW_VIEWPORT', 'EXACT_PAGE_CONTROLS', 'COPIED_REFERENCE', 'SELECTED_CONTROL_MATCH'];
+  await writeFile(new URL(hostUrl), features.map(name => visualHostMarker(name)).join('\n') + `
+    let perform;
+    export function useFixture(value) { perform = value; }
+    export function runVisualSession({ operation, args }) { return perform(operation, args); }
+    export async function readSkillInput(stream) {
+      let text = '';
+      for await (const chunk of stream) text += chunk;
+      return JSON.parse(text);
+    }
+  `);
+  const host = await import(hostUrl);
+  const command = 'restrict-drive-link';
+  const restricted = 'Доступ ограничен.', publicLink = 'Все, у кого есть ссылка';
+  const argv = ['edit', command, '--input-stdin'];
+  const env = { TRELIO_SKILL_ID: 'google-editors-web', TRELIO_VISUAL_SESSION_MODULE_URL: hostUrl,
+    TRELIO_BROWSER_SESSION_MODULE_URL: hostUrl };
+  for (const invalid of [[command, '--spec', '{}'], [command, '--input-stdin'], ['edit', command, '--spec', '{}']]) {
+    assert.equal((await packaged.runEditors(invalid, env)).code, 'EDITORS_COMMAND_INVALID');
+  }
+  assert.equal((await packaged.runEditors(argv, { ...env, TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  assert.throws(() => parser(command, { url: sheetUrl, confirm: true }), /EDITORS_SPEC_INVALID/u);
+
+  async function run({ shortcut, wrongOwner, inherited, changedBefore, duplicate, privateFile, imageOnly,
+    lost, notSaved, differentFile, changedAfter } = {}) {
+    let pane = 'editor', selected = false, mode = privateFile ? restricted : publicLink, writes = 0;
+    const sessionId = 'private-test';
+    const control = (label, x, role = 'button') => ({ label, x, y: 30, role });
+    host.useFixture(async (op, args) => {
+      if (op === 'navigate') {
+        assert.ok([sheetUrl, root].includes(args.url));
+        pane = args.url === root ? 'root' : 'editor';
+      } else if (op === 'capture-copy-link') {
+        assert.ok(pane === 'root' && selected);
+        return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId, url: sheetUrl };
+      } else if (op === 'click') {
+        if (pane === 'root' && args.x === 1) selected = true;
+        else if (pane === 'editor' && args.x === 2) pane = 'share';
+        else if (pane === 'share' && args.x === 3) pane = 'menu';
+        else if (pane === 'menu' && args.x === 4) {
+          writes++;
+          pane = 'share';
+          if (!notSaved) mode = restricted;
+          if (lost) return { state: 'error', sessionId, reason: 'response_lost' };
+        } else throw Error('unexpected input');
+      } else assert.equal(op, 'read-text');
+
+      const frame = { kind: 'trelio.browser-text/v1', state: 'ready', sessionId, frameId: 'native',
+        nextOffset: null, nextControlsOffset: null, scanLimited: false, text: '' };
+      if (pane === 'root') {
+        if (op === 'read-text') assert.equal(args.expectedPageUrl, root);
+        let controls = [{ ...control('List', 0, 'radio'), checked: true }, control('Copy link', 5),
+          control('Google Account: Owner (owner@example.test)', 6, 'link')];
+        if (args.controlView === 'rows') {
+          frame.rowViewport = { top: 0, remaining: 0, rowCount: 1, height: 100 };
+          controls = [{ ...control(title, 1, 'row'), rowIndex: 1, selected }];
+        } else if (args.controlMatch) {
+          assert.deepEqual(args.controlMatch.requiredSelection,
+            { role: 'row', attribute: 'data-id', value: 'synthetic_sheet_1234' });
+          controls = !shortcut && selected ? [control('Copy link', 5)] : [];
+        }
+        return { ...frame, controls, pageVerified: true, title: 'Folder – Google Drive' };
+      }
+
+      frame.documentReference = differentFile && writes ? sheetUrl.replace('1234', '9999') : sheetUrl;
+      frame.title = title + ' - Google Sheets';
+      if (pane === 'editor') {
+        const opener = mode === restricted ? 'Опубликовать. Доступно только вам.' : 'Опубликовать. ' + publicLink;
+        return { ...frame, controls: [control('Файл', 0, 'menuitem'), control(opener, 2)], nextControlsOffset: 40 };
+      }
+      if (imageOnly) return { ...frame, controls: [] };
+      const controls = [control(mode, 3, 'combobox'), control('Готово', 7)];
+      if (pane === 'menu') {
+        controls.push(control(restricted, 4, 'option'));
+        if (duplicate) controls.push(control(restricted, 8, 'option'));
+      }
+      const changed = changedBefore && pane === 'menu' || changedAfter && writes;
+      const text = ['Поделиться', '«Review»', 'Пользователи с доступом', 'Owner',
+        wrongOwner ? 'other@example.test' : 'owner@example.test', 'Владелец', 'Existing', 'existing@example.test',
+        changed ? 'Редактор' : 'Читатель', 'Общий доступ', mode, ...(mode === restricted ? [] : ['Читатель']),
+        ...(inherited ? ['Унаследовано от папки'] : []), 'Копировать ссылку', 'Готово'].join('\n');
+      return { ...frame, controls, text };
+    });
+    const result = await packaged.runEditors(argv, env, Readable.from([JSON.stringify({ url: sheetUrl })]));
+    assert.ok(!JSON.stringify(result).includes('@'));
+    return { result, writes };
+  }
+
+  const verified = { schemaVersion: 1, state: 'ready', kind: 'spreadsheets', id: 'synthetic_sheet_1234', url: sheetUrl,
+    visibleAccess: { audience: 'restricted', source: 'editor_share_dialog' }, changed: true, outcome: 'verified' };
+  assert.deepEqual(await run(), { writes: 1, result: verified });
+  assert.deepEqual(await run({ lost: true }), { writes: 1, result: verified });
+  assert.deepEqual(await run({ privateFile: true }), { writes: 0, result: { ...verified, changed: false, outcome: 'unchanged' } });
+  const image = await run({ imageOnly: true });
+  assert.deepEqual([image.writes, image.result.code, image.result.outcome, image.result.stage, image.result.reference],
+    [0, 'EDITORS_UI_UNSUPPORTED', 'not_dispatched', 'drive_link_visual_review', sheetUrl]);
+  for (const option of ['shortcut', 'wrongOwner', 'inherited', 'changedBefore', 'duplicate']) {
+    const { result, writes } = await run({ [option]: true });
+    assert.deepEqual([result.outcome, writes], ['not_dispatched', 0], option);
+  }
+  for (const option of ['notSaved', 'differentFile', 'changedAfter']) {
+    const { result, writes } = await run({ [option]: true });
+    assert.deepEqual([result.code, result.outcome, result.reference, writes],
+      ['EDITORS_ACTION_UNKNOWN', 'unknown', sheetUrl, 1], option);
+  }
+});
+
 test('materialized sharing selects one exact recipient and verifies the unchanged remainder of the saved roster', async t => {
   const title = 'Review', email = 'trelio.qa.synthetic.recipient@gmail.com';
   const base = { url: sheetUrl, user_email: email };
@@ -7669,8 +7917,8 @@ test('materialized sharing selects one exact recipient and verifies the unchange
     owner: 'Владелец', member: 'Читатель', editor: 'Редактор', commenter: 'Комментатор', remove: 'Удалить ',
   };
   function fixture({ locale = labels, lost = false, foreign = false, swap = false, duplicate = false, pending = false,
-    wrongAfter = false, wrongAudience = false, unknownRole = false, refusal = false, existing = false,
-    fileUrl = sheetUrl, wrongFileOnReadback = false } = {}) {
+    wrongAfter = false, wrongAudience = false, unknownRole = false, refusal = false, existing = false, extraChip = false,
+    fileUrl = sheetUrl, wrongFileOnReadback = false, delayedDraft = false, imageOnly = false, changedOnOpen = false } = {}) {
     let pane = pending ? 'draft' : 'editor', typed = '', checked = true, role = locale.editor;
     let granted = existing ? locale.commenter : undefined;
     const submits = [], clicks = [];
@@ -7682,8 +7930,9 @@ test('materialized sharing selects one exact recipient and verifies the unchange
       } else if (op === 'click') {
         clicks.push({ phase: pane, x: args.x });
         if (pane === 'editor' && args.x === 1) {
-          assert.equal(args.expectedButtonLabel, locale.share);
+          assert.equal(args.expectedButtonLabel, imageOnly ? 'Опубликовать. Доступно только вам.' : locale.share);
           pane = 'roster';
+          if (changedOnOpen) return { state: 'ready', sessionId: 'other-session' };
         } else if (pane === 'roster' && args.x === 2) {
           pane = 'suggest';
         } else if (pane === 'suggest' && args.x === 3) {
@@ -7713,7 +7962,7 @@ test('materialized sharing selects one exact recipient and verifies the unchange
 
       let controls, text;
       if (pane === 'editor') {
-        controls = [el(locale.share, 1), el(locale.file, 10, 'menuitem')];
+        controls = [el(imageOnly ? 'Опубликовать. Доступно только вам.' : locale.share, 1), el(locale.file, 10, 'menuitem')];
         text = 'Editor toolbar';
       } else if (pane === 'warning') {
         controls = [el(locale.share, 9), el('Cancel', 11)];
@@ -7732,7 +7981,12 @@ test('materialized sharing selects one exact recipient and verifies the unchange
         const shown = swap ? 'different.recipient@gmail.com' : email;
         controls = [el(locale.remove + shown, 14), el(role, 6, 'combobox'), el(locale.notify, 8, 'checkbox', { checked }),
           el(checked ? locale.send : locale.share, 9), ...(pane === 'roles' ? [el(locale.commenter, 7, 'menuitem')] : [])];
-        text = [locale.heading, 'Exact synthetic recipient', shown, role, locale.notify, checked ? locale.send : locale.share].join('\n');
+        text = [locale.heading, 'Exact synthetic recipient', shown, ...(extraChip ? ['extra@example.test'] : []), role, locale.notify, checked ? locale.send : locale.share].join('\n');
+      }
+      if (pane === 'roster' && imageOnly || delayedDraft && pane === 'draft' && op === 'read-text') {
+        controls = [];
+        text = '';
+        delayedDraft = false;
       }
       if (args.controlQuery) controls = controls.filter(item => item.label.includes(args.controlQuery));
       if (args.controlMatch) controls = controls.filter(item => item.role === args.controlMatch.role
@@ -7744,7 +7998,7 @@ test('materialized sharing selects one exact recipient and verifies the unchange
         : sheetUrl.replace('#gid=0', '#gid=8') : fileUrl;
       return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'private-test', frameId: 'native',
         documentReference: reference, title: title + (original ? ' - Google Drive' : ' - Google Sheets'),
-        controls, nextOffset: null, nextControlsOffset: null, scanLimited: false, text };
+        controls, nextOffset: null, nextControlsOffset: pane === 'editor' && imageOnly ? 40 : null, scanLimited: false, text };
     };
     return { perform, submits, clicks };
   }
@@ -7761,7 +8015,20 @@ test('materialized sharing selects one exact recipient and verifies the unchange
   assert.equal((await run(ok)).outcome, 'unchanged');
   assert.equal(ok.submits.length, 1);
 
-  const local = fixture({ locale: ruLabels });
+  const image = fixture({ imageOnly: true, locale: ruLabels });
+  const imageResult = await run(image);
+  assert.deepEqual([imageResult.code, imageResult.outcome, imageResult.stage, imageResult.reference],
+    ['EDITORS_UI_UNSUPPORTED', 'not_dispatched', 'drive_share_visual_review', sheetUrl]);
+  assert.deepEqual(image.clicks, [{ phase: 'editor', x: 1 }]);
+  assert.ok(!JSON.stringify(imageResult).includes(email));
+
+  // The next observation would again describe the original file and
+  // session. The conflicting opening receipt already invalidated this edit.
+  const switched = fixture({ changedOnOpen: true });
+  assert.equal((await run(switched)).code, 'EDITORS_SESSION_CHANGED');
+  assert.deepEqual(switched.clicks, [{ phase: 'editor', x: 1 }]);
+
+  const local = fixture({ locale: ruLabels, delayedDraft: true });
   assert.equal((await run(local, { ...input, send_notification_email: true })).outcome, 'verified');
   assert.deepEqual(local.submits, [{ email, role: ruLabels.commenter, checked: true }]);
 
@@ -7788,7 +8055,7 @@ test('materialized sharing selects one exact recipient and verifies the unchange
   for (const [options, code] of [
     [{ duplicate: true }, 'EDITORS_TARGET_AMBIGUOUS'], [{ swap: true }, 'EDITORS_TARGET_UNVERIFIED'],
     [{ foreign: true }, 'EDITORS_TARGET_UNVERIFIED'], [{ pending: true }, 'EDITORS_UI_UNSUPPORTED'],
-    [{ unknownRole: true }, 'EDITORS_UI_UNSUPPORTED'],
+    [{ unknownRole: true }, 'EDITORS_UI_UNSUPPORTED'], [{ extraChip: true }, 'EDITORS_TARGET_UNVERIFIED'],
   ]) {
     const stopped = fixture(options);
     const failure = await run(stopped);
@@ -8310,6 +8577,89 @@ test('Office imports accept a protected source path and an exact Drive folder', 
   const saved = { url: folderUrl, originalUrl: docUrl, originalName: 'source.docx' };
   assert.equal(parser('convert-office-file', saved).original.url, docUrl);
   assert.throws(() => parser('convert-office-file', { ...saved, originalUrl: sheetUrl }), /EDITORS_TARGET_INVALID/u);
+});
+
+test('PPTX import waits for the Slides File menu and reconciles a single Save-as from the same folder', async () => {
+  const command = 'import-office-file';
+  const spec = parser(command, { url: folderUrl, file: resolve('Example.pptx') });
+  const sessionId = 'synthetic-import', ready = { state: 'ready', sessionId };
+  const sourceId = 'synthetic_slide_source', outputId = 'synthetic_deck_1234';
+  const deck = id => 'https://docs.google.com/presentation/d/' + id + '/edit';
+  const viewer = id => 'https://drive.google.com/file/d/' + id + '/view';
+  const control = (label, role, x, fields) => ({ label, role, x, y: 1, ...fields });
+  function fixture({ ambiguous, blocked, wrongMime } = {}) {
+    let page, frameId, selected, menuReads = 0, serial = 0;
+    const calls = { uploads: 0, fileMenus: 0, saves: 0, metadata: 0 };
+    // A native deck with this title already exists. The original, prior
+    // copy and possible successor all have valid presentation URLs.
+    const files = [['Example', 'synthetic_old_deck']];
+    const perform = async (operation, args) => {
+      if (operation === 'navigate') {
+        assert.ok([folderUrl, deck(sourceId), viewer(outputId)].includes(args.url));
+        page = args.url;
+        selected = undefined;
+        return ready;
+      }
+      if (operation === 'read-text') {
+        const frame = { ...ready, kind: 'trelio.browser-text/v1', documentReference: page, frameId: frameId = String(++serial),
+          nextControlsOffset: null, scanLimited: false, nextOffset: null, controls: [], text: '' };
+        if (page === folderUrl) {
+          const controls = args.controlView === 'rows'
+            ? files.map(([label], i) => control(label, 'row', i + 10, { rowIndex: i + 1, selected: selected === i }))
+            : [control('List', 'radio', 1, { checked: true }), control('New', 'button', 2),
+              control('File upload', 'menuitem', 3), ...(selected === undefined ? [] : [control('Copy link', 'button', 4)])];
+          return { ...frame, controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)),
+            rowViewport: { top: 0, remaining: 0, rowCount: files.length, busy: false } };
+        }
+        if (page === viewer(outputId)) {
+          if (args.embeddedTextPath) calls.metadata++;
+          return { ...frame, title: 'Example – Google Drive', embeddedTextPath: args.embeddedTextPath,
+            text: 'File details\nType\n' + (wrongMime ? 'PowerPoint' : 'Google Slides') };
+        }
+        if (calls.saves) return { state: 'error', sessionId, reason: 'document_blocked',
+          documentDiagnostic: { stage: blocked ? 'access_denied' : 'browser_error_page' } };
+        // The top-level menu can be visible while the compatibility editor
+        // is still mounting its conversion command.
+        const controls = [control('Файл', 'menuitem', 5)];
+        if (calls.fileMenus && ++menuReads > 2) controls.push(control('Сохранить как презентацию Google', 'menuitem', 6));
+        return { ...frame, controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)) };
+      }
+      assert.equal(args.frameId, frameId);
+      if (operation === 'upload-files-with-receipt') {
+        assert.equal(page, folderUrl);
+        assert.deepEqual(args.files, [spec.file]);
+        calls.uploads++;
+        files.push(['Example.pptx', sourceId]);
+        return { ...ready, kind: 'trelio.browser-upload-receipt/v1', files: [{ sizeBytes: 120, sha256: 'a'.repeat(64) }] };
+      }
+      if (operation === 'capture-copy-link') return { ...ready, kind: 'trelio.browser-copied-reference/v1', url: deck(files[selected][1]) };
+      assert.equal(operation, 'click');
+      if (page === folderUrl) {
+        if (args.x >= 10) selected = args.x - 10;
+        else assert.equal(args.x, 2);
+      } else if (args.x === 5) calls.fileMenus++;
+      else {
+        assert.equal(args.x, 6);
+        calls.saves++;
+        files.push(['Example', outputId]);
+        if (ambiguous) files.push(['Example', 'synthetic_second_output']);
+        return { state: 'error', sessionId, reason: 'response_lost' };
+      }
+      return ready;
+    };
+    return { calls, run: () => executeWorkflow(command, spec, perform) };
+  }
+  const converted = fixture();
+  assert.deepEqual(await converted.run(), {
+    kind: 'presentation', id: outputId, url: deck(outputId), title: 'Example', parentUrl: folderUrl, outcome: 'verified',
+    original: { kind: 'drive-file', id: sourceId, name: 'Example.pptx', url: viewer(sourceId) },
+  });
+  assert.deepEqual(converted.calls, { uploads: 1, fileMenus: 1, saves: 1, metadata: 1 });
+  for (const options of [{ blocked: true }, { ambiguous: true }, { wrongMime: true }]) {
+    const failed = fixture(options);
+    await assert.rejects(failed.run(), { code: 'EDITORS_ACTION_UNKNOWN', stage: 'office_conversion_readback', outcome: 'unknown' });
+    assert.deepEqual(failed.calls, { uploads: 1, fileMenus: 1, saves: 1, metadata: Number(Boolean(options.wrongMime)) });
+  }
 });
 
 test('connector import derives the title and selects the matching native mode or preserves the source', () => {

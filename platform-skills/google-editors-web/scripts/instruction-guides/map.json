@@ -1,5 +1,5 @@
 {
-  "originalSha256": "331c6b1049fffe4556849a372186eb8a034602e181e41ed6d447821b0221cb22",
+  "originalSha256": "396325b16f2b2cc72bf50ce77a023a8b1544fbd5dc82d36292d295196b5616be",
   "sections": [
     {
       "file": "workflow.md",
@@ -9,14 +9,14 @@
     },
     {
       "file": "visual-editing.md",
-      "sha256": "d3f7a2d2a0aef7940dd82cbea123fba9c44c7e6ea7463824d2a7e5b53ca41076",
-      "bytes": 16353,
+      "sha256": "8393ec731bfaf4c7b7a7e10bc0ce8035ac48e50ed91cf54d1513f1ff95da7f6a",
+      "bytes": 16164,
       "relocatedLinks": []
     },
     {
       "file": "drive-deletion.md",
-      "sha256": "bfb9a13df26dcdaa1a80f0ac69b7e464d3d803347267a68cfabdc93c4f8ac1d8",
-      "bytes": 2993,
+      "sha256": "6b9fb98c22b9678bbcf2d138a0febbfc3032ce54f8bb0d3ac0892dd5a6c485c6",
+      "bytes": 5420,
       "relocatedLinks": []
     }
   ]

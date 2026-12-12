@@ -2491,15 +2491,21 @@ export function* exportedPresentationStructure(archive, slide = undefined, view 
   }
 }
 
-// The toolbar clones the anchor's layout. Only a sole explicit blank
-// layout in that slide's master can witness the predefined BLANK request.
+// The main button clones the anchor's layout. Its dropdown can instead
+// select Blank in the same master. Identify the sole blank part for both.
 // Part identities are compared within one archive and never published.
 export function exportedBlankSlideLayouts(archive, expectedCount) {
   const read = openOfficeParts(archive), blankInMaster = new Map();
   const masterPath = /^(?:\.\.\/|\/ppt\/)(slideMasters\/slideMaster[1-9]\d*\.xml)$/u;
   const layoutPath = /^(?:\.\.\/|\/ppt\/)(slideLayouts\/slideLayout[1-9]\d*\.xml)$/u;
-  const noElements = tree => Boolean(tree) && children(tree.inner)
-    .every(node => ['p:nvGrpSpPr', 'p:grpSpPr', 'p:extLst'].includes(node.name));
+  const noElements = (tree, template = false) => Boolean(tree) && children(tree.inner).every(node => {
+    if (['p:nvGrpSpPr', 'p:grpSpPr', 'p:extLst'].includes(node.name)) return true;
+    // Google includes date, footer and slide number slots in its BLANK
+    // template. Never excuse these or any other shapes on the slide itself.
+    if (!template || node.name !== 'p:sp') return false;
+    const marker = placeholderMarker(first(node.inner, 'p:nvSpPr'));
+    return ['dt', 'ftr', 'sldNum'].includes(marker?.attributes.type);
+  });
   function soleBlank(master) {
     if (!blankInMaster.has(master)) {
       const xml = first(read(master), 'p:sldMaster');
@@ -2518,16 +2524,22 @@ export function exportedBlankSlideLayouts(archive, expectedCount) {
         seen.add(part);
         const layout = read(part), root = first(layout, 'p:sldLayout');
         if (!root || presentationRelatedPart(read, part, 'slideMaster', masterPath) !== master) invalid();
-        if (root.attributes.type === 'blank') candidates.push({ part, empty: noElements(slideShapeTree(layout, 'p:sldLayout')) });
+        if (root.attributes.type === 'blank') candidates.push({ part,
+          name: first(root.inner, 'p:cSld')?.attributes.name,
+          empty: noElements(slideShapeTree(layout, 'p:sldLayout'), true) });
       }
-      blankInMaster.set(master, candidates.length === 1 && candidates[0].empty ? candidates[0].part : null);
+      blankInMaster.set(master, candidates.length === 1 && candidates[0].empty ? { ...candidates[0], members: seen } : null);
     }
     return blankInMaster.get(master);
   }
   return completePresentationParts(read, expectedCount).map(({ file }) => {
     const layout = slideLayoutPart(read, file);
     const master = layout && presentationRelatedPart(read, layout, 'slideMaster', masterPath);
-    return master && soleBlank(master) === layout
-      ? { layout, empty: noElements(slideShapeTree(read(file), 'p:sld')) } : null;
+    const blank = master && soleBlank(master);
+    if (!blank?.members.has(layout)) return null;
+    if (layout === blank.part) return { layout, empty: noElements(slideShapeTree(read(file), 'p:sld')) };
+    // The dropdown presents the name, not the OOXML type. Only the known
+    // Google layout name can be tied to the exact visible Blank command.
+    return blank.name === 'BLANK' ? { layout: blank.part, picker: true, empty: false } : null;
   });
 }
