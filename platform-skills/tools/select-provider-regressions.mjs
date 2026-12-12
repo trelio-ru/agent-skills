@@ -213,7 +213,7 @@ const parseArguments = (argumentsList) => {
   return options;
 };
 
-const readChangedFiles = (base, head) => {
+export const readChangedFiles = (base, head) => {
   const result = spawnSync(
     "git",
     // Both sides of a rename matter: moving a runtime file into a text
@@ -237,13 +237,19 @@ const readRemovedProviderIds = (files, head) => {
     ["ls-tree", "--name-only", "-z", `${head}:platform-skills`],
     { encoding: "utf8", windowsHide: true },
   );
-  if (result.error || result.status !== 0) {
+  if (result.error || result.status !== 0 || result.stderr || (result.stdout && !result.stdout.endsWith("\0"))) {
     throw new Error("Unable to verify provider directories in the pull-request head.");
   }
   const retained = new Set(result.stdout.split("\0").filter(Boolean));
   return [...new Set(files.map(providerFromPath).filter(Boolean))]
     .filter((providerId) => providerId !== "tools" && !retained.has(providerId));
 };
+
+// GitHub Actions and the integration queue must require the same suites for
+// the same commit, including shared checks when a provider disappears entirely.
+export const selectProviderRegressionsAtHead = (files, head) => selectProviderRegressions(files, {
+  removedProviderIds: readRemovedProviderIds(files, head),
+});
 
 const appendGithubOutputs = (outputPath, selection) => {
   // Every value is one-line JSON or a scalar, so GitHub cannot reinterpret a
@@ -274,9 +280,7 @@ const appendGithubOutputs = (outputPath, selection) => {
 export const main = (argumentsList = process.argv.slice(2)) => {
   const options = parseArguments(argumentsList);
   const files = readChangedFiles(options.base, options.head);
-  const selection = selectProviderRegressions(files, {
-    removedProviderIds: readRemovedProviderIds(files, options.head),
-  });
+  const selection = selectProviderRegressionsAtHead(files, options.head);
   if (options.githubOutput) appendGithubOutputs(options.githubOutput, selection);
   process.stdout.write(`${JSON.stringify(selection, null, 2)}\n`);
 };

@@ -1,12 +1,8 @@
 import {verifyHosted} from '@trelio/git-coordinator/hosted-ci';
-import {read} from '@trelio/git-coordinator/coordinator';
-import {selectProviderRegressions} from '../platform-skills/tools/select-provider-regressions.mjs';
+import {readChangedFiles, selectProviderRegressionsAtHead} from '../platform-skills/tools/select-provider-regressions.mjs';
 const [mode, sha] = process.argv.slice(2);
 if (mode !== '--prepare' || !/^[a-f0-9]{40}$/u.test(sha ?? '')) throw Error('Use --prepare SHA');
-// Match the hosted selector: a rename changes both the source and destination.
-const raw = read('git', ['diff', '--name-only', '--no-renames', '-z', 'refs/remotes/origin/main...' + sha], process.cwd());
-if (raw && !raw.endsWith('\0')) throw Error('Incomplete source path inventory');
-const files = raw ? raw.slice(0, -1).split('\0') : [];
+const files = readChangedFiles('refs/remotes/origin/main', sha);
 const requirements = [
   {file: 'git-coordination.yml', jobs: ['Git coordination']},
   {file: "public-source.yml", jobs: ["public-source"]},
@@ -30,7 +26,7 @@ for (const [provider, [file, name]] of Object.entries(dedicated)) {
 const general = files.some(value => value === '.github/workflows/platform-skill-runtimes.yml'
   || value.startsWith('platform-skills/') && !Object.keys(dedicated).some(id => value.startsWith(`platform-skills/${id}/`)));
 if (general) {
-  const selected = selectProviderRegressions(files);
+  const selected = selectProviderRegressionsAtHead(files, sha);
   const jobs = ['Select changed provider regressions'];
   if (selected.runPackageTool) jobs.push('Package builder regressions');
   if (selected.runSourceTests) jobs.push("Public provider source regressions");

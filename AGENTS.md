@@ -2046,6 +2046,8 @@ signed Chromium Trelio и отдельное подключение Яндекс
 `npm run git:integrate -- --tag <tag>`. Старые wrappers/boolean не дают admission.
 После checkout установить pinned maintainer dependency через `npm ci --ignore-scripts`.
 Контракт, recovery и границы общего кода – [git-coordination](docs/git-coordination.md).
+Очередь и GitHub Actions используют общий [выбор CI-проверок](docs/github-actions-execution.md#выбор-provider-проверок),
+включая проверку полного удаления навыка по дереву точного коммита.
 Временный отказ GitHub GET и точный TCP dial timeout до HTTP-ответа обрабатывает
 общий hosted verifier в том же тикете. Новый проход заново проверяет весь attempt.
 При HTTP 502 на странице заданий verifier дочитывает с того же места
