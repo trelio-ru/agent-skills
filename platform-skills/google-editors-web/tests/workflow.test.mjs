@@ -2884,6 +2884,82 @@ async function materializeFetchFixture(t, { driveScratch = true, nativeScratch =
   return { directory, host, run };
 }
 
+test('materialized fetch reads the original Word main body from a Drive viewer or Office editing mode', async t => {
+  const { directory, host, run } = await materializeFetchFixture(t);
+  const id = 'synthetic_word_original', viewer = 'https://drive.google.com/file/d/' + id + '/view';
+  const office = 'https://docs.google.com/document/d/' + id + '/edit';
+  const key = 'resourcekey=0-synthetic';
+  const open = 'https://drive.google.com/open?id=' + id + '&' + key;
+  const input = { url: viewer + '?' + key };
+  const wordMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const mainType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml';
+  const docx = (body, type = mainType) => fixtureArchive({
+    '_rels/.rels': '<Relationships><Relationship Id="main" Type="urn:synthetic/officeDocument" Target="word/document.xml"/></Relationships>',
+    '[Content_Types].xml': '<Types><Override PartName="/word/document.xml" ContentType="' + type + '"/></Types>',
+    'word/document.xml': '<w:document><w:body>' + body + '</w:body></w:document>',
+    'word/header1.xml': '<w:hdr><w:p><w:r><w:t>Header outside body</w:t></w:r></w:p></w:hdr>',
+  });
+  const paragraph = text => '<w:p><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+  const table = cells => '<w:tbl><w:tr>' + cells.map(cell => '<w:tc>' + cell + '</w:tc>').join('') + '</w:tr></w:tbl>';
+  const longRun = 'a'.repeat(1499) + '🌍end';
+  const body = '<w:p><w:r><w:t>one</w:t></w:r><w:r><w:tab/><w:t>&amp;</w:t><w:br/><w:t>two</w:t></w:r></w:p>'
+    + '<w:p/>' + table([paragraph('before') + table([paragraph('nested')]) + paragraph('after'), paragraph('right')])
+    + paragraph(longRun);
+  const text = 'one\t&\ntwo\n\nbefore\nnested\nafter\tright\n' + longRun;
+  const filePath = join(directory, 'office.download');
+  let bytes = docx(body), mimeType = wordMime, redirected = false, foreignAfterDownload = false;
+  let page, menu, serial = 0, downloads = 0, sent, navigations = [];
+  host.useFixture(async ({ operation, args }) => {
+    if (operation === 'navigate') {
+      navigations.push(args.url);
+      page = args.url === open && redirected ? office : viewer;
+      menu = false;
+      sent = false;
+    } else if (operation === 'click') {
+      assert.equal(page, office);
+      assert.equal(args.x, 1, 'only the File menu may be clicked in the Office editor');
+      menu = true;
+    } else if (operation === 'download-attachment') {
+      assert.equal(page, viewer);
+      assert.equal(args.temporaryMimeType, null);
+      downloads++;
+      sent = true;
+      await writeFile(filePath, bytes, { mode: 0o600 });
+      return { kind: 'trelio.browser-file/v1', state: 'ready', sessionId: 'original', filePath, mimeType,
+        sizeBytes: bytes.length, expiresAt: Date.now() + 60_000, sha256: createHash('sha256').update(bytes).digest('hex') };
+    } else assert.equal(operation, 'read-text');
+    const controls = page === office
+      ? [{ role: 'menuitem', label: menu ? 'Save as Google Docs' : 'File', x: menu ? 2 : 1, y: 1 }]
+      : [{ role: 'button', label: 'Download', x: 3, y: 1 }];
+    return { kind: 'trelio.browser-text/v1', state: 'ready', sessionId: 'original', frameId: String(++serial),
+      documentReference: sent && foreignAfterDownload ? viewer.replace(id, 'synthetic_other_file') : page ?? viewer,
+      title: page === office ? 'Report – Google Docs' : 'Report.DOCX – Google Drive',
+      controls: controls.filter(item => !args.controlQuery || item.label.includes(args.controlQuery)), nextControlsOffset: null, scanLimited: false };
+  });
+  for (const [mode, mime] of [[false, wordMime], [true, 'application/octet-stream']]) {
+    redirected = mode;
+    mimeType = mime;
+    navigations = [];
+    assert.deepEqual(await run(input), { state: 'ready', schemaVersion: 1, representation: 'docx_main_body_text', text, id, url: viewer });
+    assert.deepEqual(navigations, mode ? [open, input.url] : [open]);
+  }
+  assert.equal(downloads, 2);
+  redirected = false;
+  for (const [archive, mime, code] of [
+    [docx(paragraph('x'.repeat(14_000))), wordMime, 'EDITORS_RESULT_TOO_LARGE'],
+    [docx(paragraph('partial') + '<w:altChunk r:id="embedded"/>'), wordMime, 'EDITORS_UI_UNSUPPORTED'],
+    [docx(body, mainType + '.wrong'), wordMime, 'EDITORS_EXPORT_UNVERIFIED'],
+    [Buffer.from('plain text'), 'application/octet-stream', 'EDITORS_EXPORT_UNVERIFIED'],
+    [docx(body), 'application/pdf', 'EDITORS_UI_UNSUPPORTED'],
+  ]) {
+    bytes = archive;
+    mimeType = mime;
+    assert.equal((await run(input)).code, code);
+  }
+  foreignAfterDownload = true;
+  assert.equal((await run(input)).code, 'EDITORS_TARGET_UNVERIFIED');
+});
+
 test('materialized fetch routes only verified editor text and returns untampered file receipts', async t => {
   const { directory, host, run } = await materializeFetchFixture(t, { nativeScratch: false });
   const native = { download_raw_file: true, include_base64: false, raw_export_mime_type: 'text/plain' };
@@ -2907,7 +2983,7 @@ test('materialized fetch routes only verified editor text and returns untampered
   assert.equal(browserCalls, 0);
 
   let internalDocText = true;
-  const doc = await docsFixture(t, { tabbedTextExport: true, neighbor: 'Other tab', internalText: () => internalDocText });
+  const doc = await docsFixture(t, { title: 'Native.docx', tabbedTextExport: true, neighbor: 'Other tab', internalText: () => internalDocText });
   host.useFixture(({ operation, args, externalNavigation }) => {
     assert.equal(externalNavigation, false);
     return doc.perform(operation, args);

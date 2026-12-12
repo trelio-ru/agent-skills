@@ -2,7 +2,7 @@ import { MAX_RETURNED_CELLS, MAX_TEXT_EXPORT_BYTES, lettersForColumn, parseRange
   wholeSheetValueRange } from './editor-data.mjs';
 import { lastExportedSheetRow, selectExportedFormulas, selectExportedHeadings, selectExportedSlideText } from './office-export.mjs';
 import { exportedDocumentFootnotes, exportedDocumentHeadersFooters, exportedDocumentParagraphStyleReader, exportedDocumentSections,
-  exportedDocumentStructure, exportedDocumentTextRuns,
+  exportedDocumentStructure, exportedDocumentTextRuns, originalDocxBodyText,
   exportedDocumentParagraphPrefix, exportedParagraphMarkStyle, exportedPlainDocumentLayout, exportedPlainDocumentParagraphs, exportedPresentationPageSize,
   exportedPresentationSlideCount, exportedPresentationStructure,
   exportedBlankSlideLayouts, exportedDefaultInsertionLayout, exportedSlideCopyEvidenceInOrder, exportedPresentationPages,
@@ -6122,11 +6122,15 @@ async function editDocumentPositions(editor, operations) {
   return { outcome: 'verified', ...documentTabEvidence(editor), batch: report, verification: 'fresh_text_and_docx_layout' };
 }
 
-async function openDownloadControl(editor, format) {
-  const file = await editor.menuControl('file', () => editor.localized(UI.file, 'menuitem', true));
-  if (!file.item) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
-  await editor.click(file);
-  const russian = file.item.label === UI.file[1];
+async function openDownloadControl(editor, format, openedFileMenuLabel) {
+  let fileLabel = openedFileMenuLabel;
+  if (!fileLabel) {
+    const file = await editor.menuControl('file', () => editor.localized(UI.file, 'menuitem', true));
+    if (!file.item) throw new EditorFailure('EDITORS_EXPORT_UNAVAILABLE', editor.stage);
+    await editor.click(file);
+    fileLabel = file.item.label;
+  }
+  const russian = fileLabel === UI.file[1];
   const downloadLabel = UI.download[Number(russian)];
   const legacyDownload = () => editor.control(downloadMenu, 'menuitem', downloadLabel, undefined, true);
   const menu = await editor.menuControl('download', legacyDownload);
@@ -6250,8 +6254,8 @@ async function docsExportConfirmation(editor, requested) {
 }
 
 async function download(editor, format,
-  { inlineCsv = false, consumeInternally = false, documentTabScope = 'current', pngThumbnail, svgThumbnail } = {}) {
-  const control = await openDownloadControl(editor, format);
+  { inlineCsv = false, consumeInternally = false, documentTabScope = 'current', pngThumbnail, svgThumbnail, openedFileMenuLabel } = {}) {
+  const control = await openDownloadControl(editor, format, openedFileMenuLabel);
   const source = editor.url;
   const slidesTxt = format === 'txt' && editor.spec.kind === 'presentation';
   // Slides can send its native TXT export as an opaque attachment. Use the
@@ -7688,10 +7692,10 @@ function verifyExportedPlainText(bytes) {
   }
 }
 
-async function exportDocumentText(editor, documentTabScope = 'current') {
+async function exportDocumentText(editor, documentTabScope = 'current', openedFileMenuLabel) {
   // Internal verification consumes the TXT immediately. On hosts that
   // support launch-local receipts it can proceed with the ordinary cache full.
-  const receipt = await download(editor, 'txt', { consumeInternally: true, documentTabScope });
+  const receipt = await download(editor, 'txt', { consumeInternally: true, documentTabScope, openedFileMenuLabel });
   return readTextExport(receipt, 'text/plain', editor.sessionId);
 }
 
@@ -8945,14 +8949,17 @@ function requireDriveFileReceipt(result, stage) {
   throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', preload ? 'drive_download_preload' : stage);
 }
 
-async function downloadDriveOriginal(editor, temporaryOriginal = false) {
+function originalTextFormat(frame) {
+  const name = visibleEditorTitle(frame.title, 'drive-file');
+  // An opaque receipt may represent either format. Use the complete title
+  // of the exact Drive viewer, never the temporary or suggested filename.
+  return name !== frame.title && /\.(txt|docx)$/iu.exec(name)?.[1]?.toLowerCase();
+}
+
+async function downloadDriveOriginal(editor, temporaryOriginal = false, textFormat) {
   editor.stage = 'drive_original_download';
-  const visibleTxt = frame => {
-    if (!editor.spec.readOriginalText) return;
-    const name = visibleEditorTitle(frame.title, 'drive-file');
-    // The verified viewer's full title is the name evidence. Do not select
-    // the text reader from a suggested filename on the attachment response.
-    if (name === frame.title || !/\.txt$/iu.test(name)) {
+  const checkFormat = frame => {
+    if (textFormat && originalTextFormat(frame) !== textFormat) {
       throw new EditorFailure('EDITORS_UI_UNSUPPORTED', 'drive_original_text');
     }
   };
@@ -8968,7 +8975,7 @@ async function downloadDriveOriginal(editor, temporaryOriginal = false) {
           throw new EditorFailure('EDITORS_UI_UNSUPPORTED', editor.stage);
         }
         if (buttons.length) {
-          visibleTxt(frame);
+          checkFormat(frame);
           return editor.perform('download-attachment', {
             frameId: frame.frameId, x: buttons[0].x, y: buttons[0].y,
             // The viewer can use the same signed preparation step as the
@@ -8996,25 +9003,32 @@ async function downloadDriveOriginal(editor, temporaryOriginal = false) {
   requireDriveFileReceipt(result, editor.stage);
   // A file receipt contains bytes from the same browser session. Its source
   // page must still identify the exact Drive file after the native transfer.
-  visibleTxt(await editor.observe());
+  checkFormat(await editor.observe());
   return result;
 }
 
-async function readDriveOriginalText(editor, receipt) {
+async function readDriveOriginalText(editor, opened, expectedFormat) {
   const stage = 'drive_original_text';
-  // Drive can label a verified .txt download as opaque. Bound and verify the
-  // whole receipt before strict UTF-8 decoding, then return only text.
-  if (!['text/plain', 'application/octet-stream'].includes(receipt.mimeType)) {
+  const format = originalTextFormat(opened);
+  if (!format || expectedFormat && expectedFormat !== format) throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
+  const receipt = await downloadDriveOriginal(editor, true, format);
+  const mimeType = format === 'docx' ? downloadFormats.docx.mime : 'text/plain';
+  if (receipt.mimeType !== mimeType && receipt.mimeType !== 'application/octet-stream') {
     throw new EditorFailure('EDITORS_UI_UNSUPPORTED', stage);
   }
   let text;
-  try { text = await readTextExport(receipt, receipt.mimeType, editor.sessionId); }
-  catch { throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage); }
+  try {
+    text = format === 'docx'
+      ? originalDocxBodyText(await readExportBytes(receipt, receipt.mimeType, editor.sessionId, 20 * 1024 * 1024))
+      : await readTextExport(receipt, receipt.mimeType, editor.sessionId);
+  } catch (error) {
+    throw new EditorFailure(error.message === 'EDITORS_UI_UNSUPPORTED' ? error.message : 'EDITORS_EXPORT_UNVERIFIED', stage);
+  }
   if (text.includes('\0')) throw new EditorFailure('EDITORS_EXPORT_UNVERIFIED', stage);
   // The fetch input has no character cursor. A partial text response would
   // look complete to a caller that has no way to request the remaining bytes.
   if (Buffer.byteLength(JSON.stringify(text)) > 14_000) throw new EditorFailure('EDITORS_RESULT_TOO_LARGE', stage);
-  return { text, representation: 'drive_original_text', id: editor.spec.id, url: editor.url };
+  return { text, representation: format === 'docx' ? 'docx_main_body_text' : 'drive_original_text', id: editor.spec.id, url: editor.url };
 }
 
 // 28 KiB encodes as 38,232 ASCII bytes and leaves room for the result fields
@@ -11743,9 +11757,9 @@ async function readOfficeStructure(name, editor, spec, opened) {
     ...pageExport(result, spec.offset) };
 }
 
-async function readConnectorDocumentText(editor, spec) {
+async function readConnectorDocumentText(editor, spec, openedFileMenuLabel) {
   const { documentTabScope, offset = 0, limit = Infinity } = spec;
-  const text = await exportDocumentText(editor, documentTabScope);
+  const text = await exportDocumentText(editor, documentTabScope, openedFileMenuLabel);
   const evidence = documentTabEvidence(editor, documentTabScope);
   const page = { ...evidence, offsetUnit: 'unicode_code_point' };
   if (documentTabScope === 'current') {
@@ -11909,7 +11923,9 @@ async function readDriveSearchText(source, url, ordinaryFile) {
   file.stage = 'document_navigation';
   const opened = file.verifyTitle(await file.reopen());
   if (ordinaryFile) {
-    return readDriveOriginalText(file, await downloadDriveOriginal(file, true));
+    // Search hydration selected this row as a TXT file; a rename after the
+    // listing must not silently switch it to the DOCX reader.
+    return readDriveOriginalText(file, opened, 'txt');
   }
   file.stage = 'document_read';
   return readDirectDocument(operation, file, spec, false, opened);
@@ -11944,7 +11960,29 @@ async function readDriveViewerText(editor, current, internalDriveText) {
     // Text fetch consumes a temporary original. Never leave a retained
     // attachment when the host cannot supply an owner-bound receipt.
     if (!internalDriveText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'drive_original_text');
-    return readDriveOriginalText(file, await downloadDriveOriginal(file, true));
+    return readDriveOriginalText(file, verified);
+  }
+  if (link.kind === 'document') {
+    // Drive opens Office originals and native Docs on the same editor URL.
+    // The existing conversion command identifies the Office editor even when
+    // the title omits the extension. Never invoke it or treat a native Google
+    // Doc named *.docx as a downloaded Word file.
+    const fileMenu = await file.menuControl('file', () => file.localized(UI.file, 'menuitem', true));
+    if (fileMenu.item) {
+      await file.click(fileMenu);
+      const conversion = await file.localized(officeImport.docx.convert, 'menuitem', true);
+      if (conversion.item) {
+        if (!internalDriveText) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED', 'drive_original_text');
+        // The user supplied a Drive file link. Its exact viewer, including
+        // the original resource key, downloads the stored bytes in this session.
+        const viewer = new Editor(editor.perform, editor.spec, editor.platform, true);
+        viewer.pinSession(conversion.frame);
+        return readDriveOriginalText(viewer, await viewer.reopen(), 'docx');
+      }
+      // The native Docs reader starts at File → Download. Continue from the
+      // open menu and let it observe a fresh Download control on the same ID.
+      return readConnectorDocumentText(file, spec, fileMenu.item.label);
+    }
   }
   return readDirectDocument(operation, file, spec, false, verified);
 }

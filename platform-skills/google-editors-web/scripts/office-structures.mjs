@@ -1607,6 +1607,43 @@ export function* exportedDocumentTextRuns(archive) {
   yield* wordBlockTextRuns(documentBody(read), readLink);
 }
 
+/** Project the stored Word main body. Paragraphs, nested table rows and cells
+ * keep their document order. Run boundaries affect styling, not the text. */
+export function originalDocxBodyText(archive) {
+  const read = openOfficeParts(archive);
+  const main = relationshipRecords(read, '_rels/.rels').filter(link => link.attributes.Type?.endsWith('/officeDocument'));
+  if (main.length !== 1 || main[0].attributes.TargetMode === 'External') invalid();
+  const part = main[0].attributes.Target?.replace(/^\//u, '');
+  const types = first(read('[Content_Types].xml'), 'Types');
+  const contentType = types && nodes(types.inner, 'Override').find(node => node.attributes.PartName === '/' + part);
+  if (contentType?.attributes.ContentType !== 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml') invalid();
+  const document = first(read(part), 'w:document');
+  const body = document && first(document.inner, 'w:body');
+  if (!body) invalid();
+  function blocks(fragment) {
+    const text = [];
+    for (const block of wordContentChildren(fragment)) {
+      // An altChunk may contain an entire imported HTML/RTF document. Skipping
+      // it would silently return a partial main body. Never open its relationship.
+      if (block.name === 'w:altChunk') throw Error('EDITORS_UI_UNSUPPORTED');
+      if (block.name === 'w:p') {
+        // A hyperlink contributes its printed label. Reading the body needs
+        // no access to the link target or the run's formatting metadata.
+        text.push([...wordParagraphRuns(block.inner, () => undefined)].map(run => run.text).join(''));
+      } else if (block.name === 'w:tbl') {
+        for (const row of wordContentChildren(block.inner)) {
+          if (row.name !== 'w:tr') continue;
+          const cells = [];
+          for (const cell of wordContentChildren(row.inner)) if (cell.name === 'w:tc') cells.push(blocks(cell.inner));
+          text.push(cells.join('\t'));
+        }
+      }
+    }
+    return text.join('\n');
+  }
+  return blocks(body.inner);
+}
+
 function footnoteId(attributes) {
   const value = attributes['w:id'];
   const id = Number(value);
