@@ -22,6 +22,7 @@ const SKILL_ID = "telegram-web";
 const TELEGRAM_WEB_URL = "https://web.telegram.org/k/";
 const TELEGRAM_WEB_ORIGIN = new URL(TELEGRAM_WEB_URL).origin;
 let browserSessionRuntimePromise = null;
+let browserProfileFailure;
 let executionDirectory = null;
 const browserSessionRuntime = async () => {
   const moduleUrl = String(process.env.TRELIO_BROWSER_SESSION_MODULE_URL || "");
@@ -34,6 +35,7 @@ const browserSessionRuntime = async () => {
     throw new Error('parallel_sessions_host_required');
   }
   executionDirectory = runtime.browserExecutionDirectory || (directory => directory);
+  browserProfileFailure = runtime.browserProfileFailure;
   return runtime;
 };
 // HTTP status is checked before DOM/login classification. The shared host
@@ -215,6 +217,10 @@ const environmentValue = (environment, name) => {
 };
 
 const runtimeErrorPayload = (error) => {
+  // The host alone recognizes its own failures and supplies the public pair.
+  // Never infer that pair from a page, a Playwright message or an arbitrary code.
+  const failure = browserProfileFailure?.(error);
+  if (failure) return { ok: false, code: failure.code, error: failure.message };
   const payload = { ok: false, error: error instanceof Error ? error.message : String(error) };
   if (error instanceof TelegramWebRuntimeError) {
     payload.code = error.code;
@@ -638,8 +644,82 @@ const readAssistSession = (options) => {
       return null;
     }
   }
-  return record;
+  const terminalFile = path.join(liveConnectionRoot(options), "state", "assist-snapshots",
+    record.sessionId, "terminal.json");
+  if (!fs.existsSync(terminalFile)) return record;
+  const terminalStat = fs.lstatSync(terminalFile);
+  if (!terminalStat.isFile() || terminalStat.isSymbolicLink() || terminalStat.size > 16_384) {
+    throw new TelegramWebRuntimeError("TELEGRAM_ASSIST_SESSION_INVALID", "The exact Telegram Web worker outcome is invalid.");
+  }
+  ensurePrivateFile(terminalFile);
+  let terminal;
+  try {
+    terminal = JSON.parse(fs.readFileSync(terminalFile, "utf8"));
+  } catch {
+    // JSON parse diagnostics can quote bytes from corrupt private state.
+    throw new TelegramWebRuntimeError("TELEGRAM_ASSIST_SESSION_INVALID", "The exact Telegram Web worker outcome is invalid.");
+  }
+  const terminalKeys = new Set(["schemaVersion", "sessionId", "pid", "phase", "error", "message"]);
+  if (!terminal || typeof terminal !== "object" || Array.isArray(terminal)
+    || Object.keys(terminal).some((key) => !terminalKeys.has(key))
+    || terminal.schemaVersion !== 1 || terminal.sessionId !== record.sessionId
+    || terminal.pid !== record.pid || !["closed", "failed"].includes(terminal.phase)
+    || (terminal.error !== undefined && typeof terminal.error !== "string")
+    || (terminal.message !== undefined && typeof terminal.message !== "string")) {
+    throw new TelegramWebRuntimeError("TELEGRAM_ASSIST_SESSION_INVALID", "The exact Telegram Web worker outcome is invalid.");
+  }
+  return { ...record, ...terminal, port: null, token: null };
 };
+
+const writeAssistTerminalState = (options, sessionId, fields) => {
+  const current = readAssistSession(options);
+  // A timed-out worker can finish after a newer start has acquired the same
+  // namespace. Keep its outcome in its own UUID directory: even a retirement
+  // racing this write cannot overwrite the new session's shared record.
+  if (!current || current.sessionId !== sessionId || current.pid !== process.pid) return false;
+  const file = path.join(liveConnectionRoot(options), "state", "assist-snapshots", sessionId, "terminal.json");
+  writePrivateJson(file, { schemaVersion: 1, sessionId, pid: process.pid, ...fields });
+  return true;
+};
+
+// A terminal receipt outlives the loopback socket and PID. Report its
+// public failure on exact reads without replaying the browser operation.
+const throwIfAssistFailed = (record) => {
+  if (record.phase !== "failed") return;
+  throw new TelegramWebRuntimeError(
+    record.error || "TELEGRAM_ASSIST_WORKER_FAILED",
+    record.message || "The Telegram Web assisted-browser worker failed. Check the live result before retrying.",
+  );
+};
+
+const waitForAssistShutdown = async (record, {
+  readRecord,
+  isAlive = processIsAlive,
+  now = Date.now,
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  timeoutMs = 20_000,
+}) => {
+  const deadline = now() + timeoutMs;
+  while (true) {
+    // Sample the PID before reading the receipt: a worker may publish a
+    // failure and exit between those two checks. A dead PID alone cannot
+    // prove that the browser was saved, nor can another session's receipt.
+    const alive = isAlive(record.pid);
+    const current = readRecord();
+    if (current?.sessionId !== record.sessionId || current.pid !== record.pid) return false;
+    throwIfAssistFailed(current);
+    if (current.phase === "closed") return true;
+    if (!alive || now() >= deadline) return false;
+    await wait(100);
+  }
+};
+
+const closeAssistControlServer = (server) => new Promise((resolve, reject) => {
+  // Only the private control listener is retired here. An unfinished HTTP
+  // client must not hold up the browser flush until Node's header timeout.
+  server.close((error) => error ? reject(error) : resolve());
+  server.closeAllConnections();
+});
 
 const publicAssistStatus = (record, extra = {}) => ({
   sessionId: record.sessionId,
@@ -2798,6 +2878,10 @@ const removeAssistSessionIfExact = (options, sessionId) => {
 const activeAssistSession = async (options) => {
   const record = readAssistSession(options);
   if (!record) return null;
+  if (record.phase === "closed" || record.phase === "failed") {
+    removeAssistSessionIfExact(options, record.sessionId);
+    return null;
+  }
   if (record.expiresAt <= Date.now()) {
     removeAssistSessionIfExact(options, record.sessionId);
     return null;
@@ -2923,12 +3007,7 @@ const startAssistSession = async (options) => withAssistStartLock(options, async
         "The Telegram Web assisted-browser worker did not retain its exact session record.",
       );
     }
-    if (record.phase === "failed") {
-      throw new TelegramWebRuntimeError(
-        record.error || "TELEGRAM_ASSIST_WORKER_START_FAILED",
-        record.message || "The Telegram Web assisted-browser worker failed before becoming ready.",
-      );
-    }
+    throwIfAssistFailed(record);
     if (record.phase === "ready") {
       const status = await requestAssistControl(record, "status");
       return { ...status, reused: false };
@@ -2949,7 +3028,7 @@ const startAssistSession = async (options) => withAssistStartLock(options, async
   );
 });
 
-const statusAssistSession = async (options) => {
+const readRequestedAssistSession = (options) => {
   const record = readAssistSession(options);
   if (!record || record.sessionId !== options.assistSession) {
     throw new TelegramWebRuntimeError(
@@ -2957,17 +3036,18 @@ const statusAssistSession = async (options) => {
       "The exact Telegram Web assisted-browser session is not active.",
     );
   }
+  throwIfAssistFailed(record);
+  return record;
+};
+
+const statusAssistSession = async (options) => {
+  const record = readRequestedAssistSession(options);
+  if (record.phase === "closed") return { ok: true, ...publicAssistStatus(record), closed: true };
   return requestAssistControl(record, "status");
 };
 
 const interactWithAssistSession = async (options) => {
-  const record = readAssistSession(options);
-  if (!record || record.sessionId !== options.assistSession) {
-    throw new TelegramWebRuntimeError(
-      "TELEGRAM_ASSIST_SESSION_NOT_FOUND",
-      "The exact Telegram Web assisted-browser session is not active.",
-    );
-  }
+  const record = readRequestedAssistSession(options);
   const command = options.command.slice("assist-".length);
   const fields = command === "snapshot" ? {}
     : ["click", "contextmenu"].includes(command) ? { snapshotId: options.assistSnapshot, ref: options.assistRef }
@@ -2982,22 +3062,12 @@ const interactWithAssistSession = async (options) => {
 };
 
 const stopAssistSession = async (options) => {
-  const record = readAssistSession(options);
-  if (!record || record.sessionId !== options.assistSession) {
-    throw new TelegramWebRuntimeError(
-      "TELEGRAM_ASSIST_SESSION_NOT_FOUND",
-      "The exact Telegram Web assisted-browser session is not active.",
-    );
-  }
-  const status = await requestAssistControl(record, "stop");
-  // Chrome may need longer than the loopback acknowledgement to flush its
-  // persistent profile and close the worker. Keep the same bounded teardown
-  // window as MAX so a normal close is not misreported as a stuck session.
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline && processIsAlive(record.pid)) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  if (processIsAlive(record.pid)) {
+  const record = readRequestedAssistSession(options);
+  const status = record.phase === "closed"
+    ? { ok: true, ...publicAssistStatus(record) }
+    : await requestAssistControl(record, "stop");
+  const closed = await waitForAssistShutdown(record, { readRecord: () => readAssistSession(options) });
+  if (!closed) {
     throw new TelegramWebRuntimeError(
       "TELEGRAM_ASSIST_STOP_UNCONFIRMED",
       "The Telegram Web assisted-browser worker accepted stop but its shutdown is not yet confirmed.",
@@ -3244,8 +3314,9 @@ const runAssistWorker = async () => {
       const pendingTransfers = new Set();
       let interactionFailure = null;
       let stopSession;
+      let closing = false;
       const stopped = new Promise((resolve) => {
-        stopSession = resolve;
+        stopSession = (reason) => { closing = true; resolve(reason); };
       });
       page.context().on("page", (candidate) => {
         if (candidate === page) return;
@@ -3517,6 +3588,9 @@ const runAssistWorker = async () => {
           }
           const packet = await readBoundedAssistBody(request);
           validateAssistControlPacket(packet, config.sessionId);
+          if (closing) {
+            throw new TelegramWebRuntimeError("TELEGRAM_ASSIST_SESSION_CLOSING", "The exact Telegram Web session is closing.");
+          }
           if (packet.command === "status") {
             send(200, await status());
             return;
@@ -3541,8 +3615,15 @@ const runAssistWorker = async () => {
               "The exact authorized file transfer is still in progress. Check status before stopping the session.",
             );
           }
-          send(200, await status("closing"));
-          stopSession("requested");
+          // Reject new interactions before the awaited status read. Retire
+          // the listener once the acknowledgement is flushed or its caller
+          // disconnects. The stop promise settles only once even if both fire.
+          closing = true;
+          const acknowledgement = await status("closing");
+          response.once("finish", () => stopSession("requested"));
+          response.once("close", () => stopSession("requested"));
+          if (response.destroyed) stopSession("requested");
+          else send(200, acknowledgement);
         } catch (error) {
           send(403, runtimeErrorPayload(error));
         }
@@ -3572,7 +3653,7 @@ const runAssistWorker = async () => {
       } finally {
         clearTimeout(timer);
         if (pendingTransfers.size > 0) await Promise.allSettled([...pendingTransfers]);
-        await new Promise((resolve) => server.close(resolve));
+        await closeAssistControlServer(server);
         fs.rmSync(path.join(liveConnectionRoot(options), 'state', 'assist-snapshots', config.sessionId),
           { recursive: true, force: true });
       }
@@ -3591,25 +3672,18 @@ const runAssistWorker = async () => {
     publicFailure = runtimeErrorPayload(error);
   } finally {
     if (publicFailure) {
-      writePrivateJson(file, {
-        companyBinding: options.account?.companyBinding ?? null,
-        schemaVersion: 1,
-        sessionId: config.sessionId,
+      writeAssistTerminalState(options, config.sessionId, {
         phase: "failed",
-        fallbackFor: config.fallbackFor,
-        interactionMode: config.interactionMode,
-        mutationAuthorized: config.mutationAuthorized,
-        authorizationHash: config.authorizationHash,
-        expiresAt: config.expiresAt,
-        pid: process.pid,
-        port: null,
-        token: null,
-        appName: assistAppName(options.chromeExecutable),
         error: publicFailure.code || "TELEGRAM_ASSIST_WORKER_FAILED",
-        message: publicFailure.error,
+        // Raw driver errors can quote page text. Only a classified public
+        // failure may transport its message to a later control invocation.
+        message: publicFailure.code ? publicFailure.error : undefined,
       });
     } else {
-      removeAssistSessionIfExact(options, config.sessionId);
+      // withBrowser has completed its own finally, including Chrome closure
+      // and lock release. Preserve that exact evidence for the stop caller;
+      // it retires the receipt, or the next start retires it.
+      writeAssistTerminalState(options, config.sessionId, { phase: "closed" });
     }
   }
 };
@@ -4427,6 +4501,9 @@ export {
   installTelegramAssistGate,
   prepareAssistAuthorization,
   requestAssistControl,
+  closeAssistControlServer,
+  stopAssistSession,
+  writeAssistTerminalState,
   readAssistSession,
   validateAssistControlPacket,
   assertSendAllowed,

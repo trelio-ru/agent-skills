@@ -29,7 +29,12 @@ fallback после одного доказанного UI-сбоя без эф�
 Путь состоит из `assist-start --fallback-for COMMAND`, bounded
 `assist-status --session UUID`, локального `assist-snapshot --session UUID`,
 пошаговых `assist-click/contextmenu/fill/key/scroll/point-click/point-contextmenu/point-scroll` и обязательного
-`assist-stop --session UUID`. Снимок хранится owner-only, отдаёт до 100 видимых
+`assist-stop --session UUID`. После принятия stop worker прекращает приём
+новых действий, отправляет ответ и закрывает локальные соединения, включая
+незавершённые HTTP-запросы. Клиент до 20 секунд ждёт
+[результат закрытия](agent-skill-connections.md#parallel-skill-sessions).
+Без подтверждения возвращается `TELEGRAM_ASSIST_STOP_UNCONFIRMED`.
+Снимок хранится owner-only, отдаёт до 100 видимых
 controls и живёт две минуты. Он привязан к текущей странице и расходуется одним
 действием; следующий шаг требует нового снимка. Координаты соответствуют
 CSS-пикселям PNG. Read-only действия дополнительно проходят semantic gate;

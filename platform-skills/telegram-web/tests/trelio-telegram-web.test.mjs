@@ -6,10 +6,11 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 
 import {
@@ -21,6 +22,7 @@ import {
   assertSendAllowed,
   buildGlobalSearchCoverage,
   buildMutationPreview,
+  closeAssistControlServer,
   connectionRoot,
   createReadState,
   decodeGlobalSearchCursor,
@@ -34,13 +36,16 @@ import {
   parseArguments,
   policyPath,
   prepareAssistAuthorization,
+  readAssistSession,
   requestAssistControl,
+  stopAssistSession,
   validateAssistControlPacket,
   selectContextWindow,
   selectExactContactResult,
   selectExactDialogResult,
   usage,
   waitForLoginHandoff,
+  writeAssistTerminalState,
   writePrivateJson,
 } from "../scripts/trelio-telegram-web.mjs";
 
@@ -119,6 +124,34 @@ test("Telegram Web CLI imports legacy accounts and launches selected accounts th
       ok: true, policy: { sendMode: "confirm" }, path: path.join(selectedRoot, "config", "policy.json"),
     });
   }
+  // The host owns the diagnosis. A signed CLI and its detached worker must
+  // forward that exact public pair, without serializing the underlying error.
+  const fixture = path.join(root, "failure-host.mjs");
+  const legacyHost = `
+    const error = Object.assign(new Error("private diagnostic"), { code: "HOST_TEST_FAILURE" });
+    export const defaultBrowserExecutable = () => process.execPath;
+    export const assertManualAssistAllowed = () => ({ deadlineAt: Date.now() + 60_000 });
+    export const withPersistentBrowserSession = async () => { throw error; };
+  `;
+  fs.writeFileSync(fixture, legacyHost + `
+    export const browserProfileFailure = value => value === error
+      ? { code: "HOST_TEST_FAILURE", message: "Failed to save." } : undefined;
+  `);
+  const binding = { ...select(null), TRELIO_BROWSER_SESSION_MODULE_URL: pathToFileURL(fixture).href };
+  const failure = { ok: false, code: "HOST_TEST_FAILURE", error: "Failed to save." };
+  assert.deepEqual(runCli(["probe"], binding, 2), failure);
+  assert.deepEqual(runCli(["assist-start", "--fallback-for", "probe"], binding, 2), failure);
+  const sessionFile = path.join(integrationRoot, "accounts", id, "state", "assist-session.json");
+  const { sessionId } = JSON.parse(fs.readFileSync(sessionFile, "utf8"));
+  for (const command of ["assist-status", "assist-stop"]) {
+    assert.deepEqual(runCli([command, "--session", sessionId], binding, 2), failure);
+  }
+  // An old host cannot certify a public diagnostic. A driver-supplied code
+  // alone must never expose private page text through the worker journal.
+  fs.writeFileSync(fixture, legacyHost);
+  const unknown = runCli(["assist-start", "--fallback-for", "probe"], binding, 2);
+  assert.equal(unknown.code, "TELEGRAM_ASSIST_WORKER_FAILED");
+  assert.doesNotMatch(JSON.stringify(unknown), /private diagnostic/u);
   const invalidLegacy = { TRELIO_SKILL_CONNECTION_ID: "bad-id" };
   assert.equal(runCli(importCommand, invalidLegacy, 2).code, "TELEGRAM_INVALID_IDENTITY");
   assert.equal(runCli(importCommand, select(null), 2).code, "TELEGRAM_INVALID_IDENTITY");
@@ -217,6 +250,56 @@ test("Telegram Web assisted control reads a bounded loopback status", async () =
     assert.deepEqual(result, { ok: true, phase: "active" });
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Telegram Web stop waits for its own outcome even after loopback acknowledgement", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "telegram-assist-outcome-"));
+  const previous = process.env.TRELIO_CONFIG_HOME;
+  process.env.TRELIO_CONFIG_HOME = root;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TRELIO_CONFIG_HOME;
+    else process.env.TRELIO_CONFIG_HOME = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const sessionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const options = parseArguments(["assist-stop", "--session", sessionId]);
+  const file = path.join(connectionRoot(options), "state", "assist-session.json");
+  const server = http.createServer((request, response) => {
+    request.resume();
+    response.once("finish", async () => {
+      // The control channel closes before the driver flushes state. This
+      // failure is still authoritative while the Node worker remains alive.
+      await closeAssistControlServer(server);
+      writeAssistTerminalState(options, sessionId, {
+        phase: "failed", error: "HOST_TEST_FAILURE", message: "Failed to save.",
+      });
+    });
+    response.end(JSON.stringify({ ok: true, phase: "closing" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const record = { schemaVersion: 1, sessionId, phase: "ready", pid: process.pid,
+    port: server.address().port, token: "c".repeat(64), expiresAt: Date.now() + 60_000 };
+  writePrivateJson(file, record);
+  const stalled = net.connect(record.port, "127.0.0.1");
+  stalled.on("error", () => {});
+  try {
+    await new Promise((resolve) => stalled.write("POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n", resolve));
+    await assert.rejects(stopAssistSession(options), { code: "HOST_TEST_FAILURE", message: "Failed to save." });
+    assert.equal(readAssistSession(options).token, null);
+    const receipt = path.join(path.dirname(file), "assist-snapshots", sessionId, "terminal.json");
+    assert.doesNotMatch(fs.readFileSync(receipt, "utf8"), /port|token|cccccccc/u);
+    const newer = { ...record, sessionId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" };
+    writePrivateJson(file, newer);
+    assert.equal(writeAssistTerminalState(options, sessionId, { phase: "closed" }), false);
+    assert.deepEqual(readAssistSession(options), newer);
+    assert.equal(writeAssistTerminalState(options, newer.sessionId, { phase: "closed" }), true);
+    assert.equal((await stopAssistSession({ ...options, assistSession: newer.sessionId })).closed, true);
+    assert.equal(readAssistSession(options), null);
+  } finally {
+    stalled.destroy();
+    if (server.listening) server.close();
+    server.closeAllConnections();
   }
 });
 

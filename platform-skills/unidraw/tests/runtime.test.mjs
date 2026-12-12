@@ -356,6 +356,32 @@ test('saved board comparison only ignores derived endpoint and auto-font values'
   assert.throws(()=>verifyUnaffected(before,after),{code:'NEIGHBOUR_CHANGED'});
 });
 
+test('only the host can expose a profile failure with a public message',async t=>{
+  const scratch=await mkdtemp(join(await realpath(tmpdir()),'unidraw-error-'));
+  t.after(()=>rm(scratch,{recursive:true,force:true}));
+  const id='00000000-0000-4000-8000-000000000001';
+  for(const trusted of [false,true]) {
+    const file=join(scratch,`host-${trusted}.mjs`);
+    await writeFile(file,`
+      export const BROWSER_EXECUTION_SESSIONS_API='trelio.browser-execution-sessions/v1';
+      export const browserConfigHome=()=>${JSON.stringify(scratch)};
+      export const readBrowserSessionBinding=()=>({});
+      export const inspectBrowserRuntime=()=>({runtimeReady:true});
+      const error=Object.assign(new Error('private diagnostic'),{code:'HOST_TEST_FAILURE'});
+      export const withPersistentBrowserSession=async()=>{throw error;};
+      ${trusted ? "export const browserProfileFailure=e=>e===error ? {code:'HOST_TEST_FAILURE',message:'Failed to save.'} : undefined;" : ""}
+    `);
+    const result=await runUniDraw(['ready'],{TRELIO_SKILL_ID:'unidraw',
+      TRELIO_SKILL_COMPANY_ID:id,TRELIO_SKILL_MEMBER_ID:id,
+      TRELIO_BROWSER_SESSION_MODULE_URL:pathToFileURL(file).href,
+      TRELIO_SKILL_ACCOUNT_JSON:JSON.stringify({id,providerRef:null,companyBinding:'a'.repeat(64)})});
+    assert.equal(result.state,'error');
+    assert.equal(result.code,trusted?'HOST_TEST_FAILURE':'UNIDRAW_RUNTIME_ERROR');
+    assert.equal(result.message,trusted?'Failed to save.':undefined);
+    assert.doesNotMatch(JSON.stringify(result),/private diagnostic/u);
+  }
+});
+
 test('unknown and completed receipts never dispatch the same provider write again',async()=>{
   // macOS commonly spells its temporary root through the /var symlink. The
   // host supplies a canonical storage root and the provider validates it.

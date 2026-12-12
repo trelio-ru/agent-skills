@@ -425,6 +425,7 @@ async function replaceReceipt(file,receipt) {
 
 export async function runUniDraw(argv,env=process.env,stdin=process.stdin) {
   let operation='parse', stage='preflight', outcome='not_dispatched', receipt=null, receiptFile;
+  let browserProfileFailure;
   try {
     if (argv.length===1&&argv[0]==='__trelio_accounts_import') return {schemaVersion:1,accounts:[]};
     const parsed=parseCommand(argv);
@@ -433,6 +434,7 @@ export async function runUniDraw(argv,env=process.env,stdin=process.stdin) {
     if (operation==='doctor') return {schemaVersion:1,state:'ready',skillVersion:VERSION,browser:'not_checked',connection:'not_checked'};
     let prepared=parsed.specFile?prepareSpec(operation,await readJson(parsed.specFile,MAX_SPEC_BYTES)):null;
     const {host,accountDirectory}=await browserHost(env);
+    browserProfileFailure=host.browserProfileFailure;
     if (parsed.inputStdin) {
       // Parse through the signed host's bounded JSON reader before acquiring
       // a browser or looking up a receipt. Both routes compute the same digest.
@@ -515,9 +517,12 @@ export async function runUniDraw(argv,env=process.env,stdin=process.stdin) {
     }
   } catch (cause) {
     // Browser errors may contain URLs, selectors, export paths and board
-    // labels. Keep a fixed diagnostic code, never forward raw error messages.
+    // labels. Only the host can supply a public browser failure. Preserve the
+    // operation receipt even when the final browser save failed after dispatch.
+    const failure=browserProfileFailure?.(cause);
     return {schemaVersion:1,state:'error',operation,stage,outcome,
-      code:cause instanceof UniDrawError?cause.code:'UNIDRAW_RUNTIME_ERROR',
+      code:failure?.code??(cause instanceof UniDrawError?cause.code:'UNIDRAW_RUNTIME_ERROR'),
+      ...(failure?{message:failure.message}:{}),
       ...(receipt?.board?{board:receipt.board}:{}),
       ...(receipt?.changes?{changes:receipt.changes}:{}),
     };

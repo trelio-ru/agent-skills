@@ -31,6 +31,7 @@ const MAX_GOSKEY_BOT_URL = new URL("goskey_bot", MAX_WEB_URL).toString();
 const MAX_GOSKEY_USERNAME = "@goskey_bot";
 const GOSKEY_NUMERIC_ROUTE = /^https:\/\/web\.max\.ru\/-?[1-9]\d*\/?$/u;
 let browserSessionRuntimePromise = null;
+let browserProfileFailure;
 let executionDirectory = null;
 const browserSessionRuntime = async () => {
   const moduleUrl = String(process.env.TRELIO_BROWSER_SESSION_MODULE_URL || "");
@@ -43,6 +44,7 @@ const browserSessionRuntime = async () => {
     throw new Error('parallel_sessions_host_required');
   }
   executionDirectory = runtime.browserExecutionDirectory || (directory => directory);
+  browserProfileFailure = runtime.browserProfileFailure;
   return runtime;
 };
 // HTTP status is checked before DOM/login classification. The shared host
@@ -271,6 +273,10 @@ const requireRuntimeIdentity = (environment = process.env, { legacyImport = fals
 };
 
 const runtimeErrorPayload = (error) => {
+  // The host alone recognizes its own failures and supplies the public pair.
+  // Never infer that pair from a page, a Playwright message or an arbitrary code.
+  const failure = browserProfileFailure?.(error);
+  if (failure) return { ok: false, code: failure.code, error: failure.message };
   const normalized = normalizeMaxRuntimeError(error);
   const payload = {
     ok: false,
@@ -903,7 +909,9 @@ const readAssistSession = (options) => {
   if (!terminal || typeof terminal !== "object" || Array.isArray(terminal)
     || Object.keys(terminal).some((key) => !terminalKeys.has(key))
     || terminal.schemaVersion !== 1 || terminal.sessionId !== record.sessionId
-    || terminal.pid !== record.pid || !["closed", "failed"].includes(terminal.phase)) {
+    || terminal.pid !== record.pid || !["closed", "failed"].includes(terminal.phase)
+    || (terminal.error !== undefined && typeof terminal.error !== "string")
+    || (terminal.message !== undefined && typeof terminal.message !== "string")) {
     throw new MaxRuntimeError("MAX_ASSIST_SESSION_INVALID", "The exact MAX worker outcome is invalid.");
   }
   return { ...record, ...terminal, port: null, token: null };
@@ -923,6 +931,16 @@ const writeAssistTerminalState = (options, sessionId, fields) => {
   return true;
 };
 
+// A terminal receipt outlives the loopback socket and PID. Report its
+// public failure on exact reads without replaying the browser operation.
+const throwIfAssistFailed = (record) => {
+  if (record.phase !== "failed") return;
+  throw new MaxRuntimeError(
+    record.error || "MAX_ASSIST_WORKER_FAILED",
+    record.message || "The MAX assisted-browser worker failed. Check the live result before retrying.",
+  );
+};
+
 const waitForAssistShutdown = async (record, {
   readRecord,
   isAlive = processIsAlive,
@@ -932,15 +950,15 @@ const waitForAssistShutdown = async (record, {
 }) => {
   const deadline = now() + timeoutMs;
   while (true) {
+    // Sample the PID before reading the receipt: a worker may publish a
+    // failure and exit between those two checks. A dead PID alone cannot
+    // prove that the browser was saved, nor can another session's receipt.
+    const alive = isAlive(record.pid);
     const current = readRecord();
-    // The worker writes this receipt only after the host has awaited browser
-    // closure and released the profile lock. Node may still retain unrelated
-    // handles (or its PID may be reused), so PID liveness alone is not the
-    // browser lifecycle. Missing/replaced records are never positive evidence.
-    if (current?.sessionId === record.sessionId && current.pid === record.pid
-      && current.phase === "closed") return true;
-    if (!isAlive(record.pid)) return true;
-    if (now() >= deadline) return false;
+    if (current?.sessionId !== record.sessionId || current.pid !== record.pid) return false;
+    throwIfAssistFailed(current);
+    if (current.phase === "closed") return true;
+    if (!alive || now() >= deadline) return false;
     await wait(100);
   }
 };
@@ -958,7 +976,9 @@ const closeAssistControlServer = (server) => new Promise((resolve, reject) => {
 const afterAssistResponse = (response, callback) => {
   // Register before response.end: tearing down sockets immediately afterwards
   // can lose the accepted-stop response. A disconnected caller still requested
-  // cleanup, so either finish or close starts it, exactly once.
+  // cleanup. It may have disconnected during the awaited final status read,
+  // before the close listener could be installed.
+  if (response.destroyed) return callback();
   let settled = false;
   const settle = () => {
     if (settled) return;
@@ -3868,7 +3888,7 @@ const removeAssistSessionIfExact = (options, sessionId) => {
 const activeAssistSession = async (options) => {
   const record = readAssistSession(options);
   if (!record) return null;
-  if (record.phase === "closed") {
+  if (record.phase === "closed" || record.phase === "failed") {
     removeAssistSessionIfExact(options, record.sessionId);
     return null;
   }
@@ -3995,12 +4015,7 @@ const startAssistSession = async (options) => withAssistStartLock(options, async
         "The MAX assisted-browser worker did not retain its exact session record.",
       );
     }
-    if (record.phase === "failed") {
-      throw new MaxRuntimeError(
-        record.error || "MAX_ASSIST_WORKER_START_FAILED",
-        record.message || "The MAX assisted-browser worker failed before becoming ready.",
-      );
-    }
+    throwIfAssistFailed(record);
     if (record.phase === "ready") {
       const status = await requestAssistControl(record, "status");
       return { ...status, reused: false };
@@ -4021,7 +4036,7 @@ const startAssistSession = async (options) => withAssistStartLock(options, async
   );
 });
 
-const statusAssistSession = async (options) => {
+const readRequestedAssistSession = (options) => {
   const record = readAssistSession(options);
   if (!record || record.sessionId !== options.assistSession) {
     throw new MaxRuntimeError(
@@ -4029,18 +4044,18 @@ const statusAssistSession = async (options) => {
       "The exact MAX assisted-browser session is not active.",
     );
   }
+  throwIfAssistFailed(record);
+  return record;
+};
+
+const statusAssistSession = async (options) => {
+  const record = readRequestedAssistSession(options);
   if (record.phase === "closed") return { ok: true, ...publicAssistStatus(record), closed: true };
   return requestAssistControl(record, "status");
 };
 
 const interactWithAssistSession = async (options) => {
-  const record = readAssistSession(options);
-  if (!record || record.sessionId !== options.assistSession) {
-    throw new MaxRuntimeError(
-      "MAX_ASSIST_SESSION_NOT_FOUND",
-      "The exact MAX assisted-browser session is not active.",
-    );
-  }
+  const record = readRequestedAssistSession(options);
   const command = options.command.slice("assist-".length);
   const fields = command === "snapshot" ? {}
     : ["click", "contextmenu"].includes(command) ? { snapshotId: options.assistSnapshot, ref: options.assistRef }
@@ -4055,13 +4070,7 @@ const interactWithAssistSession = async (options) => {
 };
 
 const stopAssistSession = async (options) => {
-  const record = readAssistSession(options);
-  if (!record || record.sessionId !== options.assistSession) {
-    throw new MaxRuntimeError(
-      "MAX_ASSIST_SESSION_NOT_FOUND",
-      "The exact MAX assisted-browser session is not active.",
-    );
-  }
+  const record = readRequestedAssistSession(options);
   const status = record.phase === "closed"
     ? { ok: true, ...publicAssistStatus(record) }
     : await requestAssistControl(record, "stop");
@@ -5089,7 +5098,7 @@ const runAssistWorker = async () => {
           closing = true;
           const acknowledgement = await status("closing");
           afterAssistResponse(response, () => stopSession("requested"));
-          send(200, acknowledgement);
+          if (!response.destroyed) send(200, acknowledgement);
         } catch (error) {
           send(403, runtimeErrorPayload(error));
         }
@@ -5143,12 +5152,14 @@ const runAssistWorker = async () => {
       writeAssistTerminalState(options, config.sessionId, {
         phase: "failed",
         error: publicFailure.code || "MAX_ASSIST_WORKER_FAILED",
-        message: publicFailure.error,
+        // Raw driver errors can quote page text. Only a classified public
+        // failure may transport its message to a later control invocation.
+        message: publicFailure.code ? publicFailure.error : undefined,
       });
     } else {
       // withBrowser has completed its own finally, including Chrome closure
       // and lock release. Preserve that exact evidence for the stop caller;
-      // it retires the receipt, or the next start retires an expired one.
+      // it retires the receipt, or the next start retires it.
       writeAssistTerminalState(options, config.sessionId, { phase: "closed" });
     }
   }

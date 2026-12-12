@@ -142,9 +142,19 @@ test("MAX stop confirms the exact closed browser even while its Node PID remains
   assert.equal(elapsed, 200);
 });
 
-test("MAX stop does not treat missing, failed or another worker's record as closure", async () => {
+test("MAX stop preserves a matching worker failure before and after PID exit", async () => {
   const record = { sessionId: "11111111-1111-4111-8111-111111111111", pid: 123 };
-  for (const current of [null, { ...record, phase: "failed" },
+  for (const alive of [false, true]) {
+    await assert.rejects(waitForAssistShutdown(record, {
+      readRecord: () => ({ ...record, phase: "failed", error: "HOST_TEST_FAILURE", message: "Failed to save." }),
+      isAlive: () => alive, timeoutMs: 0,
+    }), { code: "HOST_TEST_FAILURE", message: "Failed to save." });
+  }
+});
+
+test("MAX stop does not treat missing or another worker's record as closure", async () => {
+  const record = { sessionId: "11111111-1111-4111-8111-111111111111", pid: 123 };
+  for (const current of [null, { ...record, phase: "failed", pid: 124 },
     { ...record, phase: "closed", pid: 124 },
     { ...record, phase: "closed", sessionId: "22222222-2222-4222-8222-222222222222" }]) {
     let elapsed = 0;
@@ -155,7 +165,7 @@ test("MAX stop does not treat missing, failed or another worker's record as clos
   }
   assert.equal(await waitForAssistShutdown(record, {
     readRecord: () => null, isAlive: () => false, timeoutMs: 0,
-  }), true);
+  }), false);
 });
 
 test("MAX worker closure receipt is private, credential-free and cannot replace a newer session", () => {
@@ -367,6 +377,34 @@ test("MAX CLI imports legacy accounts and launches selected accounts through a s
       ok: true, policy: { sendMode: "confirm" }, path: path.join(selectedRoot, "config", "policy.json"),
     });
   }
+  // The host owns the diagnosis. A signed CLI and its detached worker must
+  // forward that exact public pair, without serializing the underlying error.
+  const fixture = path.join(root, "failure-host.mjs");
+  const legacyHost = `
+    const error = Object.assign(new Error("private diagnostic"), { code: "HOST_TEST_FAILURE" });
+    export const defaultBrowserExecutable = () => process.execPath;
+    export const assertManualAssistAllowed = () => ({ deadlineAt: Date.now() + 60_000 });
+    export const withPersistentBrowserSession = async () => { throw error; };
+  `;
+  fs.writeFileSync(fixture, legacyHost + `
+    export const browserProfileFailure = value => value === error
+      ? { code: "HOST_TEST_FAILURE", message: "Failed to save." } : undefined;
+  `);
+  const binding = { ...select(null), TRELIO_BROWSER_SESSION_MODULE_URL: pathToFileURL(fixture).href };
+  const failure = { ok: false, code: "HOST_TEST_FAILURE", error: "Failed to save." };
+  assert.deepEqual(runCli(["probe"], binding, 2), failure);
+  assert.deepEqual(runCli(["assist-start", "--fallback-for", "probe"], binding, 2), failure);
+  const sessionFile = path.join(integrationRoot, "accounts", id, "state", "assist-session.json");
+  const { sessionId } = JSON.parse(fs.readFileSync(sessionFile, "utf8"));
+  for (const command of ["assist-status", "assist-stop"]) {
+    assert.deepEqual(runCli([command, "--session", sessionId], binding, 2), failure);
+  }
+  // An old host cannot certify a public diagnostic. A driver-supplied code
+  // alone must never expose private page text through the worker journal.
+  fs.writeFileSync(fixture, legacyHost);
+  const unknown = runCli(["assist-start", "--fallback-for", "probe"], binding, 2);
+  assert.equal(unknown.code, "MAX_ASSIST_WORKER_FAILED");
+  assert.doesNotMatch(JSON.stringify(unknown), /private diagnostic/u);
   const invalidLegacy = { TRELIO_SKILL_CONNECTION_ID: "bad-id" };
   assert.equal(runCli(importCommand, invalidLegacy, 2).code, "MAX_INVALID_IDENTITY");
   assert.equal(runCli(importCommand, select(null), 2).code, "MAX_INVALID_IDENTITY");

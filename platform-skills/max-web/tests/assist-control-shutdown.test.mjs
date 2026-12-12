@@ -63,4 +63,7 @@ test('MAX still cleans up when the stop caller disconnects before acknowledgemen
   response.emit('close');
   response.emit('finish');
   assert.equal(stopped, 1);
+  // The caller can vanish while the worker is still reading the last status.
+  afterAssistResponse({ destroyed: true }, () => { stopped += 1; });
+  assert.equal(stopped, 2);
 });
