@@ -2,6 +2,6 @@
   "schemaVersion": 1,
   "companySetup": false,
   "personalAccount": "required",
-  "authorization": "browser",
+  "authorization": null,
   "connectionLabel": "Текущий личный аккаунт Fippo"
 }

@@ -1,4 +1,6 @@
 {
   "schemaVersion": 1,
-  "kind": "instruction-only"
+  "language": "node",
+  "testFile": "tests/wrapped.test.mjs",
+  "prepareFile": "development/prepare-ci.mjs"
 }

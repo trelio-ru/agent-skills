@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "fippo-wrapped",
+    "version": "1.0.0",
+    "summary": "Персональный отчёт по доступной активности выбранной компании и экспорт видео и карточек в браузере.",
+    "routingSummary": "Build an offline personal Fippo annual recap with story video and cards from the selected company's accessible activity."
+  },
+  "connection": null,
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.40.13",
+    "entrypoint": { "path": "scripts/wrapped.mjs", "interpreter": "node" },
+    "capabilities": [],
+    "files": [
+      { "source": "scripts/wrapped.mjs", "path": "scripts/wrapped.mjs", "mode": 493 },
+      { "source": "scripts/renderer.mjs", "path": "scripts/renderer.mjs", "mode": 420 },
+      { "source": "assets/fippi.webp", "path": "assets/fippi.webp", "mode": 420 },
+      { "source": "trelio-skill-input.json", "path": "trelio-skill-input.json", "mode": 420 }
+    ]
+  }
+}

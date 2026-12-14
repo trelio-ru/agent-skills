@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "commands": [
+    { "prefix": ["build"], "kind": "json" }
+  ]
+}
