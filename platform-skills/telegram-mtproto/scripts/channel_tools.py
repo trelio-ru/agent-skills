@@ -27,7 +27,7 @@ GRAPH_FIELDS = {
 }
 
 
-def add_parsers(commands, positive_id):
+def add_parsers(commands, positive_id, upload_path):
     def bounded_id(value):
         parsed = positive_id(value)
         if parsed >= 2**31:
@@ -42,7 +42,7 @@ def add_parsers(commands, positive_id):
     album.add_argument("--message-id", type=bounded_id, required=True)
     send = commands.add_parser("send-album", help="Preview/send 2..10 local photos or MP4 videos")
     send.add_argument("--chat", required=True)
-    send.add_argument("--file", action="append", required=True)
+    send.add_argument("--file", type=upload_path, action="append", required=True)
     body = send.add_mutually_exclusive_group()
     body.add_argument("--message")
     body.add_argument("--message-file")

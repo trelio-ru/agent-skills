@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.21.0",
-    "summary": "Отправка JPEG, PNG и WebP как фотографий с проверкой типа сообщения в Telegram.",
+    "version": "2.21.1",
+    "summary": "В Windows можно отправлять фотографии и файлы из глубоко вложенных папок без изменения настроек системы.",
     "routingSummary": "Read, search, send, and manage Telegram messages, files, and chats; create and configure private and public broadcast channels."
   },
   "connection": {
@@ -19,7 +19,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.22.0",
+    "version": "2.22.1",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",

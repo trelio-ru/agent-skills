@@ -8036,14 +8036,34 @@ def add_message_target_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--message-id", type=positive_message_id)
 
 
+def windows_upload_path(value: str) -> str:
+    """Let Win32 open a deep local selection without a machine policy change."""
+    import ntpath
+
+    # Extended paths require an absolute spelling. Normalize dots and slashes
+    # before adding the prefix, keeping symlinks for the existing file checks.
+    # Do not reinterpret URLs or a caller's existing device namespace.
+    if "://" in value or value.startswith(("\\\\?\\", "\\\\.\\")):
+        return value
+    absolute = ntpath.abspath(ntpath.expanduser(value))
+    if len(absolute.encode("utf-16-le")) < 260 * 2:
+        return value
+    if absolute.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + absolute[2:]
+    return "\\\\?\\" + absolute
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Trelio Telegram MTProto runtime")
     add_connection_arguments(parser)
     commands = parser.add_subparsers(dest="command", required=True)
-    import_channel_tools().add_parsers(commands, positive_message_id)
+    # All public --file consumers share this conversion, including the SDK
+    # path mode. The message, account and delivery identity remain untouched.
+    upload_path = windows_upload_path if sys.platform == "win32" else str
+    import_channel_tools().add_parsers(commands, positive_message_id, upload_path)
     import_community_tools().add_parsers(commands, positive_message_id)
     import_channel_setup().add_parsers(commands, text_delivery_id)
-    import_authoring_tools().add_parsers(commands, positive_message_id)
+    import_authoring_tools().add_parsers(commands, positive_message_id, upload_path)
     import_interaction_tools().add_parsers(commands, positive_message_id)
     import_conversation_tools().add_parsers(commands, positive_message_id)
     import_inbox_tools().add_parsers(commands, positive_message_id)
@@ -8163,7 +8183,7 @@ def build_parser() -> argparse.ArgumentParser:
     reply_body = reply.add_mutually_exclusive_group()
     reply_body.add_argument("--message")
     reply_body.add_argument("--message-file")
-    reply.add_argument("--file")
+    reply.add_argument("--file", type=upload_path)
     reply.add_argument("--as-photo", action="store_true", help="Send a local JPEG, PNG or still WebP as a Telegram photo")
     reply.add_argument("--schedule-at")
     reply.add_argument("--confirm", action="store_true")
@@ -8256,7 +8276,7 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--chat", required=True)
     send.add_argument("--message")
     send.add_argument("--message-file")
-    send.add_argument("--file")
+    send.add_argument("--file", type=upload_path)
     send.add_argument("--as-photo", action="store_true", help="Send a local JPEG, PNG or still WebP as a Telegram photo")
     send.add_argument(
         "--schedule-at",

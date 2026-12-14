@@ -163,6 +163,9 @@ Monitor failures use fixed codes and implementation-selected stages, never
 classification by error text. Session contention keeps the native owner lock;
 test it with real separate processes/pipes, without a personal session or SDK.
 
+В Windows все обычные варианты Telegram `--file` используют один разбор
+длинных путей до обращения к файлу. Проверяй реальное чтение PNG во вложенной
+папке и тип отправленной фотографии без изменения политики Windows.
 Telegram отправляет фото через общий `send|reply --file PATH --as-photo`.
 Сверяй тип принятого сообщения. Режим обычного файла сохраняет поведение SDK.
 [Контракт](docs/telegram-mtproto-message-workflows.md#отправка-фотографии).

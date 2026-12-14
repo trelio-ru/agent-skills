@@ -19,7 +19,7 @@ COMMANDS = READS | MUTATIONS
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
 
-def add_parsers(commands, positive_id):
+def add_parsers(commands, positive_id, upload_path):
     def native_id(value):
         number = positive_id(value)
         if number >= 2**31:
@@ -50,7 +50,7 @@ def add_parsers(commands, positive_id):
             p.add_argument("--request-needed", choices=("on", "off"))
         if name == "edit-media":
             p.add_argument("--message-id", type=native_id, required=True)
-            p.add_argument("--file", required=True)
+            p.add_argument("--file", type=upload_path, required=True)
             p.add_argument("--as-file", action="store_true")
         if name in MUTATIONS:
             mode = p.add_mutually_exclusive_group(required=True)

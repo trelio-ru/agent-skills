@@ -302,6 +302,42 @@ class MessageWorkflowsTests(unittest.TestCase):
         row = M.public_message(destination)
         self.assertEqual((row["mediaType"], row["isSticker"]), ("document", True))
 
+    def test_windows_upload_preserves_file_identity(self):
+        leaf = "лист.png"
+        folders = ("folder" + "x" * 80 + "\\") * 3
+        local = "C:\\work\\" + folders + leaf
+        share = "\\\\server\\share\\" + folders + leaf
+        self.assertEqual(M.windows_upload_path(local), "\\\\?\\" + local)
+        self.assertEqual(M.windows_upload_path(share), "\\\\?\\UNC\\" + share[2:])
+        # An already prepared path must work when a request is parsed again.
+        for value in ("C:\\work\\" + leaf, "\\\\?\\" + local, "https://example.test/" + "x" * 280):
+            self.assertEqual(M.windows_upload_path(value), value)
+
+    @unittest.skipUnless(sys.platform == "win32", "native Win32 file semantics")
+    def test_windows_upload_sends_real_deep_png_once(self):
+        from PIL import Image
+        directory = pathlib.Path(self.temp) / ("x" * 105) / ("y" * 105) / ("z" * 60)
+        selected = directory / "screen.png"
+        # Create the fixture independently of both LongPathsEnabled and
+        # the parser under test. Cleanup also uses the extended spelling.
+        import shutil
+        extended = pathlib.Path("\\\\?\\" + str(selected))
+        extended.parent.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, extended.parent.parent.parent)
+        Image.new("RGB", (81, 144)).save(extended)
+        sent = self.message(99, message="", photo=tl_type("Photo")(id=12))
+        sent.media = tl_type("MessageMediaPhoto")(photo=sent.photo)
+        async def send(_entity, caption, *, file, **_options):
+            self.assertEqual(file.name, "screen.png")
+            self.assertEqual(file.getvalue(), extended.read_bytes())
+            return sent
+
+        self.client.send_message.side_effect = send
+        result = self.call(M.command_send_async, "send", "--chat", "old_group",
+                           "--file", str(selected), "--as-photo", "--confirm")
+        self.assertEqual(result["mediaType"], "photo")
+        self.client.send_message.assert_awaited_once()
+
     def test_reply_delivers_png_as_photo_to_the_selected_message(self):
         from PIL import Image
         path = pathlib.Path(self.temp) / "screen.png"
