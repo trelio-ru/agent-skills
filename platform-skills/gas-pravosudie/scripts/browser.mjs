@@ -132,6 +132,13 @@ const safeAuthorizationError = error => {
     ? code : 'esia_authorization_result_unknown', serviceHttpFailure(error));
 };
 
+function courtLoginError(error, stage) {
+  // Playwright's raw errors can contain the current URL and DOM. Keep an
+  // existing validated provider/HTTP error, or report only our browser stage.
+  if (error instanceof RuntimeError) return error;
+  return new RuntimeError(`court_login_${stage}_${error?.name === 'TimeoutError' ? 'timeout' : 'failed'}`);
+}
+
 export class CourtPortal {
   constructor(browser, permit) {
     this.browser = browser;
@@ -278,7 +285,7 @@ export class CourtPortal {
   async prepareSignIn(clientValue, requestTitle = null) {
     requireThat(!this.authorization, 'authorization_already_started');
     const client = exactClientDescriptor(clientValue);
-    await this.ensureAuthorizationPage();
+    await this.ensureAuthorizationPage().catch(error => { throw courtLoginError(error, 'page'); });
     // Recheck immediately before consent/helper creation; recognizing a 401
     // login document never grants authority to a later, changed consent form.
     const { checkbox, loginButton, standardAgreement } = await this.standardAuthorizationForm();
@@ -305,7 +312,12 @@ export class CourtPortal {
       state.error = safeAuthorizationError(error);
     });
     try {
-      await loginButton.click();
+      // The court button submits a document POST before the ESIA redirect.
+      // Playwright can time out waiting for that navigation after dispatching
+      // the click. Let the already attached helper observe the exact request
+      // without a second navigation waiter or a replay of the click.
+      await loginButton.click({ noWaitAfter: true })
+        .catch(error => { throw courtLoginError(error, 'click'); });
       const request = await login.request;
       return { phase: 'authorization_required', ...request };
     } catch (error) {

@@ -321,12 +321,46 @@ test('pending login retains its exact helper and rejects a second prepare', asyn
   assert.deepEqual(f.calls, [['login']]);
 });
 
-test('unknown login click result records failure and never dispatches a second click automatically', async t => {
+test('slow navigation after the court login click does not consume the ESIA request', async t => {
+  const f = await fixture(t);
+  const submit = f.controls['button.esiaLogin:visible,button.esia-login:visible'];
+  const click = submit.click;
+  const verifiedRequest = { arguments: ['authorize', '--confirm'] };
+  let observeRequest;
+  const observed = new Promise(resolve => { observeRequest = resolve; });
+  const createAuthorization = f.page.createAuthorization;
+  f.page.createAuthorization = options => ({ ...createAuthorization(options), request: observed });
+  submit.click = async options => {
+    await click();
+    // Playwright's implicit navigation waiter can time out after the POST has
+    // been dispatched. Only the helper owns observation of the delayed redirect.
+    setImmediate(() => observeRequest(verifiedRequest));
+    if (!options?.noWaitAfter) throw Object.assign(new Error('private navigation log'), { name: 'TimeoutError' });
+  };
+  assert.deepEqual(await f.prepare(), { phase: 'authorization_required', ...verifiedRequest });
+  assert.equal(f.status.phase, 'authorization_required');
+  assert.equal(f.attempts[0].closed, 0);
+  assert.deepEqual(f.calls, [['login']]);
+});
+
+test('court login page timeout is distinct from an ESIA failure and does not create a helper', async t => {
+  const f = await fixture(t);
+  f.portal.ensureAuthorizationPage = async () => {
+    throw Object.assign(new Error('private navigation log'), { name: 'TimeoutError' });
+  };
+  await assert.rejects(f.prepare(), { code: 'court_login_page_timeout', message: 'court_login_page_timeout' });
+  assert.equal(f.status.phase, 'authorization_failed');
+  assert.equal(f.status.error, 'court_login_page_timeout');
+  assert.equal(f.attempts.length, 0);
+  assert.deepEqual(f.calls, []);
+});
+
+test('unknown login click result records the court stage and never dispatches a second click', async t => {
   const f = await fixture(t);
   f.page.loginError = new Error('private browser exception');
-  await assert.rejects(f.prepare(), { code: 'esia_authorization_result_unknown' });
+  await assert.rejects(f.prepare(), { code: 'court_login_click_failed', message: 'court_login_click_failed' });
   assert.equal(f.status.phase, 'authorization_failed');
-  assert.equal(f.status.error, 'esia_authorization_result_unknown');
+  assert.equal(f.status.error, 'court_login_click_failed');
   assert.equal(f.portal.authorization, null);
   assert.equal(f.attempts[0].closed, 1);
   assert.deepEqual(f.calls, [['login']]);

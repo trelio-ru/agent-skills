@@ -290,6 +290,11 @@ try {
             ['client', 'command', 'requestTitle', 'sessionId'].includes(name)), 'session_not_ready');
           callerBoundOperation = true;
           authorizationOperation = true;
+          // A slow court redirect can leave the authenticated control socket
+          // idle. Once its request is validated, the existing CLI timeout and
+          // native lease bound the operation. Closing the caller still stops
+          // both the pending handoff and this browser via the handler above.
+          request.socket.setTimeout(0);
           const result = await prepareCourtSignIn(portal, {
             phase, client: packet.client, requestTitle: packet.requestTitle, setPhase,
           });

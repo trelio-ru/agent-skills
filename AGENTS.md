@@ -1820,6 +1820,10 @@ Caller ГАС сохраняет optional UUID `accountId` verified Госусл
 до helper-а и принимает optional host-v1 `controller` как проверенные пассивные
 metadata, без чтения owner file, импорта модуля или смены собственного browser
 lifecycle/lease; неизвестные/неверные bindings отклоняет до browser/consent IO.
+Для входа в ГАС ждёт точный запрос helper после одного клика по форме.
+Тайм-аут навигации Playwright после document POST не должен прерывать
+наблюдение. Коды этапов ГАС и ЕСИА различаются.
+[Контракт](platform-skills/gas-pravosudie/references/secure-runtime.md#сеть-и-авторизация).
 Готовность кабинета проверяет вызывающий сценарий. Доступ к credentials
 отзывается на callback, повтор transaction не разрешается.
 Пошаговый caller Госуслуг не ждёт request/authenticated внутри очереди
