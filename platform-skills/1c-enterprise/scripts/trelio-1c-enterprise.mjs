@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
-const runtimeVersion = '1.1.4';
+const runtimeVersion = '1.1.5';
 const minimumHostVersion = '3.40.33';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };
@@ -160,6 +160,32 @@ function passwordRecipe(base, entryPath, postPath) {
   };
 }
 
+// All layouts above use just login and password. The host checks both for
+// presence before filling and reports a missing pair as setup_required.
+// With no mail/OTP steps, authentication_required therefore means that the
+// initial probe matched neither a workspace nor one usable signed form.
+// A timeout is possible only after the browser acknowledged the submit click.
+// It says nothing about HTTP delivery or the server's decision. An unknown
+// outcome can include a lost acknowledgement, so never infer a safe retry.
+const loginDiagnostics = new Map([
+  ['authentication_required', { stage: 'form_not_recognized', submission: 'not_attempted' }],
+  ['authentication_timeout', { stage: 'workspace_timeout', submission: 'click_confirmed' }],
+  ['authentication_unknown', { stage: 'outcome_unknown', submission: 'unknown' }],
+]);
+
+function loginStatus(operation, result) {
+  if (result.state !== 'manual_input_required' || !['authenticate', 'wait', 'status'].includes(operation))
+    return result;
+  const diagnostic = loginDiagnostics.get(result.reason);
+  if (!diagnostic) return result;
+
+  // Visual envelopes have a closed host schema. Return an ordinary provider
+  // receipt for these three outcomes only, with the original status and
+  // session metadata. No second probe or screenshot while input is gated.
+  const { state, reason, sessionId, hasStoredSession } = result;
+  return { schemaVersion: 1, state, reason, sessionId, hasStoredSession, loginDiagnostic: { ...diagnostic } };
+}
+
 export async function runOneC(argv, env = process.env) {
   if (argv.length === 1 && argv[0] === '__trelio_accounts_import') return { schemaVersion: 1, accounts: [] };
   if (argv.length === 1 && argv[0] === 'commands') return { schemaVersion: 1, commands };
@@ -215,7 +241,7 @@ export async function runOneC(argv, env = process.env) {
     if (proof.state === 'saved_unverified' && !proof.sessionId && !proof.hasStoredSession)
       await settings.save(route);
   }
-  return result;
+  return loginStatus(operation, result);
 }
 
 if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileURLToPath(import.meta.url))) {

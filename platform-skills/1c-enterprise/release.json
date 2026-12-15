@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "1c-enterprise",
-    "version": "1.1.4",
-    "summary": "Навык запоминает проверенный адрес публикации для выбранного аккаунта и использует его при следующем входе.",
+    "version": "1.1.5",
+    "summary": "При остановке автоматического входа навык сообщает, удалось ли распознать форму и подтвердить нажатие кнопки входа. Если результат неизвестен, навык прямо указывает это.",
     "routingSummary": "Read and update 1C:Enterprise records, run reports, and download originals through its web client."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.4",
+    "version": "1.1.5",
     "minimumHostVersion": "3.40.33",
     "entrypoint": { "path": "trelio-1c-enterprise.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

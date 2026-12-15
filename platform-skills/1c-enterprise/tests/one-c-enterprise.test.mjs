@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { runOneC } from '../scripts/trelio-1c-enterprise.mjs';
 
@@ -204,4 +205,72 @@ test('unbound accounts and older hosts fail before browser or credential I/O', a
   await assert.rejects(current(['authenticate', '--base', base], { TRELIO_SKILL_ACCOUNT_JSON: '' }), /ONE_C_ACCOUNT_REQUIRED/u);
   await assert.rejects(current(['credentials-setup', '--base', base], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' }), /ONE_C_ACCOUNT_REQUIRED/u);
   await assert.rejects(old(['authenticate', '--base', base]), /ONE_C_HOST_UPGRADE_REQUIRED/u);
+});
+
+test('one sign-in attempt keeps its stage on wait and status without another browser action', async t => {
+  const calls = [];
+  const sessionId = '00000000-0000-4000-8000-000000000002';
+  const preparing = { kind: 'trelio.visual-browser/v1', state: 'preparing', reason: 'none', sessionId };
+  let outcome;
+  const run = await fixture(t, { respond({ operation, authentication }) {
+    calls.push(operation);
+    // The pre-input diagnosis depends on the entire signed recipe being
+    // password-only. A future mail or OTP step needs its own interpretation.
+    for (const step of authentication.steps) {
+      assert.equal(step.protectedPasswordPost, true);
+      assert.deepEqual(Object.keys(step.fields).sort(), ['login', 'password']);
+    }
+    return operation === 'authenticate' ? preparing : outcome;
+  } });
+  for (const [reason, stage, submission] of [
+    ['authentication_required', 'form_not_recognized', 'not_attempted'],
+    ['authentication_timeout', 'workspace_timeout', 'click_confirmed'],
+    ['authentication_unknown', 'outcome_unknown', 'unknown'],
+  ]) {
+    outcome = { ...preparing, state: 'manual_input_required', reason, hasStoredSession: true };
+    calls.length = 0;
+    assert.deepEqual(await run(['authenticate', '--base', base]), preparing);
+    const result = await run(['wait', '--base', base]);
+    assert.deepEqual(result, { schemaVersion: 1, state: outcome.state, reason, sessionId, hasStoredSession: true,
+      loginDiagnostic: { stage, submission } });
+    assert.deepEqual(await run(['status', '--base', base]), result);
+    assert.deepEqual(calls, ['authenticate', 'wait', 'status']);
+  }
+});
+
+test('normal visual results, unrelated failures and the manual observation gate stay native', async t => {
+  const run = await fixture(t);
+  for (const [operation, state, reason] of [
+    ['wait', 'saved_unverified', 'none'], ['status', 'manual_input_required', 'none'],
+    ['status', 'manual_input_required', 'authentication_setup_required'],
+    ['status', 'error', 'storage_unavailable'], ['screenshot', 'error', 'manual_control_active'],
+    ['wait', 'error', 'authentication_required'], ['ready', 'manual_input_required', 'authentication_required'],
+  ]) {
+    const native = { kind: 'trelio.visual-browser/v1', state, reason };
+    assert.deepEqual(await run([operation, '--base', base], { respond: () => native }), native);
+  }
+});
+
+test('CLI returns a closed provider receipt without page details on the first probe refusal', async t => {
+  // Run the actual entry point. The bridge rejects additional fields on a
+  // native visual envelope, so check the serialized provider output exactly.
+  const dir = await mkdtemp(join(tmpdir(), 'one-c-probe-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'host.mjs');
+  await writeFile(file, `
+export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
+export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
+export const VISUAL_AUTHENTICATION_DOCUMENT_API = 'trelio.protected-browser-auth-document/v1';
+export function visualSessionBinding() {}
+export function runVisualSession() {
+  return { kind: 'trelio.visual-browser/v1', state: 'manual_input_required',
+    reason: 'authentication_required', extra: 'private-page-marker' };
+}`);
+  const script = fileURLToPath(new URL('../scripts/trelio-1c-enterprise.mjs', import.meta.url));
+  const output = execFileSync(process.execPath, [script, 'authenticate', '--base', base], {
+    encoding: 'utf8', env: { ...process.env, TRELIO_VISUAL_SESSION_MODULE_URL: pathToFileURL(file).href,
+      TRELIO_SKILL_ID: '1c-enterprise', TRELIO_SKILL_ACCOUNT_JSON: '{"id":"fixture"}' },
+  });
+  assert.deepEqual(JSON.parse(output), { schemaVersion: 1, state: 'manual_input_required',
+    reason: 'authentication_required', loginDiagnostic: { stage: 'form_not_recognized', submission: 'not_attempted' } });
 });
