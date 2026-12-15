@@ -71,6 +71,16 @@ export async function goskeyResultBrowserSmoke(portal, helper) {
     return text;
   };
   await page.route(origin + '/**', fixture);
+  // Edge reported two Playwright targets after a successful download on
+  // Windows. A target count alone cannot identify the sender. Observe every
+  // download in the context, including one from a different tab, and count
+  // popups from the card even if the portal guard closes them immediately.
+  const downloadPages = [];
+  const onDownload = file => downloadPages.push(file.page());
+  let popups = 0;
+  const onPopup = () => { popups++; };
+  page.context().on('download', onDownload);
+  page.on('popup', onPopup);
   try {
     for (const [list, index, button] of [['orders', 0, 0], ['notifications', 1, 1]]) {
       await portal.action({ action: 'navigate', url: origin + '/' + list });
@@ -112,8 +122,13 @@ export async function goskeyResultBrowserSmoke(portal, helper) {
         await fs.rm(download.filePath);
         await fs.rmdir(path.dirname(download.filePath));
       }
-      assert.equal(portal.page, page);
-      assert.equal(page.context().pages().length, 1);
+      assert.equal(downloadPages.length, 1, 'one download per card action');
+      assert.ok(downloadPages.pop() === page, 'download belongs to the original portal tab');
+      assert.equal(popups, 0, 'the card must not open another window');
+      assert.ok(portal.page === page && !page.isClosed());
+      assert.equal(page.url(), origin + '/orders/123');
+      assert.equal(page.context().pages().filter(tab => /^https?:/.test(tab.url())).length, 1,
+        'only the original card may remain open on the web');
     }
     assert.equal(fileRequests, 1);
     const empty = (await snapshot())[2];
@@ -197,6 +212,8 @@ export async function goskeyResultBrowserSmoke(portal, helper) {
       assert.equal(await page.title(), '');
     } finally { await page.unroute(pos); }
   } finally {
+    page.off('popup', onPopup);
+    page.context().off('download', onDownload);
     await page.unroute(origin + '/**', fixture);
   }
 }
