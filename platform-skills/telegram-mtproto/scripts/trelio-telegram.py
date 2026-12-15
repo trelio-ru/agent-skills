@@ -5389,6 +5389,7 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
     schedule_at = parse_schedule_at(args.schedule_at) if args.schedule_at else None
     client = build_client(args, identity)
     started = False
+    preparing_preview = False
     try:
         await ensure_authorized(client)
         if exact_reference:
@@ -5407,6 +5408,9 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
         # Sending to the broadcast peer would publish an unrelated channel post.
         if getattr(entity, "broadcast", False):
             entity, target = await discussion_root(client, entity, target.id)
+        # From here on the original (or its discussion root) is known. A
+        # failed account lookup or preview must not suggest a different ID.
+        preparing_preview = getattr(args, "dry_run", False)
         if quoted:
             f, t, u, md = import_interaction_tools().api(sys.modules[__name__])
             return await import_conversation_tools().delivery(client, entity, target, args, identity,
@@ -5530,6 +5534,8 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
             raise TelegramRuntimeError("Telegram reply result is ambiguous. Read the exact chat/queue; do not retry or change transport.") from error
         if isinstance(error, TelegramRuntimeError):
             raise
+        if preparing_preview:
+            raise TelegramRuntimeError("The Telegram reply target was verified, but preview preparation failed. Nothing was sent.") from error
         raise TelegramRuntimeError("Cannot validate the Telegram reply target; nothing was sent.") from error
     finally:
         if photo_upload is not None:

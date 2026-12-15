@@ -420,6 +420,106 @@ class InteractionTests(unittest.TestCase):
         self.client.send_message.assert_not_called()
         native._sender.send.assert_not_awaited()
 
+    def test_supergroup_photo_reply_as_self_needs_no_alternate_sender_list(self):
+        from PIL import Image
+        from telethon import events, functions, types, utils
+        from telethon.errors import ChatAdminRequiredError
+        from telethon.extensions import markdown
+
+        now = datetime(2026, 9, 5, tzinfo=timezone.utc)
+        owner = types.User(id=123, is_self=True, first_name="Владелец")
+        group = types.Channel(id=77, title="Группа", megagroup=True,
+                              photo=types.ChatPhotoEmpty(), date=now)
+        self.client.account, self.client.group = owner, group
+        peer = types.PeerChannel(group.id)
+        photo = types.Photo(id=10, access_hash=11, file_reference=b"", date=now, sizes=[], dc_id=1)
+        target = types.Message(id=42, peer_id=peer, message="Фото", date=now,
+                               media=types.MessageMediaPhoto(photo=photo))
+        self.client.get_messages = mock.AsyncMock(return_value=target)
+
+        async def history(chat, *, limit, reverse=False, **kwargs):
+            for offset in range(1, limit + 1):
+                yield types.Message(id=42 + (offset if reverse else -offset), peer_id=peer,
+                                    date=now, message="Контекст")
+
+        def denied(request):
+            # Reading a message is independent of listing alternative authors.
+            # No real client, Telegram connection or upload is involved.
+            self.assertIsInstance(request, functions.channels.GetSendAsRequest)
+            raise ChatAdminRequiredError(request)
+
+        self.client.iter_messages = history
+        self.client.dispatch = denied
+        self.enterContext(mock.patch.object(M, "import_telethon_workflows",
+                                            return_value=(functions.messages, types, utils, events, markdown)))
+        self.enterContext(mock.patch.object(C, "api", return_value=(functions, types, utils, markdown)))
+        ref = ("--chat", str(utils.get_peer_id(group)), "--message-id", "42")
+        args = M.build_parser().parse_args(["read", *ref, "--context", "5"])
+        read = asyncio.run(M.command_read_async(args, self.identity))
+        self.assertEqual(read["message"]["id"], target.id)
+        self.assertEqual([m["id"] for m in read["context"]["messages"]], list(range(37, 48)))
+
+        path = pathlib.Path(self.temp) / "answer.png"
+        Image.new("RGB", (4, 4)).save(path)
+        reply = ("reply", *ref, "--message", "Ответ", "--file", str(path), "--as-photo", "--send-as", "self")
+        result = self.cli(*reply, "--dry-run")
+        preview = result["preview"]
+        self.assertTrue(result["dryRun"])
+        self.assertEqual(preview["chat"]["id"], group.id)
+        self.assertEqual(preview["replyToMessageId"], target.id)
+        self.assertEqual(preview["actingAccount"]["id"], owner.id)
+        self.assertEqual(preview["sender"]["peerId"], owner.id)
+        self.assertEqual(preview["text"], "Ответ")
+        self.assertEqual(preview["file"]["mediaType"], "photo")
+        self.assertEqual(preview["file"]["sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertRegex(result["approvalHash"], r"^[a-f0-9]{64}$")
+        self.assertEqual(self.client.get_messages.await_args_list, [mock.call(group, ids=42)] * 2)
+        self.assertEqual(self.client.calls, [])
+        self.client.send_message.assert_not_awaited()
+
+        # Exercise the same choice at confirmation. Omitting send_as could
+        # silently select the group's saved channel identity instead of self.
+        sent = types.Message(id=43, peer_id=peer, from_id=types.PeerUser(owner.id), out=True,
+                             message="Ответ", date=now, media=target.media,
+                             reply_to=types.MessageReplyHeader(reply_to_msg_id=42))
+        self.client.send_message.side_effect = None
+        self.client.send_message.return_value = sent
+        self.client.get_messages.side_effect = [target, sent]
+        confirmed = self.cli(*reply, "--confirm", "--approval-hash", result["approvalHash"])
+        self.assertTrue(confirmed["sent"])
+        self.assertIsInstance(self.client.send_message.await_args.kwargs["send_as"], types.InputPeerSelf)
+        self.assertEqual(self.client.send_message.await_args.kwargs["reply_to"], target.id)
+        self.assertEqual(self.client.calls, [])
+
+    def test_supergroup_self_reply_still_checks_original_and_account(self):
+        self.group.megagroup = True
+        args = ("reply", "--chat", "@group", "--message-id", "42", "--message", "Ответ", "--send-as", "self")
+        for changes in ({"peer_id": base.PeerChannel(channel_id=99)}, {"id": 43}):
+            with self.subTest(changes=changes), mock.patch.multiple(self.current, **changes):
+                with self.assertRaisesRegex(M.TelegramRuntimeError, "another chat"):
+                    self.cli(*args, "--dry-run")
+        with mock.patch.object(self.client, "account", None), self.assertRaisesRegex(M.TelegramRuntimeError, "account"):
+            self.cli(*args, "--dry-run")
+        with mock.patch.object(self.client, "get_me", side_effect=OSError("PRIVATE_RPC_DETAIL")):
+            with self.assertRaisesRegex(M.TelegramRuntimeError, "target was verified") as caught:
+                self.cli(*args, "--dry-run")
+            self.assertNotIn("PRIVATE_RPC_DETAIL", str(caught.exception))
+        preview = self.cli(*args, "--dry-run")
+        self.client.account = base.User(id=2)
+        with self.assertRaises(M.TelegramRuntimeError):
+            self.cli(*args, "--confirm", "--approval-hash", preview["approvalHash"])
+        self.client.send_message.assert_not_awaited()
+
+    def test_supergroup_alternate_reply_author_still_requires_the_catalog(self):
+        self.group.megagroup = True
+        self.client.dispatch = mock.Mock(side_effect=PermissionError("PRIVATE_RPC_DETAIL"))
+        with self.assertRaisesRegex(M.TelegramRuntimeError, "sender catalog") as caught:
+            self.cli("reply", "--chat", "@group", "--message-id", "42", "--message", "Ответ",
+                     "--send-as", "@editorial", "--dry-run")
+        self.assertNotIn("PRIVATE_RPC_DETAIL", str(caught.exception))
+        self.assertEqual([type(req).__name__ for req in self.client.calls], ["GetSendAsRequest"])
+        self.client.send_message.assert_not_awaited()
+
     def test_explicit_file_preview_freezes_original_bytes_and_blocks_changed_file(self):
         path = pathlib.Path(self.temp) / "image.png"
         path.write_bytes(b"\x89PNG\r\n\x1a\nSYNTHETIC_ONLY")

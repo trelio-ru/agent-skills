@@ -52,14 +52,23 @@ def api(r):
     return r.import_community_tools().api()
 
 
-async def sender_catalog(client, entity, me, r, f, u):
+def require_personal_account(me, r):
     if type(me).__name__ != "User" or type(me.id) is not int or me.id <= 0:
         raise r.TelegramRuntimeError("Telegram did not confirm the actual personal account.")
+
+
+async def sender_catalog(client, entity, me, r, f, u):
+    require_personal_account(me, r)
     if type(entity).__name__ in {"User", "Chat"}:
         return [(me, False)]
     if type(entity).__name__ != "Channel":
         raise r.TelegramRuntimeError("This Telegram peer does not support sender selection.")
-    response = await client(f.channels.GetSendAsRequest(peer=entity))
+    try:
+        response = await client(f.channels.GetSendAsRequest(peer=entity))
+    except Exception as error:
+        # The original message may already be verified. Keep RPC details
+        # private and report the failed lookup without choosing another author.
+        raise r.TelegramRuntimeError("The Telegram sender catalog is unavailable for this chat.") from error
     rows = getattr(response, "peers", None)
     if not isinstance(rows, list) or len(rows) > 100:
         raise r.TelegramRuntimeError("Telegram sender catalog is unavailable or exceeds its bound.")
@@ -408,7 +417,18 @@ async def explicit_send(client, entity, target, args, identity, me, r, u, markdo
     if not args.dry_run:
         r.assert_send_allowed(identity, confirmed=True)
     authoring, c = r.import_authoring_tools(), r.import_channel_tools()
-    sender, selected = await select_sender(client, entity, me, args.send_as, r)
+    if target is not None and args.send_as == "self" and getattr(entity, "megagroup", False) is True:
+        # This exact reply already has a verified destination and get_me()
+        # identifies its author. A supergroup can deny channels.getSendAs even
+        # when personal replies are possible. Bind that account to the preview
+        # and explicitly send as self: omitting the field could use a saved
+        # channel instead. Telegram still enforces posting rights, and the
+        # exact read-back below must confirm the author as well as the reply.
+        require_personal_account(me, r)
+        _, types, _, _ = api(r)
+        sender, selected = types.InputPeerSelf(), sender_row(me, False, me, r, u)
+    else:
+        sender, selected = await select_sender(client, entity, me, args.send_as, r)
     if getattr(entity, "send_paid_messages_stars", None):
         raise r.TelegramRuntimeError("Paid Telegram destinations are unsupported.")
     raw = r.outgoing_text(args)

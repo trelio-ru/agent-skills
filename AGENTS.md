@@ -189,7 +189,10 @@ Private chats and basic groups send as the authenticated account. An
 immediate text send with a receipt uses native `InputPeerSelf` for channels
 and supergroups without calling the alternate-author catalogue. Telegram
 checks send permissions and the receipt verifies the actual author.
-Explicit author selection uses the existing catalogue and approval flow.
+For an unquoted supergroup `reply --send-as self`, bind the current account
+directly to the preview and use `InputPeerSelf` even when the alternate-author
+list is unavailable. Keep the one-use approval, exact target and author
+read-back. Other explicit selections still use the destination catalogue.
 Cleanup cannot erase a verified text receipt.
 Test dependency paths from the actual package entrypoint. A venv executable
 alone does not establish `doctor.runtimeReady`.
