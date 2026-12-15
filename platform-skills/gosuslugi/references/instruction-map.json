@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "sourceVersion": "4.7.0",
-  "originalSha256": "df2850067fb02fdf7ace845f730f9a55c0c2c9cfc401ab147327f7c227dda14d",
+  "originalSha256": "49fc9cdf7713fea252196aea578e55b42f65d36adf3527909eda0859dc29d8ce",
   "sections": [
     {
       "heading": "---",
@@ -12,8 +12,8 @@
     {
       "heading": "## Личные аккаунты",
       "file": "references/accounts.md",
-      "sha256": "3ce8e5795fc5b26c063169b868fa42cd1268cb572d6ae8ca4cd0dd12e3ad414a",
-      "bytes": 2145,
+      "sha256": "cf14cf66b52d057905792f6f9ac0a0d47878ff214e2ed5ef4592240d2741f9a4",
+      "bytes": 2144,
       "sourceSuffix": "\n"
     },
     {
@@ -26,8 +26,8 @@
     {
       "heading": "## Защищённый runtime",
       "file": "references/runtime-commands.md",
-      "sha256": "12118679c4090c8e8ecf6ec12e7d869669243c1eba6d41266779817ec7f09200",
-      "bytes": 17187,
+      "sha256": "3a83886b62527f5001a8f5e56f5a15786de958d50d8ba85baf3b91b7247b2446",
+      "bytes": 17186,
       "sourceSuffix": "\n"
     },
     {
