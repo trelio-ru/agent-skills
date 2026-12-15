@@ -28,17 +28,19 @@ async function runBrowserSmoke(scene) {
     const root = process.env.TRELIO_GOSUSLUGI_SYNTHETIC_ROOT || await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'gosuslugi-browser-test-'));
     await bootstrapBrowser(root); const helper = await nativeHelper(root), file = path.join(root, scene === 'rich-text' ? 'rich-text-smoke-result.json' : 'smoke-result.json');
     await fs.rm(file, { force: true });
-    // Browser launch alone may legitimately take up to 30 seconds. The former
-    // 25-second lease killed slow hosted Macs before Playwright could report a
-    // result. Keep a hard synthetic minute; production's deadline is unchanged
-    // and crash/expiry guarantees are covered by separate native tests.
+    // The portal scene runs the complete sequence in one browser. Hosted
+    // Windows twice reached the one-minute cutoff during payment navigation,
+    // before file upload, role choice and verified shutdown. Leave the outer
+    // 180 s limit in place for fixture preparation and the final PID check.
+    // This budget belongs only to the synthetic guard and its test receipt.
+    const leaseMs = scene === 'portal' ? 120_000 : 60_000;
     const startedAt = Date.now(), leaseId = crypto.randomUUID();
-    const guard = spawn(helper, ['guard', process.execPath, fileURLToPath(new URL('browser-smoke-worker.mjs', import.meta.url)), '60000'],
+    const guard = spawn(helper, ['guard', process.execPath, fileURLToPath(new URL('browser-smoke-worker.mjs', import.meta.url)), String(leaseMs)],
       { detached: true, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
     const exited = new Promise(resolve => guard.once('exit', resolve));
     // Production lease keys are validated as a full 30-minute CLI envelope.
     // Keep synthetic evidence separate, without weakening that native check.
-    guard.stdin.end(`${JSON.stringify({ root, file, scene, recoverySessionId: leaseId, recoveryExpiresAt: startedAt + 60000 })}\n`); await exited;
+    guard.stdin.end(`${JSON.stringify({ root, file, scene, recoverySessionId: leaseId, recoveryExpiresAt: startedAt + leaseMs })}\n`); await exited;
     const result = JSON.parse(await fs.readFile(file, 'utf8'));
     assert.equal(result.ok, true, result.diagnostic); assert.equal(result.openings, scene === 'rich-text' ? 0 : 1); assert.equal(result.phase, 'ready');
     assert.ok(Number.isInteger(result.browserPid) && result.browserPid > 1);
