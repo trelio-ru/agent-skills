@@ -62,7 +62,7 @@ export function parseArguments(args) {
 }
 // An MCP transport that cannot supply stdin must receive a bounded, explicit
 // error instead of leaving a subprocess waiting until the browser lease ends.
-// The actual verified host CLI inherits stdin and supports all three actions.
+// The verified host CLI forwards structured page actions on stdin.
 export async function readPagePacket(input = process.stdin, timeoutMs = 5000) {
   requireThat(!input.isTTY, 'page_input_required');
   const text = await new Promise((resolve, reject) => {
@@ -81,12 +81,16 @@ export async function readPagePacket(input = process.stdin, timeoutMs = 5000) {
   return validatedPagePacket(packet);
 }
 export function validatedPagePacket(packet) {
-  const keys = { navigate: ['action', 'url'], click: ['action', 'ref'], fill: ['action', 'ref', 'text'],
-    upload: ['action', 'ref', 'filePath'] }[packet?.action];
-  requireThat(packet && ['navigate', 'click', 'fill', 'upload'].includes(packet.action) &&
+  const keys = { navigate: ['action', 'url'], click: ['action', 'ref', 'decision'], fill: ['action', 'ref', 'text'],
+    review: ['action', 'ref', 'offset'],
+    upload: ['action', 'ref', 'filePath'], download: ['action', 'ref'] }[packet?.action];
+  requireThat(typeof packet?.action === 'string' && Array.isArray(keys) &&
     Object.keys(packet).every(key => keys.includes(key)) &&
     (packet.action === 'navigate' ? typeof packet.url === 'string' : typeof packet.ref === 'string') &&
     (packet.action !== 'fill' || typeof packet.text === 'string') &&
+    (packet.decision === undefined || ['navigation', 'user_confirmed'].includes(packet.decision)) &&
+    (packet.offset === undefined || Number.isSafeInteger(packet.offset) && packet.offset >= 0) &&
+    (!['review', 'download', 'click'].includes(packet.action) || /^\d+:\d+$/.test(packet.ref)) &&
     (packet.action !== 'upload' || /^\d+:\d+$/.test(packet.ref) && typeof packet.filePath === 'string' &&
       path.isAbsolute(packet.filePath) && !packet.filePath.includes('\0') &&
       (process.platform !== 'win32' || /^[A-Za-z]:[\\/][^:]+$/.test(packet.filePath))), 'page_input_invalid');

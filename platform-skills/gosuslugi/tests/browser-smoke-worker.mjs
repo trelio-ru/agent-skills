@@ -71,7 +71,7 @@ try {
   assertBrowserInBackground(browserPid);
   await focusContext.close();
   await checkpoint('static_assets');
-  await staticAssetsSmoke(owned.browser, permit);
+  await staticAssetsSmoke(owned.browser, permit, config.helper);
   assertBrowserInBackground(browserPid);
   await checkpoint('external_esia_service');
   assertBrowserInBackground(browserPid);

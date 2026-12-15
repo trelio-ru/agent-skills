@@ -558,6 +558,27 @@ test.before(async () => {
   keyHelper = await nativeKeyHelper(nativeRoot, helper);
 });
 test.after(async () => { if (nativeRoot) await fs.rm(nativeRoot, { recursive: true, force: true }); });
+test('a failed download drops partial bytes and reports no site URL or filesystem error', { skip: !supported }, async () => {
+  const portal = new Portal(null, async () => {}, { helper });
+  portal.page = { evaluate: async () => 0 };
+  portal.actionSafe = async () => {};
+  let partial, deleted = false;
+  const file = {
+    url: () => 'blob:https://lk.gosuslugi.ru/synthetic',
+    saveAs: async destination => {
+      partial = destination;
+      await fs.writeFile(destination, 'partial');
+      throw Error('synthetic private path ' + destination);
+    },
+    cancel: async () => {},
+    delete: async () => { deleted = true; },
+  };
+  const element = { click: async () => portal.receiveDownload(file) };
+  await assert.rejects(portal.downloadFile({ element }, 0), { message: 'download_save_failed' });
+  assert.equal(deleted, true);
+  assert.equal(portal.receiveDownload, null);
+  await assert.rejects(fs.stat(path.dirname(partial)), { code: 'ENOENT' });
+});
 test('native helper compiles and reports exact implemented OS mechanism without opening login UI', { skip: !supported }, async () => {
   const result = (await runPrivate(helper, ['probe'])).toString();
   assert.match(result, process.platform === 'darwin' ? /macos-keychain-la-continuous-guard/ : /windows-dpapi-credui-job-continuous/);
@@ -776,6 +797,21 @@ test('MCP-compatible page arguments deliver one private packet by file or host p
     await assert.rejects(run(['page', '--session', lease.leaseId, '--input-file', file]), /unsafe_permissions/);
   }
   assert.equal(packets.length, 4, 'invalid/private input is rejected before dispatch');
+  const download = { action: 'download', ref: '2:1' };
+  await run(typed, 30000, fromHost(download));
+  assert.deepEqual(packets[4], { ...download, command: 'page', sessionId: lease.leaseId });
+  for (const invalid of [{ ref: 'a[href]' }, { url: target }, { filePath: file }])
+    await assert.rejects(run(typed, 30000, fromHost({ ...download, ...invalid })), /page_input_invalid/);
+  assert.equal(packets.length, 5, 'site and caller cannot supply a download destination');
+  for (const step of [{ action: 'review', offset: 8000 }, { action: 'click', decision: 'navigation' },
+    { action: 'click', decision: 'user_confirmed' }]) {
+    await run(typed, 30000, fromHost({ ...step, ref: '2:3' }));
+    assert.deepEqual(packets.at(-1), { ...step, ref: '2:3', command: 'page', sessionId: lease.leaseId });
+  }
+  for (const invalid of [{ action: 'click', decision: 'force' }, { action: 'review', offset: -1 },
+    { action: 'download', decision: 'user_confirmed' }, { action: ['click'] }])
+    await assert.rejects(run(typed, 30000, fromHost({ ...invalid, ref: '2:3' })), /page_input_invalid/);
+  assert.equal(packets.length, 8, 'review and decision are distinct typed commands');
 });
 test('status and stop report a dead supervisor as closed without calling its stale control port', { skip: !supported }, async t => {
   const env = { TRELIO_CONFIG_HOME: nativeRoot, TRELIO_SKILL_ID: 'gosuslugi', TRELIO_SKILL_COMPANY_ID: identity.company, TRELIO_SKILL_MEMBER_ID: identity.member };
@@ -917,7 +953,7 @@ test('a submitted local form returns configured through wait after cleanup, with
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
   assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.36.9');
-  assert.equal(release.release.version, '4.7.0');
+  assert.equal(release.release.version, '4.8.0');
   assert.deepEqual(release.runtime.browserSession, {
     apiVersion: 1,
     sessionClass: 'protected-snapshot',

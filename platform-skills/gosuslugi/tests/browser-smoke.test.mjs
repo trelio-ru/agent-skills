@@ -40,7 +40,7 @@ async function runBrowserSmoke(scene) {
     const exited = new Promise(resolve => guard.once('exit', resolve));
     // Production lease keys are validated as a full 30-minute CLI envelope.
     // Keep synthetic evidence separate, without weakening that native check.
-    guard.stdin.end(`${JSON.stringify({ root, file, scene, recoverySessionId: leaseId, recoveryExpiresAt: startedAt + leaseMs })}\n`); await exited;
+    guard.stdin.end(`${JSON.stringify({ root, file, helper, scene, recoverySessionId: leaseId, recoveryExpiresAt: startedAt + leaseMs })}\n`); await exited;
     const result = JSON.parse(await fs.readFile(file, 'utf8'));
     assert.equal(result.ok, true, result.diagnostic); assert.equal(result.openings, scene === 'rich-text' ? 0 : 1); assert.equal(result.phase, 'ready');
     assert.ok(Number.isInteger(result.browserPid) && result.browserPid > 1);

@@ -384,7 +384,7 @@ async function initialize() {
     if (config.mode === 'configure') { await closePrompt(); await setPhase('configured'); return stop(); }
   }
   portal = new Portal(owned.browser, permit, { onPhase: value => { void setPhase(value).catch(() => stop()); },
-    askCode: () => input('code'), onAuthRefused, getCredentialGate,
+    helper: config.helper, askCode: () => input('code'), onAuthRefused, getCredentialGate,
     persist: storage => save(storage) });
   failureStage = 'portal_open';
   await setPhase('opening_portal');
@@ -540,11 +540,25 @@ try {
         if (packet.command === 'snapshot') {
           respond(200, await portal.snapshot(redactAuthSecrets));
         } else if (packet.command === 'page') {
-          const result = await portal.action(packet);
-          await save(await portal.storage());
-          // Only content-free evidence leaves the adapter. No petition text,
-          // editor HTML, filenames, local paths or file bytes in the response.
+          const result = await portal.action(packet, redactAuthSecrets);
+          // Reading a review has no browser effect. Preserve its exact ref
+          // and return the text directly, without a vault write or an OK
+          // receipt that could be mistaken for a dispatched click.
+          if (result?.clicked === false) return respond(200, result);
+          try { await save(await portal.storage()); }
+          catch (error) {
+            // A failed vault save means the caller never receives the path.
+            // Do not strand a private document that nobody can retrieve.
+            if (result?.download) {
+              await fs.rm(result.download.filePath, { force: true }).catch(() => {});
+              await fs.rmdir(path.dirname(result.download.filePath)).catch(() => {});
+            }
+            throw error;
+          }
+          // Only the generated local result path and size can leave the
+          // download adapter. Never echo a source URL, filename or upload path.
           respond(200, { ok: true, ...(result?.inputVerified === true ? { inputVerified: true } : {}),
+            ...(result?.download ? { download: result.download } : {}),
             ...(result?.fileAttached === true ? { fileAttached: true } : {}) });
         }
         else throw new RuntimeError('unknown_command');

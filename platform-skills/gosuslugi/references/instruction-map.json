@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "sourceVersion": "4.7.0",
-  "originalSha256": "49fc9cdf7713fea252196aea578e55b42f65d36adf3527909eda0859dc29d8ce",
+  "sourceVersion": "4.8.0",
+  "originalSha256": "52bf1722033b0b4a4ba9a024ce9d0730d49c5c20b39d6e151ef2b4b39739d776",
   "sections": [
     {
       "heading": "---",
@@ -19,15 +19,15 @@
     {
       "heading": "## Основное правило",
       "file": "references/safety.md",
-      "sha256": "504b8624e8271ceb82e7d8416ef6251e5c5491f729aa5c1111e1d660ba14efb5",
-      "bytes": 7844,
+      "sha256": "0da61e3f15c2eee2390948176f0d277f0a01a002f83bb8877e4fd26fc79903e5",
+      "bytes": 7919,
       "sourceSuffix": "\n"
     },
     {
       "heading": "## Защищённый runtime",
       "file": "references/runtime-commands.md",
-      "sha256": "3a83886b62527f5001a8f5e56f5a15786de958d50d8ba85baf3b91b7247b2446",
-      "bytes": 17186,
+      "sha256": "d2bab74fe39da238f1d968f8bd263f219cfa14325e9f63fd6844240d49b96196",
+      "bytes": 20764,
       "sourceSuffix": "\n"
     },
     {
@@ -53,8 +53,8 @@
     {
       "heading": "## Форма обращения ПОС",
       "file": "references/pos-submission.md",
-      "sha256": "0a82c7b8416088f93f304eff61078efb00db9f08dbc6dca306be2e9ae05ecfb2",
-      "bytes": 15120,
+      "sha256": "a8a4665bad063872db4ee997197665537f99097321d540e9e149d8455cd859b3",
+      "bytes": 15141,
       "sourceSuffix": "\n"
     },
     {
@@ -81,15 +81,15 @@
     {
       "heading": "## Госключ",
       "file": "references/goskey-signing.md",
-      "sha256": "f89914229dd82531482158809b2765be8c29fd32d22c574f0cfa3edbd5d6eeb3",
-      "bytes": 5929,
+      "sha256": "dc26e73e77534b8b434a452db19a9bdd78502d11513a4bb98a9f4fda7464e80e",
+      "bytes": 7165,
       "sourceSuffix": "\n"
     },
     {
       "heading": "## Заявления на Госуслугах",
       "file": "references/portal-applications.md",
-      "sha256": "bb0ea71b76bb1b2455d7aac9d5718ae9fbcf79f520bf08602821e593e0893e23",
-      "bytes": 6535,
+      "sha256": "8a80f77b41852c279ffe90b50b54b85a8241b7cea9e0c14eeebc2ab1176046c0",
+      "bytes": 6612,
       "sourceSuffix": "\n"
     },
     {

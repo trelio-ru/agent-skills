@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { goskeyResultBrowserSmoke } from './goskey-result-browser-fixture.mjs';
 import { Portal } from '../scripts/browser.mjs';
 
 // Exercise Portal.open itself. The transport below replaces only the final
 // network dispatch with synthetic responses; the production route handler must
 // admit each request first. A blanket fixture route in front of Portal.open
 // would hide the real bug by fulfilling even resources rejected by the runtime.
-export async function staticAssetsSmoke(browser, permit) {
+export async function staticAssetsSmoke(browser, permit, helper) {
   const delivered = [];
   const fixtureBrowser = { newContext: async options => {
     const context = await browser.newContext(options);
@@ -79,7 +80,7 @@ export async function staticAssetsSmoke(browser, permit) {
     })));
     return context;
   } };
-  const portal = new Portal(fixtureBrowser, permit, { onPhase: () => {}, persist: () => {} });
+  const portal = new Portal(fixtureBrowser, permit, { helper, onPhase: () => {}, persist: () => {} });
   try {
     await portal.open(null);
     // Exercise the same allowed click path that opens a FSSP result inside the
@@ -124,6 +125,7 @@ export async function staticAssetsSmoke(browser, permit) {
     assert.equal(delivered.filter(url => url.includes('/sf-portal-st/') && url.endsWith('.json')).length, 2);
     await assert.rejects(portal.action({ action: 'navigate', url: 'https://gu-st.ru/htdocs/tpl/index/index-123.html' }), /provider_url_rejected/);
     assert.deepEqual(await portal.storage(), { cookies: [], origins: [] });
+    await goskeyResultBrowserSmoke(portal, helper);
     await assert.rejects(portal.page.goto('https://gu-st.ru/htdocs/tpl/index/index-123.html'));
   } finally {
     await portal.close();

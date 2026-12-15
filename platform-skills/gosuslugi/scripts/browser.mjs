@@ -2,6 +2,9 @@ import { backgroundBrowser, isOwnedPage } from './windows.mjs';
 import { collectOriginStorage, restoreOriginStorage } from './storage.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { createPrivateFile, ensurePrivateDirectory } from './native.mjs';
 import { createRequire } from 'node:module';
 import { authOrigin, challengeKind, childEnvironment, officialUrl, providerRequestAllowed, qrPasswordChoice, requireThat, RuntimeError, totpCode } from './core.mjs';
 import { installLockedNpm, playwrightNpmFiles, playwrightVersion } from './dependency-mirror-npm.mjs';
@@ -95,9 +98,17 @@ function pageControl(node, expected = null) {
   // They are editor content, not independent controls: their labels would leak
   // existing petition text even though the body snapshot removes editing hosts.
   if (node.closest('[contenteditable]') || node.querySelector('[contenteditable]')) return null;
-  const meta = { tag: node.tagName.toLowerCase(), type: node.getAttribute('type') || '',
-    label: (node.getAttribute('aria-label') || node.labels?.[0]?.textContent ||
-      (node.tagName === 'INPUT' ? '' : node.textContent) || '').trim().slice(0, 160) };
+  // A role=button card may wrap a form. Keep the same field exclusions
+  // in its full caption as in the page text, even beyond the short preview.
+  const excluded = 'script,style,input,textarea,select,[contenteditable],noscript,[hidden],[aria-hidden="true"]';
+  let caption = node.labels?.[0] || node;
+  if (caption.querySelector(excluded)) {
+    caption = caption.cloneNode(true);
+    caption.querySelectorAll(excluded).forEach(child => child.remove());
+  }
+  const fullLabel = (node.getAttribute('aria-label') ||
+    (caption.matches('input,textarea,select') ? '' : caption.textContent) || '').trim().replace(/\s+/g, ' ');
+  const meta = { tag: node.tagName.toLowerCase(), type: node.getAttribute('type') || '', label: fullLabel.slice(0, 160) };
   if (node.matches('label')) {
     // Retain the actual input, not its id: a label can be rebound while
     // keeping the same text and the same "for" attribute.
@@ -127,12 +138,26 @@ function pageControl(node, expected = null) {
     };
     if (Object.keys(inputConstraints).length) meta.inputConstraints = inputConstraints;
   }
+  // Keep the actual destination and unabridged caption private until a
+  // review is needed. A different href, submit target or caption beyond
+  // the 160-character preview invalidates the reference like a replaced node.
+  if (node.matches('a,button,[role="button"],input[type="submit"],input[type="image"]')) {
+    const link = node.closest('a[href]');
+    const submit = ['submit', 'image'].includes(meta.type.toLowerCase()) || Boolean(node.form && node.type === 'submit');
+    meta.click = { fullLabel, href: link?.href ?? null, submit,
+      formAction: submit && node.form ? (node.hasAttribute('formaction') ? node.formAction : node.form.action) : null };
+    // The POS login button also submits the appeal after ESIA. Its own
+    // adapter must be attached before that first click to observe the result.
+    if (location.origin === 'https://pos.gosuslugi.ru' &&
+        node.closest('button.esia-auth-button,.form-auth-overlay button')) meta.click.posSubmission = true;
+    if (location.origin === 'https://lk.gosuslugi.ru' && !submit && visible(node) && enabled(node) &&
+        /^Скачать(?: вс[её])?$/iu.test(fullLabel)) meta.click.download = true;
+  }
   // The FSSP wizard names a category with an infinitive ("Подать …"). That
   // preparatory choice is not a submission, but the generic dangerous-label
   // filter also matches it. Recognize only this exact category on its official
   // form, before any visible form fields exist. Never infer navigation merely
   // from type=button: final submission controls can have that type too.
-  const fullLabel = (node.getAttribute('aria-label') || node.textContent || '').trim().replace(/\s+/g, ' ');
   if (location.origin === 'https://www.gosuslugi.ru' && location.pathname === '/600367/1/form' &&
       meta.tag === 'button' && node.type === 'button' && fullLabel === 'Подать ходатайство или объяснение' &&
       visible(node) && enabled(node)) {
@@ -246,8 +271,34 @@ export async function installPopupGuard(context) {
   });
 }
 
+// Share the snapshot's field exclusion with the full text review. Never
+// capture a screenshot, form values, editor contents or an HTML dump.
+function workingText(body, limit) {
+  const copy = body.cloneNode(true);
+  copy.querySelectorAll('script,style,input,textarea,select,[contenteditable],noscript,[hidden],[aria-hidden="true"]').forEach(node => node.remove());
+  return (copy.textContent || '').replace(/\s+/g, ' ').slice(0, limit);
+}
+
+// A field can change without any change in the surrounding text. Bind a
+// submission to the reviewed form while keeping field contents in this page.
+// Scope the comparison to the actual form so unrelated widgets (for example
+// a clock in the site header) cannot invalidate an otherwise identical order.
+async function reviewForm(node) {
+  const form = node.form || node.closest('form,[role="form"]');
+  if (!form) return null;
+  const fields = [...form.querySelectorAll('input,textarea,select,[contenteditable]')]
+    .filter(field => !field.matches('input[type="hidden"],input[type="password"],[autocomplete="one-time-code"]'));
+  const state = fields.map(field => [field.name, field.type, field.disabled, field.checked,
+    field.isContentEditable ? field.innerText : field.value,
+    field.files && [...field.files].map(file => [file.name, file.size, file.lastModified]),
+    field.selectedOptions && [...field.selectedOptions].map(option => option.value)]);
+  const bytes = new TextEncoder().encode(JSON.stringify([form.innerText, state]));
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).join('.');
+}
+
 export class Portal {
-  constructor(browser, permit, { onPhase, askCode, persist, onAuthRefused = async () => {}, getCredentialGate = () => null }) {
+  constructor(browser, permit, { helper, onPhase, askCode, persist, onAuthRefused = async () => {}, getCredentialGate = () => null }) {
+    this.helper = helper;
     this.browser = browser; this.permit = permit; this.onPhase = onPhase; this.askCode = askCode; this.persist = persist;
     this.onAuthRefused = onAuthRefused; this.getCredentialGate = getCredentialGate; this.manualReason = null;
     this.controls = new Map(); this.snapshotId = 0; this.loginSent = false; this.passwordSent = false; this.codeSent = false;
@@ -267,7 +318,7 @@ export class Portal {
     // Cookies do not require a temporary page. Restore origin storage only
     // after our inactive window exists, through the private background tab.
     this.context = await this.browser.newContext({ storageState: { cookies: seed.cookies, origins: [] }, viewport: null,
-      acceptDownloads: false, serviceWorkers: 'block' });
+      acceptDownloads: true, serviceWorkers: 'block' });
     await installPopupGuard(this.context);
     await this.context.route('**/*', route => {
       const request = route.request();
@@ -284,6 +335,13 @@ export class Portal {
       if (!owned) return page.close().catch(() => {});
     }); });
     this.page = await this.context.newPage();
+    // Playwright sets download policy when creating the context, before we
+    // know which document the user will request. Only a single explicit
+    // download action may collect an event from this owned page.
+    this.page.on('download', file => {
+      if (this.receiveDownload) this.receiveDownload(file);
+      else void discardDownload(file);
+    });
     this.page.on('framenavigated', frame => {
       if (officialUrl(frame.url())) this.storageOrigins.add(new URL(frame.url()).origin);
     });
@@ -542,11 +600,7 @@ export class Portal {
     const redactOutput = value => redact(value);
     for (const control of this.controls.values()) { await control.element.dispose(); await control.bindingHandle?.dispose(); }
     this.controls.clear(); this.snapshotId++;
-    const text = await this.page.locator('body').evaluate(body => {
-      const copy = body.cloneNode(true);
-      copy.querySelectorAll('script,style,input,textarea,select,[contenteditable],noscript').forEach(node => node.remove());
-      return (copy.textContent || '').replace(/\s+/g, ' ').slice(0, 16000);
-    });
+    const text = await this.page.locator('body').evaluate(workingText, 16000);
     const elements = await this.page.locator('button,a,input,textarea,select,label,[contenteditable],[role="button"],[role="option"],.select__option[id^="react-select-"]').elementHandles();
     const controls = [];
     for (const element of elements.slice(0, 400)) {
@@ -557,7 +611,7 @@ export class Portal {
       const ref = `${this.snapshotId}:${controls.length + 1}`;
       // Binding details and the payment destination remain in private RAM;
       // the agent only needs the control identity and redacted display label.
-      const { binding, paymentListUrl, ...publicMeta } = meta;
+      const { binding, paymentListUrl, click, ...publicMeta } = meta;
       // Retain the actual screen or owner/list nodes as well as metadata, so
       // moving a control into an identical replacement container is stale.
       const bindingHandle = binding ? await element.evaluateHandle(pageControl, 'binding') : null;
@@ -566,7 +620,33 @@ export class Portal {
     await this.actionSafe(); requireThat(this.page.url() === pageUrl, 'fresh_snapshot_required');
     return { origin: new URL(pageUrl).origin, text: redactOutput(text), controls, truncated: true };
   }
-  async action(packet) {
+  async clickReview(target, ref, redact, offset = 0) {
+    if (!offset) {
+      const { screen, fingerprint } = await this.reviewScreen(target);
+      const label = target.meta.click?.fullLabel ?? target.meta.label;
+      // Redact the entire string BEFORE pagination, including credentials
+      // that would straddle a chunk boundary. Only the working page is read.
+      target.review = { fingerprint, text: redact(label + '\n\n' + screen) };
+    }
+    const review = target.review;
+    requireThat(review && offset <= review.text.length, 'fresh_snapshot_required');
+    // The control channel accepts 65536 characters including JSON escaping.
+    // 8000 UTF-16 units fit even if every character needs a six-byte escape.
+    let end = Math.min(offset + 8000, review.text.length);
+    if (end < review.text.length && /[\ud800-\udbff]/.test(review.text[end - 1])) end--;
+    const nextOffset = end < review.text.length ? end : null;
+    return { ok: false, clicked: false, code: 'click_review_required', ref,
+      origin: new URL(target.url).origin, tag: target.meta.tag, type: target.meta.type,
+      submit: Boolean(target.meta.click?.submit), text: review.text.slice(offset, end), nextOffset };
+  }
+  async reviewScreen(target) {
+    const screen = await this.page.locator('body').evaluate(workingText);
+    const form = await target.element.evaluate(reviewForm);
+    await this.actionSafe();
+    requireThat(target.url === this.page.url(), 'fresh_snapshot_required');
+    return { screen, fingerprint: form ?? screen };
+  }
+  async action(packet, redact) {
     await this.actionSafe();
     if (packet.action === 'navigate') {
       requireThat(officialUrl(packet.url) && !authOrigin(packet.url), 'provider_url_rejected');
@@ -578,9 +658,18 @@ export class Portal {
     const fresh = await target.element.evaluate(pageControl, target.bindingHandle);
     requireThat(fresh && JSON.stringify(fresh) === JSON.stringify(target.meta), 'fresh_snapshot_required');
     if (fresh.binding) requireThat(await target.element.isVisible() && await target.element.isEnabled(), 'fresh_snapshot_required');
-    const label = fresh.label;
-    if (packet.action === 'click' || packet.action === 'upload') {
+    if (packet.action === 'review') return this.clickReview(target, packet.ref, redact, packet.offset);
+    const label = fresh.click?.fullLabel ?? fresh.label;
+    if (packet.action === 'click' || packet.action === 'upload' || packet.action === 'download') {
       const upload = packet.action === 'upload';
+      const download = packet.action === 'download';
+      if (download) {
+        requireThat(fresh.click?.download, 'download_control_required');
+        // A download attribute can bypass ordinary navigation routing.
+        // Reject a foreign destination before clicking as well as checking
+        // the actual download, which can come from a script or redirect.
+        if (fresh.click.href) checkDownloadSource(fresh.click.href);
+      }
       requireThat(fresh.type !== 'contenteditable', 'input_not_allowed');
       if (upload) {
         requireThat(await target.element.evaluate(node => {
@@ -593,12 +682,27 @@ export class Portal {
         }), 'upload_control_required');
       }
       const categoryNavigation = fresh.binding?.kind === 'fssp-petition-category';
-      // An explicit “Оплатить” action still needs human confirmation, even
-      // if its fallback href happens to be the list. For other payment wording
-      // only the verified read-only destination can qualify.
-      const requiresConfirmation = /отправ|подпис|оплат(?:ить|ите)|подат|заказ|удал|подтверд|соглас|войти|парол|восстанов/i.test(label);
-      requireThat((categoryNavigation || (!requiresConfirmation && (fresh.paymentListUrl || !/оплат/i.test(label)))) &&
-        !['submit', 'image'].includes(fresh.type), 'manual_confirmation_required');
+      // A substring is a reason to show context, never proof of intent.
+      // Only the exact reviewed control can continue. Reviewing a card does
+      // not authorize submitting a form, a different button, or a replay.
+      const sensitive = /отправ|подпис|подпиш|оплат(?:ить|ите)|подат|заказ|закаж|удал|подтверд|соглас|войти|парол|восстанов/i.test(label);
+      const submit = fresh.click?.submit;
+      if (packet.action === 'click' && packet.decision) {
+        requireThat(target.review, 'click_review_required');
+        requireThat(!fresh.click?.posSubmission, 'pos_submission_required');
+        requireThat(packet.decision === 'user_confirmed' || (packet.decision === 'navigation' && !submit),
+          'user_confirmation_required');
+        if (packet.decision === 'user_confirmed') {
+          const current = await this.reviewScreen(target);
+          requireThat(current.fingerprint === target.review.fingerprint, 'fresh_snapshot_required');
+        }
+      } else if (submit || fresh.click?.posSubmission ||
+          (!categoryNavigation && (sensitive || !fresh.paymentListUrl && /оплат/i.test(label)))) {
+        // Only a known pre-dispatch branch may offer a continuation. Lower
+        // level callers without the worker's redactor cannot export page text.
+        if (packet.action === 'click' && redact) return this.clickReview(target, packet.ref, redact);
+        throw new RuntimeError('manual_confirmation_required');
+      }
       // target=_blank opens a native tab before Playwright can observe it.
       // The existing ownership policy rejects that tab, so reject the click
       // itself while the owned browser is still in the background.
@@ -617,6 +721,7 @@ export class Portal {
       }
       const before = await this.page.evaluate(() => window.__trelioPopupGuard?.());
       requireThat(Number.isInteger(before), 'browser_background_required');
+      if (download) return this.downloadFile(target, before);
       // Arm interception before the trusted click, including when a custom
       // button opens a hidden file input. The system picker stays closed.
       const chooserPending = upload ? this.page.waitForEvent('filechooser', { timeout: 6000 }).catch(() => null) : null;
@@ -658,6 +763,32 @@ export class Portal {
     } else throw new RuntimeError('unknown_page_action');
     this.controls.clear();
   }
+  async downloadFile(target, before) {
+    // A Blob can start synchronously during the click. Arm first and settle
+    // both operations even on timeout. The worker serializes page commands
+    // and the snapshot has already been consumed, so no retry is implicit.
+    let timer;
+    const pending = new Promise(resolve => {
+      this.receiveDownload = file => {
+        this.receiveDownload = null;
+        clearTimeout(timer);
+        resolve(file);
+      };
+      timer = setTimeout(this.receiveDownload, 10000, null);
+    });
+    const [file, clicked] = await Promise.all([pending,
+      target.element.click({ timeout: 10000 }).then(() => true, () => false)]);
+    try {
+      const after = await this.page.evaluate(() => window.__trelioPopupGuard?.()).catch(() => before);
+      requireThat(after === before, 'popup_requires_manual');
+      requireThat(clicked && file, 'download_unconfirmed');
+      await this.actionSafe();
+      checkDownloadSource(file.url());
+      return { download: await saveDocument(file, this.helper, this.permit) };
+    } finally {
+      if (file) await discardDownload(file);
+    }
+  }
   async attachFile(target, chooser, filePath) {
     requireThat(chooser, 'upload_control_required');
     const input = chooser.element();
@@ -686,6 +817,42 @@ export class Portal {
     } finally { await input.dispose().catch(() => {}); }
   }
   async close() { await this.context?.close(); }
+}
+
+function checkDownloadSource(value) {
+  const source = value.replace(/^blob:/, '');
+  requireThat(officialUrl(source) && !authOrigin(source), 'download_origin_rejected');
+}
+
+async function discardDownload(file) {
+  await file.cancel().catch(() => {});
+  await file.delete().catch(() => {});
+}
+
+async function saveDocument(file, helper, permit) {
+  // Neither site-supplied filenames nor agent paths can choose a write
+  // destination. Create a private result outside the vault, with the native
+  // owner ACL already applied before Playwright streams the first byte.
+  const directory = path.join(await fs.realpath(os.tmpdir()), 'fippo-document-' + randomUUID());
+  const filePath = path.join(directory, 'document.bin');
+  try {
+    await ensurePrivateDirectory(directory, helper);
+    await createPrivateFile(filePath, Buffer.alloc(0), helper);
+    try {
+      await file.saveAs(filePath);
+      const { size } = await fs.stat(filePath);
+      requireThat(size > 0, 'download_empty');
+      await permit();
+      return { filePath, sizeBytes: size };
+    } catch (error) {
+      // Only remove a file we successfully created with exclusive access.
+      await fs.rm(filePath, { force: true }).catch(() => {});
+      throw error;
+    }
+  } catch (error) {
+    await fs.rmdir(directory).catch(() => {});
+    throw error instanceof RuntimeError ? error : new RuntimeError('download_save_failed');
+  }
 }
 
 export function loginRole(value = 'personal') {
