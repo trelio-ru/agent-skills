@@ -8,7 +8,7 @@ metadata:
 
 # КонсультантПлюс
 
-Use the signed Trelio Chromium session with the user's authorized ConsultantPlus
+Use the signed Fippo Chromium session with the user's authorized ConsultantPlus
 account. Before the first action load current `get_agent_skill` instructions and
 execution. Call the exact `runtimeExecution.localAction` with the command in
 `parameters.arguments`. On `unsupported_command`, call `commands` through the

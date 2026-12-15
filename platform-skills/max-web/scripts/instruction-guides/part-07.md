@@ -62,7 +62,7 @@ formal routing, а неизвестный результат после отпр
 
 Если exact `MAX_UI_UNSUPPORTED` либо guard/runtime fallback воспроизводимо
 показывает дефект навыка, можно подготовить публичный bug-report через штатный
-Trelio MCP. Сначала вызови `search_public_product_feedback` с несколькими
+Fippo MCP. Сначала вызови `search_public_product_feedback` с несколькими
 public-safe формулировками и проверь похожие карточки. Если подходящего дубля
 нет, вызови `render_public_product_feedback_proposal` с `type=bug`, русскими
 title/description, очищенными expected/actual behavior и шагами

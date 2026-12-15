@@ -1,6 +1,6 @@
 ---
 name: google-calendar-web
-description: Читать расписание, искать свободное время, создавать, переносить и удалять события Google Календаря через управляемый браузер Trelio без Google API. Используй выбранный аккаунт, календарь и часовой пояс; обычная работа идёт без окна, вход человек выполняет в видимом Chromium.
+description: Читать расписание, искать свободное время, создавать, переносить и удалять события Google Календаря через управляемый браузер Fippo без Google API. Используй выбранный аккаунт, календарь и часовой пояс; обычная работа идёт без окна, вход человек выполняет в видимом Chromium.
 metadata:
   catalog_title: "Google Календарь"
   catalog_description: "Расписание, свободное время и управление событиями Google Календаря через отдельный браузер Fippo без API. Скрытая работа и защищённое локальное сохранение входа."
@@ -9,7 +9,7 @@ metadata:
 # Google Календарь
 
 Работай через signed runtime навыка, без Google API и Browser Codex. Обычные
-операции скрыты; личный вход выполняет человек в видимом Chromium Trelio.
+операции скрыты; личный вход выполняет человек в видимом Chromium Fippo.
 Пароли, OTP и CAPTCHA не передаются модели. Общий host хранит авторизацию
 в device-local protected snapshot и изолирует account, owner и lease.
 Browser-level Chromium sign-in/Chrome Sync отключены в managed профилях;
@@ -82,5 +82,5 @@ password/OTP, dialog или незавершённая загрузка оста
 `doctor` read-only и не запускает browser/network probes либо reset.
 `disconnect` удаляет локальную сессию только по прямому поручению и не отзывает
 Google grant серверно. Подтверждённый дефект и успешный обход включай в
-обезличенное предложение Trelio report: duplicate check, затем human publication.
+обезличенное предложение Fippo report: duplicate check, затем human publication.
 Private календарь, participants, URLs и screenshots в public report не копируются.

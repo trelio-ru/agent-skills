@@ -9,7 +9,7 @@
   "connection": {
     "schemaVersion": 1,
     "intro": [
-      "Поиск Bing работает в гостевом Chromium Trelio. Для обычной выдачи аккаунт не нужен."
+      "Поиск Bing работает в гостевом Chromium Fippo. Для обычной выдачи аккаунт не нужен."
     ],
     "configFields": [],
     "secretFields": []

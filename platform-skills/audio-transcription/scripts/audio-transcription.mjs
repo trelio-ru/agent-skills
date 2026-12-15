@@ -160,7 +160,7 @@ function projection(directory, state) {
     answer.files = ['transcript.txt', 'transcript.srt', 'transcript.json'].map(name => path.join(directory, name));
     // The media job cannot infer or authorize a meeting write. Remind the agent
     // to carry the original request through completion, including after resume.
-    answer.completionGuidance = 'If the user identified this recording as a meeting or call in operational Trelio work, continue the meeting workflow with the complete transcript.txt before replying. Honor transcription-only, analysis-only, read-only and do-not-save requests. Report a specific blocker if capture cannot finish.';
+    answer.completionGuidance = 'If the user identified this recording as a meeting or call in operational Fippo work, continue the meeting workflow with the complete transcript.txt before replying. Honor transcription-only, analysis-only, read-only and do-not-save requests. Report a specific blocker if capture cannot finish.';
   }
   if (state.diarization) {
     const {model, revision, runtimeVersion} = state.diarization;

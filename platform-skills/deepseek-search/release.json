@@ -3,13 +3,13 @@
   "release": {
     "skillId": "deepseek-search",
     "version": "1.2.1",
-    "summary": "Прямая передача текста запроса через рантайм Trelio",
+    "summary": "Прямая передача текста запроса через рантайм Fippo",
     "routingSummary": "Find and verify public information with DeepSeek Search, with follow-up questions in the same conversation."
   },
   "connection": {
     "schemaVersion": 1,
     "intro": [
-      "Войдите в DeepSeek в отдельном видимом Chromium, если сайт требует вход. Обычная работа идёт в Chromium Trelio без окна."
+      "Войдите в DeepSeek в отдельном видимом Chromium, если сайт требует вход. Обычная работа идёт в Chromium Fippo без окна."
     ],
     "configFields": [],
     "secretFields": []

@@ -4381,7 +4381,7 @@ test('a failed Sheets popup resolves the one new workbook before applying its fi
           title ??= temporary;
         } else {
           assert.equal(new URL(activeUrl).searchParams.get('q'), `title:"${temporary}"`);
-          assert.match(temporary, /^Trelio copy [a-f0-9-]{36}$/u);
+          assert.match(temporary, /^Fippo copy [a-f0-9-]{36}$/u);
           page = 'search';
           searches++;
         }

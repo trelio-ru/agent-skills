@@ -93,7 +93,7 @@ internal static class GosuslugiNative {
             : "Чат «" + requestTitle + "» запрашивает защищённую сессию Госуслуг максимум на 30 минут. Подтвердите пароль текущей учётной записи Windows.";
     }
     static void ConfirmOwner(string requestTitle) {
-        var ui = new CredUi { Size = Marshal.SizeOf(typeof(CredUi)), Caption = "Trelio – Госуслуги",
+        var ui = new CredUi { Size = Marshal.SizeOf(typeof(CredUi)), Caption = "Fippo – Госуслуги",
             Message = OwnerMessage(requestTitle) };
         uint package = 0, length = 0; bool save = false; IntPtr blob = IntPtr.Zero, password = IntPtr.Zero, token = IntPtr.Zero;
         const int Capacity = 1024;

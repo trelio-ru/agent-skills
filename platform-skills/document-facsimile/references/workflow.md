@@ -16,7 +16,7 @@ identity. Runtime принимает UUID и `providerRef=null`; названи�
 Два аккаунта с одинаковым ФИО остаются разными. При смене компании повторная
 привязка не копирует изображение; допустимость применения оценивается заново.
 
-Локальный bundle: `<Trelio config>/facsimiles/accounts/<UUID>/facsimile.json`.
+Локальный bundle: `<Fippo config>/facsimiles/accounts/<UUID>/facsimile.json`.
 Файл содержит schemaVersion, state, revision, ownerFullName, widthMm,
 pixelWidth/Height, SHA-256 и PNG base64. Все эти данные локальны. Package и
 backend не содержат изображения, ФИО, реальные примеры или ссылки на личные файлы.

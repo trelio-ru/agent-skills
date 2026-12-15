@@ -3,13 +3,13 @@
   "release": {
     "skillId": "ozon-buyer-search",
     "version": "1.1.0",
-    "summary": "Покупательские сценарии Ozon работают в управляемом браузере Trelio.",
+    "summary": "Покупательские сценарии Ozon работают в управляемом браузере Fippo.",
     "routingSummary": "Compare Ozon products, check delivery, and work with personal buyer orders in the managed browser."
   },
   "connection": {
     "schemaVersion": 1,
     "intro": [
-      "Публичные карточки открываются в гостевом браузере Trelio. Для личных заказов и сохранённых адресов войдите в аккаунт Ozon."
+      "Публичные карточки открываются в гостевом браузере Fippo. Для личных заказов и сохранённых адресов войдите в аккаунт Ozon."
     ],
     "configFields": [],
     "secretFields": []

@@ -1047,7 +1047,7 @@ class TrelioTelegramTests(unittest.TestCase):
     def test_browser_prompt_page_contains_same_page_qr_and_security_copy(self):
         page = MODULE.browser_prompt_app_page().decode("utf-8")
 
-        self.assertIn("Trelio Telegram", page)
+        self.assertIn("Fippo Telegram", page)
         self.assertIn('data.status === "qr"', page)
         self.assertIn("Подсказка Telegram:", page)
         self.assertIn("escapeHtml(data.hint)", page)

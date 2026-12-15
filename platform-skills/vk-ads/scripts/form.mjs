@@ -12,7 +12,7 @@ export async function openBrowser(url) {
   return privateProcess(path.join(root, 'System32', 'rundll32.exe'), ['url.dll,FileProtocolHandler', url]);
 }
 export function html(nonce) {
-  return `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Trelio – ВК Реклама</title>
+  return `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fippo – ВК Реклама</title>
 <style nonce="${nonce}">body{font:16px/1.6 system-ui;margin:24px;background:#f5f6fa;color:#182235}main{max-width:620px;margin:auto;padding:28px;background:white;border-radius:16px}label{display:block;margin-top:18px}input,select,button{font:inherit;padding:12px;box-sizing:border-box;min-height:48px}input,select{width:100%}button{margin-top:20px;cursor:pointer}:focus-visible{outline:3px solid #234bcc;outline-offset:3px}</style>
 <main><h1>ВК Реклама</h1><p>Укажите API credentials из настроек вашего рекламного кабинета. Данные останутся на этом устройстве в защищённом хранилище. Не сохраняйте их в браузере и не отправляйте в чат.</p>
 <form id="form" autocomplete="off"><label for="mode">Доступ</label><select id="mode"><option value="client">Свой кабинет</option><option value="agency">Клиент агентства</option></select>
@@ -25,8 +25,8 @@ export function html(nonce) {
 <script nonce="${nonce}">const form=document.getElementById('form'),status=document.getElementById('status');let busy=false;
 async function send(action){if(busy)return;busy=true;document.getElementById('submit').disabled=true;let values={};if(action==='save')for(const id of ['mode','client_id','client_secret','agency_client','groups'])values[id]=document.getElementById(id).value;
 try{const response=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,values})});values=null;for(const id of ['client_id','client_secret','agency_client'])document.getElementById(id).value='';
-if(response.status===422){status.textContent='Проверьте поля подключения';busy=false;document.getElementById('submit').disabled=false;return}form.hidden=true;status.textContent=response.ok?'Ввод завершён. Результат проверки появится в Trelio. Эту вкладку можно закрыть.':'Ввод не завершён. Проверьте результат в Trelio.'}
-catch{values=null;form.hidden=true;status.textContent='Соединение с локальной формой потеряно. Проверьте результат в Trelio.'}}
+if(response.status===422){status.textContent='Проверьте поля подключения';busy=false;document.getElementById('submit').disabled=false;return}form.hidden=true;status.textContent=response.ok?'Ввод завершён. Результат проверки появится в Fippo. Эту вкладку можно закрыть.':'Ввод не завершён. Проверьте результат в Fippo.'}
+catch{values=null;form.hidden=true;status.textContent='Соединение с локальной формой потеряно. Проверьте результат в Fippo.'}}
 form.addEventListener('submit',e=>{e.preventDefault();send('save')});document.getElementById('cancel').addEventListener('click',()=>send('cancel'));</script></html>`;
 }
 export async function input({ open = openBrowser, timeout = 300000 } = {}) {

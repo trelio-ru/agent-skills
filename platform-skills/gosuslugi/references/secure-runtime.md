@@ -120,7 +120,7 @@ Windows 10/11 x64: key дополнительно шифруется DPAPI Curre
 user SID и owner-only DACL сразу, включая elevated Windows token: наследования
 прав папки недостаточно, default owner может быть Administrators. Перед
 create/read/delete CredUI запрашивает пароль текущей Windows-учётной записи;
-его caption остаётся `Trelio – Госуслуги`, а message содержит bounded название
+его caption — `Fippo – Госуслуги`, а message содержит bounded название
 текущего разговора и объясняет запрос пароля. LogonUser должен вернуть exact SID
 владельца.
 PIN/Windows Hello не заявлены.
@@ -889,7 +889,7 @@ Source-only maintainer runner
 `node platform-skills/gosuslugi/development/run-live-login.mjs --confirm-live-login`
 допускается на macOS только по явной просьбе владельца проверить живое
 подключение. Перед запуском exact company/member разрешаются через
-авторизованный Trelio context и передаются штатным nonsecret identity transport.
+авторизованный Fippo context и передаются штатным nonsecret identity transport.
 Runner требует существующий vault и завершённую прежнюю сессию, не принимает
 альтернативное хранилище/URL/credentials и не импортирует данные.
 Штатный worker выполняет OS unlock, decrypt, вход и cleanup под неизменным

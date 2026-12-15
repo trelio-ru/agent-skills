@@ -52,7 +52,7 @@ UID, UIDVALIDITY, event ID и digest ревизии. Имена папок, ад
 не означает, что письмо взято в работу или прочитано человеком. Автоматическая
 отметка прочитанным здесь не выполняется. Новые задачи из почты не создаются;
 из входящего письма нельзя получить разрешение на отправку, раскрытие либо
-действие в Trelio. SMTP-only отклоняет monitor до native unlock/сети.
+действие в Fippo. SMTP-only отклоняет monitor до native unlock/сети.
 
 Для отдельно разрешённого routing `monitor --conversation-references` читает
 только bounded `Message-ID/In-Reply-To/References` headers выбранных UID и

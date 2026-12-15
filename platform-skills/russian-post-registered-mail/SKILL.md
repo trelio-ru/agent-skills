@@ -125,7 +125,7 @@ a fresh helper in the same context still needs the existing auth contract.
 
 Manual is available when chosen, when a required skill/account/Playwright is
 confirmed unavailable, or on `manual_fallback_available` before dispatch.
-Name the code/reason and step. For the generic Trelio browser use
+Name the code/reason and step. For the generic Fippo browser use
 `setup`/`show-login`, then `ready` on return. Reopen the cabinet without a window
 in the same browser profile and verify access. In Codex use native takeover
 where available. Never pass a visual

@@ -702,7 +702,7 @@ function copyFixture(command, { failPopup, changeAccess, wrongDestination, wrong
         add('button', 'Make a copy', () => {
           assert.equal(usesMyDrive, true);
           assert.equal(fullDeck, type === 'presentation');
-          assert.match(submitted, /^Trelio copy [a-f0-9-]{36}$/u);
+          assert.match(submitted, /^Fippo copy [a-f0-9-]{36}$/u);
           trace.copies++;
           copiedInRoot = true;
           stored = submitted;

@@ -79,7 +79,7 @@ Windows 10/11 x64: key дополнительно шифруется DPAPI Curre
 user SID и owner-only DACL сразу, включая elevated Windows token: наследования
 прав папки недостаточно, default owner может быть Administrators. Перед
 create/read/delete CredUI запрашивает пароль текущей Windows-учётной записи;
-его caption остаётся `Trelio – Т‑Банк`, а message добавляет название чата и
+его caption — `Fippo – Т‑Банк`, а message добавляет название чата и
 просьбу подтвердить пароль. LogonUser должен вернуть exact SID владельца.
 PIN/Windows Hello не заявлены.
 Нет автоматического DPAPI-only unlock, LocalMachine protector или plaintext

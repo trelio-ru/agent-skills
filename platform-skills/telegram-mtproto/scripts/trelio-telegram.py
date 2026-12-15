@@ -766,7 +766,7 @@ def browser_prompt_app_page() -> bytes:
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Trelio Telegram</title>
+<title>Fippo Telegram</title>
 <style>
   :root { color-scheme: light; }
   body {
@@ -838,7 +838,7 @@ def browser_prompt_app_page() -> bytes:
   }
 </style>
 <main id="app">
-  <h1>Trelio Telegram</h1>
+  <h1>Fippo Telegram</h1>
   <p class="muted">Жду следующий шаг входа…</p>
 </main>
 <script>
@@ -857,7 +857,7 @@ function escapeHtml(value) {
 
 function renderWaiting() {
   currentPromptId = null;
-  app.innerHTML = `<h1>Trelio Telegram</h1><p class="muted">Жду следующий шаг входа…</p>`;
+  app.innerHTML = `<h1>Fippo Telegram</h1><p class="muted">Жду следующий шаг входа…</p>`;
 }
 
 function renderFinished(data) {
@@ -1888,7 +1888,7 @@ def build_client(args: argparse.Namespace, identity: Identity):
         str(session_path(identity)),
         api_id,
         api_hash,
-        device_model="Trelio Agent",
+        device_model="Fippo Agent",
         system_version=sys.platform,
         app_version="1.0",
         **request_policy,
@@ -8054,7 +8054,7 @@ def windows_upload_path(value: str) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Trelio Telegram MTProto runtime")
+    parser = argparse.ArgumentParser(description="Fippo Telegram MTProto runtime")
     add_connection_arguments(parser)
     commands = parser.add_subparsers(dest="command", required=True)
     # All public --file consumers share this conversion, including the SDK

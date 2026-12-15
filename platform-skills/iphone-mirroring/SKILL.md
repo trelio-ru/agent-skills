@@ -9,7 +9,7 @@ metadata:
 # Видеоповтор iPhone
 
 Используй exact `runtimeExecution.localAction` из успешного `get_agent_skill`,
-команды — массивом в `parameters.arguments` через объявленный Trelio tool.
+команды — массивом в `parameters.arguments` через объявленный Fippo tool.
 Read действует до новой сессии/compaction/утраты текста, 12 часов, смены
 release/context, снятия setup/access blocker или `AGENT_SKILL_RELEASE_CHANGED`.
 Host admission не продлевается чтением. Source/личная копия/cache запрещены;

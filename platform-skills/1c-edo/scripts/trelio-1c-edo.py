@@ -769,7 +769,7 @@ def browser_prompt_app_page() -> bytes:
 <html lang="ru">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Trelio — 1С ЭДО</title>
+<title>Fippo — 1С ЭДО</title>
 <style>
   :root { color-scheme: light; }
   body {
@@ -830,7 +830,7 @@ def browser_prompt_app_page() -> bytes:
   .small { margin: 12px 0 0; color: #5f6368; font-size: 14px; line-height: 1.4; }
 </style>
 <main id="app">
-  <h1>Trelio — 1С ЭДО</h1>
+  <h1>Fippo — 1С ЭДО</h1>
   <p class="muted">Подготавливаю локальную форму…</p>
 </main>
 <script>
@@ -849,7 +849,7 @@ function escapeHtml(value) {
 
 function renderWaiting() {
   currentPromptId = null;
-  app.innerHTML = `<h1>Trelio — 1С ЭДО</h1><p class="muted">Проверяю подключение…</p>`;
+  app.innerHTML = `<h1>Fippo — 1С ЭДО</h1><p class="muted">Проверяю подключение…</p>`;
 }
 
 function renderFinished(data) {
@@ -878,7 +878,7 @@ function renderPrompt(data) {
         <button class="primary" type="submit">Продолжить</button>
       </div>
     </form>
-    <p class="small">Данные остаются на этом компьютере и не отправляются в Trelio или чат.</p>`;
+    <p class="small">Данные остаются на этом компьютере и не отправляются в Fippo или чат.</p>`;
   const form = document.getElementById("prompt-form");
   form.addEventListener("submit", async (event) => {
     event.preventDefault();

@@ -310,7 +310,7 @@ test('protected shared form: rejects invalid credentials and saves after a fresh
     assert.match(first.body, /href="https:\/\/account\.apple\.com\/"/);
     assert.match(first.body, /Вход в учётную запись и безопасность/);
     assert.match(first.body, /Пароли приложений/);
-    assert.match(first.body, /Trelio Calendar/);
+    assert.match(first.body, /Fippo Calendar/);
     assert.match(first.body, /Форма действует 5 минут/);
     assert.ok(!first.body.includes('support.apple.com'));
     const nonce=first.body.match(/name="nonce" value="([^"]+)"/)[1];

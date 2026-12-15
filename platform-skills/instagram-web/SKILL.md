@@ -1,6 +1,6 @@
 ---
 name: instagram-web
-description: Работает с Instagram через управляемый Chromium Trelio. Поддерживает Direct, поиск, профили, публикации, Reels и элементы интерфейса выбранного аккаунта.
+description: Работает с Instagram через управляемый Chromium Fippo. Поддерживает Direct, поиск, профили, публикации, Reels и элементы интерфейса выбранного аккаунта.
 metadata:
   catalog_title: "Instagram"
   catalog_description: "Работайте с сообщениями Direct, профилями, публикациями и Reels в браузере Fippo. Вход в личный аккаунт доступен в отдельном окне."

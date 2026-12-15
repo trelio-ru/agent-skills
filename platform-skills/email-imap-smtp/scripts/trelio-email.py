@@ -742,7 +742,7 @@ def browser_password_page(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <title>Trelio — {html.escape(title)}</title>
+  <title>Fippo — {html.escape(title)}</title>
   <style>
     :root {{ color-scheme: light; }}
     body {{
@@ -3769,7 +3769,7 @@ def command_signature(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Trelio IMAP/SMTP mailbox CLI")
+    parser = argparse.ArgumentParser(description="Fippo IMAP/SMTP mailbox CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
     auth_parser = subparsers.add_parser("authentication-browser", help="Privately deliver one email code to an existing protected browser attempt")
     add_mailbox_arguments(auth_parser)

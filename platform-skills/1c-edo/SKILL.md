@@ -1,6 +1,6 @@
 ---
 name: 1c-edo
-description: Safely search, inspect, list attachments for, and download incoming or outgoing electronic documents from a company's 1C EDO through Trelio's signed read-only runtime. Use when the user asks for a 1C ЭДО document, invoice, УПД, incoming/outgoing EDO record, its attachment, or help connecting their personal 1C access.
+description: Safely search, inspect, list attachments for, and download incoming or outgoing electronic documents from a company's 1C EDO through Fippo's signed read-only runtime. Use when the user asks for a 1C ЭДО document, invoice, УПД, incoming/outgoing EDO record, its attachment, or help connecting their personal 1C access.
 metadata:
   catalog_title: "1С ЭДО"
   catalog_description: "Read-only поиск, просмотр и безопасное скачивание входящих и исходящих документов 1С ЭДО через личный доступ сотрудника."
@@ -52,7 +52,7 @@ dialog or terminal.
 
 The user enters the personal 1C login and password only in that local browser
 page or explicit terminal fallback; never request either value in chat, MCP, a
-shell argument, environment variable, workspace file or Trelio form. The
+shell argument, environment variable, workspace file or Fippo form. The
 runtime probes the fixed OData endpoint before atomically replacing the stored
 credential.
 

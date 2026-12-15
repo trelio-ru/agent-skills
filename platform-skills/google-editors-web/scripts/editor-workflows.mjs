@@ -5699,7 +5699,7 @@ async function copyEditorFile(editor, spec, opened, command, recoverThroughDrive
   if (!validNewTitle(newTitle, spec.kind)) throw new EditorFailure('EDITORS_SPEC_INVALID', editor.stage);
   // When the popup fails, recover only a uniquely named creation. A folder
   // copy also needs this identity before moving a new file out of My Drive.
-  const temporaryTitle = recoverThroughDrive ? `Trelio copy ${randomUUID()}` : undefined;
+  const temporaryTitle = recoverThroughDrive ? `Fippo copy ${randomUUID()}` : undefined;
   const copyTitle = temporaryTitle ?? newTitle;
   editor.stage = 'copy_dialog_fields';
   const titleControl = spec.destinationFolder ? await observeCopyStagingTitle(editor, stagingDialog) : undefined;

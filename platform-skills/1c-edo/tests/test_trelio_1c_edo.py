@@ -154,7 +154,7 @@ class OneCEdoRuntimeTest(unittest.TestCase):
     def test_browser_page_disables_autocomplete_and_has_no_external_assets(self) -> None:
         page = MODULE.browser_prompt_app_page().decode("utf-8")
 
-        self.assertIn("Trelio — 1С ЭДО", page)
+        self.assertIn("Fippo — 1С ЭДО", page)
         self.assertIn('<form id="prompt-form" autocomplete="off">', page)
         self.assertIn('type="${inputType}" autocomplete="off"', page)
         self.assertIn("Сохранять данные в браузере не нужно", page)

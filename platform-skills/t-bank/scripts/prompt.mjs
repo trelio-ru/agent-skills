@@ -7,7 +7,7 @@ export const TOTP_HELP = 'Необязательно. Если ваш аккау
 
 export function promptHtml(scriptNonce) {
   return `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Trelio – вход в Т‑Банк</title><style nonce="${scriptNonce}">
+<title>Fippo – вход в Т‑Банк</title><style nonce="${scriptNonce}">
 :root{color-scheme:light dark;--bg:#f4f6fa;--surface:#fff;--text:#182235;--muted:#475467;--line:#667085;--accent:#234bcc;--error:#9c182a}
 @media(prefers-color-scheme:dark){:root{--bg:#151a24;--surface:#202836;--text:#f1f4fa;--muted:#bdc7d9;--line:#8491a8;--accent:#aec2ff;--error:#ffacb8}}
 *{box-sizing:border-box}body{margin:0;padding:24px 16px;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,sans-serif}
@@ -15,7 +15,7 @@ main{max-width:640px;margin:24px auto;padding:clamp(20px,5vw,40px);border-radius
 label{display:block;font-weight:600;margin-top:20px}input{width:100%;min-height:48px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);font:inherit}
 small{display:block;color:var(--muted);font-size:14px;line-height:1.6;margin-top:8px}button{min-height:48px;padding:10px 20px;cursor:pointer;font:inherit;border:1px solid var(--accent);border-radius:8px;color:var(--accent);background:var(--surface)}
 button:disabled{opacity:.55;cursor:wait}:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.actions{display:flex;gap:12px;flex-wrap:wrap;margin-top:24px}#error{color:var(--error)}[hidden]{display:none!important}
-</style><main><h1>Вход в Т‑Банк</h1><p>Локальная страница Trelio. Данные не передаются агенту или серверу Trelio. Сессия ограничена 30 минутами, включая ожидание подтверждений.</p>
+</style><main><h1>Вход в Т‑Банк</h1><p>Локальная страница Fippo. Данные не передаются агенту или серверу Fippo. Сессия ограничена 30 минутами, включая ожидание подтверждений.</p>
 <p id="status" role="status" aria-live="polite">Подготовка…</p><p id="error" role="alert"></p>
 <form id="form" autocomplete="off" hidden>
 <section id="credentials" hidden><label for="login">Телефон Т‑Банка</label><input id="login" type="tel" autocomplete="off" maxlength="24">

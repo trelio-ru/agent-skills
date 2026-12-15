@@ -1,6 +1,6 @@
 ---
 name: duckduckgo-search
-description: Выполняй обычный поиск DuckDuckGo по публичному вебу через гостевой Chromium Trelio и проверяй первоисточники. Соблюдай явно выбранную пользователем поисковую систему.
+description: Выполняй обычный поиск DuckDuckGo по публичному вебу через гостевой Chromium Fippo и проверяй первоисточники. Соблюдай явно выбранную пользователем поисковую систему.
 metadata:
   catalog_title: "Поиск DuckDuckGo"
   catalog_description: "Находите страницы через DuckDuckGo и проверяйте источники в браузере Fippo. Аккаунт не нужен."

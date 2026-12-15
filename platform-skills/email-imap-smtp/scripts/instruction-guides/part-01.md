@@ -1,6 +1,6 @@
 ---
 name: email-imap-smtp
-description: Choose connected mailboxes, configure IMAP/SMTP and per-mailbox signatures, search/read/save messages and attachments, and prepare/send new messages or threaded replies including reply-all with authorization in the current operator conversation through Trelio's signed runtime.
+description: Choose connected mailboxes, configure IMAP/SMTP and per-mailbox signatures, search/read/save messages and attachments, and prepare/send new messages or threaded replies including reply-all with authorization in the current operator conversation through Fippo's signed runtime.
 ---
 
 # Электронная почта через IMAP/SMTP
@@ -16,7 +16,7 @@ description: Choose connected mailboxes, configure IMAP/SMTP and per-mailbox sig
 
 Для локального источника выполни `account list` через полученный signed localAction.
 Общий runtime возвращает личные `id`, `name`, `comment`, `bound`, `default` и
-`revision`. Каталог один для этого навыка и origin Trelio в локальной учётной
+`revision`. Каталог один для этого навыка и origin Fippo в локальной учётной
 записи ОС. При настройке предложи подходящий существующий аккаунт либо новый.
 Использование в другой компании включай только по выбору пользователя:
 `account bind --id UUID --expected-revision N`. Новый аккаунт:
@@ -38,7 +38,7 @@ description: Choose connected mailboxes, configure IMAP/SMTP and per-mailbox sig
 к компаниям. Прежние имена и описания переносятся при первом обращении;
 пароли и внутренние имена Keychain/DPAPI сохраняются. Переименование аккаунта
 не меняет адрес и имя отправителя. Набор не синхронизируется на другие устройства
-или учётные записи ОС; разные Trelio-аккаунты внутри одной учётной записи ОС
+или учётные записи ОС; разные Fippo-аккаунты внутри одной учётной записи ОС
 используют тот же локальный список. Assignment, ACL и личные правила навыка
 сохраняются для текущей компании. Локальный запрет `read-only` принадлежит ящику;
 разрешение отправки – текущему разговору оператора с агентом.

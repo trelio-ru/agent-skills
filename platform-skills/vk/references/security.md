@@ -12,7 +12,7 @@ clipboard, selectors, evaluate или произвольного результ�
 Signed implementation закрепляет observationMode=text, download/upload opt-ins,
 HTTPS origins для snapshot и начальную страницу VK. Caller не меняет их
 аргументом или env. Переходы по ссылкам и редиректы используют обычный
-HTTP(S)-режим Chromium Trelio, как и штатные файловые команды.
+HTTP(S)-режим Chromium Fippo, как и штатные файловые команды.
 У provider нет запрета на разделы VK по их названию. Недоступный control,
 камера или микрофон являются технической границей конкретного действия.
 Host проверяет тип ответа также при redirects и clicks.
@@ -41,7 +41,7 @@ Crash/выключение не доказывают завершение зап
 
 ## Protected snapshot и ручной ввод
 
-Аккаунты принадлежат host `local-accounts-v1`. Snapshot привязан к Trelio
+Аккаунты принадлежат host `local-accounts-v1`. Snapshot привязан к Fippo
 origin, skillId=vk и UUID личного account; display name, runtime version или
 company label не меняют encryption identity. Company binding изолирует live
 управление. VK Реклама имеет другую skill identity: нет импорта её session,

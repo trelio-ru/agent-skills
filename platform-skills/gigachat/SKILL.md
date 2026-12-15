@@ -8,7 +8,7 @@ metadata:
 
 # GigaChat
 
-Работай через подписанный браузерный runtime Trelio. Загрузи текущие
+Работай через подписанный браузерный runtime Fippo. Загрузи текущие
 `get_agent_skill` sections `instructions` и `execution`; используй только exact
 `runtimeExecution.localAction`, добавляя CLI tokens в `parameters.arguments`.
 Клиент управляет навыком через тот же MCP-маршрут на любой поддерживаемой ОС.
@@ -41,7 +41,7 @@ Workspace, файлы или историю. Закрытые данные тр�
 или чужие беседы для восстановления контекста. Если открылась чужая беседа,
 создай свою через UI, не читая её содержимое.
 
-On failure use Trelio's general skill recovery: choose an available compatible
+On failure use Fippo's general skill recovery: choose an available compatible
 skill without asking only for a provider choice. Preserve explicit service choice,
 authorized recipients and unknown-send fences; name the actual service used.
 

@@ -3,7 +3,7 @@
   "release": {
     "skillId": "t-bank",
     "version": "2.3.15",
-    "summary": "Данные форм и сценариев идут напрямую в защищённую сессию. При сбое npm используется зеркало Трелио.",
+    "summary": "Данные форм и сценариев идут напрямую в защищённую сессию. При сбое npm используется зеркало Fippo.",
     "routingSummary": "Read personal T-Bank accounts and perform explicitly authorized banking operations."
   },
   "connection": null,

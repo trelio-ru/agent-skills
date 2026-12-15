@@ -3,13 +3,13 @@
   "release": {
     "skillId": "perplexity-search",
     "version": "1.2.1",
-    "summary": "Прямая передача текста запроса через рантайм Trelio",
+    "summary": "Прямая передача текста запроса через рантайм Fippo",
     "routingSummary": "Research public questions in Perplexity, continue the same thread, and verify cited sources."
   },
   "connection": {
     "schemaVersion": 1,
     "intro": [
-      "Обычная работа идёт в Chromium Trelio без окна. Навык может работать без входа, если сайт допускает гостевой режим. Для входа или проверки откроется отдельное видимое окно."
+      "Обычная работа идёт в Chromium Fippo без окна. Навык может работать без входа, если сайт допускает гостевой режим. Для входа или проверки откроется отдельное видимое окно."
     ],
     "configFields": [],
     "secretFields": []

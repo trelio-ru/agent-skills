@@ -1,6 +1,6 @@
 # Защита и личные параметры
 
-API credentials принадлежат локальному оператору, не компании Trelio.
+API credentials принадлежат локальному оператору, не компании Fippo.
 Company connection отсутствует. Общий host хранит UUID/название/комментарий,
 default и binding; provider не копирует этот каталог и личные Markdown rules.
 Режим доступа `client|agency`, Client ID/Secret, точный agency_client и

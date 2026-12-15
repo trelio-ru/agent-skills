@@ -1,7 +1,7 @@
 # Программные сценарии Google Календаря
 
 Сначала используй готовую команду для поддерживаемой обычной операции. Она
-работает через те же text/input primitives Trelio и не использует screenshots,
+работает через те же text/input primitives Fippo и не использует screenshots,
 selectors, DOM/AX, HTTP или Google API. Текущие координаты берутся из fresh
 semantic controls: roles, labels и состояния checkbox/option. Положение элемента,
 CSS-классы и порядок соседних кнопок не являются его идентичностью.
@@ -139,6 +139,6 @@ mutation authority. Если hash изменился, пересобери чт�
 `CALENDAR_ACTION_UNKNOWN` сохраняет uncertain outcome после финального dispatch
 или непроверенного read-back. Только чтение, без повторного Save/Delete,
 смены transport или нового create. Ошибки не содержат raw exception/page text.
-После подтверждённого дефекта предложи безопасный Trelio report с проверкой
+После подтверждённого дефекта предложи безопасный Fippo report с проверкой
 дубликатов, описанием recovery и отдельной human publication. Календарь,
 участники, private URLs и screenshots не попадают в публичный отчёт.

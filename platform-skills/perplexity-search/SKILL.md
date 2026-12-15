@@ -8,7 +8,7 @@ metadata:
 
 # Perplexity Search
 
-Работай через подписанный браузерный runtime Trelio. Загрузи текущие
+Работай через подписанный браузерный runtime Fippo. Загрузи текущие
 `get_agent_skill` sections `instructions` и `execution`; используй только exact
 `runtimeExecution.localAction`, добавляя CLI tokens в `parameters.arguments`.
 Клиент управляет навыком через тот же MCP-маршрут на любой поддерживаемой ОС.
@@ -35,7 +35,7 @@ Chromium. Для продолжения живой беседы вызывай `
 достигнут лимит, сообщи точную видимую причину. CAPTCHA и access denied не
 обходятся; auth-поля, cookies, storage, tokens и файлы профиля не считываются.
 
-On failure use Trelio's general skill recovery: choose an available compatible
+On failure use Fippo's general skill recovery: choose an available compatible
 skill without asking only for a provider choice. Preserve explicit service choice,
 authorized recipients and unknown-send fences; name the actual service used.
 
