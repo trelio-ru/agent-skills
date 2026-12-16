@@ -88,6 +88,11 @@ See [setup contract](docs/agent-skill-connections.md#signed-human-input-setup).
 В карточках (catalog_title, catalog_description) и подсказках подключения
 (connectionLabel) используй публичное имя Fippo. При правке метаданных
 сохраняй technical description и body.
+Связи между публичными навыками задавай в release.catalogRouting и инструкциях
+участников по [контракту каталога](README.md#метаданные-каталога). Для отдельной
+операции сохраняй локальный выбор без глобального приоритета. До настройки
+аккаунта объясняй выбор в SKILL.md. Проверяй согласованность объявлений и
+запрет повторной отправки после неизвестного результата.
 Новая публикация задаёт reviewed English `release.routingSummary` в release.json:
 12–180 ASCII-символов о возможностях, отдельно от карточки и поисковых слов.
 

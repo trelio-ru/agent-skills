@@ -102,6 +102,7 @@ jobs:
           node --test
           platform-skills/tools/agent-skill-refresh-contract.test.mjs
           platform-skills/tools/agent-skill-setup-contract.test.mjs
+          platform-skills/tools/provider-routing.test.mjs
       - name: Run DodoStats / DrinkitStats Remote MCP contract regression
         if: needs.hosted-plan.outputs.run_dodostats == 'true'
         run: >-

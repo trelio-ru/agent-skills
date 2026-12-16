@@ -9,7 +9,7 @@
 к фактически видимой странице.
 
 Skill не заменяет `telegram-mtproto`. У них разные assignments, company
-connections и локальные сессии. Если доступны оба, каталог возвращает MTProto
+connections и локальные сессии. Порядок задан в release.json обоих навыков. Если доступны оба, каталог возвращает MTProto
 как primary с priority `100`, а Web – как secondary с priority `200`. Fallback
 на Web допустим только после exact `not_configured`, `no_access`,
 `needs_reconnect` или `unsupported_operation`; timeout и неоднозначный исход

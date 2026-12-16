@@ -2,9 +2,26 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-web",
-    "version": "2.5.4",
-    "summary": "Список личных аккаунтов и выбранный аккаунт работают в компаниях без старого подключения. Исправлен запуск из папки пакета, открытой через символическую ссылку.",
-    "routingSummary": "Read and manage Telegram Web chats, messages and files."
+    "version": "2.5.5",
+    "summary": "Навык описывает, когда использовать веб-версию Telegram и как избежать повторной отправки.",
+    "routingSummary": "Read and manage Telegram Web chats, messages and files when it is the sole route or the primary transport is unavailable for the operation.",
+    "catalogRouting": {
+      "integrationRouting": {
+        "family": "telegram",
+        "role": "secondary",
+        "priority": 200,
+        "selectionRule": "use_when_only_enabled_or_primary_unusable_or_unsupported",
+        "primarySkillId": "telegram-mtproto",
+        "fallbackSkillId": null,
+        "fallbackWhen": [
+          "not_configured",
+          "no_access",
+          "needs_reconnect",
+          "unsupported_operation"
+        ],
+        "ambiguousMutationFallback": "forbidden"
+      }
+    }
   },
   "connection": {
     "schemaVersion": 1,
@@ -20,7 +37,7 @@
     ]
   },
   "runtime": {
-    "version": "2.5.4",
+    "version": "2.5.5",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "trelio-telegram-web.mjs",

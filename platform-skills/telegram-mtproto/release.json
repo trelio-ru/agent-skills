@@ -2,9 +2,26 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.21.2",
-    "summary": "Предпросмотр ответа от личного аккаунта в супергруппе работает и без доступа к списку отправителей, в том числе для ответа с фотографией.",
-    "routingSummary": "Read, search, send, and manage Telegram messages, files, and chats; create and configure private and public broadcast channels."
+    "version": "2.21.3",
+    "summary": "Навык задаёт порядок выбора Telegram и перехода к веб-версии при подтверждённой недоступности операции.",
+    "routingSummary": "Primary Telegram transport. Read, search, send, and manage Telegram messages, files, and chats, create and configure broadcast channels.",
+    "catalogRouting": {
+      "integrationRouting": {
+        "family": "telegram",
+        "role": "primary",
+        "priority": 100,
+        "selectionRule": "use_when_only_enabled_or_lowest_numeric_priority_usable",
+        "primarySkillId": "telegram-mtproto",
+        "fallbackSkillId": "telegram-web",
+        "fallbackWhen": [
+          "not_configured",
+          "no_access",
+          "needs_reconnect",
+          "unsupported_operation"
+        ],
+        "ambiguousMutationFallback": "forbidden"
+      }
+    }
   },
   "connection": {
     "schemaVersion": 1,
@@ -19,7 +36,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.22.2",
+    "version": "2.22.3",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",

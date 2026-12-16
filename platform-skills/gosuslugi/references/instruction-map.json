@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "sourceVersion": "4.8.0",
-  "originalSha256": "52bf1722033b0b4a4ba9a024ce9d0730d49c5c20b39d6e151ef2b4b39739d776",
+  "sourceVersion": "4.8.1",
+  "originalSha256": "cd0d53d29c3ce9b2f799607f8f4f804f328d60332048004c43753b60a1f08a15",
   "sections": [
     {
       "heading": "---",
@@ -81,8 +81,8 @@
     {
       "heading": "## Госключ",
       "file": "references/goskey-signing.md",
-      "sha256": "dc26e73e77534b8b434a452db19a9bdd78502d11513a4bb98a9f4fda7464e80e",
-      "bytes": 7165,
+      "sha256": "b970f5f9560edc444045fbeaab07422bfeca6c0ad0a3b32b6a113840788648cd",
+      "bytes": 7237,
       "sourceSuffix": "\n"
     },
     {
