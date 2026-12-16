@@ -7,6 +7,6 @@
     "test:git-coordination": "node --test scripts/git-coordination.test.mjs"
   },
   "devDependencies": {
-    "@trelio/git-coordinator": "git+https://github.com/trelio-ru/agent-workspaces-runtime.git#3d347f2b12f9cbc7eb8803f2273c69c690c0e826"
+    "@trelio/git-coordinator": "git+https://github.com/trelio-ru/agent-workspaces-runtime.git#f5e9a40b485d678678b3c9121c0a6feaa2855ed9"
   }
 }

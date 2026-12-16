@@ -2157,7 +2157,9 @@ signed Chromium Trelio и отдельное подключение Яндекс
 В macOS Codex обычная задача использует `git:integrate -- --finish-worktree`.
 До worker общий maintainer service сохраняет chatFollowUp исходного чата. После
 подтверждённого admission и сопровождения заверши ход; terminal result придёт
-в native-очередь. Exact status/remote read-back и --ack получения обязательны,
+в native-очередь. Если служба не запустила Codex, она повторит запуск сама.
+После попытки записи проверяй доставку без повторной отправки.
+Exact status/remote read-back и --ack получения обязательны,
 callback не даёт нового push/release authority. Один чат может сопровождать
 несколько clone/ticket независимо. Model heartbeat не создаётся. Без native
 context автоматического возврата нет; release/explicit --wait синхронны.

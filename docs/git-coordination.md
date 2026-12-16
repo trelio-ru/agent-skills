@@ -7,10 +7,10 @@
 launcher сохраняет original thread UUID и installed native CLI, проверяет
 пользовательский LaunchAgent и durable chatFollowUp. После подтверждённого
 admission и сопровождения закончи ход. Service проверяет результаты без модели
-каждые 30 секунд и при входе пользователя, затем передаёт terminal result через
-native `codex queue` в исходный чат. Занятый чат принимает сообщение на следующий
-ход; отдельная model automation/heartbeat не создаётся. Без native context и на
-других платформах автоматическое пробуждение не обещается. Release и explicit
+каждые 30 секунд и при входе пользователя. Она ставит результат в очередь
+исходного чата через `thread/queue/add` локального Codex App Server. Занятый
+чат принимает сообщение на следующем ходу без отдельной автоматизации. Для пробуждения нужен Codex на macOS
+с известным идентификатором чата. Release и explicit
 `--wait` сохраняют синхронный flow.
 
 Журнал и immutable код service находятся вне worktree, в
@@ -20,7 +20,10 @@ native `codex queue` в исходный чат. Занятый чат прин�
 связываются через тот же nonce. Reattachment не меняет исходный чат; несколько
 интеграций имеют независимые one-use send fences и acknowledgements.
 
-Native write выполняется один раз после durable exclusive attempt marker.
+Новые результаты идут перед сверкой одного из прежних событий за проход.
+Сбой инициализации Codex оставляет событие до следующего запуска.
+После инициализации служба сохраняет маркер попытки и один раз добавляет
+сообщение. Она сверяет идентификатор и текст до завершения процесса.
 Неоднозначный исход требует positive read-back exact callback из public App
 Server queue/history, без слепого повтора. Bounded отсутствие не доказывает
 недоставку. Отдельный reader может видеть active GUI turn как interrupted:
@@ -37,7 +40,7 @@ Callback – данные ранее порученной задачи, не н�
 отдельное сопровождение. Состояние service не заменяет CI evidence или push guard.
 
 Текущая реализация и recovery –
-[общий контракт](https://github.com/trelio-ru/agent-workspaces-runtime/blob/9badc4152d1f6a4e1446f368c4c8cbd50194bace/docs/git-coordination.md#background-integration-and-chat-follow-up).
+[общий контракт](https://github.com/trelio-ru/agent-workspaces-runtime/blob/f5e9a40b485d678678b3c9121c0a6feaa2855ed9/docs/git-coordination.md#background-integration-and-chat-follow-up).
 Это maintainer devDependency: package не входит в signed runtime/plugin/provider
 артефакты и не требует их release либо изменения minimum policy.
 
