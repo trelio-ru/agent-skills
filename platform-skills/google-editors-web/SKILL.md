@@ -25,8 +25,8 @@ metadata:
 Без TXT листай `view: "next"`/`"previous"`. До проверки аккаунтов или
 после чтения — `close --local-guest`.
 
-Открытая папка — `read-drive-folder`, презентация — `read-presentation`.
-Начни с `--local-guest` и точного `spec.url`. Поиск Диска требует личного аккаунта.
+`read-drive-folder`, `read-presentation` — сначала `--local-guest`, точный `spec.url`.
+Поиск — с аккаунтом.
 
 При `EDITORS_DOCUMENT_ACCESS_REQUIRED` проверь `account list` компании.
 Читай ту же ссылку пассивно через `--local-account <UUID>` с `bound=true`,
@@ -35,9 +35,9 @@ metadata:
 предложи вход или привязку, если работа заблокирована. Привязка и запрос
 доступа требуют решения пользователя.
 
-При сбое укажи команду, `stage`, точные `browser.operation`, `browser.reason`
-и доступные `browser.httpStatus` и `browser.detail`. Без деталей `unknown` и
-`operation_failed` означают общий сбой. Этап `document_read` идёт после проверки URL.
+При сбое укажи команду, `stage`, `browser.operation`, `browser.reason`,
+доступные `browser.httpStatus` и `browser.detail`. Без деталей `unknown` и
+`operation_failed` — общий сбой. `document_read` — после проверки URL.
 
 Начни с готовой команды. Если её нет или сбой до записи, используй свежий
 `read-text` или снимок той же сессии. Сверяй аккаунт, ID, вкладку и область.
@@ -46,14 +46,14 @@ metadata:
 
 ## Файлы и папки
 
-Точный URL — в JSON. Выгружай в той же сессии.
+URL — в JSON. Выгрузка в той же сессии.
 
 - `read-sheet-range`: A1/R1C1, `A:C`, `A5:B` — `offset: 0` → `nextOffset`.
   Также `2:7`, имя диапазона, вкладка в кавычках.
   A1/R1C1 без имени и gid для `spreadsheet_id`/`spreadsheet_url` — первый видимый лист.
 - `read-workbook-structure` — `spreadsheet_id`/`spreadsheet_url`, `charts_only`, `include_conditional_format_rules`.
-  `includeSheetIds` — ссылки видимых листов, `limit` — размер страницы,
-  `view: "named-ranges"` — имена XLSX.
+  `includeSheetIds` (ссылки, gid, `limit`) по умолчанию true, с `url` — false.
+  Быстро без размеров сетки — false. Имена XLSX — `url`, `view: "named-ranges"`.
 - `read-workbook-format-rules` — условные правила, `read-workbook-charts` —
   диаграммы с листами и локальным `exportId`. Фильтр — `sheet`.
 - `read-sheet-cells` — `sheet` + `range` или `ranges` с именами листов.
@@ -61,6 +61,8 @@ metadata:
   Также `note,effectiveValue,formattedValue,hyperlink` (внешний URL),
   `effectiveFormat(textFormat,numberFormat)` без условных правил и
   `dataValidation(condition,strict,showCustomUi,inputMessage)`.
+  Сверка — `userEnteredValue,effectiveValue` (один XLSX). Для отображения
+  `formattedValue` добавит CSV по листам и второй XLSX.
   Без маски — `includeValidation` (правила XLSX), `includeAnnotations`, `includeFormatting`.
 - `read-document-structure` по `url` и `tabId?` читает DOCX.
   `blocks`, `text`, `tables`, `footnotes`, `headers-footers`, `text-runs`, `sections`.
@@ -88,7 +90,7 @@ metadata:
   `resolve-drive-folder-item`: `rowIndex` для ссылки, `fileId` для проверки ID.
 - `search-drive` (`item_type: folder|document|image`), `recent-drive-files`.
   `special_filter_query_str`: MIME Docs/Sheets/Slides, `sharedWithMe`, `name = '…'`, `modifiedTime` (`<`, `>`, RFC 3339).
-- `list-shared-drives` — все общие диски, включая скрытые (`hidden: true`).
+- `list-shared-drives` — общие диски, включая `hidden: true`.
   Страница — `--spec` с `visibility` (`visible|hidden`), `limit`, `cursor`.
 - `nextCursor` → `cursor` в той же сессии и области.
 - `download-drive-original` — квитанция по `/file/d/…/view`.
@@ -111,12 +113,12 @@ metadata:
   или `spreadsheet_id`/`spreadsheet_url`, `source_sheet_name`, `new_file_name`,
   `new_sheet_name?`. При `null` сохраняется имя вкладки.
 - `copy-sheet-to-spreadsheet` — по `guides` или `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`.
-- `upload-drive-file` — защищённый ввод и сверка байтов по `guides`.
-  `import-office-file {source_file,parent_folder_id?,title?,upload_mode?}` —
-  нативный импорт или оригинал по `guides`.
+- `read-office-import-mode` → `convertUploads`. Нативный импорт — true,
+  оригинал и «Сохранить как» — false. Флажок не меняй.
+- `upload-drive-file`, `import-office-file {source_file,parent_folder_id?,title?,upload_mode?}` по `guides`.
   `{url,file,newTitle?}` — DOCX, XLSX, PPTX с копией. При `unknown` перечитай папку.
-  `convert-office-file {url, originalUrl, originalName, newTitle?}`
-  преобразует уже загруженный оригинал без новой загрузки.
+  `convert-office-file {url,originalUrl,originalName,newTitle?}` — без загрузки.
+  `url` и `parent_folder_id` допускают `root`.
 - `export-file` всех вкладок Docs — `documentTabScope: "all"`.
 - `export-slide-thumbnail` — `presentation_id`/`presentation_url`, `slide_object_id`,
   `thumbnail_size` (`SMALL`/`MEDIUM`/`LARGE`). `url` без размера — оригинал.
@@ -125,7 +127,7 @@ metadata:
   `id` и до 20 `comments:[{content,sheet_cell_range:"'Лист 1'!C7"}]`.
   Одна ячейка (`C7`, `C7:C7`), строка до 512 символов. Сверка — `read-file-comments`.
 - `create-drive-folder`: `{name, parent_folder?}` или `{newTitle, url?}`.
-  Родитель — ссылка, ID, `root` или `null` («Мой диск»). Результат — `parentUrl`, `url`.
+  Ссылка, ID, `root` или `null` («Мой диск») → `parentUrl`, `url`.
   При `unknown` перечитай родителя без повтора.
 
 JSON — в `parameters.skillInput`. В CLI 2.x добавь `edit` перед именем точечной

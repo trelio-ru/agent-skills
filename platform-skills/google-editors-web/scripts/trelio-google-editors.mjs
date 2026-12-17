@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMoveLabels, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseDriveFetch, parseWorkflow, pickerFieldLabels, setupDriveAccount, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
-export const SKILL_VERSION = '2.1.0';
+export const SKILL_VERSION = '2.1.1';
 // This is the first published host with the generic document-reference v2
 // contract. The skill declares the selector syntax for each Google editor.
 export const MINIMUM_HOST_VERSION = '3.40.34';
@@ -112,6 +112,7 @@ const commands = Object.freeze({
   'list-drive-folder': { spec: 'string' },
   'fetch-drive-file': { spec: 'string' },
   'read-drive-profile': {},
+  'read-office-import-mode': {},
   'list-shared-drives': { spec: 'string?' },
 });
 
@@ -121,7 +122,7 @@ const noInput = new Set(['commands', 'guides', 'doctor', 'show-login', 'open-man
   'open-sheet-import', 'show-document-tabs', 'read-presentation', 'read-drive-folder', 'export-slide-thumbnail',
   'download-drive-original', 'read-file-comments', 'list-file-revisions', 'select-file-revision', 'read-drive-metadata', 'remove-public-link-access', 'prepare-delete-file',
   'list-drive-file-versions', 'fetch-drive-file-version',
-  'read-drive-profile', 'list-shared-drives', 'read-sheet-cells', 'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts',
+  'read-drive-profile', 'read-office-import-mode', 'list-shared-drives', 'read-sheet-cells', 'read-workbook-structure', 'read-workbook-format-rules', 'read-workbook-charts',
   ...driveRowCommands, ...driveCollectionCommands]);
 const fixedErrors = new Set([
   'EDITORS_COMMAND_INVALID', 'EDITORS_TARGET_INVALID', 'EDITORS_TARGET_UNVERIFIED', 'EDITORS_TARGET_AMBIGUOUS',
@@ -411,7 +412,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
     const exactPageControls = host.VISUAL_EXACT_PAGE_CONTROLS_API === 'trelio.visual-exact-page-controls/v1';
-    if (operation === 'read-drive-profile' && !exactPageControls) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (['read-drive-profile', 'read-office-import-mode'].includes(operation) && !exactPageControls) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     // At My Drive there is no folder ID. The same observation has to attest
     // the root page and the typed name before it can authorize the Save click.
     if (operation === 'create-drive-folder' && parsed.spec.collection
@@ -497,7 +498,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       && host.VISUAL_LABELLED_BUTTON_API !== 'trelio.visual-labelled-button/v1')) {
       throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     }
-    if (convertsOffice && (!driveCollectionControls || !embeddedText)) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
+    if (convertsOffice && (!driveCollectionControls || !embeddedText || parsed.spec.collection && !selectedControlMatch)) throw new EditorFailure('EDITORS_HOST_UPGRADE_REQUIRED');
     const perform = (op, args) => host.runVisualSession({ origins, presentation: 'hidden', observationMode: 'text',
       semanticControls: true, fieldCheckPolicy: businessFields, referenceRoutes: sessionReferences, attachmentDownloads: true,
       attachmentRedirectDomains: ['googleusercontent.com'], fileUploads: !guest, fileUploadPickerPaths: guest ? [] : ['/picker'],
@@ -541,6 +542,7 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
     // Workflow failures keep their explicit dispatch boundary. Unexpected
     // errors never expose a URL, cell contents, file paths or provider stack.
     if (error instanceof EditorFailure) return { ...failure(code, error.outcome, error.stage),
+      ...(typeof error.convertUploads === 'boolean' ? { convertUploads: error.convertUploads } : {}),
       ...(error.range ? { range: error.range } : {}), ...(error.reference ? { reference: error.reference } : {}),
       ...(error.browser ? { browser: error.browser } : {}), ...(error.copy ? { copy: error.copy } : {}),
       ...(error.batch ? { batch: error.batch } : {}) };

@@ -6548,6 +6548,16 @@ test('the packaged Sheets CellData mask selects fields before pagination', async
     userEnteredValue: { formulaValue: '=A2+1' }, effectiveFormat: { ...bold, numberFormat: { type: 'DATE' } },
   }], 'the displayed formula can have a number format that is not proven to have been entered');
   assert.deepEqual(csvReads, [8]);
+  csvReads.length = 0;
+  const overlapping = { ...visible, ranges: ["'O''Reilly'!B2", "'O''Reilly'!B2:C2", 'Adjacent!B2'] };
+  const overlappingValues = (await run(overlapping)).items;
+  assert.deepEqual(overlappingValues.map(cell => [cell.rangeIndex, cell.formattedValue]), [[1, '5,00'], [2, '5,00'], [2, 'FALSE'], [3, '10.00']]);
+  assert.deepEqual(csvReads, [8, 99]);
+  const beforeTyped = downloads;
+  const typed = await run({ ...overlapping, cell_fields: 'userEnteredValue,effectiveValue,effectiveFormat(textFormat,numberFormat)' });
+  assert.equal(typed.representation, 'xlsx_export');
+  assert.equal(downloads - beforeTyped, 1);
+  assert.deepEqual(csvReads, [8, 99], 'typed values and formats do not require per-sheet CSV');
   const inherited = { ...input, ranges: ["'O''Reilly'!D4:E5", "'O''Reilly'!B6", "'O''Reilly'!E6"],
     cell_fields: 'effectiveFormat,userEnteredFormat.horizontalAlignment,note' };
   assert.deepEqual((await run(inherited)).items.map(({ cell, effectiveFormat, userEnteredFormat, note, empty }) =>
@@ -7151,6 +7161,8 @@ test('workbook structure verifies native gids for visible tabs and restores the 
     spreadsheet_url: start, spreadsheet_id: 'synthetic_gid_book', ...input,
   }));
   assert.equal(connector().navigationUrl, start);
+  assert.deepEqual(connector({ includeSheetIds: true }), connector());
+  assert.throws(() => connector({ includeSheetIds: 'true' }), /EDITORS_SPEC_INVALID/u);
   assert.equal(connector({ spreadsheet_url: null }).url, book);
   assert.equal(connector({ spreadsheet_url: 'synthetic_gid_book' }).url, book);
   assert.throws(() => connector({ spreadsheet_id: 'wrong_workbook_123' }), /EDITORS_TARGET_INVALID/u);
@@ -7159,9 +7171,18 @@ test('workbook structure verifies native gids for visible tabs and restores the 
   assert.throws(() => connector({ offset: -1 }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => connector({ url: book }), /EDITORS_SPEC_INVALID/u);
   const readConnector = (fixture, options) => executeWorkflow(command, connector(options), fixture.perform);
+  const quick = browser();
+  const brief = await readConnector(quick, { includeSheetIds: false, include_conditional_format_rules: true, limit: 3 });
+  assert.deepEqual(quick.selections, []);
+  assert.equal(quick.downloads(), 1);
+  assert.equal(brief.nextOffset, 3);
+  assert.ok(brief.sheets.every(sheet => !('sheetId' in sheet.properties) && !('url' in sheet)
+    && !('rowCount' in (sheet.properties.gridProperties ?? {}))));
   const metadataFixture = browser();
   const metadata = await readConnector(metadataFixture, { include_conditional_format_rules: true, limit: 3 });
   assert.equal(metadata.representation, 'xlsx_export');
+  assert.deepEqual(brief.sheets.map(s => [s.properties.title, s.conditionalFormats]),
+    metadata.sheets.map(s => [s.properties.title, s.conditionalFormats]));
   assert.equal(metadata.spreadsheetId, 'synthetic_gid_book');
   assert.equal(metadata.spreadsheetUrl, book);
   assert.deepEqual(metadata.properties, { title: 'Book' });

@@ -6857,7 +6857,7 @@ test('Drive rows keep duplicate names and resolve only the freshly selected posi
   const title = 'Identical name';
   const frameId = 'synthetic-drive-frame';
   const row = rowIndex => ({ role: 'row', label: title, rowIndex, selected: selected === rowIndex, x: 10, y: rowIndex });
-  let selected = 0, captureCount = 0, moveAfterClick = false;
+  let selected = 0, captureCount = 0, moveAfterClick = false, emptyReceipt, navigations = 0;
   const frame = args => ({ state: 'ready', kind: 'trelio.browser-text/v1', title: 'Folder – Google Drive',
     sessionId: 'private', frameId, documentReference: folderUrl, text: '', scanLimited: false, nextControlsOffset: null,
     controls: args.controlView === 'rows' ? [row(1), row(2)] : [
@@ -6865,7 +6865,7 @@ test('Drive rows keep duplicate names and resolve only the freshly selected posi
       { role: 'button', label: 'Copy link', x: 3, y: 89 },
     ] });
   async function perform(operation, args) {
-    if (operation === 'navigate') assert.equal(args.url, folderUrl);
+    if (operation === 'navigate') { assert.equal(args.url, folderUrl); navigations++; }
     if (operation === 'click') {
       assert.equal(args.frameId, frameId);
       assert.equal(args.x, 10);
@@ -6875,6 +6875,12 @@ test('Drive rows keep duplicate names and resolve only the freshly selected posi
       assert.deepEqual(args, { frameId, x: 3, y: 89 });
       assert.equal(selected, 2);
       captureCount++;
+      if (emptyReceipt) {
+        if (emptyReceipt === 'moved') selected = 1;
+        const sessionId = emptyReceipt === 'switched' ? 'different' : 'private';
+        emptyReceipt = undefined;
+        return { state: 'error', reason: 'clipboard_empty', sessionId };
+      }
       return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: docUrl };
     }
     return frame(args);
@@ -6884,9 +6890,21 @@ test('Drive rows keep duplicate names and resolve only the freshly selected posi
   assert.equal(captureCount, 0);
   const item = await run('resolve-drive-folder-item', { name: title, rowIndex: 2 });
   assert.deepEqual(item, { kind: 'document', name: title, rowIndex: 2, id: docUrl.split('/')[5], url: docUrl });
+  const resolveSecond = () => run('resolve-drive-folder-item', { name: title, rowIndex: 2 });
+  const before = navigations;
+  emptyReceipt = 'transient';
+  assert.deepEqual(await resolveSecond(), item);
+  assert.equal(navigations - before, 1, 'a transient empty receipt needs no navigation retry');
+  assert.equal(captureCount, 3);
+  emptyReceipt = 'moved';
+  await assert.rejects(resolveSecond(), { code: 'EDITORS_TARGET_UNVERIFIED' });
+  assert.equal(captureCount, 4, 'a different selection forbids a second capture');
+  emptyReceipt = 'switched';
+  await assert.rejects(resolveSecond(), { code: 'EDITORS_SESSION_CHANGED' });
+  assert.equal(captureCount, 5);
   moveAfterClick = true;
   await assert.rejects(run('resolve-drive-folder-item', { name: title, rowIndex: 2 }), /EDITORS_TARGET_UNVERIFIED/u);
-  assert.equal(captureCount, 1, 'a stale row must not copy a different object');
+  assert.equal(captureCount, 5, 'a stale row must not copy a different object');
 });
 
 test('Drive pages cross overlapping viewports and reject a changed ordered prefix or a missing row', async () => {
@@ -6953,9 +6971,9 @@ test('Drive pages cross overlapping viewports and reject a changed ordered prefi
   const linkedLast = await run({ cursor: linked.nextCursor, includeLinks: true });
   assert.deepEqual(linkedLast.items.map(item => item.url), refs.slice(4));
   assert.equal(linkedLast.nextCursor, null);
-  assert.deepEqual(captures.map(copy => copy.row), [1, 2, 2, 3, 4, 5, 6, 6]);
-  assert.equal(captures[1].document, captures[0].document);
-  assert.notEqual(captures[2].document, captures[1].document, 'retry observes a newly opened, verified list');
+  assert.deepEqual(captures.map(copy => copy.row), [1, 2, 2, 2, 3, 4, 5, 6, 6, 6]);
+  assert.equal(captures[2].document, captures[0].document, 'first retry keeps the mounted list');
+  assert.notEqual(captures[3].document, captures[2].document, 'persistent failure reopens the exact list once');
   omitFirstOwnerColumn = true;
   const detailed = await run({ limit: 2, includeDetails: true, includeLinks: true });
   assert.deepEqual(detailed.items.map(({ url, properties }) => ({ url, ...properties })), [
@@ -7208,6 +7226,7 @@ test('My Drive mounts more rows at the bottom and revalidates the prefix before 
   const names = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth'];
   let position = 0, mounted = 3, replacePrefix = false, didGrow = false, selected = 0;
   const copied = [];
+  let emptyReceipts = 0;
   const perform = async (operation, args) => {
     if (operation === 'navigate') {
       assert.equal(args.url, url);
@@ -7226,6 +7245,10 @@ test('My Drive mounts more rows at the bottom and revalidates the prefix before 
     if (operation === 'click') selected = args.y / 10;
     if (operation === 'capture-copy-link') {
       copied.push(selected);
+      if (emptyReceipts) {
+        emptyReceipts--;
+        return { state: 'error', reason: 'clipboard_empty', sessionId: 'private' };
+      }
       return { kind: 'trelio.browser-copied-reference/v1', state: 'ready', sessionId: 'private', url: docUrl };
     }
     const readingRows = args.controlView === 'rows';
@@ -7259,6 +7282,13 @@ test('My Drive mounts more rows at the bottom and revalidates the prefix before 
   replacePrefix = false;
   assert.equal((await executeWorkflow(resolve, target, perform)).url, docUrl);
   assert.deepEqual(copied, [5], 'resolve mounts the next batch without copying links for the preceding rows');
+  emptyReceipts = 2;
+  copied.length = 0;
+  assert.equal((await executeWorkflow(resolve, target, perform)).url, docUrl);
+  assert.deepEqual(copied, [5, 5, 5], 'a fresh root listing remounts the original row before copying');
+  emptyReceipts = 3;
+  await assert.rejects(executeWorkflow(resolve, target, perform), { code: 'EDITORS_BROWSER_UNAVAILABLE' });
+  assert.equal(copied.length, 6, 'no second reopen after a persistent failure');
 });
 
 test('renaming an original Drive file pins its viewer and saves its own native dialog once', async () => {
@@ -8228,6 +8258,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   const rootSpec = parser('upload-drive-file', { url: 'root', file });
   assert.deepEqual(rootSpec, { kind: 'drive-folder', url: myDrive, file, collection: true });
   assert.deepEqual(parser('upload-drive-file', { url: myDrive, file }), rootSpec);
+  assert.deepEqual(parser('upload-drive-file', { file_uri: file, parent_folder_id: 'root' }), rootSpec);
   assert.throws(() => parser('upload-drive-file', { url: 'root', file: 'relative.bin' }), /EDITORS_SPEC_INVALID/u);
   assert.throws(() => parser('upload-drive-file', { url: myDrive + '?other=page', file }), /EDITORS_TARGET_INVALID/u);
   for (const url of [folderUrl, 'root']) {
@@ -8404,8 +8435,9 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   const connector = { file_uri: file, parent_folder_id: 'synthetic_folder_1234', file_name: null, mime_type: null };
   assert.deepEqual(parser(command, connector), spec);
   assert.deepEqual(parser(command, { file_uri: file }), rootSpec);
+  assert.deepEqual(parser(command, { file_uri: file, parent_folder_id: null }), rootSpec);
   for (const extra of [{ url: folderUrl }, { file_uri: pathToFileURL(file).href }, { file_name: '' },
-    { parent_folder_id: 'root' }, { parent_folder_id: folderUrl }, { parent_folder_id: 'relative/path' }]) {
+    { parent_folder_id: 'my-drive' }, { parent_folder_id: folderUrl }, { parent_folder_id: 'relative/path' }]) {
     assert.equal((await upload({ ...connector, ...extra })).code, 'EDITORS_SPEC_INVALID');
   }
   assert.equal((await upload({ ...connector, mime_type: 'application/octet-stream' })).code, 'EDITORS_UI_UNSUPPORTED');
@@ -8431,7 +8463,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   reset();
   wrongBytes = false;
   destination = myDrive;
-  assert.deepEqual(await upload({ file_uri: file, parent_folder_id: null }), { schemaVersion: 1, state: 'ready',
+  assert.deepEqual(await upload({ file_uri: file, parent_folder_id: 'root' }), { schemaVersion: 1, state: 'ready',
     kind: 'drive-file', id: 'new_attachment_1234', rowIndex: 2, name: 'source (1).bin', url: copyUrl,
     parentUrl: myDrive, outcome: 'verified', ...source });
   assert.deepEqual([uploads, keeps, saves, readBacks], [1, 1, 1, 3]);
@@ -8521,6 +8553,7 @@ test('Drive connector upload keeps both originals and checks a new ID against th
       conversionEnabled = true;
       wrongBytes = true;
       const blocked = await upload(input, entry);
+      assert.equal(blocked.convertUploads, true);
       assert.deepEqual([blocked.code, blocked.stage, blocked.outcome, settingsVisits, uploads],
         ['EDITORS_UI_UNSUPPORTED', 'office_import_mode', 'not_dispatched', 1, 0], entry);
       assert.deepEqual([menuOpen, renameSaves], [false, 0]);
@@ -8567,6 +8600,49 @@ test('Drive connector upload keeps both originals and checks a new ID against th
   assert.deepEqual([uploads, keeps, saves], [1, 1, 1]);
 });
 
+test('Office mode locates the verified checkbox beyond a paged viewport without changing settings', async () => {
+  const command = 'read-office-import-mode';
+  const { spec } = parseCommand([command]);
+  const pageUrl = 'https://drive.google.com/drive/u/0/settings';
+  assert.throws(() => parseCommand([command, '--url', docUrl]), /EDITORS_COMMAND_INVALID/u);
+  assert.equal((await runEditors([command], { TRELIO_SKILL_VISUAL_GUEST_PROFILE: '1' })).code, 'EDITORS_GUEST_READ_ONLY');
+  const label = 'Преобразовывать загруженные файлы в формат для редактора Google Документов';
+  function fixture({ reveal = 1, checked = false, duplicate, redirect, switched, missingState, bottom } = {}) {
+    let wheels = 0, serial = 0;
+    const ready = { state: 'ready', sessionId: 'settings-reader' };
+    const perform = async (op, args) => {
+      if (op === 'navigate') { assert.equal(args.url, spec.url); return { ...ready, pageUrl }; }
+      if (op === 'scroll') {
+        assert.equal(args.frameId, String(serial), 'even a filtered observation retires the first frame');
+        assert.ok((bottom ? args.deltaY < 0 : args.deltaY > 0) && Math.abs(args.deltaY) < 913);
+        assert.deepEqual([args.x, args.y], [720, 502]);
+        wheels++;
+        return ready;
+      }
+      assert.equal(op, 'read-text', 'settings must never receive a click');
+      assert.equal(args.expectedPageUrl, pageUrl);
+      const item = { role: 'checkbox', label, ...(missingState ? {} : { checked }) };
+      return { ...ready, pageVerified: !redirect || !wheels, sessionId: switched && wheels ? 'changed' : ready.sessionId,
+        frameId: String(++serial), width: 1440, height: 913, scroll: { up: !!bottom, down: false }, text: label, scanLimited: false,
+        nextControlsOffset: !wheels && !args.controlQuery && reveal ? 40 : null,
+        controls: wheels >= reveal ? duplicate ? [item, item] : [item] : [] };
+    };
+    return { run: () => executeWorkflow(command, spec, perform), wheels: () => wheels };
+  }
+  for (const reveal of [0, 1, 2]) {
+    const f = fixture({ reveal, checked: reveal === 2, bottom: reveal === 2 });
+    assert.deepEqual(await f.run(), { convertUploads: reveal === 2 });
+    assert.equal(f.wheels(), reveal);
+  }
+  for (const [options, code, wheels] of [[{ reveal: Infinity }, 'EDITORS_UI_UNSUPPORTED', 3],
+    [{ duplicate: true }, 'EDITORS_UI_UNSUPPORTED', 1], [{ missingState: true }, 'EDITORS_UI_UNSUPPORTED', 1],
+    [{ redirect: true }, 'EDITORS_TARGET_UNVERIFIED', 1], [{ switched: true }, 'EDITORS_SESSION_CHANGED', 1]]) {
+    const f = fixture(options);
+    await assert.rejects(f.run(), { code, outcome: 'not_dispatched' });
+    assert.equal(f.wheels(), wheels);
+  }
+});
+
 test('Office imports accept a protected source path and an exact Drive folder', () => {
   const operation = 'import-office-file';
   for (const format of ['DOCX', 'xlsx', 'pptx']) {
@@ -8579,26 +8655,41 @@ test('Office imports accept a protected source path and an exact Drive folder', 
   assert.equal(parseCommand([operation, '--input-stdin']).inputStdin, true);
   const saved = { url: folderUrl, originalUrl: docUrl, originalName: 'source.docx' };
   assert.equal(parser('convert-office-file', saved).original.url, docUrl);
+  const root = 'https://drive.google.com/drive/my-drive';
+  for (const url of ['root', root]) {
+    const imported = parser(operation, { url, file: resolve('source.xlsx') });
+    assert.deepEqual([imported.url, imported.collection, imported.format], [root, true, 'xlsx']);
+    const converted = parser('convert-office-file', { ...saved, url });
+    assert.deepEqual([converted.url, converted.collection, converted.original.url], [root, true, docUrl]);
+    assert.throws(() => parser('convert-office-file', { ...saved, url, originalUrl: sheetUrl }), /EDITORS_TARGET_INVALID/u);
+    assert.throws(() => parser(operation, { url, file: resolve('source.pdf') }), /EDITORS_SPEC_INVALID/u);
+    assert.throws(() => parser(operation, { url, file: resolve('source.xlsx'), newTitle: '' }), /EDITORS_SPEC_INVALID/u);
+  }
   assert.throws(() => parser('convert-office-file', { ...saved, originalUrl: sheetUrl }), /EDITORS_TARGET_INVALID/u);
 });
 
 test('PPTX import waits for the Slides File menu and reconciles a single Save-as from the same folder', async () => {
   const command = 'import-office-file';
-  const spec = parser(command, { url: folderUrl, file: resolve('Example.pptx') });
+  const settings = 'https://drive.google.com/drive/settings', root = 'https://drive.google.com/drive/my-drive';
   const sessionId = 'synthetic-import', ready = { state: 'ready', sessionId };
   const sourceId = 'synthetic_slide_source', outputId = 'synthetic_deck_1234';
   const deck = id => 'https://docs.google.com/presentation/d/' + id + '/edit';
   const viewer = id => 'https://drive.google.com/file/d/' + id + '/view';
   const control = (label, role, x, fields) => ({ label, role, x, y: 1, ...fields });
-  function fixture({ ambiguous, blocked, wrongMime } = {}) {
+  function fixture({ ambiguous, blocked, wrongMime, parent = folderUrl, existing = false, shortcut = false } = {}) {
+    const operation = existing ? 'convert-office-file' : command;
+    const spec = parser(operation, existing
+      ? { url: parent, originalUrl: deck(sourceId), originalName: 'Example.pptx' }
+      : { url: parent, file: resolve('Example.pptx') });
     let page, frameId, selected, menuReads = 0, serial = 0;
     const calls = { uploads: 0, fileMenus: 0, saves: 0, metadata: 0 };
     // A native deck with this title already exists. The original, prior
     // copy and possible successor all have valid presentation URLs.
     const files = [['Example', 'synthetic_old_deck']];
+    if (existing) files.push(['Example.pptx', sourceId]);
     const perform = async (operation, args) => {
       if (operation === 'navigate') {
-        assert.ok([folderUrl, deck(sourceId), viewer(outputId)].includes(args.url));
+        assert.ok([...(existing ? [] : [settings]), parent, deck(sourceId), viewer(outputId)].includes(args.url));
         page = args.url;
         selected = undefined;
         return ready;
@@ -8606,7 +8697,14 @@ test('PPTX import waits for the Slides File menu and reconciles a single Save-as
       if (operation === 'read-text') {
         const frame = { ...ready, kind: 'trelio.browser-text/v1', documentReference: page, frameId: frameId = String(++serial),
           nextControlsOffset: null, scanLimited: false, nextOffset: null, controls: [], text: '' };
-        if (page === folderUrl) {
+        if (page === settings) return { ...frame, pageUrl: settings, pageVerified: args.expectedPageUrl === settings,
+          controls: [control('Convert uploads to Google Docs editor format', 'checkbox', 7, { checked: false })] };
+        if (page === parent) {
+          if (parent === root) frame.pageVerified = args.expectedPageUrl === root;
+          if (args.controlMatch) {
+            assert.equal(args.controlMatch.requiredSelection.value, files[selected][1]);
+            return { ...frame, controls: shortcut ? [] : [control('Copy link', 'button', 4)] };
+          }
           const controls = args.controlView === 'rows'
             ? files.map(([label], i) => control(label, 'row', i + 10, { rowIndex: i + 1, selected: selected === i }))
             : [control('List', 'radio', 1, { checked: true }), control('New', 'button', 2),
@@ -8629,7 +8727,7 @@ test('PPTX import waits for the Slides File menu and reconciles a single Save-as
       }
       assert.equal(args.frameId, frameId);
       if (operation === 'upload-files-with-receipt') {
-        assert.equal(page, folderUrl);
+        assert.equal(page, parent);
         assert.deepEqual(args.files, [spec.file]);
         calls.uploads++;
         files.push(['Example.pptx', sourceId]);
@@ -8637,7 +8735,7 @@ test('PPTX import waits for the Slides File menu and reconciles a single Save-as
       }
       if (operation === 'capture-copy-link') return { ...ready, kind: 'trelio.browser-copied-reference/v1', url: deck(files[selected][1]) };
       assert.equal(operation, 'click');
-      if (page === folderUrl) {
+      if (page === parent) {
         if (args.x >= 10) selected = args.x - 10;
         else assert.equal(args.x, 2);
       } else if (args.x === 5) calls.fileMenus++;
@@ -8650,7 +8748,7 @@ test('PPTX import waits for the Slides File menu and reconciles a single Save-as
       }
       return ready;
     };
-    return { calls, run: () => executeWorkflow(command, spec, perform) };
+    return { calls, run: () => executeWorkflow(operation, spec, perform, { driveCollectionControls: true, selectedControlMatch: true }) };
   }
   const converted = fixture();
   assert.deepEqual(await converted.run(), {
@@ -8658,6 +8756,14 @@ test('PPTX import waits for the Slides File menu and reconciles a single Save-as
     original: { kind: 'drive-file', id: sourceId, name: 'Example.pptx', url: viewer(sourceId) },
   });
   assert.deepEqual(converted.calls, { uploads: 1, fileMenus: 1, saves: 1, metadata: 1 });
+  for (const existing of [false, true]) {
+    const home = fixture({ parent: root, existing });
+    assert.equal((await home.run()).parentUrl, root);
+    assert.deepEqual(home.calls, { uploads: Number(!existing), fileMenus: 1, saves: 1, metadata: 1 });
+  }
+  const shortcut = fixture({ parent: root, existing: true, shortcut: true });
+  await assert.rejects(shortcut.run(), { code: 'EDITORS_TARGET_UNVERIFIED', outcome: 'not_dispatched' });
+  assert.deepEqual(shortcut.calls, { uploads: 0, fileMenus: 0, saves: 0, metadata: 0 });
   for (const options of [{ blocked: true }, { ambiguous: true }, { wrongMime: true }]) {
     const failed = fixture(options);
     await assert.rejects(failed.run(), { code: 'EDITORS_ACTION_UNKNOWN', stage: 'office_conversion_readback', outcome: 'unknown' });

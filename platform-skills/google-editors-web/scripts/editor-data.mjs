@@ -153,11 +153,23 @@ export function sliceCsv(text, range, options) {
   const bounds = options?.openRange ?? parseRange(range, options);
   const { startColumn, startRow, endColumn, endRow } = bounds;
   const openRange = options?.projector ?? (bounds.open ? projectOpenRange(bounds) : undefined);
+  const values = openRange ? undefined
+    : Array.from({ length: endRow - startRow + 1 }, () => Array(endColumn - startColumn + 1).fill(''));
+  visitCsvCells(text, (row, column, cell) => {
+    if (openRange) openRange.add(row, column, cell);
+    else if (row >= startRow && row <= endRow && column >= startColumn && column <= endColumn) {
+      values[row - startRow][column - startColumn] = cell;
+    }
+  });
+  return openRange ? openRange.finish() : values;
+}
+
+// Visit even unrequested cells to validate the whole export. A truncated
+// quoted field beyond the last requested rectangle invalidates the CSV.
+export function visitCsvCells(text, visit) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_TEXT_EXPORT_BYTES || text.includes('\0')) {
     throw new Error('EDITORS_CSV_INVALID');
   }
-  const values = openRange ? undefined
-    : Array.from({ length: endRow - startRow + 1 }, () => Array(endColumn - startColumn + 1).fill(''));
   let row = 1;
   let column = 1;
   let cell = '';
@@ -165,10 +177,7 @@ export function sliceCsv(text, range, options) {
 
   function finishCell() {
     if (column > MAX_WORKSHEET_COLUMNS || row > MAX_WORKSHEET_ROWS) throw new Error('EDITORS_CSV_INVALID');
-    if (openRange) openRange.add(row, column, cell);
-    else if (row >= startRow && row <= endRow && column >= startColumn && column <= endColumn) {
-      values[row - startRow][column - startColumn] = cell;
-    }
+    visit(row, column, cell);
     column += 1;
     cell = '';
     mode = 'initial';
@@ -199,5 +208,4 @@ export function sliceCsv(text, range, options) {
   }
   if (mode === 'quoted') throw new Error('EDITORS_CSV_INVALID');
   if (mode !== 'initial' || column > 1) finishCell();
-  return openRange ? openRange.finish() : values;
 }

@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-editors-web",
-    "version": "2.1.0",
-    "summary": "В Документах и Презентациях улучшена пакетная замена текста. В Презентациях исправлены импорт PowerPoint и вставка пустого слайда, в Таблицах – копирование листа в пустую книгу. На Диске можно проверить роль получателя, закрыть доступ по ссылке к своему файлу и по отдельному поручению удалить один файл из Корзины навсегда. Если Google показывает права только на снимке, нужна визуальная проверка.",
+    "version": "2.1.1",
+    "summary": "На Диске исправили проверку режима загрузки Office за пределами экрана и добавили импорт с сохранением копии в «Мой диск». Навык повторно проверяет выделение, если Google не вернул ссылку. В Таблицах можно быстрее получить структуру книги без переходов между листами.",
     "routingSummary": "Search Google Drive, manage file access and Trash, import Office files, and read, edit and export Google Docs, Sheets and Slides."
   },
   "connection": {
@@ -17,7 +17,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.1.0",
+    "version": "2.1.1",
     "minimumHostVersion": "3.40.34",
     "entrypoint": { "path": "trelio-google-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
