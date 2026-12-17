@@ -80,9 +80,9 @@ class AccountDescriptionTests(unittest.TestCase):
         MODULE.write_email_policy("work", "read-only")
         original_policy = MODULE.email_policy_path("work").read_bytes()
         candidate = MODULE.load_account("work")
-        with mock.patch.object(MODULE, "prompt_configuration_browser", return_value=(candidate, "synthetic-new-secret")), \
-             mock.patch.object(MODULE, "store_password", return_value="dpapi"):
-            result = self.run_command("configure", "--account", "work")
+        with mock.patch.object(MODULE, "store_password", return_value="dpapi"):
+            result = MODULE.save_configuration(candidate, "synthetic-new-secret",
+                                               MODULE.load_raw_config()["accounts"]["work"], "browser")
         self.assertEqual(pathlib.Path(result["previousConfigPath"]).read_bytes(), original)
         self.assertEqual(old_password.read_bytes(), b"synthetic-old-secret")
         self.assertEqual(MODULE.email_policy_path("work").read_bytes(), original_policy)

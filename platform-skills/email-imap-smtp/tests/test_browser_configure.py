@@ -1,6 +1,6 @@
 """Real loopback/CLI regressions with synthetic credentials and isolated storage.
 
-Only the OS browser opener and credential store are substituted. The actual form,
+The browser opener, mail transports and credential store are substituted. The actual form,
 HTTP validation, command handler and config persistence run together; no real
 browser, Keychain, mailbox or user's configuration is accessed by this suite.
 """
@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.parse
 from unittest import mock
@@ -68,15 +69,22 @@ class BrowserConfigureTests(unittest.TestCase):
             patcher = mock.patch.object(MODULE, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        for name in ("prompt", "prompt_password", "load_password", "imap_connection", "smtp_connection", "open_browser_url"):
+        for name in ("prompt", "prompt_password", "load_password", "open_browser_url"):
             patcher = mock.patch.object(MODULE, name, side_effect=AssertionError("Unexpected external/terminal access"))
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.incoming = self.enterContext(mock.patch.object(MODULE, "imap_connection"))
+        self.outgoing = self.enterContext(mock.patch.object(MODULE, "smtp_connection"))
+        self.incoming.return_value.__enter__.return_value.noop.return_value = ("OK", [])
+        self.outgoing.return_value.__enter__.return_value.noop.return_value = (250, b"OK")
         patcher = mock.patch.object(MODULE, "store_password", return_value="synthetic-store")
         self.store = patcher.start()
         self.addCleanup(patcher.stop)
 
     def session(self, existing=None, description=None):
+        # Isolate page rendering/validation tests from persistence. Tests
+        # using configure() below exercise the actual writer and HTTP ACK.
+        self.enterContext(mock.patch.object(MODULE, "save_configuration", return_value={}))
         session = MODULE.BrowserConfigureSession("work", existing or {}, description)
         self.addCleanup(session.close)
         return session
@@ -135,6 +143,130 @@ class BrowserConfigureTests(unittest.TestCase):
         with self.assertRaises(OSError):
             request(captured[0])
 
+    def test_failed_logins_leave_existing_row_untouched_until_corrected_in_same_form(self):
+        existing = {**VALUES, "credential_store": "keychain", "email": "previous@example.com"}
+        existing.pop("password")
+        MODULE.write_raw_config({"accounts": {"work": existing}})
+        original = MODULE.CONFIG_PATH.read_bytes()
+        self.incoming.side_effect = MODULE.imap_rejection(
+            "authentication", "NO", [b"[AUTHENTICATIONFAILED] synthetic-password person@example.com"])
+        self.outgoing.side_effect = MODULE.smtp_failure(
+            MODULE.smtplib.SMTPAuthenticationError(535, b"5.7.8 synthetic-password person@example.com"),
+            stage="authentication")
+
+        def browser(url):
+            self.assertIn("Подключить", request(url)[1])
+            for protocol, code in (("imap", "AUTHENTICATIONFAILED"), ("smtp", "535 5.7.8")):
+                status, body, _ = request(url, VALUES)
+                self.assertEqual(status, 400)
+                payload = json.loads(body)
+                self.assertIn(code, payload["error"])
+                self.assertIn("логин", payload["error"])
+                self.assertEqual(payload["field"], "password")
+                self.assertEqual(payload[protocol]["stage"], "authentication")
+                self.assertNotIn("synthetic-password", body)
+                self.assertNotIn(VALUES["email"], body)
+                self.assertEqual(MODULE.CONFIG_PATH.read_bytes(), original)
+                self.store.assert_not_called()
+                if protocol == "imap":
+                    self.outgoing.assert_not_called()
+                    self.incoming.side_effect = None
+                else:
+                    self.outgoing.assert_called_once()
+                    self.outgoing.side_effect = None
+            self.assertEqual(request(url, {**VALUES, "password": "corrected"})[0], 200)
+            self.store.assert_called_once()
+            self.assertEqual(MODULE.load_account("work").email_address, VALUES["email"])
+
+        result = self.configure(browser)
+        self.assertTrue(result["imap"] and result["smtp"])
+        self.assertFalse(result["messageAcceptanceChecked"])
+        self.assertNotIn("corrected", json.dumps(result))
+        self.assertEqual(self.store.call_args.args[1], "corrected")
+        self.assertEqual(self.incoming.call_args.kwargs["password"], "corrected")
+        self.assertEqual(self.outgoing.call_args.kwargs["password"], "corrected")
+        MODULE.load_password.assert_not_called()
+        self.outgoing.return_value.__enter__.return_value.sendmail.assert_not_called()
+        self.incoming.return_value.__enter__.return_value.select.assert_not_called()
+
+    def test_rejected_noop_does_not_save_or_complete(self):
+        session = self.session()
+        request(session.url)
+        self.outgoing.return_value.__enter__.return_value.noop.return_value = (451, b"4.3.0 private")
+        status, body, _ = request(session.url, VALUES)
+        self.assertEqual(status, 400)
+        self.assertIn("451 4.3.0", body)
+        self.assertNotIn("private", body)
+        self.assertFalse(session.response_ready.is_set())
+        self.assertIsNone(session.password)
+        MODULE.save_configuration.assert_not_called()
+        self.assertEqual(request(session.url, {"cancel": "1"})[0], 200)
+
+    def test_duplicate_and_expiry_during_imap_do_not_start_second_login_or_save(self):
+        session = self.session()
+        request(session.url)
+        clock = self.enterContext(mock.patch.object(MODULE, "time", wraps=MODULE.time))
+        started, resume = threading.Event(), threading.Event()
+
+        def delayed():
+            started.set()
+            resume.wait(2)
+            return "OK", []
+
+        self.incoming.return_value.__enter__.return_value.noop.side_effect = delayed
+        results = []
+        worker = threading.Thread(target=lambda: results.append(request(session.url, VALUES)))
+        worker.start()
+        try:
+            self.assertTrue(started.wait(2))
+            self.assertEqual(request(session.url, VALUES)[0], 409)
+            clock.monotonic.return_value = session.deadline
+        finally:
+            resume.set()
+            worker.join(timeout=3)
+        self.assertIn("истекло", results[0][1])
+        self.incoming.assert_called_once()
+        self.outgoing.assert_not_called()
+        MODULE.save_configuration.assert_not_called()
+
+    def test_concurrent_edit_during_smtp_wins_before_credential_write(self):
+        other = {**VALUES, "email": "other@example.com", "credential_store": "keychain"}
+        other.pop("password")
+
+        def edit():
+            MODULE.write_raw_config({"accounts": {"work": other}})
+            return 250, b"ok"
+
+        self.outgoing.return_value.__enter__.return_value.noop.side_effect = edit
+
+        def browser(url):
+            request(url)
+            status, body, _ = request(url, VALUES)
+            self.assertEqual(status, 409)
+            self.assertTrue(json.loads(body)["terminal"])
+            self.assertIn("изменились", body)
+
+        with self.assertRaisesRegex(MODULE.MailboxError, "email_config_changed"):
+            self.configure(browser)
+        self.store.assert_not_called()
+        self.assertEqual(MODULE.load_account("work").email_address, other["email"])
+
+    def test_storage_failure_is_terminal_and_never_acknowledges_success(self):
+        self.store.side_effect = OSError("private path")
+
+        def browser(url):
+            request(url)
+            status, body, _ = request(url, VALUES)
+            self.assertEqual(status, 409)
+            self.assertTrue(json.loads(body)["terminal"])
+            self.assertNotIn("private", body)
+            self.assertEqual(request(url, VALUES)[0], 410)
+
+        with self.assertRaisesRegex(MODULE.MailboxError, "email_config_save_failed"):
+            self.configure(browser)
+        self.assertFalse(MODULE.CONFIG_PATH.exists())
+        self.outgoing.assert_called_once()
+
     def test_invalid_fields_retry_same_form_and_replay_is_rejected(self):
         session = self.session()
         request(session.url)
@@ -184,12 +316,18 @@ class BrowserConfigureTests(unittest.TestCase):
         values = {**VALUES, "email": "person@gmail.com", "username": "", "imap_host": "", "smtp_host": "",
                   "smtp_port": "", "smtp_security": "ssl", "password": "abcd efgh ijkl mnop",
                   "description": "🧪" * 2000}
+        status, body, _ = request(session.url, {**values, "password": "short"})
+        self.assertEqual(status, 400)
+        self.assertIn("16 символов", body)
+        self.incoming.assert_not_called()
         self.assertEqual(request(session.url, values)[0], 200)
         self.assertEqual(session.account.username, "person@gmail.com")
         self.assertEqual(session.account.imap_host, "imap.gmail.com")
         self.assertEqual(session.account.smtp_host, "smtp.gmail.com")
         self.assertEqual(session.account.smtp_port, 465)
         self.assertEqual(session.password, "abcdefghijklmnop")
+        for transport in (self.incoming, self.outgoing):
+            self.assertEqual(transport.call_args.kwargs["password"], "abcdefghijklmnop")
 
     def test_signature_form_submission_persists_and_accepts_combined_unicode_limits(self):
         # Test the real form POST and persistence, not only a mocked form result.
@@ -320,6 +458,61 @@ assert.equal(requests, 0);
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_form_script_keeps_values_and_requires_explicit_retry(self):
+        page = self.session().render_page().decode()
+        script = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+        harness = r'''
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const source = require("node:fs").readFileSync(0, "utf8");
+const label = {after(node) { assert.equal(node, error); }};
+const input = () => ({value: "", closest: () => label, addEventListener() {}, focus() { this.focused = true; }});
+const fields = Object.fromEntries(["email","connection_mode","imap_host","imap_port","smtp_host",
+    "smtp_port","smtp_security","password"].map(name => [name, {...input(), name}]));
+fields.email.value = "user@example.com";
+fields.password.value = "synthetic";
+fields.imap_host.value = "custom.example.com";
+fields.namedItem = name => fields[name];
+const submit = input(), cancel = input(), error = {scrollIntoView() {}};
+const form = {...input(), elements: fields, dataset: {}, querySelectorAll: () => [submit,cancel],
+  reset() { fields.password.value = ""; }};
+const title = {}, note = {}, app = {querySelector: name => name === "h1" ? title : note};
+let attempts = 0;
+const context = vm.createContext({URLSearchParams, setTimeout() {}, clearTimeout() {},
+  document: {getElementById: id => ({app, "password-form": form, error, cancel, submit})[id],
+    querySelectorAll: () => []},
+  fetch: async () => ({status: 200, json: async () => ++attempts === 1
+    ? {ok:false, error:"SMTP · вход (535)", field:"password"}
+    : {ok:true, smtpRepaired:{port:587,security:"starttls"}}})
+});
+vm.runInContext(source, context);
+(async () => {
+  const click = () => vm.runInContext("submit(new Map())", context);
+  const pending = click();
+  assert.equal(form.inert, true);
+  assert.match(submit.textContent, /Проверяем/);
+  await Promise.all([pending, click()]);
+  assert.equal(attempts, 1);
+  assert.equal(form.inert, false);
+  assert.equal(submit.disabled, false);
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /535/);
+  assert.equal(fields.imap_host.value, "custom.example.com");
+  assert.equal(fields.password.value, "synthetic");
+  assert.equal(fields.password.focused, true);
+  assert.match(submit.textContent, /Повторить/);
+  fields.password.value = "corrected";
+  await click();
+  assert.equal(attempts, 2);
+  assert.equal(fields.password.value, "");
+  assert.match(title.textContent, /подключена/);
+  assert.match(note.textContent, /587.*STARTTLS/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+'''
+        completed = subprocess.run(["node", "-e", harness], input=script, capture_output=True,
+                                   text=True, encoding="utf-8", timeout=10)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+
     def test_reconfigure_prefills_escaped_values_and_preserves_description(self):
         existing = {**VALUES, "description": '</textarea><script>alert("synthetic")</script>', "smtp_port": 587}
         existing.pop("password")
@@ -386,6 +579,11 @@ spec.loader.exec_module(m)
 m.CONFIG_DIR = pathlib.Path(sys.argv[2])
 m.CONFIG_PATH = m.CONFIG_DIR / "accounts.toml"
 m.store_password = lambda account, password: "synthetic-store"
+from unittest.mock import MagicMock
+m.imap_connection = MagicMock()
+m.smtp_connection = MagicMock()
+m.imap_connection.return_value.__enter__.return_value.noop.return_value = ("OK", [])
+m.smtp_connection.return_value.__enter__.return_value.noop.return_value = (250, b"OK")
 # This fixture only speaks plain HTTP to the exact loopback form. A direct
 # client avoids urllib's unrelated proxy/PAC and HTTPS trust-store setup;
 # neither belongs to this isolated CLI/input regression.

@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "email-imap-smtp",
-    "version": "2.10.1",
-    "summary": "Агент может подтвердить контактный адрес в открытой веб-форме кодом из письма.",
+    "version": "2.11.0",
+    "summary": "Форма проверяет вход по IMAP и SMTP до сохранения и подсказывает, как исправить ошибку подключения.",
     "routingSummary": "Read and send email over IMAP/SMTP, inspect attachments locally, and use an optional protected webmail session when the protocol connection is unavailable."
   },
   "connection": null,
   "runtime": {
-    "version": "2.12.1",
+    "version": "2.13.0",
     "minimumHostVersion": "3.38.2",
     "entrypoint": {
       "path": "trelio-email.py",

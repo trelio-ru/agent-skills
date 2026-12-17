@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "originalSha256": "9f8d59cf12c52e54c92be41efa8f24e0a5870fc044c25bc2fe97f21d07aed092",
+  "originalSha256": "30158c382a9be23064e2954224aac49c9682039eeb937799c6ceb69c5277318a",
   "sections": [
     {
       "file": "part-01.md",
@@ -16,15 +16,15 @@
     },
     {
       "file": "part-02.md",
-      "bytes": 14406,
-      "sha256": "75bbba986e7e576e1cf2e8e10f594dba4b0167f415dc9e845246358ea3fe536e",
+      "bytes": 14797,
+      "sha256": "9467196004da5fa564d6fc2e1cfa5d876795a4853af4c0ab25af458e6bb52848",
       "relocatedLinks": [],
       "sourceSuffix": "\n"
     },
     {
       "file": "part-03.md",
-      "bytes": 11875,
-      "sha256": "c6c8390974f7f9fbd66b22a5c66793c89c95711d4d0f763e06e4d51a48e9d827",
+      "bytes": 11986,
+      "sha256": "1fdfb8fa14023cadde9231ab2b41726e2dfae6c5b32451df51d9dff9b7c406e6",
       "relocatedLinks": [
         {
           "from": "../../docs/email-send-diagnostics.md",

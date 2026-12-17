@@ -1,6 +1,7 @@
 """Exercise provider-independent SMTP recovery through the real CLI and SMTP connection code."""
 
 import errno
+import json
 import smtplib
 import ssl
 import subprocess
@@ -40,6 +41,50 @@ class SmtpRecoveryTests(unittest.TestCase):
         self.enterContext(mock.patch.object(MODULE, "require_credential_lease"))
         self.ssl_smtp = self.enterContext(mock.patch.object(MODULE.smtplib, "SMTP_SSL", return_value=self.smtp))
         self.starttls_smtp = self.enterContext(mock.patch.object(MODULE.smtplib, "SMTP", return_value=self.smtp))
+
+    def test_new_form_probes_alternative_in_memory_even_without_saved_account(self):
+        self.ssl_smtp.side_effect = ConnectionRefusedError()
+        MODULE.load_password.side_effect = AssertionError("unexpected saved credential access")
+        fields = {**browser.VALUES, "smtp_port": "465", "smtp_security": "ssl"}
+
+        def opened(url):
+            browser.request(url)
+            status, body, _ = browser.request(url, fields)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["smtpRepaired"], {"port": 587, "security": "starttls"})
+            self.assertEqual(MODULE.load_account("work").smtp_port, 587)
+
+        result = browser.BrowserConfigureTests.configure(self, opened)
+        self.assertEqual(result["smtpRepaired"], {"port": 587, "security": "starttls"})
+        self.starttls_smtp.assert_called_once_with(fields["smtp_host"], 587, timeout=30)
+        self.smtp.login.assert_called_once_with(fields["username"], fields["password"])
+        self.smtp.noop.assert_called_once()
+        self.smtp.sendmail.assert_not_called()
+        self.store.assert_called_once()
+
+    def test_login_diagnostics_for_temporary_and_permanent_smtp_refusals(self):
+        self.configure_pair()
+        for code, enhanced, hint in ((454, b"4.7.0", "позже"), (534, b"5.7.9", "паролю приложения"),
+                                     (535, b"5.7.8", "логин"), (538, b"5.7.11", "TLS")):
+            self.smtp.login.side_effect = smtplib.SMTPAuthenticationError(code, enhanced + b" private")
+            with self.subTest(code=code), self.assertRaises(MODULE.SmtpFailure) as caught:
+                self.check_mailbox("configure", "--repair-smtp")
+            payload = MODULE.error_payload(caught.exception)
+            self.assertEqual(payload["smtp"]["smtpCode"], code)
+            self.assertEqual(payload["smtp"]["enhancedStatusCode"], enhanced.decode())
+            self.assertIn(hint, payload["hint"])
+            self.assertNotIn("private", json.dumps(payload))
+            self.starttls_smtp.assert_not_called()
+            self.smtp.noop.assert_not_called()
+
+    def test_negative_noop_is_preserved_when_quit_also_fails(self):
+        self.configure_pair()
+        self.smtp.noop.return_value = (451, b"4.3.0 private")
+        self.smtp.__exit__.side_effect = smtplib.SMTPResponseException(500, b"private quit")
+        with self.assertRaises(MODULE.SmtpFailure) as caught:
+            self.check_mailbox()
+        self.assertEqual(caught.exception.details["smtpCode"], 451)
+        self.assertEqual(caught.exception.details["stage"], "preflight")
 
     def test_transport_failure_saves_verified_standard_pair_without_sending(self):
         self.configure_pair()
@@ -117,8 +162,15 @@ class SmtpRecoveryTests(unittest.TestCase):
         before = MODULE.CONFIG_PATH.read_bytes()
         self.ssl_smtp.side_effect = TimeoutError()
         self.smtp.noop.return_value = (451, b"synthetic")
-        with self.assertRaisesRegex(MODULE.MailboxError, "email_smtp_repair_noop_failed"):
+        with self.assertRaises(MODULE.SmtpFailure) as failure:
             self.check_mailbox("configure", "--repair-smtp")
+        self.assertEqual(failure.exception.details["stage"], "preflight")
+        self.assertEqual(failure.exception.details["smtpCode"], 451)
+        diagnostic = MODULE.form_connection_error(failure.exception)
+        self.assertIn("465 (TLS)", diagnostic["error"])
+        self.assertIn("587 (STARTTLS)", diagnostic["error"])
+        self.assertEqual(diagnostic["smtp"]["initialEndpoint"]["reasonCode"], "timeout")
+        self.assertNotIn("smtp.company.example", json.dumps(diagnostic))
         self.assertEqual(MODULE.CONFIG_PATH.read_bytes(), before)
         self.starttls_smtp.assert_called_once()
 
@@ -126,8 +178,10 @@ class SmtpRecoveryTests(unittest.TestCase):
         self.configure_pair()
         self.imap.noop.return_value = ("NO", [])
         self.ssl_smtp.side_effect = TimeoutError()
-        with self.assertRaises(MODULE.SmtpFailure):
+        with self.assertRaises(MODULE.ImapFailure) as failure:
             self.check_mailbox("configure", "--repair-smtp")
+        self.assertEqual(failure.exception.details["status"], "NO")
+        self.ssl_smtp.assert_not_called()
         self.imap.noop.return_value = ("OK", [])
 
         def concurrently_configured(*_args, **_kwargs):

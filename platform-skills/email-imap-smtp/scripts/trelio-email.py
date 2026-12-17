@@ -212,6 +212,124 @@ class EmailAckError(MailboxError):
         super().__init__(code)
 
 
+# Текст ответа сервера может содержать логин, пароль, URL или произвольные
+# инструкции. Наружу выходят только известные коды и наши собственные подсказки.
+# Даже стандартный AUTHENTICATIONFAILED не доказывает, что неверен именно пароль.
+IMAP_RESPONSE_HINTS = {
+    "AUTHENTICATIONFAILED": "Сервер отклонил вход. Проверьте логин, пароль или пароль приложения и доступ по IMAP.",
+    "AUTHORIZATIONFAILED": "Проверьте права этой учётной записи на доступ к ящику по IMAP.",
+    "EXPIRED": "Срок действия данных для входа истёк. Обновите пароль или пароль приложения.",
+    "PRIVACYREQUIRED": "Сервер требует защищённого соединения. Проверьте адрес и порт IMAP с TLS.",
+    "CONTACTADMIN": "Сервер просит обратиться к администратору почты.",
+    "NOPERM": "Сервер запретил доступ. Проверьте права на работу с ящиком.",
+    "UNAVAILABLE": "Сервис временно недоступен. Повторите проверку позже.",
+    "LIMIT": "Сервер сообщил о превышении лимита. Повторите проверку позже.",
+    "SERVERBUG": "На сервере произошла ошибка. Повторите проверку позже.",
+    "CLIENTBUG": "Сервер не поддержал команду клиента. Проверьте настройки IMAP у провайдера.",
+    "ALERT": "Проверьте уведомления и ограничения входа в веб-интерфейсе почты.",
+}
+
+
+def connection_reason(error: Exception) -> str:
+    """Use exception types only. OS messages may contain private hostnames."""
+    for kind, reason in (
+        (socket.gaierror, "dns_failure"),
+        (TimeoutError, "timeout"),
+        (ConnectionRefusedError, "connection_refused"),
+        (ssl.SSLCertVerificationError, "certificate_verification_failed"),
+        (ssl.SSLError, "tls_failure"),
+        (UnicodeError, "invalid_encoding"),
+        ((ConnectionError, imaplib.IMAP4.abort, smtplib.SMTPServerDisconnected), "disconnected"),
+    ):
+        if isinstance(error, kind):
+            return reason
+    return "transport_failure"
+
+
+def connection_hint(protocol: str, details: dict[str, Any]) -> tuple[str, str]:
+    """Одно объяснение для формы и doctor. Поле служит ориентиром для исправления."""
+    stage, reason = details["stage"], details["reasonCode"]
+    host, port = protocol.lower() + "_host", protocol.lower() + "_port"
+    security = "smtp_security" if protocol == "SMTP" else port
+    network = {
+        "dns_failure": ("Не удалось найти сервер. Проверьте его имя и подключение к сети.", host),
+        "timeout": ("Сервер не ответил вовремя. Проверьте адрес, порт и доступность сети.", port),
+        "connection_refused": ("Сервер отклонил соединение. Проверьте порт и доступ к нему из вашей сети.", port),
+        "certificate_verification_failed": ("Не удалось проверить сертификат TLS. Сверьте имя сервера с настройками провайдера.", host),
+        "tls_failure": ("Не удалось установить защищённое соединение. Проверьте порт и режим TLS.", security),
+        "disconnected": ("Сервер прервал соединение. Проверьте порт и режим TLS, затем повторите проверку.", port),
+        "transport_failure": ("Не удалось связаться с сервером. Проверьте адрес, порт и доступность сети.", host),
+        "invalid_encoding": ("Проверьте, поддерживает ли сервер символы в логине и пароле.", "username"),
+    }
+    if reason == "invalid_encoding" and stage == "connection":
+        return "Проверьте написание имени сервера.", host
+    if reason in network:
+        return network[reason]
+    code = details.get("responseCode")
+    if code in IMAP_RESPONSE_HINTS:
+        return IMAP_RESPONSE_HINTS[code], "password" if code in {"AUTHENTICATIONFAILED", "EXPIRED"} else host
+    if details.get("status") == "BAD":
+        return "Сервер не принял команду. Сверьте адрес и параметры IMAP с настройками провайдера.", host
+    if details.get("temporary"):
+        return "Сервер сообщил о временной ошибке. Повторите проверку позже.", host
+    if reason == "protocol_error":
+        return f"Не удалось выполнить команду {protocol}. Сверьте сервер и способ входа с настройками провайдера.", host
+    if stage == "tls":
+        return "Не удалось включить STARTTLS. Проверьте режим шифрования и порт SMTP.", security
+    if stage == "authentication":
+        if reason == "extension_not_supported":
+            return "Сервер не предлагает поддерживаемый способ входа. Проверьте доступ по SMTP у провайдера.", host
+        if details.get("smtpCode") == 538 or details.get("enhancedStatusCode") == "5.7.11":
+            return "Сервер требует шифрования для входа. Сверьте адрес, порт и режим TLS.", security
+        if details.get("smtpCode") == 534:
+            return "Сервер отклонил способ входа. Проверьте требования провайдера к паролю приложения.", "password"
+        return (f"Вход не выполнен. Проверьте логин, пароль или пароль приложения и доступ по {protocol} "
+                "в настройках почты.", "password")
+    if stage == "preflight":
+        return "Вход выполнен, но проверка соединения не прошла. Проверьте доступность сервиса у провайдера.", host
+    return "Сервер не принял подключение. Проверьте имя сервера, порт и настройки доступа.", host
+
+
+class ImapFailure(MailboxError):
+    def __init__(self, stage: str, reason: str, status: str | None = None, code: str | None = None):
+        self.details = {
+            "stage": stage, "reasonCode": reason, "status": status, "responseCode": code,
+            "responseTextOmitted": True, "automaticRetryAllowed": False,
+        }
+        evidence = " ".join(part for part in (status, code) if part) or reason
+        super().__init__(f"IMAP {stage} failed ({evidence}).")
+
+
+def imap_rejection(stage: str, status: str, data: list) -> ImapFailure:
+    # RFC 5530 response codes are case-insensitive atoms at the beginning
+    # of the tagged response. Never search free text for a suspected cause.
+    raw = data[0] if data and isinstance(data[0], bytes) else b""
+    match = re.match(rb"^\[([a-zA-Z]+)\](?: |$)", raw[:64])
+    code = match[1].decode("ascii").upper() if match else None
+    return ImapFailure(stage, "server_rejected", status if status in {"BAD", "NO"} else None,
+                       code if code in IMAP_RESPONSE_HINTS else None)
+
+
+class DiagnosticIMAP4SSL(imaplib.IMAP4_SSL):
+    # imaplib.login discards NO and wraps BAD with arbitrary text. Observe
+    # the parsed tuple before that conversion. Leave all mailbox operations
+    # after setup, including expected negative LIST/SELECT replies, unchanged.
+    diagnostic_stage: str | None = "connection"
+
+    def _get_tagged_response(self, tag, *args, **kwargs):
+        status, data = super()._get_tagged_response(tag, *args, **kwargs)
+        if self.diagnostic_stage and status in {"NO", "BAD"}:
+            raise imap_rejection(self.diagnostic_stage, status, data)
+        return status, data
+
+
+def imap_failure(error: Exception, stage: str) -> ImapFailure:
+    reason = connection_reason(error)
+    if isinstance(error, imaplib.IMAP4.error) and not isinstance(error, imaplib.IMAP4.abort):
+        reason = "protocol_error"
+    return ImapFailure(stage, reason)
+
+
 class SmtpFailure(MailboxError):
     """Bounded protocol facts safe for the native worker/result boundary.
 
@@ -222,7 +340,7 @@ class SmtpFailure(MailboxError):
 
     def __init__(self, details: dict[str, Any], *, can_try_alternate_endpoint: bool = False):
         self.details = details
-        # Private control flow for the explicit repair command. The public
+        # Private control flow for setup and the repair command. The public
         # no-retry contract for sending stays independent of transport setup.
         self.can_try_alternate_endpoint = can_try_alternate_endpoint
         super().__init__(
@@ -237,8 +355,18 @@ class SmtpFailure(MailboxError):
 def error_payload(error: Exception) -> dict[str, Any]:
     """Keep direct CLI and native worker failure projections identical."""
     result = {"ok": False, "error": str(error)}
-    if isinstance(error, SmtpFailure):
-        result["smtp"] = error.details
+    if isinstance(error, (ImapFailure, SmtpFailure)):
+        protocol = "imap" if isinstance(error, ImapFailure) else "smtp"
+        result[protocol] = error.details
+        if error.details["stage"] in {"connection", "tls", "authentication", "preflight"} and "messageId" not in error.details:
+            hint, field = connection_hint(protocol.upper(), error.details)
+            if previous := error.details.get("initialEndpoint"):
+                # Both endpoints use the same host. Without the two pairs the
+                # user might apply the second diagnostic to the original port.
+                initial_hint, _ = connection_hint("SMTP", previous)
+                hint = (f"{smtp_endpoint_label(previous)}. {initial_hint} "
+                        f"{smtp_endpoint_label(error.details)}. {hint}")
+            result.update(code=f"email_{protocol}_{error.details['stage']}_failed", hint=hint, field=field)
     if isinstance(error, (EmailMonitorError, EmailReferenceError, EmailAckError)):
         result["code"] = error.code
     if isinstance(error, EmailAckError):
@@ -258,7 +386,11 @@ def smtp_failure(error: Exception, *, stage: str, transaction_started: bool = Fa
     match = re.match(r"\s*([45]\.\d{1,3}\.\d{1,3})(?:\s|$)", response)
     enhanced = match.group(1) if match and code and match[1][0] == str(code)[0] else None
     reason = "server_rejected" if code else "transport_failure"
-    if code:
+    if code and stage == "authentication":
+        # An AUTH reply does not describe a message. Do not attach delivery
+        # categories (spam, size, etc.) based on incidental words in it.
+        reason = "authentication_temporary" if code < 500 else "authentication_rejected"
+    elif code:
         # A fixed hint is not proof of the provider's underlying policy. No
         # address, URL, opaque ID or arbitrary word is copied into the result.
         for pattern, label in (
@@ -287,6 +419,10 @@ def smtp_failure(error: Exception, *, stage: str, transaction_started: bool = Fa
         reason = "extension_not_supported"
     elif isinstance(error, ssl.SSLCertVerificationError):
         reason = "certificate_verification_failed"
+    elif not code and stage in {"connection", "tls", "authentication", "preflight"}:
+        reason = connection_reason(error)
+        if reason == "transport_failure" and isinstance(error, smtplib.SMTPException):
+            reason = "protocol_error"
     elif isinstance(error, UnicodeError):
         reason = "invalid_encoding"
     # A negative SMTP response proves rejection; a connection loss during
@@ -700,7 +836,7 @@ def browser_password_page(
     account_fields = ""
     if configure:
         title = "Подключение почты"
-        instructions = "Введите параметры ящика и пароль на этой странице. Данные останутся на этом устройстве."
+        instructions = "Проверим вход на указанные серверы без чтения и отправки писем. После успешной проверки сохраним подключение на этом устройстве."
         # Values are escaped into attributes/text only, never into executable JS.
         # In particular an existing description is untrusted local content.
         def field(name: str, label: str, value: Any, kind: str = "text", extra: str = "") -> str:
@@ -816,10 +952,10 @@ def browser_password_page(
     <label>Пароль или пароль приложения
     <input {'' if configure else 'autofocus'} id="password" name="password" type="password" autocomplete="off"
       autocapitalize="none" spellcheck="false" maxlength="{MAX_PASSWORD_CHARS}" required></label>
-    <p id="error" class="error" hidden></p>
+    <p id="error" role="alert" class="error" hidden></p>
     <div class="actions">
       <button type="button" id="cancel">Отмена</button>
-      <button class="primary" id="submit" type="submit">Продолжить</button>
+      <button class="primary" id="submit" type="submit">{'Подключить' if configure else 'Продолжить'}</button>
     </div>
   </form>
 </main>
@@ -890,34 +1026,59 @@ if (address) {{
 async function submit(values) {{
   if (expired || form.dataset.pending) return;
   form.dataset.pending = "true";
+  // FormData already holds this attempt. Keep the displayed values in sync
+  // with it until the response arrives, including the chosen connection mode.
+  form.inert = true;
+  const submitButton = document.getElementById("submit");
+  if (address && !values.has("cancel")) submitButton.textContent = "Проверяем подключение…";
   for (const button of form.querySelectorAll("button")) button.disabled = true;
   try {{
-  const response = await fetch("submit", {{
-    method: "POST",
-    headers: {{"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"}},
-    body: new URLSearchParams(values),
-    cache: "no-store",
-  }});
-  const payload = await response.json();
-  if (expired) return;
-  if (!payload.ok) {{
-    error.textContent = payload.error || "Не удалось принять значение.";
-    error.hidden = false;
-    return;
-  }}
-  clearTimeout(expiryTimer);
-  app.innerHTML = `<h1>${{payload.cancelled ? "Настройка отменена" : "Данные приняты"}}</h1>
-    <p class="muted">${{payload.cancelled
-      ? "Можно закрыть вкладку и вернуться в Codex."
-      : "Вернитесь в Codex — настройка продолжается на этом компьютере."}}</p>`;
+    const response = await fetch("submit", {{
+      method: "POST",
+      headers: {{"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"}},
+      body: new URLSearchParams(values),
+      cache: "no-store",
+    }});
+    const payload = await response.json();
+    if (expired) return;
+    if (!payload.ok && !payload.terminal && response.status !== 410) {{
+      form.inert = false;
+      error.textContent = payload.error || "Не удалось принять значение.";
+      const field = payload.field && form.elements.namedItem(payload.field);
+      // Keep the password and all custom fields in the original form. Only
+      // a new user submit can retry. Never render server text as markup.
+      (field || form.elements.password).closest("label").after(error);
+      error.hidden = false;
+      if (address) submitButton.textContent = "Повторить проверку";
+      if (field) field.focus();
+      error.scrollIntoView({{block: "nearest"}});
+      return;
+    }}
+    clearTimeout(expiryTimer);
+    form.reset();
+    if (!payload.ok) {{
+      app.textContent = payload.error;
+      return;
+    }}
+    const title = payload.cancelled ? "Настройка отменена" : address ? "Почта подключена" : "Данные приняты";
+    const note = payload.cancelled ? "Можно закрыть вкладку и вернуться в Codex."
+      : address ? "Вход проверен. Настройки сохранены на этом устройстве. Вернитесь в Codex."
+      : "Вернитесь в Codex — настройка продолжается на этом компьютере.";
+    app.innerHTML = "<h1></h1><p class='muted'></p>";
+    app.querySelector("h1").textContent = title;
+    app.querySelector("p").textContent = (payload.smtpRepaired
+      ? "Для SMTP выбран порт " + payload.smtpRepaired.port + " (" +
+        (payload.smtpRepaired.security === "ssl" ? "TLS" : "STARTTLS") + "). " : "") + note;
   }} catch (_) {{
     // A lost response can follow a successful submit. Do not automatically
     // replay credentials or suggest that the stored connection was lost.
+    if (expired) return;
     form.reset();
     clearTimeout(expiryTimer);
-    app.textContent = "Не удалось получить результат настройки. Вернитесь в Codex для проверки; повторно отправлять данные не нужно.";
+    app.textContent = "Не удалось получить результат настройки. Проверьте результат в Codex. Повторно отправлять данные не нужно.";
   }} finally {{
     delete form.dataset.pending;
+    form.inert = false;
     for (const button of form.querySelectorAll("button")) button.disabled = false;
   }}
 }}
@@ -978,10 +1139,35 @@ class LoopbackHTTPServer(http.server.ThreadingHTTPServer):
     socket validation remain in the request handler below.
     """
 
+    def handle_error(self, request, client_address) -> None:
+        # The default socketserver handler prints tracebacks. An unexpected
+        # provider exception can include credentials or the one-use page URL.
+        # A disconnected page already reports an unknown result to the user.
+        return
+
     def server_bind(self) -> None:
         socketserver.TCPServer.server_bind(self)
         self.server_name = self.server_address[0]
         self.server_port = self.server_address[1]
+
+
+def smtp_endpoint_label(endpoint: dict[str, Any]) -> str:
+    mode = "TLS" if endpoint["security"] == "ssl" else "STARTTLS"
+    return f"Порт {endpoint['port']} ({mode})"
+
+
+def form_connection_error(error: ImapFailure | SmtpFailure) -> dict[str, Any]:
+    """Show only facts from the same safe projection returned by doctor."""
+    payload = error_payload(error)
+    protocol = "IMAP" if isinstance(error, ImapFailure) else "SMTP"
+    details = error.details
+    stage = {"connection": "подключение", "tls": "защищённое соединение",
+             "authentication": "вход", "preflight": "проверка после входа"}[details["stage"]]
+    codes = " ".join(str(details[k]) for k in ("status", "responseCode", "smtpCode", "enhancedStatusCode")
+                     if details.get(k))
+    label = f"{protocol} · {stage}" + (f" ({codes})" if codes else "")
+    return {"ok": False, "error": f"{label}. {payload['hint']}", "field": payload["field"],
+            "code": payload["code"], protocol.lower(): details}
 
 
 class BrowserPasswordSession:
@@ -995,6 +1181,8 @@ class BrowserPasswordSession:
         self.password: str | None = None
         self.cancelled = False
         self.state_lock = threading.Lock()
+        self.submitting = False
+        self.save_error: MailboxError | None = None
         self.socket_lock = threading.Lock()
         self.active_sockets: set[socket.socket] = set()
         self.closed = False
@@ -1028,15 +1216,18 @@ class BrowserPasswordSession:
     def render_page(self) -> bytes:
         return browser_password_page(self.account, remaining_seconds=self.deadline - time.monotonic())
 
-    def accept_fields(self, fields: dict[str, str]) -> None:
-        """Validate in memory; the response never echoes input or credentials."""
+    def accept_fields(self, fields: dict[str, str]) -> tuple[Account, str, dict[str, Any]]:
+        """A password-only prompt neither configures nor probes an account."""
 
         if set(fields) != {"password"}:
             raise MailboxError("Проверьте поля формы.")
         raw_password = fields["password"]
         if not raw_password or len(raw_password) > MAX_PASSWORD_CHARS:
             raise MailboxError("Проверьте введённое значение.")
-        self.password = normalize_password_for_account(self.account, raw_password)
+        return self.account, normalize_password_for_account(self.account, raw_password), {}
+
+    def commit(self, account: Account, password: str, report: dict[str, Any]) -> None:
+        self.account, self.password = account, password
 
     def finished(self) -> bool:
         return self.closed or self.response_ready.is_set() or time.monotonic() >= self.deadline
@@ -1157,9 +1348,8 @@ class BrowserPasswordSession:
                     self.send_json({"ok": False, "error": "Invalid request body."}, status=400)
                     return
 
-                # The threaded listener can receive two submissions together.
-                # Claim the result once under a lock, before sending any ACK;
-                # a disconnected client cannot reopen or overwrite that result.
+                # Never queue a second login behind a slow probe. A failed
+                # attempt releases the form only for an explicit new submit.
                 with session.state_lock:
                     if session.finished():
                         self.send_json({"ok": False, "error": "Настройка завершена."}, status=410)
@@ -1167,20 +1357,55 @@ class BrowserPasswordSession:
                     if not session.page_loaded.is_set():
                         self.send_json({"ok": False, "error": "Сначала откройте форму."}, status=409)
                         return
+                    if session.submitting:
+                        self.send_json({"ok": False, "error": "Проверка уже выполняется."}, status=409)
+                        return
                     if any(len(values) != 1 for values in fields.values()):
                         self.send_json({"ok": False, "error": "Проверьте поля формы."}, status=400)
                         return
                     values = {key: items[0] for key, items in fields.items()}
                     if values == {"cancel": "1"}:
                         session.cancelled = True
-                    else:
-                        try:
-                            session.accept_fields(values)
-                        except MailboxError as error:
-                            self.send_json({"ok": False, "error": str(error)}, status=400)
+                        session.response_ready.set()
+                        self.send_json({"ok": True, "cancelled": True})
+                        return
+                    session.submitting = True
+                try:
+                    # Leave the listener free to expire while the mail servers
+                    # respond. No configuration lock is held during either login.
+                    try:
+                        candidate, password, report = session.accept_fields(values)
+                    except (ImapFailure, SmtpFailure) as error:
+                        self.send_json(form_connection_error(error), status=400)
+                        return
+                    except ProtectedPromptUnavailable as error:
+                        self.send_json({"ok": False, "error": str(error)}, status=410)
+                        return
+                    except MailboxError as error:
+                        self.send_json({"ok": False, "error": str(error)}, status=400)
+                        return
+                    with session.state_lock:
+                        if session.finished():
+                            self.send_json({"ok": False, "error": "Настройка завершена."}, status=410)
                             return
-                    session.response_ready.set()
-                    self.send_json({"ok": True, "cancelled": session.cancelled})
+                        try:
+                            session.commit(candidate, password, report)
+                        except (MailboxError, OSError, ValueError) as error:
+                            # Storage can fail after writing the credential. Do
+                            # not prompt for another login or echo OS messages.
+                            changed = str(error) == "email_config_changed"
+                            session.save_error = MailboxError("email_config_changed" if changed else "email_config_save_failed")
+                            session.response_ready.set()
+                            message = ("Настройки ящика изменились в другом окне. Откройте настройку заново." if changed
+                                       else "Вход проверен, но сохранить настройки не удалось. Вернитесь в Codex.")
+                            self.send_json({"ok": False, "terminal": True, "error": message}, status=409)
+                            return
+                        session.response_ready.set()
+                        self.send_json({"ok": True, "cancelled": False,
+                                        **({"smtpRepaired": report["smtpRepaired"]} if "smtpRepaired" in report else {})})
+                finally:
+                    with session.state_lock:
+                        session.submitting = False
 
         return PasswordHandler
 
@@ -1193,9 +1418,13 @@ class BrowserPasswordSession:
                 "Браузер не загрузил защищённую локальную страницу настройки почты."
             )
         if not self.response_ready.wait(timeout=max(0, self.deadline - time.monotonic())):
-            raise ProtectedPromptUnavailable(
-                "Время ожидания настройки почты истекло."
-            )
+            # A commit already admitted before expiry owns the result. Wait
+            # only for that critical section, never for a network probe.
+            with self.state_lock:
+                if not self.response_ready.is_set():
+                    raise ProtectedPromptUnavailable("Время ожидания настройки почты истекло.")
+        if self.save_error:
+            raise self.save_error
         if self.cancelled:
             raise PasswordEntryCancelled("Ввод пароля отменён пользователем.")
         if self.password is None:
@@ -1278,7 +1507,9 @@ def configure_account(name: str, fields: dict[str, str]) -> Account:
 class BrowserConfigureSession(BrowserPasswordSession):
     """Collect metadata and password in the same existing protected listener."""
 
-    def __init__(self, name: str, existing: dict[str, Any], description: str | None) -> None:
+    def __init__(self, name: str, existing: dict[str, Any], description: str | None, *, smtp_only: bool = False) -> None:
+        self.existing = existing
+        self.result: dict[str, Any] = {}
         # Initial values may be incomplete (a new account). Validation belongs to
         # submission, so opening the form never depends on terminal input.
         self.initial_description = normalize_account_description(
@@ -1292,13 +1523,13 @@ class BrowserConfigureSession(BrowserPasswordSession):
             imap_port=existing.get("imap_port", 993), smtp_host=str(existing.get("smtp_host", "")),
             smtp_port=existing.get("smtp_port", 587 if existing.get("smtp_security") == "starttls" else 465),
             smtp_security=str(existing.get("smtp_security", "ssl")), credential_store="file",
-            connection_mode=connection_mode(existing.get("connection_mode", "imap_smtp")),
+            connection_mode="smtp_only" if smtp_only else connection_mode(existing.get("connection_mode", "imap_smtp")),
         ))
 
     def render_page(self) -> bytes:
         return browser_password_page(self.account, configure=True, remaining_seconds=self.deadline - time.monotonic())
 
-    def accept_fields(self, fields: dict[str, str]) -> None:
+    def accept_fields(self, fields: dict[str, str]) -> tuple[Account, str, dict[str, Any]]:
         allowed = {"email", "username", "display_name", "description", "signature", "imap_host", "imap_port",
                    "smtp_host", "smtp_port", "smtp_security", "password", "connection_mode"}
         if set(fields) - allowed or "email" not in fields or "password" not in fields:
@@ -1313,17 +1544,32 @@ class BrowserConfigureSession(BrowserPasswordSession):
         raw_password = fields["password"]
         if not raw_password or len(raw_password) > MAX_PASSWORD_CHARS:
             raise MailboxError("Проверьте введённое значение.")
-        password = normalize_password_for_account(candidate, raw_password)
-        # Neither an invalid password nor a partial form may replace the account
-        # shown on reload. Commit this in-memory pair atomically after validation.
-        self.account, self.password = candidate, password
+        try:
+            password = normalize_password_for_account(candidate, raw_password)
+        except MailboxError:
+            # Preserve the CLI contract while keeping the form in Russian.
+            if is_gmail_account(candidate.email_address, candidate.imap_host, candidate.smtp_host):
+                raise MailboxError("Введите пароль приложения Google из 16 символов без учёта пробелов.") from None
+            raise
+        binding = selected_local_account()
+        if binding:
+            candidate = replace(candidate, description=binding["comment"])
+        checked, report = check_connection(candidate, password=password, repair_smtp=True, deadline=self.deadline)
+        return checked, password, report
+
+    def commit(self, account: Account, password: str, report: dict[str, Any]) -> None:
+        # Publish success in the page and CLI only after the existing writer
+        # has checked the original row and saved both credentials and metadata.
+        self.result = {**save_configuration(account, password, self.existing, "browser"), **report}
+        super().commit(account, password, report)
 
 
-def prompt_configuration_browser(name: str, existing: dict[str, Any], description: str | None) -> tuple[Account, str]:
-    session = BrowserConfigureSession(name, existing, description)
+def prompt_configuration_browser(name: str, existing: dict[str, Any], description: str | None,
+                                 *, smtp_only: bool = False) -> dict[str, Any]:
+    session = BrowserConfigureSession(name, existing, description, smtp_only=smtp_only)
     try:
-        password = session.ask()
-        return session.account, password
+        session.ask()
+        return session.result
     finally:
         session.close()
 
@@ -1607,12 +1853,19 @@ def command_configure(args: argparse.Namespace) -> dict[str, Any]:
         raw_password = read_setup_secret_file()
         password_input_mode = "agent_secret_file"
     elif password_input_mode == "browser":
-        candidate, raw_password = prompt_configuration_browser(name, setup_existing, args.description)
+        return prompt_configuration_browser(name, existing, args.description, smtp_only=args.smtp_only)
     else:
         candidate, raw_password = prompt_configuration_terminal(args, name, setup_existing)
     if binding:
         candidate = replace(candidate, description=binding["comment"])
     password = normalize_password_for_account(candidate, raw_password)
+    return save_configuration(candidate, password, existing, password_input_mode)
+
+
+def save_configuration(candidate: Account, password: str, existing: dict[str, Any],
+                       password_input_mode: str) -> dict[str, Any]:
+    """Commit exactly the checked configuration under the existing writer lock."""
+    name = candidate.name
     backup_path = None
     with account_config_lock():
         data = load_raw_config()
@@ -1821,28 +2074,36 @@ def select_attachment(message: Message, index: int) -> tuple[Message, str]:
     return part, filename or f"attachment-{index}"
 
 
-def imap_connection(account: Account) -> imaplib.IMAP4_SSL:
+def imap_connection(account: Account, *, password: str | None = None) -> DiagnosticIMAP4SSL:
     require_imap(account)
-    password = load_password(account)
+    # The form tests its in-memory candidate. A saved credential, even for the
+    # same account name, proves nothing about the password being submitted.
+    if password is None:
+        password = load_password(account)
     try:
-        client = imaplib.IMAP4_SSL(
+        client = DiagnosticIMAP4SSL(
             account.imap_host, account.imap_port,
             ssl_context=ssl.create_default_context(), timeout=IMAP_TIMEOUT_SECONDS,
         )
-        try:
-            client.login(account.username, password)
-        except (OSError, UnicodeError, imaplib.IMAP4.error) as error:
-            # A server may echo its LOGIN input in a diagnostic. Never put raw
-            # authentication errors (or an encoding error's input) in output.
-            category = "transport" if isinstance(error, OSError) else "authentication"
-            raise MailboxError(f"IMAP {category} failed ({type(error).__name__}).") from None
-        return client
-    except (OSError, imaplib.IMAP4.error) as error:
-        raise MailboxError(f"IMAP connection failed: {error}") from error
+    except (OSError, UnicodeError, imaplib.IMAP4.error) as error:
+        raise imap_failure(error, "connection") from None
+    client.diagnostic_stage = "authentication"
+    try:
+        client.login(account.username, password)
+    except (ImapFailure, OSError, UnicodeError, imaplib.IMAP4.error) as error:
+        # No caller owns this socket yet. Close without issuing another command.
+        with contextlib.suppress(OSError):
+            client.shutdown()
+        if isinstance(error, ImapFailure):
+            raise
+        raise imap_failure(error, "authentication") from None
+    client.diagnostic_stage = None
+    return client
 
 
-def smtp_connection(account: Account) -> smtplib.SMTP:
-    password = load_password(account)
+def smtp_connection(account: Account, *, password: str | None = None) -> smtplib.SMTP:
+    if password is None:
+        password = load_password(account)
     context = ssl.create_default_context()
     stage = "connection"
     client = None
@@ -2247,19 +2508,42 @@ def command_accounts(_args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def probe_smtp(account: Account) -> bool:
-    # Keep connection failures distinct from failures after login, including
-    # NOOP and context-manager QUIT. None of the latter allow changing ports.
-    connection = smtp_connection(account)
+def probe_imap(account: Account, password: str | None) -> None:
+    connection = imap_connection(account, password=password)
     try:
-        with connection as smtp_client:
-            smtp_code, _ = smtp_client.noop()
-            return 200 <= smtp_code < 300
+        with connection as client:
+            client.diagnostic_stage = "preflight"
+            try:
+                status, data = client.noop()
+            finally:
+                client.diagnostic_stage = None
+            if status != "OK":
+                raise imap_rejection("preflight", status, data)
+    except (OSError, UnicodeError, imaplib.IMAP4.error) as error:
+        raise imap_failure(error, "preflight") from None
+
+
+def probe_smtp(account: Account, *, password: str | None = None) -> None:
+    # A rejected NOOP is not a successful check. Preserve its status just as
+    # for AUTH, but never switch ports after login or send a test message.
+    connection = smtp_connection(account, password=password)
+    failure = None
+    try:
+        with connection as client:
+            # Preserve the primary response if the server also rejects QUIT.
+            try:
+                code, data = client.noop()
+                if not 200 <= code < 300:
+                    failure = smtp_failure(smtplib.SMTPResponseException(code, data), stage="preflight")
+            except (OSError, UnicodeError, smtplib.SMTPException) as error:
+                failure = smtp_failure(error, stage="preflight")
     except (OSError, UnicodeError, smtplib.SMTPException) as error:
-        raise smtp_failure(error, stage="preflight") from None
+        failure = failure or smtp_failure(error, stage="preflight")
+    if failure:
+        raise failure
 
 
-def repair_smtp_endpoint(account: Account, failure: SmtpFailure) -> dict[str, Any]:
+def alternate_smtp_endpoint(account: Account, failure: SmtpFailure) -> Account:
     # Never derive a new host from the email address or switch servers. An
     # explicitly configured custom port has no implied alternate endpoint.
     ports = SMTP_SUBMISSION_SECURITY_BY_PORT
@@ -2268,41 +2552,70 @@ def repair_smtp_endpoint(account: Account, failure: SmtpFailure) -> dict[str, An
     port = account.smtp_port
     if ports[port] == account.smtp_security:
         port = 587 if port == 465 else 465
-    candidate = replace(account, smtp_port=port, smtp_security=ports[port])
+    return replace(account, smtp_port=port, smtp_security=ports[port])
+
+
+def repair_smtp_endpoint(account: Account, candidate: Account) -> None:
     with account_config_lock():
-        # Recheck the selected mailbox after the first probe. Hold the same
-        # writer lock through the second login and commit so reconnects cannot
-        # replace its credentials or settings under a successful probe.
+        # Only the explicit repair command works with an already saved secret.
+        # Keep its lock across the second login so a reconnect cannot change
+        # the selected credential between the check and the metadata update.
         if load_account(account.name) != account:
             raise MailboxError("email_config_changed")
-        if not probe_smtp(candidate):
-            raise MailboxError("email_smtp_repair_noop_failed")
+        probe_smtp(candidate)
         require_credential_lease()
         data = load_raw_config()
-        data["accounts"][account.name].update(smtp_port=port, smtp_security=candidate.smtp_security)
+        data["accounts"][account.name].update(smtp_port=candidate.smtp_port, smtp_security=candidate.smtp_security)
         write_raw_config(data)
-    return {"port": port, "security": candidate.smtp_security}
+
+
+def check_connection(account: Account, *, password: str | None = None, repair_smtp: bool = False,
+                     deadline: float | None = None) -> tuple[Account, dict[str, Any]]:
+    """Probe a form candidate or a saved mailbox without opening any messages."""
+    def check_time() -> None:
+        # A slow IMAP server may use up the remaining form lifetime. Do not
+        # start another connection after the original one-use form expired.
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ProtectedPromptUnavailable("Время ожидания настройки почты истекло.")
+
+    imap_enabled = account.connection_mode == "imap_smtp"
+    if imap_enabled:
+        probe_imap(account, password)
+    repair = {}
+    check_time()
+    try:
+        probe_smtp(account, password=password)
+    except SmtpFailure as failure:
+        if not repair_smtp:
+            raise
+        candidate = alternate_smtp_endpoint(account, failure)
+        check_time()
+        try:
+            if password is None:
+                repair_smtp_endpoint(account, candidate)
+            else:
+                # A browser candidate has no persistent row yet. Test the alternate
+                # pair entirely in memory and save it together with the form once.
+                probe_smtp(candidate, password=password)
+        except SmtpFailure as alternate:
+            # Only standard port/security pairs reach this point. Keep the
+            # original transport category without exposing host or exception.
+            alternate.details.update(
+                port=candidate.smtp_port, security=candidate.smtp_security,
+                initialEndpoint={"port": account.smtp_port, "security": account.smtp_security,
+                                 "stage": failure.details["stage"], "reasonCode": failure.details["reasonCode"]})
+            raise
+        account = candidate
+        repair["smtpRepaired"] = {"port": account.smtp_port, "security": account.smtp_security}
+    return account, {"account": account.name, "imap": True if imap_enabled else None, "smtp": True,
+                     "connectionMode": account.connection_mode, "imapStatus": "ok" if imap_enabled else "disabled",
+                     "smtpChecks": ["connection", "authentication", "noop"],
+                     "messageAcceptanceChecked": False, **repair}
 
 
 def check_mailbox_connection(account_name: str, *, repair_smtp: bool = False) -> dict[str, Any]:
-    account = load_account(account_name)
-    imap_ok = None
-    if account.connection_mode == "imap_smtp":
-        with imap_connection(account) as imap_client:
-            status, _ = imap_client.noop()
-            imap_ok = status == "OK"
-    repair = {}
-    try:
-        smtp_ok = probe_smtp(account)
-    except SmtpFailure as failure:
-        if not repair_smtp or (account.connection_mode == "imap_smtp" and not imap_ok):
-            raise
-        repair = {"smtpRepaired": repair_smtp_endpoint(account, failure)}
-        smtp_ok = True
-    return {"account": account.name, "imap": imap_ok, "smtp": smtp_ok,
-            "connectionMode": account.connection_mode,
-            "imapStatus": "disabled" if imap_ok is None else "ok" if imap_ok else "failed",
-            "smtpChecks": ["connection", "authentication", "noop"], "messageAcceptanceChecked": False, **repair}
+    _, report = check_connection(load_account(account_name), repair_smtp=repair_smtp)
+    return report
 
 
 def command_doctor(args: argparse.Namespace) -> dict[str, Any]:

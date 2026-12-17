@@ -31,6 +31,10 @@ class SmtpOnlyTests(unittest.TestCase):
             self.assertEqual(browser.request(url, values)[0], 200)
         result = self.configure(opened, "--smtp-only")
         self.assertEqual(result["connectionMode"], "smtp_only")
+        self.assertIsNone(result["imap"])
+        self.assertEqual(result["imapStatus"], "disabled")
+        self.assertTrue(result["smtp"])
+        self.incoming.assert_not_called()
         return MODULE.load_account("work")
 
     def test_loopback_setup_persists_mode_without_imap_and_keeps_other_mailbox(self):

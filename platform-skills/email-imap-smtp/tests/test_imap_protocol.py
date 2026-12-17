@@ -14,16 +14,17 @@ from unittest import mock
 from test_trelio_email import MODULE
 
 
-class ScriptedImap(MODULE.imaplib.IMAP4):
-    def __init__(self, responses=b"", capabilities=b"IMAP4rev1"):
+class ScriptedImap(MODULE.DiagnosticIMAP4SSL):
+    def __init__(self, responses=b"", capabilities=b"IMAP4rev1", greeting=b"PREAUTH"):
         self.responses = io.BytesIO(
-            b"* PREAUTH synthetic fixture\r\n* CAPABILITY " + capabilities
+            b"* " + greeting + b" synthetic fixture\r\n* CAPABILITY " + capabilities
             + b"\r\nTEST0 OK capabilities\r\n" + responses
         )
         self.sent = []
         with mock.patch.object(MODULE.imaplib, "Int2AP", return_value=b"TEST"):
             super().__init__("fixture.invalid")
         self.sent.clear()
+        self.diagnostic_stage = None
 
     def open(self, host, port, timeout=None):
         self.host, self.port, self.sock = host, port, None
@@ -39,6 +40,83 @@ class ScriptedImap(MODULE.imaplib.IMAP4):
 
     def shutdown(self):
         self.responses.close()
+
+
+class ImapConnectionTests(unittest.TestCase):
+    """Run the stdlib LOGIN/NOOP parser over synthetic wire responses."""
+
+    def setUp(self):
+        self.account = MODULE.Account("work", "user@example.com", "", "user@example.com",
+                                      "imap.example.com", 993, "smtp.example.com", 465, "ssl", "file")
+        self.enterContext(mock.patch.object(MODULE, "load_account", return_value=self.account))
+        self.enterContext(mock.patch.object(MODULE, "load_password", return_value="synthetic-private"))
+        self.smtp = self.enterContext(mock.patch.object(MODULE, "probe_smtp"))
+
+    def test_doctor_and_folders_preserve_only_safe_tagged_login_facts(self):
+        for command in ("doctor", "folders"):
+            for status, response, code in (
+                ("NO", b"[AUTHENTICATIONFAILED]", "AUTHENTICATIONFAILED"),
+                ("NO", b"[unavailable]", "UNAVAILABLE"),
+                ("NO", b"[EXPIRED]", "EXPIRED"),
+                ("NO", b"[PRIVATE]", None),
+                ("NO", b"unknown [AUTHENTICATIONFAILED]", None),
+                ("BAD", b"unknown", None),
+            ):
+                with self.subTest(command=command, response=response):
+                    client = ScriptedImap(b"TEST1 " + status.encode() + b" " + response
+                                          + b" synthetic-private user@example.com https://private.invalid\r\n",
+                                          greeting=b"OK")
+                    args = MODULE.build_parser().parse_args([command, "--account", "work"])
+                    with mock.patch.object(MODULE, "DiagnosticIMAP4SSL", return_value=client), \
+                         self.assertRaises(MODULE.ImapFailure) as failure:
+                        args.handler(args)
+                    payload = MODULE.error_payload(failure.exception)
+                    self.assertEqual(payload["code"], "email_imap_authentication_failed")
+                    self.assertEqual(payload["imap"]["responseCode"], code)
+                    self.assertEqual(payload["imap"]["status"], status)
+                    self.assertTrue(payload["hint"])
+                    self.assertTrue(client.responses.closed)
+                    self.assertEqual(len(client.sent), 1)
+                    self.assertIn(b" LOGIN ", client.sent[0])
+                    for fragment in ("private", "user@", "unknown", "https://"):
+                        self.assertNotIn(fragment, json.dumps(payload).lower())
+                    self.smtp.assert_not_called()
+
+    def test_real_noop_failure_and_success_never_select_a_folder(self):
+        for status in (b"NO", b"OK"):
+            client = ScriptedImap(b"TEST1 OK logged in\r\nTEST2 " + status
+                                  + b" [LIMIT] private\r\n* BYE logout\r\nTEST3 OK complete\r\n", greeting=b"OK")
+            with mock.patch.object(MODULE, "DiagnosticIMAP4SSL", return_value=client):
+                if status == b"NO":
+                    with self.assertRaises(MODULE.ImapFailure) as failure:
+                        MODULE.check_mailbox_connection("work")
+                    self.assertEqual(failure.exception.details["stage"], "preflight")
+                    self.assertEqual(failure.exception.details["responseCode"], "LIMIT")
+                    self.smtp.assert_not_called()
+                else:
+                    result = MODULE.check_mailbox_connection("work")
+                    self.assertTrue(result["imap"])
+                    self.smtp.assert_called_once()
+            self.assertEqual([line.split()[1] for line in client.sent], [b"LOGIN", b"NOOP", b"LOGOUT"])
+
+    def test_network_and_tls_failures_are_distinct_from_bad_credentials(self):
+        for error, reason in (
+            (MODULE.socket.gaierror("private"), "dns_failure"),
+            (ConnectionRefusedError("private"), "connection_refused"),
+            (TimeoutError("private"), "timeout"),
+            (MODULE.ssl.SSLCertVerificationError("private"), "certificate_verification_failed"),
+            (MODULE.ssl.SSLError("private"), "tls_failure"),
+            (MODULE.imaplib.IMAP4.abort("private"), "disconnected"),
+        ):
+            with self.subTest(reason=reason), mock.patch.object(MODULE, "DiagnosticIMAP4SSL", side_effect=error), \
+                 self.assertRaises(MODULE.ImapFailure) as failure:
+                MODULE.imap_connection(self.account)
+            for exc in [failure.exception, MODULE.smtp_failure(error, stage="connection")]:
+                payload = MODULE.form_connection_error(exc)
+                self.assertEqual(exc.details["stage"], "connection")
+                self.assertEqual(exc.details["reasonCode"], reason)
+                self.assertNotIn("private", json.dumps(payload))
+                self.assertNotIn("пароль", payload["error"])
 
 
 class ImapProtocolTests(unittest.TestCase):

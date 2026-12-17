@@ -60,9 +60,9 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual(shown["signature"], self.signature)
         self.assertEqual(MODULE.load_account("work").signature, self.signature)
         candidate = MODULE.load_account("work")
-        with mock.patch.object(MODULE, "prompt_configuration_browser", return_value=(candidate, "synthetic")), \
-             mock.patch.object(MODULE, "store_password", return_value="dpapi"):
-            self.run_command("configure", "--account", "work")
+        with mock.patch.object(MODULE, "store_password", return_value="dpapi"):
+            MODULE.save_configuration(candidate, "synthetic-new-secret",
+                                      MODULE.load_raw_config()["accounts"]["work"], "browser")
         self.assertEqual(MODULE.load_account("work").signature, self.signature)
         self.run_command("description", "set", "--account", "work", "--text", "Назначение")
         self.assertEqual(MODULE.load_account("work").signature, self.signature)
@@ -192,12 +192,11 @@ class SignatureTests(unittest.TestCase):
         values["password"] = "synthetic-password"
         session = MODULE.BrowserConfigureSession("work", {**self.accounts["work"], "signature": self.signature}, None)
         self.addCleanup(session.close)
-        session.accept_fields(values)
-        self.assertEqual(session.account.signature, self.signature)
-        session.accept_fields({**values, "signature": ""})
-        self.assertEqual(session.account.signature, "")
-        session.accept_fields({**values, "signature": "Новая\r\nподпись"})
-        self.assertEqual(session.account.signature, "Новая\nподпись")
+        with mock.patch.object(MODULE, "check_connection", side_effect=lambda account, **_: (account, {})):
+            self.assertEqual(session.accept_fields(values)[0].signature, self.signature)
+            self.assertEqual(session.accept_fields({**values, "signature": ""})[0].signature, "")
+            edited = session.accept_fields({**values, "signature": "Новая\r\nподпись"})
+            self.assertEqual(edited[0].signature, "Новая\nподпись")
 
 
 if __name__ == "__main__":

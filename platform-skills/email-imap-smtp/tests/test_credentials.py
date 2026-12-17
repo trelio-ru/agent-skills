@@ -117,7 +117,7 @@ class CredentialTests(unittest.TestCase):
             client = mock.Mock()
             client.login.side_effect = (MODULE.imaplib.IMAP4.error(synthetic) if protocol == "imap" else
                                        MODULE.smtplib.SMTPAuthenticationError(535, synthetic.encode()))
-            factory = mock.patch.object(MODULE.imaplib, "IMAP4_SSL", return_value=client) if protocol == "imap" else \
+            factory = mock.patch.object(MODULE, "DiagnosticIMAP4SSL", return_value=client) if protocol == "imap" else \
                       mock.patch.object(MODULE.smtplib, "SMTP_SSL", return_value=client)
             with factory, mock.patch.object(MODULE, "load_password", return_value=synthetic):
                 with self.assertRaises(MODULE.MailboxError) as caught:
