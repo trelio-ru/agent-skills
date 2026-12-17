@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BROWSER_SESSION_DEFAULT_LEASE_MS, buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
+import { stripAgentSkillCatalogMetadata } from '../../tools/skill-source-metadata.mjs';
 import { runInstagram } from '../scripts/trelio-instagram.mjs';
 
 const origin = 'https://www.instagram.com';
@@ -146,6 +147,20 @@ test('Direct navigation, input and files use one provider session and return the
   for (const [operation, args] of scenarios.filter(([name]) => /^(download|upload)-/u.test(name)))
     await assert.rejects(oldHost.run([operation, ...args], {}, selected), /INSTAGRAM_HOST_UPGRADE_REQUIRED/);
   assert.equal(oldHost.calls.length, 0);
+});
+
+test('Direct voice instructions cover in-place reading, local fallback and failure without contacting the sender', async () => {
+  // The agent chooses the browser action. Check the text delivered to it,
+  // since a promise in the catalog card or README cannot guide that choice.
+  const source = await fs.readFile(new URL('../SKILL.md', import.meta.url), 'utf8');
+  const voice = stripAgentSkillCatalogMetadata(source).split(/^## /mu)
+    .find(section => section.startsWith('Голосовые в Direct'))?.replace(/\s+/gu, ' ');
+  assert.ok(voice, 'missing Direct voice workflow');
+  assert.match(voice, /встроенную расшифровку Instagram без отдельного согласования/u);
+  assert.match(voice, /скачивание недоступно.*Не спрашивай разрешения.*Meta/u);
+  assert.match(voice, /без повторного нажатия.*текст появился именно у этого сообщения/u);
+  assert.match(voice, /плеер того же сообщения.*download-audio --frameId ID --x X --y Y.*audio-transcription.*completed/u);
+  assert.match(voice, /сообщи пользователю.*Не проси собеседника.*текстом и не предлагай/u);
 });
 
 test('a cold worker and continuation keep the original navigation and distinguish HTTP refusal', async t => {

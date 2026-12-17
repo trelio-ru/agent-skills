@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "instagram-web",
-    "version": "1.1.0",
-    "summary": "Direct и управление страницами Instagram в браузере выбранного аккаунта",
-    "routingSummary": "Use Instagram in the managed browser to work with Direct messages, profiles, posts, Reels, and attachments."
+    "version": "1.1.1",
+    "summary": "Чтение голосовых в Direct со встроенной расшифровкой Instagram и локальным распознаванием при необходимости",
+    "routingSummary": "Use Instagram in the managed browser to work with Direct messages, voice notes, profiles, posts, Reels, and attachments."
   },
   "connection": {
     "schemaVersion": 1,
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "minimumHostVersion": "3.35.11",
     "entrypoint": { "path": "trelio-instagram.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
