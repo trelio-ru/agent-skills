@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "wildberries-buyer",
+    "version": "1.0.0",
+    "summary": "Найдите прошлую покупку, подберите тот же размер и сравните цены и сроки доставки в ваш пункт выдачи.",
+    "routingSummary": "Compare Wildberries products, kept order variants, conditional prices and pickup dates for buyers."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Wildberries для покупателя. Для открытых страниц доступен гостевой режим. Для работы с личными данными выберите свой аккаунт.",
+      "Войдите в отдельном окне браузера. Защищённая копия сеанса хранится на этом устройстве."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.40.13",
+    "entrypoint": {
+      "path": "trelio-wildberries-buyer.mjs",
+      "interpreter": "node"
+    },
+    "capabilities": [
+      "browser",
+      "local-session",
+      "network",
+      "local-accounts-v1"
+    ],
+    "browserSession": {
+      "apiVersion": 1,
+      "sessionClass": "protected-snapshot",
+      "manualAssist": true
+    },
+    "files": [
+      {
+        "source": "scripts/analysis.mjs",
+        "path": "analysis.mjs",
+        "mode": 420
+      },
+      {
+        "source": "scripts/trelio-wildberries-buyer.mjs",
+        "path": "trelio-wildberries-buyer.mjs",
+        "mode": 493
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-browser-text-input.json",
+        "path": "trelio-browser-text-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-visual-guest-profile.json",
+        "path": "trelio-visual-guest-profile.json",
+        "mode": 420
+      }
+    ]
+  }
+}

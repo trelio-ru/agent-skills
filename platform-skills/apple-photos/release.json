@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "apple-photos",
+    "version": "1.0.0",
+    "summary": "Найдите снимки в Фото iCloud по датам, альбомам и деталям в кадре. Сравните фотографии одного места на разных этапах.",
+    "routingSummary": "Find and compare original iCloud Photos by date, album, visible text and shared visual landmarks."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Apple Фото. Для работы с личными данными выберите свой аккаунт.",
+      "Войдите в отдельном окне браузера. Защищённая копия сеанса хранится на этом устройстве."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.40.13",
+    "entrypoint": {
+      "path": "trelio-apple-photos.mjs",
+      "interpreter": "node"
+    },
+    "capabilities": [
+      "browser",
+      "local-session",
+      "network",
+      "local-accounts-v1"
+    ],
+    "browserSession": {
+      "apiVersion": 1,
+      "sessionClass": "protected-snapshot",
+      "manualAssist": true
+    },
+    "files": [
+      {
+        "source": "scripts/analysis.mjs",
+        "path": "analysis.mjs",
+        "mode": 420
+      },
+      {
+        "source": "scripts/trelio-apple-photos.mjs",
+        "path": "trelio-apple-photos.mjs",
+        "mode": 493
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-browser-text-input.json",
+        "path": "trelio-browser-text-input.json",
+        "mode": 420
+      }
+    ]
+  }
+}

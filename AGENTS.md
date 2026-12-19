@@ -2091,6 +2091,19 @@ offline envelope fixture не заменяет live проверку personal la
 `google-editors-web` сохраняют LF на всех checkout. CRLF расходуют бюджет
 ответа MCP и лимит каждой инструкции в пакете без изменения текста.
 
+## Сравнение по данным сервисов
+
+[wildberries-buyer](platform-skills/wildberries-buyer/SKILL.md), [2gis](platform-skills/2gis/SKILL.md), [apple-photos](platform-skills/apple-photos/SKILL.md), [yandex-go](platform-skills/yandex-go/SKILL.md), [cdek](platform-skills/cdek/SKILL.md), [fns-receipts](platform-skills/fns-receipts/SKILL.md), [kinopoisk](platform-skills/kinopoisk/SKILL.md), [kontur-diadoc](platform-skills/kontur-diadoc/SKILL.md), [yandex-direct-metrika](platform-skills/yandex-direct-metrika/SKILL.md)
+используют визуальный браузер и локальную команду `analyze`. Проверяй
+упакованный ввод, повторное чтение после смены вёрстки и спорные строки
+на обезличенных примерах. В живой проверке различай доступ к сайту,
+вход и доступ к нужным данным. Не включай реальные документы в тесты.
+
+[ГИС ЖКХ](platform-skills/gis-zhkh/SKILL.md) делегирует ЕСИА клиенту
+«Госуслуг». Перед доступом к документам сверяй возврат в то же окно
+и роль гражданина. Проверяй расчёт на двух квитанциях одного счёта.
+Живая проверка входа сама по себе не разрешает отправить показания.
+
 ## Координация Git и релизных версий
 
 Instagram Web использует управляемый Chromium и доверенное сравнение адреса

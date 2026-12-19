@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "fns-receipts",
+    "version": "1.0.0",
+    "summary": "Сравните покупки по чекам ФНС. Узнайте, сколько вы потратили из-за роста цен, а сколько из-за изменения количества и состава корзины.",
+    "routingSummary": "Compare Russian FNS receipt baskets, normalize pack sizes and separate price, volume and assortment effects."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Мои чеки онлайн. Для работы с личными данными выберите свой аккаунт.",
+      "Войдите в отдельном окне браузера. Защищённая копия сеанса хранится на этом устройстве."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.40.13",
+    "entrypoint": {
+      "path": "trelio-fns-receipts.mjs",
+      "interpreter": "node"
+    },
+    "capabilities": [
+      "browser",
+      "local-session",
+      "network",
+      "local-accounts-v1"
+    ],
+    "browserSession": {
+      "apiVersion": 1,
+      "sessionClass": "protected-snapshot",
+      "manualAssist": true
+    },
+    "files": [
+      {
+        "source": "scripts/analysis.mjs",
+        "path": "analysis.mjs",
+        "mode": 420
+      },
+      {
+        "source": "scripts/trelio-fns-receipts.mjs",
+        "path": "trelio-fns-receipts.mjs",
+        "mode": 493
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-browser-text-input.json",
+        "path": "trelio-browser-text-input.json",
+        "mode": 420
+      }
+    ]
+  }
+}

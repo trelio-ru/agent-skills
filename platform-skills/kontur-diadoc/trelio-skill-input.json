@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "commands": [
+    {
+      "prefix": [
+        "navigate"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "analyze"
+      ],
+      "kind": "json"
+    }
+  ]
+}

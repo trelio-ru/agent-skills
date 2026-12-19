@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "kinopoisk",
+    "version": "1.0.0",
+    "summary": "Подберите кино на вечер по истории, оценкам и спискам одного или двух зрителей. Проверьте хронометраж и доплату.",
+    "routingSummary": "Recommend Kinopoisk films using viewing history, shared preferences, runtime and subscription availability."
+  },
+  "connection": {
+    "schemaVersion": 1,
+    "intro": [
+      "Кинопоиск. Для открытых страниц доступен гостевой режим. Для работы с личными данными выберите свой аккаунт.",
+      "Войдите в отдельном окне браузера. Защищённая копия сеанса хранится на этом устройстве."
+    ],
+    "configFields": [],
+    "secretFields": []
+  },
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.40.13",
+    "entrypoint": {
+      "path": "trelio-kinopoisk.mjs",
+      "interpreter": "node"
+    },
+    "capabilities": [
+      "browser",
+      "local-session",
+      "network",
+      "local-accounts-v1"
+    ],
+    "browserSession": {
+      "apiVersion": 1,
+      "sessionClass": "protected-snapshot",
+      "manualAssist": true
+    },
+    "files": [
+      {
+        "source": "scripts/analysis.mjs",
+        "path": "analysis.mjs",
+        "mode": 420
+      },
+      {
+        "source": "scripts/trelio-kinopoisk.mjs",
+        "path": "trelio-kinopoisk.mjs",
+        "mode": 493
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-browser-text-input.json",
+        "path": "trelio-browser-text-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-visual-guest-profile.json",
+        "path": "trelio-visual-guest-profile.json",
+        "mode": 420
+      }
+    ]
+  }
+}
