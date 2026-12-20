@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "edits-mac",
+    "version": "1.0.0",
+    "summary": "Совместный монтаж в Edits на Mac. Выбор сцен по кадрам, работа с редактируемым проектом и проверка экспорта.",
+    "routingSummary": "Edit video projects in Edits on Mac through the local automation server, preview frames, revise cuts and check exported files."
+  },
+  "connection": null,
+  "runtime": {
+    "version": "1.0.0",
+    "minimumHostVersion": "3.36.10",
+    "entrypoint": {
+      "path": "edits.mjs",
+      "interpreter": "node"
+    },
+    "capabilities": [
+      "local-session",
+      "network"
+    ],
+    "files": [
+      {
+        "source": "scripts/edits.mjs",
+        "path": "edits.mjs",
+        "mode": 493
+      },
+      {
+        "source": "scripts/connect.mjs",
+        "path": "connect.mjs",
+        "mode": 420
+      },
+      {
+        "source": "scripts/mcp.mjs",
+        "path": "mcp.mjs",
+        "mode": 420
+      },
+      {
+        "source": "scripts/media.mjs",
+        "path": "media.mjs",
+        "mode": 420
+      },
+      {
+        "source": "trelio-skill-input.json",
+        "path": "trelio-skill-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-execution-resource.json",
+        "path": "trelio-execution-resource.json",
+        "mode": 420
+      },
+      {
+        "source": "scripts/automation.js",
+        "path": "automation.js",
+        "mode": 420
+      },
+      {
+        "source": "scripts/media.swift",
+        "path": "media.swift",
+        "mode": 420
+      }
+    ]
+  }
+}

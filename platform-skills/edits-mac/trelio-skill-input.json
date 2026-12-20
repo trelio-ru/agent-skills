@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 2,
+  "commands": [
+    {
+      "prefix": [
+        "describe"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "call"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "probe"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "frames"
+      ],
+      "kind": "json"
+    },
+    {
+      "prefix": [
+        "plan"
+      ],
+      "kind": "json"
+    }
+  ]
+}

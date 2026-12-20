@@ -1,0 +1,4 @@
+interface:
+  display_name: "Edits на Mac"
+  short_description: "Монтаж видео в редактируемом проекте Edits"
+  default_prompt: "Используй $edits-mac, чтобы собрать черновик ролика из выбранных сцен и показать его в Edits."

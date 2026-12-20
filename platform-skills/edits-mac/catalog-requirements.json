@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "companySetup": false,
+  "personalAccount": "required",
+  "authorization": "token",
+  "connectionLabel": "Edits на Mac с Apple silicon, вход через Instagram и ключ локального сервера автоматизации"
+}

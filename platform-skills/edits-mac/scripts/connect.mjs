@@ -1,0 +1,142 @@
+import { randomBytes } from 'node:crypto';
+import http from 'node:http';
+import { connect, check, Fault } from './mcp.mjs';
+
+// Keep one binding per Fippo company and member, even on a shared Mac.
+// The verified host helper reads and writes Keychain via private pipes.
+export function storage(host, env) {
+  check(env.TRELIO_SKILL_COMPANY_ID && env.TRELIO_SKILL_MEMBER_ID, 'host_identity_required');
+  const key = ['to.fippo.edits-mac', env.TRELIO_SKILL_COMPANY_ID + '/' + env.TRELIO_SKILL_MEMBER_ID];
+  return {
+    async read() {
+      const value = await host.getMacosPrivateKeychainValue(...key);
+      return value ? JSON.parse(value) : null;
+    },
+    save: value => host.setMacosPrivateKeychainValue(...key, JSON.stringify(value)),
+    remove: () => host.deleteMacosPrivateKeychainValue(...key),
+  };
+}
+
+// Password inputs strip line breaks. Split at the Codex command before
+// extracting the assignment, even when the editor used unquoted values.
+// Pasted shell syntax is data only. No eval, shell, clipboard read or logging.
+export function parseConnection(text, address) {
+  const pasted = text.trim();
+  const source = address.trim() || pasted;
+  const match = source.match(/http:\/\/(?:127\.0\.0\.1|localhost):(\d+)\/mcp\/?(?=$|[\s'"])/i);
+  const assignment = pasted.split(/codex\s+mcp\s+add\b/i)[0]
+    .match(/(?:^|\s)METAPILOT_TOKEN\s*=\s*["']?([A-Za-z0-9._~+/=-]+)/);
+  const token = assignment?.[1] ?? pasted;
+  check(match && /^[A-Za-z0-9._~+/=-]+$/.test(token), 'invalid_connection');
+  return { port: Number(match[1]), token };
+}
+
+export async function configure(host, vault, {
+  port, onListening = () => {},
+  verify = connect, lifetime = 300000,
+} = {}) {
+  // The user visits loopback manually. The URL contains no credentials or
+  // authorisation. A fresh nonce is sent only inside the local HTML form.
+  check(Number.isInteger(port) && port >= 49152 && port <= 65535, 'setup_port_required');
+  const route = '/';
+  const nonce = randomBytes(24).toString('hex');
+  const page = error => host.renderLocalFormPage({
+    title: 'Подключить Edits к Fippo',
+    description: 'В Edits откройте Settings → Automation. Включите Enable Automation Server. В разделе Connect an AI client выберите Codex.',
+    ...(error ? { notice: { tone: 'error', text: error } } : {}),
+    sections: [
+      { paragraphs: ['Вставьте скопированные строки целиком в первое поле. Команды не выполняются. Если у вас только ключ, укажите адрес сервера во втором поле.',
+        'Ключ даёт доступ к проектам в открытом редакторе. Fippo проверит подключение и сохранит ключ в Связке ключей этого Mac. Не пересылайте его в чат.'] },
+      { fields: [
+        { name: 'paste', label: 'Данные из Edits или ключ', type: 'password', required: true, autocomplete: 'new-password', maxLength: 4096 },
+        { name: 'address', label: 'Адрес из Edits, если вставили только ключ', type: 'text', maxLength: 128 },
+      ] },
+    ],
+    form: { action: '/connect', nonce, actions: [
+      { label: 'Подключить', name: 'decision', value: 'save' },
+      { label: 'Отмена', name: 'decision', value: 'cancel', variant: 'secondary', formNoValidate: true },
+    ] },
+  });
+  // Validate the host form contract before announcing the URL. The server
+  // cannot recover from an incompatible renderer after a user has navigated.
+  const initialPage = page();
+  const {promise, resolve, reject} = Promise.withResolvers();
+  let origin, loaded = false, busy = false, finished = false;
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+    function html(code, body) {
+      res.writeHead(code, {'Content-Type':'text/html; charset=utf-8'}).end(body);
+    }
+    const h = req.headers;
+    if (busy || finished || req.socket.remoteAddress !== '127.0.0.1' ||
+        h.host !== new URL(origin).host || req.url !== (req.method === 'POST' ? '/connect' : route) ||
+        h['sec-fetch-mode'] !== 'navigate' || h['sec-fetch-dest'] !== 'document') return res.writeHead(404).end();
+    // A link clicked from the chat may be cross-site. Only the top-level
+    // GET is public. Submission still needs the local form's origin and nonce.
+    if (req.method === 'GET') {
+      loaded = true;
+      return html(200, initialPage);
+    }
+    // A native navigation under no-referrer can have opaque Origin. Require
+    // same-origin browser metadata, exact route, nonce and Host in either case.
+    if (!loaded || req.method !== 'POST' || h['sec-fetch-site'] !== 'same-origin' ||
+        ![origin, 'null'].includes(h.origin) ||
+        h['content-type']?.split(';')[0] !== 'application/x-www-form-urlencoded')
+      return res.writeHead(403).end();
+    busy = true;
+    try {
+      let body = '';
+      req.setEncoding('utf8');
+      for await (const part of req) {
+        body += part;
+        if (body.length > 16384) return res.writeHead(413).end();
+      }
+      const form = new URLSearchParams(body);
+      if (form.get('nonce') !== nonce || !['save','cancel'].includes(form.get('decision')))
+        return res.writeHead(403).end();
+      if (form.get('decision') === 'cancel') {
+        finished = true;
+        html(200, host.renderLocalFormMessage('Подключение отменено', 'Настройки не изменились.'));
+        return resolve({ configured: false, cancelled: true });
+      }
+      let value, client;
+      try {
+        value = parseConnection(form.get('paste') ?? '', form.get('address') ?? '');
+        client = await verify(value);
+      } catch (err) {
+        const message = err.message === 'invalid_connection' ? 'Скопируйте обе строки через кнопку Codex или вставьте ключ и адрес локального сервера Edits отдельно.'
+          : err.message === 'access_denied' ? 'Edits отклонил ключ. Скопируйте данные подключения ещё раз.'
+          : 'Не удалось получить список команд. Проверьте, открыт ли Edits и включён ли сервер.';
+        return html(422, page(message));
+      }
+      // Expiry during network verification must not replace the previous key.
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      await vault.save(value);
+      html(200, host.renderLocalFormMessage('Edits подключён', 'Можно вернуться в чат.', 'success'));
+      resolve({configured:true, toolCount:client.tools.size});
+    } catch {
+      html(500, host.renderLocalFormMessage('Не удалось сохранить подключение', 'Проверьте доступ к Связке ключей.', 'error'));
+      reject(new Fault('setup_failed'));
+    } finally { busy = false; }
+  });
+  server.on('clientError', (_e, socket) => socket.destroy());
+  await new Promise((ready, fail) => {
+    server.once('error', fail);
+    server.listen(port, '127.0.0.1', ready);
+  });
+  origin = 'http://127.0.0.1:' + server.address().port;
+  const timer = setTimeout(() => { finished = true; reject(new Fault('setup_expired')); }, lifetime);
+  try {
+    await onListening(origin + route);
+    return await promise;
+  } finally {
+    finished = true;
+    clearTimeout(timer);
+    server.close();
+    server.closeAllConnections();
+  }
+}
