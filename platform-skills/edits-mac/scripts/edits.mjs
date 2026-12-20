@@ -62,7 +62,7 @@ export async function execute(argv, {
   dial = connect, enable = enableQuietly, vault,
 } = {}) {
   const [command,...rest] = argv;
-  if (command === 'commands' || command === 'help') return {skillId:'edits-mac',runtimeVersion:'1.0.0',commands};
+  if (command === 'commands' || command === 'help') return {skillId:'edits-mac',runtimeVersion:'1.0.1',commands};
   check(Object.hasOwn(commands,command), 'unknown_command');
   let input;
   if (typed.has(command)) {

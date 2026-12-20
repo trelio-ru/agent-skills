@@ -17,18 +17,56 @@ export function storage(host, env) {
   };
 }
 
-// Password inputs strip line breaks. Split at the Codex command before
-// extracting the assignment, even when the editor used unquoted values.
-// Pasted shell syntax is data only. No eval, shell, clipboard read or logging.
-export function parseConnection(text, address) {
-  const pasted = text.trim();
-  const source = address.trim() || pasted;
-  const match = source.match(/http:\/\/(?:127\.0\.0\.1|localhost):(\d+)\/mcp\/?(?=$|[\s'"])/i);
-  const assignment = pasted.split(/codex\s+mcp\s+add\b/i)[0]
-    .match(/(?:^|\s)METAPILOT_TOKEN\s*=\s*["']?([A-Za-z0-9._~+/=-]+)/);
-  const token = assignment?.[1] ?? pasted;
-  check(match && /^[A-Za-z0-9._~+/=-]+$/.test(token), 'invalid_connection');
-  return { port: Number(match[1]), token };
+// The form has two independent ways to pair. Always use the field names
+// of the submitted page, never guess whether a string is a command or a key.
+// A pasted command is data only. No shell, clipboard access or logging.
+function manualConnection(key, address) {
+  const token = key.trim();
+  check(/^[A-Za-z0-9._~+/=-]+$/.test(token), 'invalid_key');
+  const match = address.trim().match(/^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)\/mcp\/?$/i);
+  check(match && Number(match[1]) > 0 && Number(match[1]) <= 65535, 'invalid_address');
+  return { port:Number(match[1]), token };
+}
+
+export function parseCommand(text) {
+  // Password controls remove newlines. Locate the second command first,
+  // including when its first word is adjacent to an unquoted token.
+  const split = text.search(/codex\s+mcp\s+add\b/i);
+  check(split > 0, 'invalid_command');
+  const assignment = text.slice(0, split)
+    .match(/(?:^|\s)METAPILOT_TOKEN\s*=\s*["']?([A-Za-z0-9._~+/=-]+)["']?(?=\s|;|&|$)/);
+  const address = text.slice(split)
+    .match(/--url(?:\s+|=)["']?(http:\/\/(?:127\.0\.0\.1|localhost):\d+\/mcp\/?)(?=$|[\s'"])/i);
+  check(assignment && address, 'invalid_command');
+  return manualConnection(assignment[1], address[1]);
+}
+
+// Keep the two screens separate even on validation errors. A mode switch
+// never authenticates, reuses entered values or requests Keychain access.
+export function connectionPage(host, nonce, manual, error) {
+  const secret = {type:'password', required:true, autocomplete:'new-password', maxLength:4096};
+  return host.renderLocalFormPage({
+    title: 'Подключить Edits',
+    description: manual
+      ? 'Данные подключения находятся в Edits → Settings → Automation.'
+      : 'В Edits откройте Settings → Automation → Connect an AI Client → Codex. Скопируйте обе строки целиком.',
+    ...(error ? {notice:{tone:'error',text:error}} : {}),
+    sections: [
+      {fields:manual ? [
+        {...secret, name:'key', label:'Ключ'},
+        {name:'address', label:'Адрес сервера', type:'url', required:true, maxLength:128},
+      ] : [
+        {...secret, name:'command', label:'Команда из Edits'},
+      ]},
+      {paragraphs:['Ключ сохранится в Связке ключей этого Mac.']},
+    ],
+    form:{action:manual ? '/manual' : '/connect', nonce, actions:[
+      {label:'Подключить', name:'decision', value:'save'},
+      {label:manual ? 'Вставить команду' : 'Ввести вручную', name:'decision',
+        value:manual ? 'command' : 'manual', variant:'secondary', formNoValidate:true},
+      {label:'Отмена', name:'decision', value:'cancel', variant:'secondary', formNoValidate:true},
+    ]},
+  });
 }
 
 export async function configure(host, vault, {
@@ -40,26 +78,10 @@ export async function configure(host, vault, {
   check(Number.isInteger(port) && port >= 49152 && port <= 65535, 'setup_port_required');
   const route = '/';
   const nonce = randomBytes(24).toString('hex');
-  const page = error => host.renderLocalFormPage({
-    title: 'Подключить Edits к Fippo',
-    description: 'В Edits откройте Settings → Automation. Включите Enable Automation Server. В разделе Connect an AI client выберите Codex.',
-    ...(error ? { notice: { tone: 'error', text: error } } : {}),
-    sections: [
-      { paragraphs: ['Вставьте скопированные строки целиком в первое поле. Команды не выполняются. Если у вас только ключ, укажите адрес сервера во втором поле.',
-        'Ключ даёт доступ к проектам в открытом редакторе. Fippo проверит подключение и сохранит ключ в Связке ключей этого Mac. Не пересылайте его в чат.'] },
-      { fields: [
-        { name: 'paste', label: 'Данные из Edits или ключ', type: 'password', required: true, autocomplete: 'new-password', maxLength: 4096 },
-        { name: 'address', label: 'Адрес из Edits, если вставили только ключ', type: 'text', maxLength: 128 },
-      ] },
-    ],
-    form: { action: '/connect', nonce, actions: [
-      { label: 'Подключить', name: 'decision', value: 'save' },
-      { label: 'Отмена', name: 'decision', value: 'cancel', variant: 'secondary', formNoValidate: true },
-    ] },
-  });
-  // Validate the host form contract before announcing the URL. The server
-  // cannot recover from an incompatible renderer after a user has navigated.
-  const initialPage = page();
+  // Check compatibility with the host's declarative renderer before
+  // announcing the form. Neither screen contains entered values.
+  const initialPage = connectionPage(host, nonce, false);
+  const manualPage = connectionPage(host, nonce, true);
   const {promise, resolve, reject} = Promise.withResolvers();
   let origin, loaded = false, busy = false, finished = false;
   const server = http.createServer(async (req, res) => {
@@ -70,8 +92,9 @@ export async function configure(host, vault, {
       res.writeHead(code, {'Content-Type':'text/html; charset=utf-8'}).end(body);
     }
     const h = req.headers;
+    const manual = req.url === '/manual';
     if (busy || finished || req.socket.remoteAddress !== '127.0.0.1' ||
-        h.host !== new URL(origin).host || req.url !== (req.method === 'POST' ? '/connect' : route) ||
+        h.host !== new URL(origin).host || (req.method === 'POST' ? !manual && req.url !== '/connect' : req.url !== route) ||
         h['sec-fetch-mode'] !== 'navigate' || h['sec-fetch-dest'] !== 'document') return res.writeHead(404).end();
     // A link clicked from the chat may be cross-site. Only the top-level
     // GET is public. Submission still needs the local form's origin and nonce.
@@ -94,22 +117,32 @@ export async function configure(host, vault, {
         if (body.length > 16384) return res.writeHead(413).end();
       }
       const form = new URLSearchParams(body);
-      if (form.get('nonce') !== nonce || !['save','cancel'].includes(form.get('decision')))
+      const decision = form.get('decision');
+      if (form.get('nonce') !== nonce || !['save','cancel','command','manual'].includes(decision))
         return res.writeHead(403).end();
-      if (form.get('decision') === 'cancel') {
+      if (decision === 'manual') return html(200, manualPage);
+      if (decision === 'command') return html(200, initialPage);
+      if (decision === 'cancel') {
         finished = true;
         html(200, host.renderLocalFormMessage('Подключение отменено', 'Настройки не изменились.'));
         return resolve({ configured: false, cancelled: true });
       }
       let value, client;
       try {
-        value = parseConnection(form.get('paste') ?? '', form.get('address') ?? '');
+        value = manual
+          ? manualConnection(form.get('key') ?? '', form.get('address') ?? '')
+          : parseCommand(form.get('command') ?? '');
         client = await verify(value);
       } catch (err) {
-        const message = err.message === 'invalid_connection' ? 'Скопируйте обе строки через кнопку Codex или вставьте ключ и адрес локального сервера Edits отдельно.'
-          : err.message === 'access_denied' ? 'Edits отклонил ключ. Скопируйте данные подключения ещё раз.'
-          : 'Не удалось получить список команд. Проверьте, открыт ли Edits и включён ли сервер.';
-        return html(422, page(message));
+        let message = 'Проверьте, что Edits открыт и сервер автоматизации включён.';
+        if (err.message === 'access_denied') message = manual
+          ? 'Edits отклонил ключ. Скопируйте его заново.'
+          : 'Edits отклонил подключение. Скопируйте свежую команду Codex.';
+        if (err.message === 'invalid_key') message = 'Вставьте ключ из Edits.';
+        if (err.message === 'invalid_address') message = 'Скопируйте адрес сервера целиком, включая порт и /mcp.';
+        if (!manual && ['invalid_command','invalid_key','invalid_address'].includes(err.message))
+          message = 'Скопируйте обе строки из раздела Codex в Edits.';
+        return html(422, connectionPage(host, nonce, manual, message));
       }
       // Expiry during network verification must not replace the previous key.
       if (finished) return;

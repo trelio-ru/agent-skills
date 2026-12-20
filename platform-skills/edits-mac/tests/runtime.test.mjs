@@ -23,7 +23,7 @@ for (const file of JSON.parse(build.packageBytes).files)
   await writeFile(join(dir,file.path), Buffer.from(file.contentBase64,'base64'), {mode:file.mode});
 const url = file => pathToFileURL(join(dir,file)).href;
 const { execute } = await import(url('edits.mjs'));
-const { configure, parseConnection, storage } = await import(url('connect.mjs'));
+const { configure, parseCommand, storage } = await import(url('connect.mjs'));
 const { connect, Fault } = await import(url('mcp.mjs'));
 const { projectResult } = await import(url('media.mjs'));
 const automation = await readFile(join(dir,'automation.js'),'utf8');
@@ -213,11 +213,13 @@ test('preview files and long replies are private, precise and redacted',async t=
 test('pairing accepts literal data only and keeps company/member bindings separate', async()=>{
   for (const separator of ['\n','']) {
     const paste = 'export METAPILOT_TOKEN="'+token+'"'+separator+'codex mcp add editor --url http://localhost:12345/mcp';
-    assert.deepEqual(parseConnection(paste,''),{port:12345,token});
-    assert.deepEqual(parseConnection(paste.replaceAll('"',''),''),{port:12345,token});
+    assert.deepEqual(parseCommand(paste),{port:12345,token});
+    assert.deepEqual(parseCommand(paste.replaceAll('"','')),{port:12345,token});
   }
-  assert.throws(()=>parseConnection(token,'http://example.invalid:12345/mcp'),/invalid_connection/);
-  assert.throws(()=>parseConnection(token,'http://127.0.0.1:12345/mcp?query'),/invalid_connection/);
+  assert.throws(()=>parseCommand(token),/invalid_command/);
+  for (const url of ['http://example.invalid:12345/mcp','http://127.0.0.1:12345/mcp?query']) {
+    assert.throws(()=>parseCommand('export METAPILOT_TOKEN='+token+' codex mcp add editor --url '+url),/invalid_command/);
+  }
   const keys = new Map();
   const host = {
     getMacosPrivateKeychainValue:(service,key)=>keys.get(service+key),
@@ -251,11 +253,38 @@ function visit(url,body,site='same-origin'){
 const renderer = {
   renderLocalFormPage(spec){
     assert.match(spec.form.action,/^\/[a-z][a-z0-9/-]{0,80}$/);
-    assert.equal(spec.sections[1].fields[0].type,'password');
-    return JSON.stringify(spec.form);
+    const fields=spec.sections.flatMap(section=>section.fields??[]);
+    assert.equal(fields[0].type,'password');
+    assert.ok(fields.every(f=>f.required && !Object.hasOwn(f,'value')));
+    return JSON.stringify({...spec.form,fields:fields.map(f=>[f.name,f.label]),error:spec.notice?.text});
   },renderLocalFormMessage:()=> 'done',
 };
-test('manual loopback setup rejects foreign submissions and saves once after verification', async()=>{
+test('command screen has one field, rejects a bare key and never guesses the mode',async()=>{
+  let saved, checks=0;
+  const result=await configure(renderer,{save:value=>{saved=value}},{
+    port:randomInt(49152,65536),
+    verify:async()=>{checks++;return {tools:new Map([['inspect',{}]])}},
+    async onListening(url){
+      const page=JSON.parse((await visit(url)).data);
+      assert.deepEqual(page.fields,[['command','Команда из Edits']]);
+      assert.deepEqual(page.actions.map(a=>a.label),['Подключить','Ввести вручную','Отмена']);
+      const target=new URL(page.action,url);
+      const form=new URLSearchParams({nonce:page.nonce,decision:'save',command:token});
+      const refused=await visit(target,form);
+      assert.equal(refused.status,422);
+      assert.deepEqual(JSON.parse(refused.data).fields,page.fields);
+      assert.ok(!refused.data.includes(token));
+      assert.equal(checks,0);
+      form.set('command','export METAPILOT_TOKEN='+token+'\ncodex mcp add editor --url http://127.0.0.1:12345/mcp');
+      assert.equal((await visit(target,form)).status,200);
+    },
+  });
+  assert.equal(checks,1);
+  assert.equal(result.configured,true);
+  assert.deepEqual(saved,{token,port:12345});
+});
+
+test('manual entry has separate key and URL fields, changing screens never connects', async()=>{
   let saved,checks=0;
   const result=await configure(renderer,{save:value=>{saved=value}},{
     port:randomInt(49152,65536),
@@ -265,17 +294,34 @@ test('manual loopback setup rejects foreign submissions and saves once after ver
       return {tools:new Map([['inspect',{}]])};
     },
     async onListening(url){
-      const {nonce,action}=JSON.parse((await visit(url,undefined,'cross-site')).data);
-      const address=new URL(action,url);
-      const body=new URLSearchParams({nonce:'invalid',decision:'save',paste:token,address:'http://127.0.0.1:12345/mcp'});
+      const first=JSON.parse((await visit(url,undefined,'cross-site')).data);
+      const {nonce}=first;
+      const select=new URLSearchParams({nonce,decision:'manual',command:token});
+      const separate=await visit(new URL(first.action,url),select);
+      assert.equal(separate.status,200);
+      assert.ok(!separate.data.includes(token));
+      const manual=JSON.parse(separate.data);
+      assert.deepEqual(manual.fields,[['key','Ключ'],['address','Адрес сервера']]);
+      const address=new URL(manual.action,url);
+      const back=await visit(address,new URLSearchParams({nonce,decision:'command'}));
+      assert.deepEqual(JSON.parse(back.data),first);
+      await visit(new URL(first.action,url),select);
+      const body=new URLSearchParams({nonce:'invalid',decision:'save',key:token,address:'http://127.0.0.1:12345/mcp'});
       assert.equal((await visit(address,body)).status,403);
       body.set('nonce',nonce);
       assert.equal((await visit(address,body,'cross-site')).status,403);
       assert.equal(checks,0);
-      body.set('paste',randomUUID());
+      body.set('address','http://example.invalid:12345/mcp');
+      const rejected=await visit(address,body);
+      assert.equal(rejected.status,422);
+      assert.deepEqual(JSON.parse(rejected.data).fields,manual.fields);
+      assert.match(JSON.parse(rejected.data).error,/адрес/);
+      assert.equal(checks,0);
+      body.set('address','http://127.0.0.1:12345/mcp');
+      body.set('key',randomUUID());
       assert.equal((await visit(address,body)).status,422);
       assert.equal(saved,undefined);
-      body.set('paste',token);
+      body.set('key',token);
       assert.equal((await visit(address,body)).status,200);
     },
   });

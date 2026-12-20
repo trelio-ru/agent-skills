@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "edits-mac",
-    "version": "1.0.0",
-    "summary": "Совместный монтаж в Edits на Mac. Выбор сцен по кадрам, работа с редактируемым проектом и проверка экспорта.",
+    "version": "1.0.1",
+    "summary": "Упростили подключение Edits. Для команды из редактора оставили одно поле. Ручной ввод ключа и адреса вынесли на отдельный экран.",
     "routingSummary": "Edit video projects in Edits on Mac through the local automation server, preview frames, revise cuts and check exported files."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.36.10",
     "entrypoint": {
       "path": "edits.mjs",
