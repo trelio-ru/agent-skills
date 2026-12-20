@@ -129,6 +129,11 @@ See [setup contract](docs/agent-skill-connections.md#signed-human-input-setup).
 Рабочие параметры навыков передавай типизированным вводом. См.
 [правила передачи рабочих данных](docs/release-process.md#передача-рабочих-данных).
 
+[Право РФ — открытые источники](platform-skills/pravo-rf-open-sources/SKILL.md)
+проверяй без подписки по [сценариям для разработчика](platform-skills/pravo-rf-open-sources/tests/scenarios.md).
+Сверяй применимость нормы, исход каждого требования и пределы вывода по копии.
+Результаты отдельных проверок сайтов и ответы к заданиям оставляй вне инструкции.
+
 Этот репозиторий содержит только общие provider-инструкции, runtime-код,
 синтетические тесты и безопасные инструменты разработки. Корпоративные навыки,
 реальные данные компаний, credentials, sessions, application identity и signing
