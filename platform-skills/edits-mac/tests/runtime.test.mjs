@@ -8,7 +8,6 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import vm from 'node:vm';
 import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
 import { readAgentSkillSourceMetadata, stripAgentSkillCatalogMetadata } from '../../tools/skill-source-metadata.mjs';
 import { normalizeCatalogRequirements } from '../../tools/catalog-requirements.mjs';
@@ -26,7 +25,6 @@ const { execute } = await import(url('edits.mjs'));
 const { configure, parseCommand, storage } = await import(url('connect.mjs'));
 const { connect, Fault } = await import(url('mcp.mjs'));
 const { projectResult } = await import(url('media.mjs'));
-const automation = await readFile(join(dir,'automation.js'),'utf8');
 const guide = await readFile(join(source, 'SKILL.md'), 'utf8');
 await writeFile(join(dir,'input.mjs'),
   'export async function readSkillInput(s){let text="";for await(const c of s)text+=c;return JSON.parse(text)}');
@@ -71,69 +69,28 @@ test('cut plan uses source time for speech and timeline time for joins', async (
   await assert.rejects(typed('frames',{path:'relative.mov',times:[0]},{platform}),/local_video_required/);
 });
 
-// JXA is simulated at the native boundary. Tests must never launch a GUI,
-// cause a permission dialog, or toggle a real editor on a developer's Mac.
-function simulate({count=1, trusted=true, settings=true, copies=1, state=0, writable=true, ignored=false}={}) {
-  const writes = [];
-  const list = a => ({count:a.length,objectAtIndex:i=>a[i]});
-  const toggle = {AXRole:'AXCheckBox',AXDescription:'Enable Automation Server',AXValue:state};
-  const app = {AXWindows:list([{AXRole:'AXWindow',AXTitle:settings?'Settings':'Video',
-    AXChildren:list([{AXRole:'AXGroup', AXChildren:list([
-      {AXRole:'AXTextField'}, {AXRole:'AXSwitch',AXTitle:'Unrelated'}, ...Array(copies).fill(toggle)])}])}])};
-  const $ = Object.assign(x=>x,{
-    NSRunningApplication:{runningApplicationsWithBundleIdentifier(id){
-      assert.equal(id,'com.burbn.basel.mac'); return {count,firstObject:{processIdentifier:10}};
-    }},
-    AXIsProcessTrusted:()=>trusted, AXUIElementCreateApplication:()=>app,
-    AXUIElementCopyAttributeValue(el,key,out){
-      assert.ok(key !== 'AXValue' || el === toggle);
-      if (!(key in el)) return -1;
-      out[0]=el[key]; return 0;
-    },
-    AXUIElementIsAttributeSettable(el,key,out){out[0]=writable;return 0},
-    AXUIElementSetAttributeValue(el,key,value){
-      assert.equal(el,toggle); writes.push([key,value]); if(!ignored) el[key]=value; return 0;
-    },
-  });
-  const status = vm.runInNewContext(automation+'\nrun()', {
-    $,Ref:()=>[],ObjC:{import(){},castRefToObject:x=>x,unwrap:x=>x},
-  });
-  return [status,writes];
-}
-
-test('only pairing may open the system browser, no simulated input or blind toggle', async () => {
-  assert.match(guide,/Не перехватывай фокус/);
-  for (const file of ['automation.js','connect.mjs','media.mjs','edits.mjs','media.swift']) {
-    const code = await readFile(join(dir,file),'utf8');
-    if (file !== 'connect.mjs') assert.doesNotMatch(code, /openBrowser/);
-    assert.doesNotMatch(code,/\.activate\(|\.frontmost\b|AXUIElementPerformAction|AXIsProcessTrustedWithOptions|AXFocused|AXRaise|CGEvent|System Events|NSPasteboard|pbpaste|pbcopy|\/usr\/bin\/open|\.launchApplication|autofocus:\s*true/i);
+test('connection comes from the protected form, never from editor automation', async () => {
+  assert.doesNotMatch(guide, /фокус|\bensure\b/i);
+  assert.match(guide,/Единственный способ подключить Edits – защищённая форма/);
+  for (const file of JSON.parse(build.packageBytes).files) {
+    assert.notEqual(file.path,'automation.js');
+    assert.doesNotMatch(Buffer.from(file.contentBase64,'base64').toString('utf8'),
+      /AXUIElement|osascript|enableQuietly|System Events|NSPasteboard|pbpaste|pbcopy|focus_forbidden/);
   }
-  assert.deepEqual(simulate(),['enabled',[['AXValue',1]]]);
-  assert.deepEqual(simulate({state:1}),['already_enabled',[]]);
-  assert.deepEqual(simulate({ignored:true}),['verify_switch',[['AXValue',1]]]);
-  for (const options of [{state:null},{count:0},{trusted:false},{copies:2},{settings:false},{writable:false}])
-    assert.deepEqual(simulate(options)[1],[]);
-});
-
-test('ensure changes settings only before initial setup or on refused connection', async () => {
   const client = {tools:new Map([['appState',{}]])};
-  let enables=0, attempts=0;
-  const enable = async () => {enables++;return 'enabled'};
-  const deps = {platform, vault, enable, dial:async()=>client};
-  assert.equal((await execute(['ensure'],deps)).ready,true);
-  for (const code of ['handshake_failed','access_denied','rpc_failure'])
-    await assert.rejects(execute(['ensure'],{...deps,dial:async()=>{throw new Fault(code)}}),new RegExp(code));
-  const dial = async () => {if(!attempts++) throw new Fault('server_unavailable'); return client};
-  await assert.rejects(execute(['doctor'],{...deps,dial}),/server_unavailable/);
-  assert.equal(enables,0);
-  attempts=0;
-  assert.equal((await execute(['ensure'],{...deps,dial})).ready,true);
-  assert.deepEqual([enables,attempts],[1,2]);
-  assert.deepEqual(await execute(['ensure'],{...deps,vault:{read:async()=>null}}),
-    {ok:false,automation:'enabled',code:'setup_required'});
+  const deps={platform,vault,dial:async()=>client};
+  await assert.rejects(execute(['ensure'],deps),/unknown_command/);
+  await assert.rejects(execute(['doctor'],{...deps,vault:{read:async()=>null}}),/setup_required/);
+  assert.deepEqual(await execute(['doctor'],deps),{ready:true,toolCount:1,appState:true});
+  for (const code of ['handshake_failed','access_denied','rpc_failure','server_unavailable']){
+    let attempts=0;
+    const dial=async()=>{ attempts++; throw new Fault(code); };
+    await assert.rejects(execute(['doctor'],{...deps,dial}),new RegExp(code));
+    assert.equal(attempts,1);
+  }
 });
 
-test('check tool discovery and refuse explicit foreground actions before dispatch',async () => {
+test('dispatch follows the current editor catalog without filtering window changes',async () => {
   let calls=0;
   const deps = {platform,vault,dial:async()=>({
     tools:new Map([['inspect',{name:'inspect'}],['bring_to_front',{}]]),
@@ -142,11 +99,10 @@ test('check tool discovery and refuse explicit foreground actions before dispatc
   assert.deepEqual(await execute(['tools'],deps),{tools:['inspect','bring_to_front']});
   assert.equal((await typed('describe',{name:'inspect'},deps)).name,'inspect');
   await assert.rejects(typed('call',{name:'missing',arguments:{}},deps),/tool_unavailable/);
-  await assert.rejects(typed('call',{name:'bring_to_front',arguments:{}},deps),/focus_forbidden/);
-  await assert.rejects(typed('call',{name:'inspect',arguments:{options:{activateWindow:true}}},deps),/focus_forbidden/);
   assert.equal(calls,0);
-  await typed('call',{name:'inspect',arguments:{activateWindow:false}},deps);
-  assert.equal(calls,1);
+  await typed('call',{name:'bring_to_front',arguments:{}},deps);
+  await typed('call',{name:'inspect',arguments:{options:{activateWindow:true}}},deps);
+  assert.equal(calls,2);
 });
 
 async function fixture(t,handler) {

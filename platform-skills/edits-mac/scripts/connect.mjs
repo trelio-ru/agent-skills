@@ -49,7 +49,7 @@ export function connectionPage(host, nonce, manual, error) {
     title: 'Подключить Edits',
     description: manual
       ? 'Данные подключения находятся в Edits → Settings → Automation.'
-      : 'В Edits откройте Settings → Automation → Connect an AI Client → Codex. Скопируйте обе строки целиком.',
+      : 'В Edits откройте Settings → Automation. Включите Enable Automation Server. В разделе Connect an AI Client → Codex скопируйте обе строки.',
     ...(error ? {notice:{tone:'error',text:error}} : {}),
     sections: [
       {fields:manual ? [

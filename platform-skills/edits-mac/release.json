@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "edits-mac",
-    "version": "1.0.2",
-    "summary": "При подключении Edits форма для ввода данных открывается сама в системном браузере. Проверка сервера и монтаж остаются в фоне.",
+    "version": "1.0.3",
+    "summary": "Первое подключение Edits проходит только через форму в браузере. Навык использует сохранённый ключ, не меняет настройки сервера и не требует подтверждения переключения окон.",
     "routingSummary": "Edit video projects in Edits on Mac through the local automation server, preview frames, revise cuts and check exported files."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "minimumHostVersion": "3.36.10",
     "entrypoint": {
       "path": "edits.mjs",
@@ -47,11 +47,6 @@
       {
         "source": "trelio-execution-resource.json",
         "path": "trelio-execution-resource.json",
-        "mode": 420
-      },
-      {
-        "source": "scripts/automation.js",
-        "path": "automation.js",
         "mode": 420
       },
       {

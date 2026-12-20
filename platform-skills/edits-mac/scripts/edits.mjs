@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { connect, check, Fault, record } from './mcp.mjs';
 import { storage, configure } from './connect.mjs';
-import { enableQuietly, inspect, plan, projectResult } from './media.mjs';
+import { inspect, plan, projectResult } from './media.mjs';
 
 const commands = {
-  doctor:'Read connection status only', ensure:'Try enabling the existing Automation Server without focus',
+  doctor:'Read connection status only',
   configure:'Open the secure pairing form in the default browser', disconnect:'Forget the local binding',
   tools:'List current tool names', describe:'{name}', call:'{name, arguments}',
   plan:'{clips:[{source,start,end,speech?:[[start,end]]}],targetSeconds?}',
@@ -15,54 +14,12 @@ const commands = {
 };
 const typed = new Set(['describe','call','plan','probe','frames']);
 
-// Only a refused connection can trigger an attempt to enable automation.
-// A rejected key, protocol error or uncertain edit is never a toggle signal.
-// Startup polling is limited to fresh read-only MCP handshakes.
-async function session(value, ensure, dial, enable) {
-  if (value) {
-    try { return { client:await dial(value) }; }
-    catch (err) {
-      if (!ensure || err.message !== 'server_unavailable') throw err;
-    }
-  }
-  if (!ensure) throw new Fault('setup_required');
-  const automation = await enable();
-  if (!value) return { automation, code:'setup_required' };
-  if (automation === 'enabled' || automation === 'already_enabled') {
-    for (const delay of [150, 450, 900]) {
-      await sleep(delay);
-      try { return { client:await dial(value), automation }; }
-      catch (err) { if (err.message !== 'server_unavailable') throw err; }
-    }
-  }
-  return { automation, code:'server_unavailable' };
-}
-
-// The editor advertises its own tools. Reject requests to activate windows
-// even if a caller skipped the instructions. Other effects still need review
-// against the live description before invoking a newly advertised operation.
-function checkBackgroundAction(name, args) {
-  const normalized = key => key.replace(/[-_.]/g, '').toLowerCase();
-  const active = new Set(['activate', 'activateapp', 'activatewindow', 'bringtofront',
-    'bringapptofront', 'foreground', 'focus', 'focuswindow', 'focusapp',
-    'showwindow', 'openwindow', 'opensettings', 'revealinfinder', 'openinplayer']);
-  check(!active.has(normalized(name)), 'focus_forbidden');
-  function scan(value) {
-    if (!value || typeof value !== 'object') return;
-    for (const [key, item] of Object.entries(value)) {
-      if (active.has(normalized(key)) && item) throw new Fault('focus_forbidden');
-      scan(item);
-    }
-  }
-  scan(args);
-}
-
 export async function execute(argv, {
   env = process.env, platform = process.platform, stream = process.stdin,
-  dial = connect, enable = enableQuietly, vault,
+  dial = connect, vault,
 } = {}) {
   const [command,...rest] = argv;
-  if (command === 'commands' || command === 'help') return {skillId:'edits-mac',runtimeVersion:'1.0.2',commands};
+  if (command === 'commands' || command === 'help') return {skillId:'edits-mac',runtimeVersion:'1.0.3',commands};
   check(Object.hasOwn(commands,command), 'unknown_command');
   let input;
   if (typed.has(command)) {
@@ -86,17 +43,19 @@ export async function execute(argv, {
     await vault.remove();
     return {disconnected:!(await vault.read())};
   }
+  // Saved connections are reused verbatim. Only the person using the
+  // protected form can supply a new binding. An offline editor is not an
+  // invitation to edit its settings or replace a previously working key.
   const value = await vault.read();
-  const {client, automation, code} = await session(value, command === 'ensure', dial, enable);
-  if (!client) return {ok:false, code, automation};
-  if (command === 'doctor' || command === 'ensure') return {
-    ready:true, automation, toolCount:client.tools.size, appState:client.tools.has('appState'),
+  check(value, 'setup_required');
+  const client = await dial(value);
+  if (command === 'doctor') return {
+    ready:true, toolCount:client.tools.size, appState:client.tools.has('appState'),
   };
   if (command === 'tools') return projectResult({tools:[...client.tools.keys()]}, value.token);
   check(client.tools.has(input.name), 'tool_unavailable');
   if (command === 'describe') return projectResult(client.tools.get(input.name), value.token);
   check(Object.keys(input).every(key => key === 'name' || key === 'arguments'), 'invalid_arguments');
-  checkBackgroundAction(input.name, input.arguments);
   const reply = await client.invoke(input.name, input.arguments);
   return projectResult(reply, value.token);
 }

@@ -22,12 +22,6 @@ function run(binary, args, data = '', timeout = 60000) {
 }
 const script = name => fileURLToPath(new URL(name, import.meta.url));
 
-export async function enableQuietly() {
-  try {
-    return await run('/usr/bin/osascript', ['-l','JavaScript',script('automation.js')], '', 6000);
-  } catch { return 'manual_enable'; }
-}
-
 const previewDir = () => mkdtemp(join(tmpdir(), 'fippo-edits-'));
 export async function inspect({path, times}, frames) {
   check(typeof path === 'string' && isAbsolute(path) && (await stat(path).catch(() => null))?.isFile(), 'local_video_required');
