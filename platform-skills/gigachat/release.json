@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gigachat",
-    "version": "1.1.1",
-    "summary": "Прямая передача текста запроса через рантайм Fippo",
+    "version": "1.1.2",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Ask and follow up with GigaChat using the managed browser, then verify public sources."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.1",
+    "version": "1.1.2",
     "minimumHostVersion": "3.36.7",
     "entrypoint": {
       "path": "trelio-gigachat.mjs",

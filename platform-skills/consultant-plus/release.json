@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "consultant-plus",
-    "version": "1.2.2",
-    "summary": "Поиск в открытом документе и оглавлении показывает поля без подписи рядом с кнопками, чтобы агент мог сам ввести запрос и открыть найденный раздел.",
+    "version": "1.2.3",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Research Russian law in the user's ConsultantPlus account, verify editions and preserve originals."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.2.2",
+    "version": "1.2.3",
     "minimumHostVersion": "3.38.16",
     "entrypoint": {
       "path": "trelio-consultant-plus.mjs",

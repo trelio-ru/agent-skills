@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "yandex-editors-web",
-    "version": "1.0.0",
-    "summary": "Открытые файлы и папки Яндекс Диска, поиск в личном Диске и работа с текстами, таблицами и презентациями через управляемый браузер Fippo.",
+    "version": "1.0.1",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Browse Yandex Disk, read shared files and folders, and create, edit, upload, and download documents, spreadsheets, and presentations."
   },
   "connection": {
@@ -17,7 +17,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.39.5",
     "entrypoint": { "path": "trelio-yandex-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

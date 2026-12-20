@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "ozon-buyer-search",
-    "version": "1.1.0",
-    "summary": "Покупательские сценарии Ozon работают в управляемом браузере Fippo.",
+    "version": "1.1.1",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Compare Ozon products, check delivery, and work with personal buyer orders in the managed browser."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.36.9",
     "entrypoint": {
       "path": "trelio-ozon-buyer-search.mjs",

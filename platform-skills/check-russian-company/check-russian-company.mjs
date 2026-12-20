@@ -8,7 +8,7 @@ import { checks, kadInput, publicReviewUrls, RegistryReadError, requireCompanyIn
   from './registry-workflows.mjs';
 
 const ID = 'check-russian-company';
-const VERSION = '1.0.1';
+const VERSION = '1.0.2';
 const MINIMUM_HOST = '3.34.36';
 // All checks in this skill reuse one encrypted guest snapshot. The host
 // validates its cookies before launch, so every process restoring that

@@ -177,7 +177,7 @@ test('published package materializes the public identity and its real CLI needs 
   const release = fileURLToPath(new URL('../', import.meta.url));
   const { packageBytes } = buildRuntimePackage(release);
   const archive = JSON.parse(packageBytes);
-  assert.deepEqual(archive.skill, { id: 'check-russian-company', runtimeVersion: '1.0.1' });
+  assert.deepEqual(archive.skill, { id: 'check-russian-company', runtimeVersion: '1.0.2' });
   assert(archive.files.some(file => file.path === 'trelio-visual-guest-profile.json'));
   const directory = await mkdtemp(join(tmpdir(), 'trelio-check-company-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

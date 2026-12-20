@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "perplexity-search",
-    "version": "1.2.1",
-    "summary": "Прямая передача текста запроса через рантайм Fippo",
+    "version": "1.2.2",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Research public questions in Perplexity, continue the same thread, and verify cited sources."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.2.1",
+    "version": "1.2.2",
     "minimumHostVersion": "3.36.7",
     "entrypoint": {
       "path": "trelio-perplexity-search.mjs",

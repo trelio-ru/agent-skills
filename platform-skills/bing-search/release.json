@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "bing-search",
-    "version": "1.0.0",
-    "summary": "Гостевой веб-поиск Bing с чтением первоисточников.",
+    "version": "1.0.1",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Search Microsoft Bing and verify public sources in the managed browser without signing in."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.40.22",
     "entrypoint": {
       "path": "bing-search.mjs",

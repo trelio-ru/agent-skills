@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-ai-search",
-    "version": "2.1.2",
-    "summary": "Обычный поиск продолжается автоматически, когда в открытом окне появилась нужная выдача.",
+    "version": "2.1.3",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Search Google and ask follow-up questions in Google AI Mode using the managed browser."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "minimumHostVersion": "3.40.22",
     "entrypoint": {
       "path": "trelio-google-ai-search.mjs",

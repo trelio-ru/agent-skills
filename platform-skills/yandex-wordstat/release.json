@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "yandex-wordstat",
-    "version": "1.0.0",
-    "summary": "Статистика запросов Яндекса в управляемом браузере с личным входом.",
+    "version": "1.0.1",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Read Yandex Wordstat keyword frequencies, related searches, trends, and regional statistics, and download CSV reports."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.36.7",
     "entrypoint": { "path": "trelio-yandex-wordstat.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

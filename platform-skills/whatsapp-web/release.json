@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.3.3",
-    "summary": "Протокольное подключение использует актуальную ревизию WhatsApp Web, в том числе для уже привязанных аккаунтов.",
+    "version": "2.3.4",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Read WhatsApp without clearing unread counts, explicitly mark one chat as read, and manage messages, media and groups."
   },
   "connection": {
@@ -18,7 +18,7 @@
     ]
   },
   "runtime": {
-    "version": "2.3.3",
+    "version": "2.3.4",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",

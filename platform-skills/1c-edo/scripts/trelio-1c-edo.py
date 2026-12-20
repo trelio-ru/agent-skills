@@ -49,7 +49,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator
 
 SKILL_ID = "1c-edo"
 CREDENTIAL_PROVIDER_NAMESPACE = SKILL_ID
-RUNTIME_VERSION = "1.2.0"
+RUNTIME_VERSION = "1.2.1"
 X_ODATA_ENV = "TRELIO_1C_EDO_X_ODATA"
 CONNECTION_CONFIG_ENV = "TRELIO_SKILL_CONNECTION_CONFIG_JSON"
 ACCESS_STATES = ("unknown", "no_access", "connected", "needs_reconnect")

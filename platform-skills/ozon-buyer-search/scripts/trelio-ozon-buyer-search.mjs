@@ -3,7 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'ozon-buyer-search';
-const RUNTIME_VERSION = '1.0.0';
+const RUNTIME_VERSION = '1.0.1';
 const MINIMUM_HOST_VERSION = '3.36.9';
 const home = 'https://www.ozon.ru/';
 const origins = ['https://www.ozon.ru', 'https://ozon.ru', 'https://id.ozon.ru'];

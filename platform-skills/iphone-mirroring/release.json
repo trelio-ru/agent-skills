@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "iphone-mirroring",
-    "version": "2.2.2",
-    "summary": "Очередь доступа к устройству и независимые владельцы чатов через runtime 3.31.0",
+    "version": "2.2.3",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Control a paired physical iPhone through iPhone Mirroring on Mac."
   },
   "connection": null,
   "runtime": {
-    "version": "2.2.2",
+    "version": "2.2.3",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "trelio-iphone-mirroring.mjs",

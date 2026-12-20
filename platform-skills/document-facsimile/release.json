@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "document-facsimile",
-    "version": "1.1.0",
-    "summary": "Можно использовать PNG из карточки Agent Secrets. Локальная настройка факсимиле по-прежнему доступна.",
+    "version": "1.1.1",
+    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
     "routingSummary": "Insert authorized signature images into DOCX and PDF documents."
   },
   "connection": null,
   "runtime": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "minimumHostVersion": "3.38.9",
     "entrypoint": {
       "path": "scripts/trelio-facsimile.py",

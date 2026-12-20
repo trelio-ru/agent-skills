@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const skillId = 'yandex-editors-web';
-const version = '1.0.0';
+const version = '1.0.1';
 const minimumHostVersion = '3.39.5';
 const homes = { drive: 'https://disk.yandex.ru/', documents: 'https://docs.yandex.ru/' };
 const sharedOrigins = ['https://disk.yandex.ru', 'https://disk.yandex.com', 'https://yadi.sk'];

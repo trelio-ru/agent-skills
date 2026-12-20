@@ -69,9 +69,9 @@ test("release packages the cross-platform gate and every native source", async (
   const packagePaths = release.runtime.files.map((file) => file.path).sort();
 
   assert.equal(release.release.skillId, "iphone-mirroring");
-  assert.equal(release.release.version, "2.2.2");
+  assert.equal(release.release.version, "2.2.3");
   assert.equal(release.connection, null);
-  assert.equal(release.runtime.version, "2.2.2");
+  assert.equal(release.runtime.version, "2.2.3");
   assert.equal(release.runtime.entrypoint.interpreter, "node");
   assert.equal(release.runtime.entrypoint.path, "trelio-iphone-mirroring.mjs");
   assert.deepEqual(release.runtime.capabilities, ["local-session"]);
