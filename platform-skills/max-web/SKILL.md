@@ -58,46 +58,14 @@ account comment, `--confirm`, preview/hash или успешное выполн�
 изменение, платёж, подпись и раскрытие данных сохраняют свои отдельные основания
 из полного сценария. Уже данное точное разрешение не спрашивай повторно.
 
-## Личные аккаунты
+## Разделы руководства
 
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Подключение и запуск
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Согласование отправки
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Пассивное чтение
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Операции и подтверждение
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-02.md)
-
-## Встроенная расшифровка голосовых
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-03.md)
-
-## Рабочий порядок
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-04.md)
-
-## Управляемый browser fallback
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-04.md)
-
-## Госключ через MAX
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-07.md)
-
-## Публичный bug-report
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-07.md)
-
-## Фоновая проверка одного привязанного чата
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-09.md)
+- [Аккаунты, подключение, согласование отправки и пассивное чтение](scripts/instruction-guides/part-01.md)
+- [Операции и подтверждение](scripts/instruction-guides/part-02.md)
+- [Встроенная расшифровка голосовых](scripts/instruction-guides/part-03.md)
+- [Рабочий порядок и управляемый браузер](scripts/instruction-guides/part-04.md)
+- [Ручные операции и сверка состояния](scripts/instruction-guides/part-05.md)
+- [Управление открытым браузером](scripts/instruction-guides/part-06.md)
+- [Госключ через MAX и публичные сообщения об ошибках](scripts/instruction-guides/part-07.md)
+- [Ошибки загрузки и диагностика](scripts/instruction-guides/part-08.md)
+- [Фоновая проверка одного привязанного чата](scripts/instruction-guides/part-09.md)

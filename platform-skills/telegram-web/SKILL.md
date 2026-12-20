@@ -57,22 +57,8 @@ account comment, `--confirm`, preview/hash или успешное выполн�
 изменение, платёж, подпись и раскрытие данных сохраняют свои отдельные основания
 из полного сценария. Уже данное точное разрешение не спрашивай повторно.
 
-## Личные аккаунты
+## Разделы руководства
 
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Подключение
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Согласование отправки
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Работа
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-02.md)
-
-## Ручной browser fallback
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-02.md)
+- [Аккаунты, подключение и согласование отправки](scripts/instruction-guides/part-01.md)
+- [Работа и ручной переход к браузеру](scripts/instruction-guides/part-02.md)
+- [Управление открытым окном](scripts/instruction-guides/part-03.md)

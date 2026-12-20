@@ -58,7 +58,7 @@ DOM, login details или имен кандидатов. Source fixtures и gree
 в разрешённом профиле с проверкой guard, overlap и фактического следующего poll.
 
 
-## Native source references и отдельный ACK (source 2.11.0)
+## Native source references и отдельный ACK
 
 Fixed source profile использует `monitor --chat CANONICAL_NUMERIC_URL
 --conversation-references`. Автопроверка начинает с forward-only baseline без
@@ -123,7 +123,7 @@ Windows: до активации нужен разрешённый read-only nat
 полный business E2E с committed processing и точным ACK read-back.
 
 
-## Account-wide discovery и независимые переписки (source 2.12.0)
+## Account-wide discovery и независимые переписки
 
 `monitor --account-discovery --conversation-references [--cursor POSITION]`
 читает весь выбранный managed аккаунт через ТОТ ЖЕ браузер и passive guard.
