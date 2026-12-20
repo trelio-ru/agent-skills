@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 import { execFileSync } from 'node:child_process';
-import { randomInt, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
 import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
 import { readAgentSkillSourceMetadata, stripAgentSkillCatalogMetadata } from '../../tools/skill-source-metadata.mjs';
@@ -52,7 +52,10 @@ test('release, budget, CLI and signed input agree', async () => {
   normalizeCatalogRequirements(JSON.parse(await readFile(join(source,'catalog-requirements.json'))));
   await assert.rejects(execute(['call','{}']), /typed_input_required/);
   await assert.rejects(execute(['doctor'],{platform:'linux'}), /mac_required/);
-  await assert.rejects(execute(['configure','--token','synthetic'],{platform,vault}),/setup_port_required/);
+  await assert.rejects(execute(['configure','--token','synthetic'],{platform,vault}),/invalid_arguments/);
+  await assert.rejects(execute(['configure','--port','50100'],{platform,vault}),/invalid_arguments/);
+  assert.ok(!info.commands.configure.includes('--port'));
+  assert.doesNotMatch(guide, /--port|127\.0\.0\.1:N|Форму открывает сам человек/);
 });
 
 test('cut plan uses source time for speech and timeline time for joins', async () => {
@@ -98,10 +101,11 @@ function simulate({count=1, trusted=true, settings=true, copies=1, state=0, writ
   return [status,writes];
 }
 
-test('no foreground, permission prompt, clipboard, simulated input or blind toggle', async () => {
+test('only pairing may open the system browser, no simulated input or blind toggle', async () => {
   assert.match(guide,/Не перехватывай фокус/);
   for (const file of ['automation.js','connect.mjs','media.mjs','edits.mjs','media.swift']) {
     const code = await readFile(join(dir,file),'utf8');
+    if (file !== 'connect.mjs') assert.doesNotMatch(code, /openBrowser/);
     assert.doesNotMatch(code,/\.activate\(|\.frontmost\b|AXUIElementPerformAction|AXIsProcessTrustedWithOptions|AXFocused|AXRaise|CGEvent|System Events|NSPasteboard|pbpaste|pbcopy|\/usr\/bin\/open|\.launchApplication|autofocus:\s*true/i);
   }
   assert.deepEqual(simulate(),['enabled',[['AXValue',1]]]);
@@ -255,16 +259,46 @@ const renderer = {
     assert.match(spec.form.action,/^\/[a-z][a-z0-9/-]{0,80}$/);
     const fields=spec.sections.flatMap(section=>section.fields??[]);
     assert.equal(fields[0].type,'password');
+    assert.match(JSON.stringify(spec.sections), /Если браузер предложит сохранить данные, выберите «Нет, спасибо»/);
     assert.ok(fields.every(f=>f.required && !Object.hasOwn(f,'value')));
     return JSON.stringify({...spec.form,fields:fields.map(f=>[f.name,f.label]),error:spec.notice?.text});
   },renderLocalFormMessage:()=> 'done',
 };
+// Exercise the production browser handoff while keeping real windows out
+// of the test suite. Only the fake host sees the one-time address.
+async function pair(vault, {openBrowser, ...options}) {
+  let launches=0;
+  const host={...renderer, async openBrowser(...args) {
+    assert.equal(++launches,1);
+    assert.equal(args.length,1);
+    assert.match(args[0],/^http:\/\/127\.0\.0\.1:\d+\/setup\/[0-9a-f]{48}$/);
+    return openBrowser(args[0]);
+  }};
+  try { return await configure(host,vault,options); }
+  finally { assert.equal(launches,1); }
+}
+
+test('the trusted opener owns navigation, errors close the listener without revealing the URL',async()=>{
+  let target;
+  const vault={save:()=>assert.fail('unexpected write')};
+  const failure = () => Object.assign(new Error(target),{code:'BROWSER_OPEN_FAILED'});
+  await assert.rejects(pair(vault,{openBrowser:async url=>{target=url;throw failure()}}),
+    error=>error instanceof Fault && error.message==='setup_browser_unavailable');
+  await assert.rejects(visit(target),{code:'ECONNREFUSED'});
+  // A late acknowledgement failure cannot discard a cancellation.
+  const result=await pair(vault,{async openBrowser(url){
+    const {nonce,action}=JSON.parse((await visit(url,undefined,'none')).data);
+    await visit(new URL(action,url),new URLSearchParams({nonce,decision:'cancel'}));
+    throw failure();
+  }});
+  assert.deepEqual(result,{configured:false,cancelled:true});
+});
+
 test('command screen has one field, rejects a bare key and never guesses the mode',async()=>{
   let saved, checks=0;
-  const result=await configure(renderer,{save:value=>{saved=value}},{
-    port:randomInt(49152,65536),
+  const result=await pair({save:value=>{saved=value}},{
     verify:async()=>{checks++;return {tools:new Map([['inspect',{}]])}},
-    async onListening(url){
+    async openBrowser(url){
       const page=JSON.parse((await visit(url)).data);
       assert.deepEqual(page.fields,[['command','Команда из Edits']]);
       assert.deepEqual(page.actions.map(a=>a.label),['Подключить','Ввести вручную','Отмена']);
@@ -286,15 +320,16 @@ test('command screen has one field, rejects a bare key and never guesses the mod
 
 test('manual entry has separate key and URL fields, changing screens never connects', async()=>{
   let saved,checks=0;
-  const result=await configure(renderer,{save:value=>{saved=value}},{
-    port:randomInt(49152,65536),
+  const result=await pair({save:value=>{saved=value}},{
     verify:async value=>{
       checks++;
       if(value.token!==token)throw new Fault('access_denied');
       return {tools:new Map([['inspect',{}]])};
     },
-    async onListening(url){
-      const first=JSON.parse((await visit(url,undefined,'cross-site')).data);
+    async openBrowser(url){
+      assert.equal((await visit(url,undefined,'cross-site')).status,403);
+      const first=JSON.parse((await visit(url,undefined,'none')).data);
+      assert.equal((await visit(url,undefined,'none')).status,403);
       const {nonce}=first;
       const select=new URLSearchParams({nonce,decision:'manual',command:token});
       const separate=await visit(new URL(first.action,url),select);
@@ -332,14 +367,13 @@ test('manual entry has separate key and URL fields, changing screens never conne
 
 test('cancel and expiry leave the previous connection untouched',async()=>{
   const binding={save:()=>assert.fail('unexpected write')};
-  assert.deepEqual(await configure(renderer,binding,{
-    port:randomInt(49152,65536),
-    async onListening(url){
+  assert.deepEqual(await pair(binding,{
+    async openBrowser(url){
       const {nonce,action}=JSON.parse((await visit(url)).data);
       await visit(new URL(action,url),new URLSearchParams({nonce,decision:'cancel'}));
     },
   }),{configured:false,cancelled:true});
-  await assert.rejects(configure(renderer,binding,{port:randomInt(49152,65536),lifetime:20}),/setup_expired/);
+  await assert.rejects(pair(binding,{openBrowser:async()=>{},lifetime:20}),/setup_expired/);
 });
 
 if (process.platform === 'darwin') test('native portrait frames use output time and leave the source intact',async t=>{

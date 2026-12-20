@@ -58,7 +58,7 @@ export function connectionPage(host, nonce, manual, error) {
       ] : [
         {...secret, name:'command', label:'Команда из Edits'},
       ]},
-      {paragraphs:['Ключ сохранится в Связке ключей этого Mac.']},
+      {paragraphs:['Сохранять данные в браузере не нужно – подключение будет сохранено отдельно на этом устройстве. Если браузер предложит сохранить данные, выберите «Нет, спасибо».']},
     ],
     form:{action:manual ? '/manual' : '/connect', nonce, actions:[
       {label:'Подключить', name:'decision', value:'save'},
@@ -70,16 +70,15 @@ export function connectionPage(host, nonce, manual, error) {
 }
 
 export async function configure(host, vault, {
-  port, onListening = () => {},
   verify = connect, lifetime = 300000,
 } = {}) {
-  // The user visits loopback manually. The URL contains no credentials or
-  // authorisation. A fresh nonce is sent only inside the local HTML form.
-  check(Number.isInteger(port) && port >= 49152 && port <= 65535, 'setup_port_required');
-  const route = '/';
+  // Only configure hands a window to the user. The OS allocates the port
+  // while binding, so neither a guessed port nor a setup link goes via chat.
+  // The initial navigation and the form POST have independent random IDs.
+  const route = '/setup/' + randomBytes(24).toString('hex');
   const nonce = randomBytes(24).toString('hex');
   // Check compatibility with the host's declarative renderer before
-  // announcing the form. Neither screen contains entered values.
+  // opening the browser. Neither screen contains entered values.
   const initialPage = connectionPage(host, nonce, false);
   const manualPage = connectionPage(host, nonce, true);
   const {promise, resolve, reject} = Promise.withResolvers();
@@ -87,6 +86,7 @@ export async function configure(host, vault, {
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
     function html(code, body) {
       res.writeHead(code, {'Content-Type':'text/html; charset=utf-8'}).end(body);
@@ -96,9 +96,11 @@ export async function configure(host, vault, {
     if (busy || finished || req.socket.remoteAddress !== '127.0.0.1' ||
         h.host !== new URL(origin).host || (req.method === 'POST' ? !manual && req.url !== '/connect' : req.url !== route) ||
         h['sec-fetch-mode'] !== 'navigate' || h['sec-fetch-dest'] !== 'document') return res.writeHead(404).end();
-    // A link clicked from the chat may be cross-site. Only the top-level
-    // GET is public. Submission still needs the local form's origin and nonce.
+    // The system browser navigates directly. Reject third-party navigation
+    // before it can consume the single-use path or obtain a form nonce.
     if (req.method === 'GET') {
+      if (loaded || !['none','same-origin'].includes(h['sec-fetch-site']))
+        return res.writeHead(403).end();
       loaded = true;
       return html(200, initialPage);
     }
@@ -124,7 +126,7 @@ export async function configure(host, vault, {
       if (decision === 'command') return html(200, initialPage);
       if (decision === 'cancel') {
         finished = true;
-        html(200, host.renderLocalFormMessage('Подключение отменено', 'Настройки не изменились.'));
+        html(200, host.renderLocalFormMessage('Подключение отменено', 'Настройки не изменились. Вкладку можно закрыть.'));
         return resolve({ configured: false, cancelled: true });
       }
       let value, client;
@@ -149,23 +151,34 @@ export async function configure(host, vault, {
       finished = true;
       clearTimeout(timer);
       await vault.save(value);
-      html(200, host.renderLocalFormMessage('Edits подключён', 'Можно вернуться в чат.', 'success'));
+      html(200, host.renderLocalFormMessage('Edits подключён', 'Вкладку можно закрыть.', 'success'));
       resolve({configured:true, toolCount:client.tools.size});
     } catch {
-      html(500, host.renderLocalFormMessage('Не удалось сохранить подключение', 'Проверьте доступ к Связке ключей.', 'error'));
+      html(500, host.renderLocalFormMessage('Не удалось сохранить подключение', 'Проверьте доступ к Связке ключей. Вкладку можно закрыть.', 'error'));
       reject(new Fault('setup_failed'));
     } finally { busy = false; }
   });
   server.on('clientError', (_e, socket) => socket.destroy());
   await new Promise((ready, fail) => {
     server.once('error', fail);
-    server.listen(port, '127.0.0.1', ready);
+    server.listen(0, '127.0.0.1', ready);
   });
   origin = 'http://127.0.0.1:' + server.address().port;
   const timer = setTimeout(() => { finished = true; reject(new Fault('setup_expired')); }, lifetime);
   try {
-    await onListening(origin + route);
-    return await promise;
+    // One foreground handoff via the trusted host, including on macOS.
+    // An OS acknowledgement does not mean the user submitted the form.
+    // A late opener error cannot invalidate an already loaded page. Keep
+    // the timeout and submit observers live even during the OS handoff.
+    const open = async () => {
+      try { await host.openBrowser(origin + route); }
+      catch (err) {
+        if (err.code !== 'BROWSER_OPEN_FAILED') throw err;
+        if (!loaded) throw new Fault('setup_browser_unavailable');
+      }
+    };
+    const [result] = await Promise.all([promise, open()]);
+    return result;
   } finally {
     finished = true;
     clearTimeout(timer);

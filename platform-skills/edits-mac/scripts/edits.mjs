@@ -8,7 +8,7 @@ import { enableQuietly, inspect, plan, projectResult } from './media.mjs';
 
 const commands = {
   doctor:'Read connection status only', ensure:'Try enabling the existing Automation Server without focus',
-  configure:'--port N (local form, manual navigation)', disconnect:'Forget the local binding',
+  configure:'Open the secure pairing form in the default browser', disconnect:'Forget the local binding',
   tools:'List current tool names', describe:'{name}', call:'{name, arguments}',
   plan:'{clips:[{source,start,end,speech?:[[start,end]]}],targetSeconds?}',
   probe:'{path}', frames:'{path,times:[seconds]}',
@@ -62,7 +62,7 @@ export async function execute(argv, {
   dial = connect, enable = enableQuietly, vault,
 } = {}) {
   const [command,...rest] = argv;
-  if (command === 'commands' || command === 'help') return {skillId:'edits-mac',runtimeVersion:'1.0.1',commands};
+  if (command === 'commands' || command === 'help') return {skillId:'edits-mac',runtimeVersion:'1.0.2',commands};
   check(Object.hasOwn(commands,command), 'unknown_command');
   let input;
   if (typed.has(command)) {
@@ -70,7 +70,7 @@ export async function execute(argv, {
     const { readSkillInput } = await import(env.TRELIO_EXECUTION_SESSION_MODULE_URL);
     input = await readSkillInput(stream);
     check(record(input), 'invalid_input');
-  } else if (command !== 'configure') check(rest.length === 0, 'invalid_arguments');
+  } else check(rest.length === 0, 'invalid_arguments');
   // Planning and reading a local clip need neither a user login nor access
   // to any project. In particular, these never attempt to start Edits.
   if (command === 'plan') return plan(input);
@@ -81,10 +81,7 @@ export async function execute(argv, {
     host = await import(env.TRELIO_LOCAL_FORM_MODULE_URL);
     vault = storage(host, env);
   }
-  if (command === 'configure') {
-    check(rest.length === 2 && rest[0] === '--port', 'setup_port_required');
-    return configure(host, vault, {port:Number(rest[1])});
-  }
+  if (command === 'configure') return configure(host, vault);
   if (command === 'disconnect') {
     await vault.remove();
     return {disconnected:!(await vault.read())};
@@ -109,7 +106,7 @@ if (process.argv[1] && process.argv[1] !== '-' && realpathSync(process.argv[1]) 
     console.log(JSON.stringify(await execute(process.argv.slice(2))));
   } catch (err) {
     const code = err instanceof Fault ? err.message :
-      err.code === 'EADDRINUSE' ? 'setup_port_in_use' : 'local_runtime_failed';
+      'local_runtime_failed';
     console.log(JSON.stringify({ok:false, code}));
   }
 }

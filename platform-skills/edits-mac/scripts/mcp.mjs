@@ -68,7 +68,7 @@ export async function connect({ port, token }, timeout = 25000) {
 
   try {
     const hello = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {},
-      clientInfo: { name: 'Fippo Edits', version: '1.0.1' } });
+      clientInfo: { name: 'Fippo Edits', version: '1.0.2' } });
     protocol = hello.protocolVersion;
     check(['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(protocol), 'unsupported_protocol');
     await rpc('notifications/initialized', {}, true);
