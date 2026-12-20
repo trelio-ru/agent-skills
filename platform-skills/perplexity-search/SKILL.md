@@ -35,9 +35,8 @@ Chromium. Для продолжения живой беседы вызывай `
 достигнут лимит, сообщи точную видимую причину. CAPTCHA и access denied не
 обходятся; auth-поля, cookies, storage, tokens и файлы профиля не считываются.
 
-On failure use Fippo's general skill recovery: choose an available compatible
-skill without asking only for a provider choice. Preserve explicit service choice,
-authorized recipients and unknown-send fences; name the actual service used.
+Follow Fippo fallback rules. Respect service choice and recipients. Never switch
+or retry an uncertain send. Name the service used.
 
 ## Отправка и интервал
 

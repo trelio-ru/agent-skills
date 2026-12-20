@@ -77,63 +77,18 @@ MTProto-навыке; отказ конкретного вызова не озн
 Сохраняй исходный UUID для `channel-create-status` и продолжения без дублей.
 Полный обязательный сценарий в [part-10.md](scripts/instruction-guides/part-10.md).
 
-## Личные аккаунты
+## Разделы руководства
 
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Подключение и секреты
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Согласование отправки
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-02.md)
-
-## Сообщение по ссылке, ветка и reply
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-02.md)
-
-## Расшифровка голосовых
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-03.md)
-
-## Рабочий порядок
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-03.md)
-
-## Долгие команды и JSON-результат
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-05.md)
-
-## Экспорт периода
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-06.md)
-
-## Пассивная лента изменений
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-07.md)
-
-## Аналитика каналов, альбомы и пересылки
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-08.md)
-
-## Темы, реакции, опросы, закрепы и администрирование
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-09.md)
-
-## Черновики, публикации и готовые сценарии
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-10.md)
-
-## Возможности чата, выбор автора и удаление
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-11.md)
-
-## Цитаты, серии сообщений и личные настройки чата
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-12.md)
-
-
-## Входящие и личная навигация
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-13.md)
+- [Аккаунты, подключение и секреты](scripts/instruction-guides/part-01.md)
+- [Согласование отправки, сообщения по ссылке, ветки и reply](scripts/instruction-guides/part-02.md)
+- [Расшифровка голосовых и рабочий порядок](scripts/instruction-guides/part-03.md)
+- [Пагинация, поиск по периоду и участники](scripts/instruction-guides/part-04.md)
+- [Долгие команды и JSON-результат](scripts/instruction-guides/part-05.md)
+- [Экспорт периода](scripts/instruction-guides/part-06.md)
+- [Пассивная лента изменений](scripts/instruction-guides/part-07.md)
+- [Аналитика каналов, альбомы и пересылки](scripts/instruction-guides/part-08.md)
+- [Темы, реакции, опросы, закрепы и администрирование](scripts/instruction-guides/part-09.md)
+- [Черновики, публикации и готовые сценарии](scripts/instruction-guides/part-10.md)
+- [Возможности чата, выбор автора и удаление](scripts/instruction-guides/part-11.md)
+- [Цитаты, серии сообщений и личные настройки чата](scripts/instruction-guides/part-12.md)
+- [Входящие и личная навигация](scripts/instruction-guides/part-13.md)

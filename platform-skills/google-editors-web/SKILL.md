@@ -13,7 +13,7 @@ metadata:
 приватных HTTP endpoints и импорта сессий.
 
 До работы полностью прочитай все части `guides` по порядку. Гость использует `guides --local-guest`.
-Если часть недоступна, обрезана или пропущена, перечитай её. Команды — `commands`.
+Если часть недоступна, обрезана или пропущена, перечитай её. Команды — `commands`. Подробности операций смотри в прочитанных разделах.
 
 `read-document --spec`: `url`, `tabId?`, `--local-guest` или выбранный аккаунт.
 `document_id`/`document_url` — все вкладки, с `tab_id` — одна.
@@ -102,8 +102,8 @@ URL — в JSON. Выгрузка в той же сессии.
   `view: "access"` — «Доступно только вам», `general_access` — режим.
   `fields: "trashed"` — состояние, `view: "trash"` — ID в Корзине.
 - `read-drive-profile` — имя и адрес аккаунта.
-- `share-drive-file`, `verify-drive-share`, `rename-file`, `move-drive-file` — по `guides`.
-- Только по прямому поручению — `edit restrict-drive-link` и `edit delete-file` по `guides`.
+- `share-drive-file`, `verify-drive-share`, `rename-file`, `move-drive-file`.
+- Только по прямому поручению — `edit restrict-drive-link` и `edit delete-file`.
 - В Корзину — `trash-drive-file {url, folderUrl?}`.
 - `create-file {mime_type, title, parent_folder_id?}` сверяет новый ID в папке.
 - `copy-file {url, new_title?, parent_folder?}`. Папка файла — `sourceFolderUrl` или «Показать путь к файлу».
@@ -112,17 +112,17 @@ URL — в JSON. Выгрузка в той же сессии.
 - `duplicate-sheet-in-new-spreadsheet` — `{url, sheet, newTitle, newSheetName?}`
   или `spreadsheet_id`/`spreadsheet_url`, `source_sheet_name`, `new_file_name`,
   `new_sheet_name?`. При `null` сохраняется имя вкладки.
-- `copy-sheet-to-spreadsheet` — по `guides` или `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`.
+- `copy-sheet-to-spreadsheet` — `{url, sheetId?, destinationUrl}` или `{spreadsheet_id, sheet_id, destination_spreadsheet_id}`.
 - `read-office-import-mode` → `convertUploads`. Нативный импорт — true,
   оригинал и «Сохранить как» — false. Флажок не меняй.
-- `upload-drive-file`, `import-office-file {source_file,parent_folder_id?,title?,upload_mode?}` по `guides`.
+- `upload-drive-file`, `import-office-file {source_file,parent_folder_id?,title?,upload_mode?}`.
   `{url,file,newTitle?}` — DOCX, XLSX, PPTX с копией. При `unknown` перечитай папку.
   `convert-office-file {url,originalUrl,originalName,newTitle?}` — без загрузки.
   `url` и `parent_folder_id` допускают `root`.
 - `export-file` всех вкладок Docs — `documentTabScope: "all"`.
 - `export-slide-thumbnail` — `presentation_id`/`presentation_url`, `slide_object_id`,
   `thumbnail_size` (`SMALL`/`MEDIUM`/`LARGE`). `url` без размера — оригинал.
-- История версий и `read-file-comments` — по `guides`.
+- История версий и `read-file-comments`.
 - `bulk-update-file-comments` для Sheets: `parameters.skillInput` с `url` или
   `id` и до 20 `comments:[{content,sheet_cell_range:"'Лист 1'!C7"}]`.
   Одна ячейка (`C7`, `C7:C7`), строка до 512 символов. Сверка — `read-file-comments`.
@@ -132,7 +132,7 @@ URL — в JSON. Выгрузка в той же сессии.
 
 JSON — в `parameters.skillInput`. В CLI 2.x добавь `edit` перед именем точечной
 правки: `["edit","insert-document-text"]`. Хост добавляет `--input-stdin`.
-- `batch-update-presentation` — `replaceAllText` всей презентации или операции со слайдами по `guides`.
+- `batch-update-presentation` — `replaceAllText` всей презентации или операции со слайдами.
 - `batch-update-spreadsheet` — `spreadsheet_id`/`spreadsheet_url`, `requests`.
   `appendCells`, `updateCells`, `repeatCell` (поля `userEnteredFormat` вместе:
   `textFormat(bold,italic,underline,strikethrough)`, `horizontalAlignment`, `verticalAlignment`),

@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-editors-web",
-    "version": "2.1.1",
-    "summary": "На Диске исправили проверку режима загрузки Office за пределами экрана и добавили импорт с сохранением копии в «Мой диск». Навык повторно проверяет выделение, если Google не вернул ссылку. В Таблицах можно быстрее получить структуру книги без переходов между листами.",
+    "version": "2.1.2",
+    "summary": "Сокращены повторные отсылки к руководству по операциям с файлами.",
     "routingSummary": "Search Google Drive, manage file access and Trash, import Office files, and read, edit and export Google Docs, Sheets and Slides."
   },
   "connection": {
@@ -17,7 +17,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.1.1",
+    "version": "2.1.2",
     "minimumHostVersion": "3.40.34",
     "entrypoint": { "path": "trelio-google-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

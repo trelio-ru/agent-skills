@@ -1,13 +1,3 @@
----
-name: email-imap-smtp
-description: Choose connected mailboxes, configure IMAP/SMTP and per-mailbox signatures, search/read/save messages and attachments, and prepare/send new messages or threaded replies including reply-all with authorization in the current operator conversation through Fippo's signed runtime.
----
-
-# Электронная почта через IMAP/SMTP
-
-Используй этот навык, когда пользователь просит найти, прочитать, подготовить
-или отправить письмо, ответить в цепочке через подключённый почтовый ящик.
-
 ## Источник аккаунта
 
 Агент объясняет разницу между локальным аккаунтом и карточкой Agent Secret.

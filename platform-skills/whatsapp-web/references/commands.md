@@ -77,8 +77,6 @@ Windows в protocol mode, Linux, звонки, статусы, каналы, о�
 Windows native cache создаётся через прямые Framework APIs без discovery
 filesystem cmdlets. Явные owner/DACL применяются при создании, до компиляции
 helper; существующий target и отсутствующий parent остаются ошибками.
-Cold-cache browser regression сообщает только фиксированные стадии native,
-launch, connect и guards, без путей, содержимого страницы или private pipes.
 
 `submitted` означает подачу. Ответ отправки и `result` содержат отдельные
 `serverAcknowledged`, `delivered`, `read`, `providerRejected` и числовой nullable
@@ -206,7 +204,6 @@ ControlOrMeta+A. Click/type/key/upload требуют UUID requestId, dryRun pre
 Обычный WhatsApp Web может помечать открытые чаты прочитанными. Browser
 read-only допускает только snapshot/scroll/result и чтение policy.
 
-
 ## Наблюдение завершения ввода
 
 `status`/`wait` возвращают `connectionDiagnostics` protocol-клиента: stage,
@@ -236,5 +233,3 @@ Status после cleanup сохраняет configured/forgotten/authorized к�
 завершённой операции, а бывшую live phase считает closed.
 Ожидание не вызывает resume, не продлевает lease, не открывает окно и не читает
 credential fields. Отдельные human decisions и запрет replay сохраняются.
-Regression: submit без chat input, pending, новый challenge, ошибка/expiry,
-exact session и доставка wait module в signed package.

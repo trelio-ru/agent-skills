@@ -68,13 +68,6 @@ deadline охватывает все источники, redirects, ожидан
 источники указаны в `scripts/artifacts.json` и `scripts/gigaam-v4-artifacts.json`.
 Рядом с каждой копией есть `LICENSE` и `provenance.json`.
 Это статические файлы вне product releases и company storage.
-Maintainer публикует только проверенную byte-identical копию с её license notice.
-Private staging под `/opt/trelio-media/.model-staging/`
-проверяется целиком до атомарного create-only rename в
-`/opt/trelio-media/public/model-artifacts/gigaam/<sha256>/`; прежний каталог
-никогда не перезаписывается. После публикации обязательны обычный HTTPS,
-Range и полное публичное size/SHA read-back. Новый checkpoint получает иной
-путь и отдельную reviewed публикацию, а не замену bytes под старым URL.
 
 Кеш на устройстве:
 

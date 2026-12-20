@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gis-zhkh",
-    "version": "1.0.0",
-    "summary": "Сравните квитанции по лицевому счёту и проверьте потребление. Передайте показания по отдельному поручению. Для входа нужен навык «Госуслуги».",
+    "version": "1.0.1",
+    "summary": "Упрощена инструкция по сравнению двух периодов и передаче сумм в копейках.",
     "routingSummary": "Compare Russian GIS housing bills and meter readings in the citizen cabinet using delegated Gosuslugi sign-in."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.40.13",
     "entrypoint": {
       "path": "scripts/cabinet.mjs",

@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "originalSha256": "30158c382a9be23064e2954224aac49c9682039eeb937799c6ceb69c5277318a",
+  "originalSha256": "9e2f4929beac714e0b3999c09a6e8580940229e843756cb79e1817fb144f554e",
   "sections": [
     {
       "file": "part-01.md",
-      "bytes": 4409,
-      "sha256": "d7d0ff1d36599e28e1b2c5c581627717233ea0e9778c57cd936e109d9a7eb957",
+      "bytes": 3747,
+      "sha256": "4babdc2ff15605ea36cb33fd023faf4cb95406f1cc22b9c95e30d937f30ec07a",
       "relocatedLinks": [
         {
           "from": "../../docs/agent-skill-connections.md#email-device-storage",
@@ -16,8 +16,8 @@
     },
     {
       "file": "part-02.md",
-      "bytes": 14797,
-      "sha256": "9467196004da5fa564d6fc2e1cfa5d876795a4853af4c0ab25af458e6bb52848",
+      "bytes": 14448,
+      "sha256": "fe0c3cb286dbea8181d0d491facaa2fdd82d8e7e685dc70545ba4de7e34897c4",
       "relocatedLinks": [],
       "sourceSuffix": "\n"
     },

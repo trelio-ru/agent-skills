@@ -12,8 +12,6 @@ Minimum в подписанном release запускает штатное об
 контейнер проверяется полностью, original не перекодируется и выдаётся как `.m4a`.
 Если активен старый image worker, `observation_mode_mismatch` требует обычного
 `close`, затем нового `navigate`, без disconnect или сброса snapshot.
-Готовность каждой платформы устанавливается её native test и живым smoke,
-а не подстановкой имени ОС в тесте.
 
 Основные операции: `doctor`, `setup`, `show-login`, `status`, `wait`, `ready`, `screenshot`,
 `read-text`, `read-listing`, `download-attachment`, `download-audio`, `upload-files`, `submit-search`, `search-ready`, `navigate`, `click`, `scroll`, `type-text`, `key`, `close`, `disconnect`.

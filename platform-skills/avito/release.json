@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "avito",
-    "version": "1.6.0",
-    "summary": "Чтение объявления о квартире по точной ссылке",
+    "version": "1.6.1",
+    "summary": "Руководство по входу и поиску отделено от проверок выпуска.",
     "routingSummary": "Find Avito listings, read a specific apartment listing, chat with sellers, and send or receive files and voice messages in the managed browser."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.6.0",
+    "version": "1.6.1",
     "minimumHostVersion": "3.35.11",
     "entrypoint": {
       "path": "trelio-avito.mjs",

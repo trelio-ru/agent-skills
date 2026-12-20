@@ -79,54 +79,14 @@ auth DOM или сырые session/network данные в чате, логах,
 веб-почты и SSO. Вход и сессия остаются на устройстве пользователя. Полный контракт
 переключения, чтения и ручного управления – в [части 08](scripts/instruction-guides/part-08.md).
 
-## Личные аккаунты
+## Разделы руководства
 
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Ящики и компании
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Инструмент
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-01.md)
-
-## Безопасный порядок работы
-
-Полный обязательный раздел: [подготовка](scripts/instruction-guides/part-02.md)
-и [сценарии работы](scripts/instruction-guides/part-03.md)
-
-## Ошибки отправки и вложенные письма
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-03.md)
-
-## Согласование отправки
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-03.md)
-
-## Ответ в цепочке
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-04.md)
-
-## Описание ящика
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-04.md)
-
-## Подпись ящика
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-04.md)
-
-## Выбор папки
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-04.md)
-
-## Ограничения
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-05.md)
-
-## Пассивная проверка новых писем
-
-Полный обязательный раздел: [инструкция](scripts/instruction-guides/part-06.md)
+- [Аккаунты, ящики, компании и инструмент](scripts/instruction-guides/part-01.md)
+- [Безопасный порядок работы](scripts/instruction-guides/part-02.md)
+- [Сценарии, согласование отправки, ошибки и вложенные письма](scripts/instruction-guides/part-03.md)
+- [Ответ в цепочке, описание и подпись ящика, выбор папки](scripts/instruction-guides/part-04.md)
+- [Ограничения](scripts/instruction-guides/part-05.md)
+- [Пассивная проверка новых писем](scripts/instruction-guides/part-06.md)
 
 ## Приватное подтверждение браузерного входа по почте
 

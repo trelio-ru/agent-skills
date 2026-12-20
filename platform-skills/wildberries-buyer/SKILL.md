@@ -16,9 +16,9 @@ metadata:
 
 Открой https://www.wildberries.ru/ командой open. Для точной ссылки сервиса используй navigate и parameters.skillInput={"url":"…"} на www.wildberries.ru, wildberries.ru. При preparing выполни wait. Читай read-text, продолжай с --offset из nextOffset и --controlOffset из nextControlsOffset. Для динамических элементов и проверки результата используй screenshot. При scanLimited укажи границы просмотра.
 
-Для click, follow-link, download-attachment и scroll используй свежие --frameId, --x и --y, для прокрутки ещё --deltaY. Проверь фокус, передай ввод через type-text --frameId ID и parameters.browserText. Для клавиш используй key --frameId ID --key Tab. Для списка select-option добавь --optionIndex и --optionLabel по текущему наблюдению. Поиск отправляй через submit-search --frameId ID (Enter) или с координатами. Подтверди search-ready --frameId ID только после проверки выдачи или явного пустого ответа. При блокировке не делай вывод об отсутствии записей.
+Для click, follow-link, download-attachment и scroll нужны свежие --frameId, --x и --y, для scroll ещё --deltaY. Проверь фокус. Вводи через type-text --frameId ID и parameters.browserText, клавиши – key --frameId ID --key Tab. В select-option передавай наблюдаемые --optionIndex и --optionLabel. Поиск – submit-search --frameId ID (Enter) или с координатами. Подтверждай search-ready --frameId ID только увидев выдачу или явный пустой ответ.
 
-При разрешённом входе используй setup, для возврата к окну show-login. Пользователь вводит данные и коды сам, пока он работает проверяй status или wait. По сигналу пользователя вызови ready. После saved_unverified проверь страницу в восстановленном сеансе. Не запрашивай в чате данные входа, не копируй cookies или профиль. После работы закрой свой сеанс через close. Не вызывай disconnect без просьбы отключить аккаунт.
+Для разрешённого входа используй setup, для возврата к окну – show-login. Данные и коды вводит пользователь. Наблюдай через status или wait, по его сигналу вызови ready. При saved_unverified проверь восстановленный сеанс. Не проси данные входа в чате, не копируй cookies или профиль. Заверши свой сеанс через close. Для disconnect нужна просьба отключить аккаунт.
 
 Визуальный режим обязателен и при сбое доступа. Работай только с отрисованным текстом, видимыми элементами и снимками в том же браузере навыка. Не обращайся к API и HTTP напрямую, не используй сторонний браузер, веб-поиск, HTML, DOM, AX, CDP или скрипты страницы. При изменении вёрстки или stale_frame заново прочитай экран, найди нужный элемент по смыслу и проверь результат на этой же странице. HTTP-ошибка или проверка доступа не подтверждают пустой список.
 
@@ -30,10 +30,10 @@ metadata:
 
 ## Как проверить расчёт
 
-Для расчёта по предоставленным данным без входа используй analyze --local-guest. Команда analyze принимает объект через parameters.skillInput. Хост сам добавляет флаг stdin. Расчёт работает локально без открытия сайта. Передавай только необходимые данные и локальные метки. Сохрани соответствие с источниками для ответа. Денежные поля передавай целыми копейками, в ответе переведи в рубли. Даты задавай как YYYY-MM-DD. При неполных данных укажи, какую часть удалось проверить. Пример структуры на вымышленных данных
+Для локального расчёта без входа вызови analyze --local-guest с объектом в parameters.skillInput. Флаг stdin добавит хост. Передавай минимум данных под локальными метками. Сохрани связь с источниками. Суммы вводи в целых копейках, выводи в рублях. Формат дат YYYY-MM-DD. Укажи границы неполной проверки. Пример на вымышленных данных
 
 ```json
-{"model":"J","color":"black","by":"2026-05-08","orders":[{"id":"1","model":"J","size":"M","status":"returned"},{"id":"2","model":"J","size":"S","status":"kept"}],"offers":[{"model":"J","size":"M","color":"black","id":"lot0","delivery":"2026-05-07","price":400000,"available":true},{"model":"J","size":"S","color":"black","id":"lot1","delivery":"2026-05-07","price":400000,"available":true},{"model":"J","size":"S","color":"black","id":"lot2","delivery":"2026-05-09","price":400000,"available":true}]}
+{"model":"J","color":"black","by":"2026-05-08","orders":[{"id":"1","model":"J","size":"M","status":"returned"},{"id":"2","model":"J","size":"S","status":"kept"}],"offers":[{"model":"J","size":"S","color":"black","id":"lot1","delivery":"2026-05-07","price":400000,"available":true}]}
 ```
 
 Для CAPTCHA вызови request_user_approval с action=captcha.solve и skillId=wildberries-buyer в этом навыке. Только после точного одобрения работай с тем же заданием в том же окне. После каждого шага проверь экран и исходный результат. Не обходи защиту. При ручном управлении дождись возврата управления.

@@ -16,9 +16,9 @@ metadata:
 
 Открой https://www.kinopoisk.ru/ командой open. Для точной ссылки сервиса используй navigate и parameters.skillInput={"url":"…"} на www.kinopoisk.ru, kinopoisk.ru, hd.kinopoisk.ru. При preparing выполни wait. Читай read-text, продолжай с --offset из nextOffset и --controlOffset из nextControlsOffset. Для динамических элементов и проверки результата используй screenshot. При scanLimited укажи границы просмотра.
 
-Для click, follow-link, download-attachment и scroll используй свежие --frameId, --x и --y, для прокрутки ещё --deltaY. Проверь фокус, передай ввод через type-text --frameId ID и parameters.browserText. Для клавиш используй key --frameId ID --key Tab. Для списка select-option добавь --optionIndex и --optionLabel по текущему наблюдению. Поиск отправляй через submit-search --frameId ID (Enter) или с координатами. Подтверди search-ready --frameId ID только после проверки выдачи или явного пустого ответа. При блокировке не делай вывод об отсутствии записей.
+Для click, follow-link, download-attachment и scroll нужны свежие --frameId, --x и --y, для scroll ещё --deltaY. Проверь фокус. Вводи через type-text --frameId ID и parameters.browserText, клавиши – key --frameId ID --key Tab. В select-option передавай наблюдаемые --optionIndex и --optionLabel. Поиск – submit-search --frameId ID (Enter) или с координатами. Подтверждай search-ready --frameId ID только увидев выдачу или явный пустой ответ.
 
-При разрешённом входе используй setup, для возврата к окну show-login. Пользователь вводит данные и коды сам, пока он работает проверяй status или wait. По сигналу пользователя вызови ready. После saved_unverified проверь страницу в восстановленном сеансе. Не запрашивай в чате данные входа, не копируй cookies или профиль. После работы закрой свой сеанс через close. Не вызывай disconnect без просьбы отключить аккаунт.
+Для разрешённого входа используй setup, для возврата к окну – show-login. Данные и коды вводит пользователь. Наблюдай через status или wait, по его сигналу вызови ready. При saved_unverified проверь восстановленный сеанс. Не проси данные входа в чате, не копируй cookies или профиль. Заверши свой сеанс через close. Для disconnect нужна просьба отключить аккаунт.
 
 Визуальный режим обязателен и при сбое доступа. Работай только с отрисованным текстом, видимыми элементами и снимками в том же браузере навыка. Не обращайся к API и HTTP напрямую, не используй сторонний браузер, веб-поиск, HTML, DOM, AX, CDP или скрипты страницы. При изменении вёрстки или stale_frame заново прочитай экран, найди нужный элемент по смыслу и проверь результат на этой же странице. HTTP-ошибка или проверка доступа не подтверждают пустой список.
 
@@ -30,10 +30,10 @@ metadata:
 
 ## Как проверить расчёт
 
-Для расчёта по предоставленным данным без входа используй analyze --local-guest. Команда analyze принимает объект через parameters.skillInput. Хост сам добавляет флаг stdin. Расчёт работает локально без открытия сайта. Передавай только необходимые данные и локальные метки. Сохрани соответствие с источниками для ответа. Даты задавай как YYYY-MM-DD. При неполных данных укажи, какую часть удалось проверить. Пример структуры на вымышленных данных
+Для локального расчёта без входа вызови analyze --local-guest с объектом в parameters.skillInput. Флаг stdin добавит хост. Передавай минимум данных под локальными метками. Сохрани связь с источниками. Формат дат YYYY-MM-DD. Укажи границы неполной проверки. Пример на вымышленных данных
 
 ```json
-{"viewers":2,"maxMinutes":120,"count":3,"films":[{"id":"film0","minutes":115,"seen":[false,false],"included":true,"score":[6,9]},{"id":"film1","minutes":115,"seen":[false,false],"included":true,"score":[8,8]},{"id":"film2","minutes":115,"seen":[false,false],"included":true,"score":[7,9]},{"id":"film3","minutes":115,"seen":[false,true],"included":true,"score":[10,10]},{"id":"film4","minutes":115,"seen":[false,false],"included":null,"score":[9,9]}]}
+{"viewers":2,"maxMinutes":120,"count":1,"films":[{"id":"film0","minutes":115,"seen":[false,false],"included":true,"score":[6,9]},{"id":"film3","minutes":115,"seen":[false,true],"included":true,"score":[10,10]},{"id":"film4","minutes":115,"seen":[false,false],"included":null,"score":[9,9]}]}
 ```
 
 Для CAPTCHA вызови request_user_approval с action=captcha.solve и skillId=kinopoisk в этом навыке. Только после точного одобрения работай с тем же заданием в том же окне. После каждого шага проверь экран и исходный результат. Не обходи защиту. При ручном управлении дождись возврата управления.

@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "email-imap-smtp",
-    "version": "2.11.0",
-    "summary": "Форма проверяет вход по IMAP и SMTP до сохранения и подсказывает, как исправить ошибку подключения.",
+    "version": "2.11.1",
+    "summary": "Объединены указатели на сценарии работы с почтой и убраны повторы о подключении.",
     "routingSummary": "Read and send email over IMAP/SMTP, inspect attachments locally, and use an optional protected webmail session when the protocol connection is unavailable."
   },
   "connection": null,
   "runtime": {
-    "version": "2.13.0",
+    "version": "2.13.1",
     "minimumHostVersion": "3.38.2",
     "entrypoint": {
       "path": "trelio-email.py",

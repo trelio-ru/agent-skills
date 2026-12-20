@@ -41,9 +41,8 @@ Workspace, файлы или историю. Закрытые данные тр�
 или чужие беседы для восстановления контекста. Если открылась чужая беседа,
 создай свою через UI, не читая её содержимое.
 
-On failure use Fippo's general skill recovery: choose an available compatible
-skill without asking only for a provider choice. Preserve explicit service choice,
-authorized recipients and unknown-send fences; name the actual service used.
+Follow Fippo fallback rules. Respect service choice and recipients. Never switch
+or retry an uncertain send. Name the service used.
 
 ## Отправка и интервал
 

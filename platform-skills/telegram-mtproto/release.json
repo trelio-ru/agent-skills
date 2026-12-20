@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.21.3",
-    "summary": "Навык задаёт порядок выбора Telegram и перехода к веб-версии при подтверждённой недоступности операции.",
+    "version": "2.21.4",
+    "summary": "Сокращено оглавление и убраны повторы. Уточнён выбор основного способа работы с Telegram.",
     "routingSummary": "Primary Telegram transport. Read, search, send, and manage Telegram messages, files, and chats, create and configure broadcast channels.",
     "catalogRouting": {
       "integrationRouting": {
@@ -36,7 +36,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.22.3",
+    "version": "2.22.4",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",

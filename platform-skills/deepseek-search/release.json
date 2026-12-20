@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "deepseek-search",
-    "version": "1.2.2",
-    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
+    "version": "1.2.3",
+    "summary": "Сокращены общие правила восстановления поиска. Сохранены выбор сервиса и запрет повтора при неясном результате.",
     "routingSummary": "Find and verify public information with DeepSeek Search, with follow-up questions in the same conversation."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.2.2",
+    "version": "1.2.3",
     "minimumHostVersion": "3.36.7",
     "entrypoint": {
       "path": "trelio-deepseek-search.mjs",

@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "kinopoisk",
-    "version": "1.0.1",
-    "summary": "Подберите кино на вечер по истории, оценкам и спискам одного или двух зрителей. Проверьте хронометраж и доплату.",
+    "version": "1.0.2",
+    "summary": "Сокращены инструкция по работе в браузере и пример локального расчёта. Формат данных сохранён.",
     "routingSummary": "Recommend Kinopoisk films using viewing history, shared preferences, runtime and subscription availability."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.1",
+    "version": "1.0.2",
     "minimumHostVersion": "3.40.13",
     "entrypoint": {
       "path": "trelio-kinopoisk.mjs",
