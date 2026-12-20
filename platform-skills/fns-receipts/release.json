@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "fns-receipts",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "summary": "Сравните покупки по чекам ФНС. Узнайте, сколько вы потратили из-за роста цен, а сколько из-за изменения количества и состава корзины.",
     "routingSummary": "Compare Russian FNS receipt baskets, normalize pack sizes and separate price, volume and assortment effects."
   },
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.40.13",
     "entrypoint": {
       "path": "trelio-fns-receipts.mjs",
@@ -52,6 +52,11 @@
       {
         "source": "trelio-browser-text-input.json",
         "path": "trelio-browser-text-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-visual-guest-profile.json",
+        "path": "trelio-visual-guest-profile.json",
         "mode": 420
       }
     ]

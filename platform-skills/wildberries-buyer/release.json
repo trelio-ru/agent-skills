@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "wildberries-buyer",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "summary": "Найдите прошлую покупку, подберите тот же размер и сравните цены и сроки доставки в ваш пункт выдачи.",
     "routingSummary": "Compare Wildberries products, kept order variants, conditional prices and pickup dates for buyers."
   },
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.40.13",
     "entrypoint": {
       "path": "trelio-wildberries-buyer.mjs",

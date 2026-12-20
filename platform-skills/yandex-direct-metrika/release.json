@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "yandex-direct-metrika",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "summary": "Сопоставьте расходы по поисковым запросам с целями, заявками и оплатами. Оцените выручку и стоимость оплаченного заказа.",
     "routingSummary": "Match Yandex Direct search query spend and Metrika goals to confirmed CRM leads, paid orders and revenue."
   },
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.40.13",
     "entrypoint": {
       "path": "trelio-yandex-direct-metrika.mjs",
@@ -52,6 +52,11 @@
       {
         "source": "trelio-browser-text-input.json",
         "path": "trelio-browser-text-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-visual-guest-profile.json",
+        "path": "trelio-visual-guest-profile.json",
         "mode": 420
       }
     ]

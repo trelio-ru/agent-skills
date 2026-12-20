@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { analyze } from './analysis.mjs';
 
 const SKILL_ID = '2gis';
-const RUNTIME_VERSION = '1.0.0';
+const RUNTIME_VERSION = '1.0.1';
 // The native select-option API needs a host that verifies the visible label.
 // Older hosts can display those controls but cannot verify the selected label.
 const MINIMUM_HOST_VERSION = '3.40.13';

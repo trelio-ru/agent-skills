@@ -96,9 +96,17 @@ async function fixture(t, { without = '' } = {}) {
 }
 
 test('package, discovery, catalog and local observations', async (t) => {
-  const { built, pkg, cli, calls, personal, execute } = await fixture(t);
+  const { built, pkg, cli, calls, guest, personal, execute } = await fixture(t);
+  // The host checks the signed bytes before it dispatches a command.
+  // Parsing and comparing objects would miss extra indentation inside
+  // either marker, which disables guest selection or private text input.
+  for (const name of ['trelio-visual-guest-profile.json', 'trelio-browser-text-input.json']) {
+    const marker = pkg.files.find((file) => file.path === name);
+    assert.equal(Buffer.from(marker.contentBase64, 'base64').toString().trim(), '{"schemaVersion":1}');
+  }
+  assert.deepEqual(await execute(['analyze', '--input-stdin'], guest, sample), analyze(sample));
   assert.deepEqual(buildRuntimePackage(root).packageBytes, built.packageBytes);
-  assert.deepEqual(pkg.skill, { id: 'apple-photos', runtimeVersion: '1.0.0' });
+  assert.deepEqual(pkg.skill, { id: 'apple-photos', runtimeVersion: '1.0.1' });
   const metadata = readAgentSkillSourceMetadata(
     await readFile(path.join(root, 'SKILL.md'), 'utf8'),
     pkg.skill.id,
@@ -120,6 +128,9 @@ test('package, discovery, catalog and local observations', async (t) => {
 
 test('service boundary, private input and ambiguous writes', async (t) => {
   const { run, calls, replies, execute, guest, personal } = await fixture(t);
+  // A local calculation may use the guest selector. Opening the
+  // personal cabinet still requires its own selected account.
+  await assert.rejects(run(['open'], undefined, guest), /PERSONAL_ACCOUNT_REQUIRED/);
   await assert.rejects(run(['setup']));
   await run(['open'], undefined, personal);
   assert.equal(calls[0].args.url, 'https://www.icloud.com/photos/');

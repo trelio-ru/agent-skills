@@ -2096,7 +2096,13 @@ offline envelope fixture не заменяет live проверку personal la
 [wildberries-buyer](platform-skills/wildberries-buyer/SKILL.md), [2gis](platform-skills/2gis/SKILL.md), [apple-photos](platform-skills/apple-photos/SKILL.md), [yandex-go](platform-skills/yandex-go/SKILL.md), [cdek](platform-skills/cdek/SKILL.md), [fns-receipts](platform-skills/fns-receipts/SKILL.md), [kinopoisk](platform-skills/kinopoisk/SKILL.md), [kontur-diadoc](platform-skills/kontur-diadoc/SKILL.md), [yandex-direct-metrika](platform-skills/yandex-direct-metrika/SKILL.md)
 используют визуальный браузер и локальную команду `analyze`. Проверяй
 упакованный ввод, повторное чтение после смены вёрстки и спорные строки
-на обезличенных примерах. В живой проверке различай доступ к сайту,
+на обезличенных примерах. Хост сравнивает содержимое подписанных файлов
+`trelio-visual-guest-profile.json` и `trelio-browser-text-input.json` с
+`{"schemaVersion":1}` после trim. Сохраняй компактную запись и проверяй её
+внутри пакета. Во всех девяти навыках `analyze --local-guest` принимает
+данные без входа. Гостевой браузер доступен только для Wildberries,
+2ГИС, СДЭК и Кинопоиска. Остальные требуют личный аккаунт для браузера.
+В живой проверке различай доступ к сайту,
 вход и доступ к нужным данным. Не включай реальные документы в тесты.
 
 [ГИС ЖКХ](platform-skills/gis-zhkh/SKILL.md) делегирует ЕСИА клиенту

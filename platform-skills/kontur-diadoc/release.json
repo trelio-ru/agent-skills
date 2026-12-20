@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "kontur-diadoc",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "summary": "Найдите документы в Диадоке, скачайте оригиналы и проверьте, по каким платежам ещё нет закрывающих документов.",
     "routingSummary": "Find and download Kontur Diadoc originals and reconcile closing documents with payments and advances."
   },
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.40.13",
     "entrypoint": {
       "path": "trelio-kontur-diadoc.mjs",
@@ -52,6 +52,11 @@
       {
         "source": "trelio-browser-text-input.json",
         "path": "trelio-browser-text-input.json",
+        "mode": 420
+      },
+      {
+        "source": "trelio-visual-guest-profile.json",
+        "path": "trelio-visual-guest-profile.json",
         "mode": 420
       }
     ]

@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "cdek",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "summary": "Сравните доставку до двери и пункта выдачи к нужной дате, подготовьте накладную и проверьте движение посылки.",
     "routingSummary": "Compare CDEK shipping quotes, find pickup points, draft waybills and track shipments."
   },
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.0.1",
     "minimumHostVersion": "3.40.13",
     "entrypoint": {
       "path": "trelio-cdek.mjs",
