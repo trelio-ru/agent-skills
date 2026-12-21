@@ -347,6 +347,34 @@ test('saved TOTP waits through the empty post-submit T-ID document without repla
   ]);
 });
 
+test('delegated T-ID waits for a usable quick PIN link and a delayed callback without replay', async () => {
+  const phases = [], clicks = [];
+  const authorizer = new TIdAuthorizer({}, {
+    permit: async () => {}, onPhase: async phase => phases.push(phase),
+  });
+  let observations = 0;
+  authorizer.call = async (command, packet) => {
+    if (command === 'auth-state') return { atAuth: true, returned: observations === 3 };
+    if (command === 'complete') return { returned: true };
+    assert.equal(command, 'auth-operation');
+    if (packet.operation === 'click') {
+      assert.equal(observations, 2);
+      assert.equal(packet.query.role, 'link');
+      clicks.push(packet.expectedLabel);
+      return {};
+    }
+    assert.equal(packet.operation, 'observe');
+    observations++;
+    const queries = Object.fromEntries(Object.keys(packet.queries).map(key => [key, { count: 0 }]));
+    queries.code.count = 4;
+    queries.declinepinlink = { count: 1, fields: [{ disabled: observations === 1 }] };
+    return { text: 'Придумайте код. Для быстрого входа в личный кабинет. Работает только в том браузере', queries };
+  };
+  assert.equal(await authorizer.authenticate({}), true);
+  assert.deepEqual(clicks, ['Не сейчас']);
+  assert.deepEqual(phases, ['authenticating', 'authorized']);
+});
+
 test('T‑ID data-sharing consent is always left to the person in the bound page', async () => {
   const phases = [], operations = [], calls = [];
   const authorizer = new TIdAuthorizer({}, {

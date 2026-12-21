@@ -1,4 +1,4 @@
-import { challengeKind, requireThat, RuntimeError, segmentedTotpFields, totpCode } from './core.mjs';
+import { challengeKind, isQuickPinOffer, QuickPinTransition, requireThat, RuntimeError, segmentedTotpFields, totpCode, TRANSITION_GRACE_MS } from './core.mjs';
 import { requestLocal } from './transport.mjs';
 
 const css = (value) => ({ css: value, visible: true });
@@ -37,7 +37,6 @@ const declinePinLink = {
   name: { pattern: '^Не сейчас$', flags: 'i' },
   visible: true,
 };
-const TRANSITION_GRACE_MS = 15_000;
 
 // The authorizer knows only T‑ID authentication UI. It never opens or
 // interprets the relying party, and it deliberately leaves data-sharing
@@ -51,7 +50,7 @@ export class TIdAuthorizer {
     this.usernameSent = false;
     this.passwordSent = false;
     this.codeSent = false;
-    this.optionalPinSkipped = false;
+    this.quickPin = new QuickPinTransition();
     this.transitionDeadline = 0;
     this.completed = false;
   }
@@ -259,23 +258,19 @@ export class TIdAuthorizer {
 
         const challenge = challengeKind(current.text, hasCode);
         if (challenge === 'manual') {
-          // Match the narrow personal-cabinet rule: only the optional local
-          // quick-PIN enrollment can be declined automatically. Any concurrent
-          // device/security/payment warning keeps the whole screen manual.
-          const optionalPin =
-            /придумайте\s+код/i.test(current.text) &&
-            /для\s+быстрого\s+входа\s+в\s+личный\s+кабинет/i.test(current.text) &&
-            /работает\s+только\s+в\s+том\s+браузере/i.test(current.text) &&
-            challengeKind(current.text.replace(/придумайте\s+код|быстрого\s+входа/gi, ''), false) === 'none' &&
-            q.password.count === 0 &&
-            q.username.count === 0 &&
-            q.code.count === 4 &&
-            q.declinepinbutton.count + q.declinepinlink.count === 1;
-          if (optionalPin && !this.optionalPinSkipped) {
-            this.optionalPinSkipped = true;
+          // Keep the delegated page's existing four-field requirement for
+          // the click. The fields may mount late or vanish before the heading.
+          if (q.phone.count || hasPassword || q.username.count || !isQuickPinOffer(current.text))
+            return this.manual('security_challenge');
+          const buttonVisible = q.declinepinbutton.count === 1;
+          const decline = buttonVisible ? q.declinepinbutton : q.declinepinlink;
+          const canDecline = q.code.count === 4 && q.declinepinbutton.count + q.declinepinlink.count === 1 &&
+            decline.fields?.[0]?.disabled === false;
+          const reason = await this.quickPin.advance(canDecline, async () => {
             this.markTransition();
-            await this.click(q.declinepinbutton.count ? declinePinButton : declinePinLink, 'Не сейчас');
-          } else return this.manual('security_challenge');
+            await this.click(buttonVisible ? declinePinButton : declinePinLink, 'Не сейчас');
+          });
+          if (reason) return this.manual(reason);
         } else if (challenge === 'totp' || challenge === 'user_code') {
           if (this.codeSent) {
             if (this.transitionDeadline && Date.now() >= this.transitionDeadline)

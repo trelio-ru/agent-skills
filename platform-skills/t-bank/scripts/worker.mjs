@@ -16,6 +16,8 @@ const SAFE_AUTH_PHASE_REASONS = new Set([
   'provider_rejected_credentials',
   'consent_required',
   'security_challenge',
+  'quick_pin_unavailable',
+  'quick_pin_result_unresolved',
   'manual_code_required',
   'totp_not_configured',
   'totp_result_unresolved',
@@ -64,7 +66,11 @@ const state = () => ({ sessionId: config.leaseId, phase, expiresAt: config.expir
   ...(phaseReason ? { reason: phaseReason } : {}),
   requiredAction: ({ unlock_required: 'Подтвердите разблокировку в системном окне.', credentials_required: 'Переключитесь на локальную страницу Т-Банка и введите данные. Окно открыто в фоне.',
     code_required: 'Переключитесь на уже открытое окно Т‑Банка и подтвердите код. Вход продолжится автоматически.',
-    user_required: config.authorization
+    user_required: phaseReason === 'quick_pin_unavailable'
+      ? 'Предложение быстрого входа осталось открытым. Если доступно «Не сейчас», выберите его без установки кода, затем вызовите resume.'
+      : phaseReason === 'quick_pin_result_unresolved'
+      ? 'После «Не сейчас» переход не завершился. Проверьте то же окно без повторного нажатия и установки кода, затем вызовите resume.'
+      : config.authorization
       ? 'Продолжите код, проверку или выбор передаваемых данных в уже открытом окне T‑ID, затем вызовите resume.'
       : 'Продолжите ручную проверку в том же окне Т‑Банка, затем вызовите resume.',
     failed: 'Операция остановлена. Проверьте безопасный код ошибки, не повторяйте отправку автоматически.' })[phase] || null,
@@ -231,7 +237,7 @@ async function initialize() {
     await closePrompt();
     if (config.mode === 'configure') { await setPhase('configured'); return stop(); }
   }
-  portal = new Portal(owned.browser, permit, { onPhase: value => { void setPhase(value).catch(() => stop()); },
+  portal = new Portal(owned.browser, permit, { onPhase: (value, reason) => { void setPhase(value, reason).catch(() => stop()); },
     persist: storage => save(storage) });
   await setPhase('opening_portal');
   await portal.open(record.storage);

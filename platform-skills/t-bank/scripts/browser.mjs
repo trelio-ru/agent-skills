@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { authOrigin, bankPageUrl, challengeKind, childEnvironment, officialUrl, providerRequestAllowed, requireThat, RuntimeError, segmentedTotpFields, tIdNationalPhone, totpCode } from './core.mjs';
+import { authOrigin, bankPageUrl, challengeKind, childEnvironment, isQuickPinOffer, officialUrl, providerRequestAllowed, QuickPinTransition, requireThat, RuntimeError, segmentedTotpFields, tIdNationalPhone, totpCode } from './core.mjs';
 import { installLockedNpm, playwrightNpmFiles, playwrightVersion } from './dependency-mirror-npm.mjs';
 import { describeControl, needsAuthorization, protectedControl, validatedPagePacket, workingPageUrl } from './page-actions.mjs';
 import { isOwnedPage, newBackgroundContext } from './windows.mjs';
@@ -64,7 +64,7 @@ export class Portal {
     this.browser = browser; this.permit = permit; this.onPhase = onPhase; this.persist = persist;
     this.controls = new Map(); this.snapshotId = 0; this.loginSent = false; this.passwordSent = false; this.codesSent = new Set();
     this.usernameSent = false;
-    this.optionalPinSkipped = false;
+    this.quickPin = new QuickPinTransition();
     this.observedUrl = null;
     this.authenticated = false;
     this.handedOff = false;
@@ -247,28 +247,22 @@ export class Portal {
         }
       } else {
         if (current.challenge === 'manual') {
-          // The four drawn PIN cells do not establish how many inputs are in
-          // the DOM. Verify the bank's wording and both explicit choices
-          // without inspecting or touching the PIN input. Reclassify the rest
-          // as if a code input exists, so a concurrent OTP prompt cannot hide
-          // behind the optional offer or its choice of input markup.
-          const otherText = current.text.replace(/придумайте\s+код|для\s+быстрого\s+входа\s+в\s+личный\s+кабинет/gi, '');
-          const optionalPin = /придумайте\s+код/i.test(current.text) &&
-            /для\s+быстрого\s+входа\s+в\s+личный\s+кабинет/i.test(current.text) &&
-            /работает\s+только\s+в\s+том\s+браузере/i.test(current.text) &&
-            current.hasExplicitLogin === false && challengeKind(otherText, true) === 'none' &&
-            !/парол|(?:переда|соглас|разреш).{0,80}(?:доступ|данн)/i.test(otherText);
-          if (optionalPin && !this.optionalPinSkipped) {
-            const decline = this.page.getByRole('button', { name: 'Не сейчас', exact: true })
-              .or(this.page.getByRole('link', { name: 'Не сейчас', exact: true })).filter({ visible: true });
-            const install = this.page.getByRole('button', { name: 'Установить', exact: true }).filter({ visible: true });
-            if (await install.count() === 1 && await decline.count() === 1 && await decline.isEnabled()) {
-              await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');
-              this.optionalPinSkipped = true;
-              await decline.click(); await this.page.waitForTimeout(500); continue;
-            }
+          // A single masked input may draw all four PIN cells. Only explicit
+          // login fields disqualify this offer. Never read or fill its inputs.
+          if (current.hasExplicitLogin !== false || !isQuickPinOffer(current.text)) {
+            this.onPhase('user_required', 'security_challenge'); return false;
           }
-          this.onPhase('user_required'); return false;
+          const decline = this.page.getByRole('button', { name: 'Не сейчас', exact: true })
+            .or(this.page.getByRole('link', { name: 'Не сейчас', exact: true })).filter({ visible: true });
+          const install = this.page.getByRole('button', { name: 'Установить', exact: true }).filter({ visible: true });
+          const canDecline = !this.quickPin.sent && await install.count() === 1 &&
+            await decline.count() === 1 && await decline.isEnabled();
+          if (canDecline) {
+            await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');
+          }
+          const reason = await this.quickPin.advance(canDecline, () => decline.click());
+          if (reason) { this.onPhase('user_required', reason); return false; }
+          await this.page.waitForTimeout(500); continue;
         }
         if (current.challenge === 'totp' || current.challenge === 'user_code') {
           if (current.challenge === 'user_code' || !credentials.totp) {

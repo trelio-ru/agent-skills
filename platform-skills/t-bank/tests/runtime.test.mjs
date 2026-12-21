@@ -325,19 +325,50 @@ test('unrecognized six-cell layouts neither type TOTP nor consume the submission
   }
 });
 
-test('optional quick PIN is declined once; mandatory or mixed security prompts remain manual', async () => {
+// The same optional offer can span several browser frames on either side
+// of the click. A stale offer proves neither a new challenge nor readiness.
+for (const delayed of ['mount', 'enable', 'return']) test(`quick PIN waits for delayed ${delayed} without a second click`, async () => {
+  const { portal, state } = manualCodePortal({
+    text: 'Придумайте код\nДля быстрого входа в личный кабинет. Работает только в том браузере, где был установлен',
+    afterWait: value => {
+      assert.ok(value.waits < 8, 'the visible offer must not stall the session');
+      if (clicks && value.waits >= 3) {
+        value.url = 'https://www.tbank.ru/mybank/';
+        value.text = 'Счета и операции. Выйти';
+      }
+    },
+  });
+  let clicks = 0;
+  const decline = {
+    or() { return this; }, filter() { return this; },
+    count: async () => delayed === 'mount' && !state.waits ? 0 : 1,
+    isEnabled: async () => delayed !== 'enable' || state.waits > 0,
+    click: async () => { assert.equal(++clicks, 1); },
+  };
+  portal.page.getByRole = (_role, { name }) => name === 'Установить'
+    ? { filter() { return this; }, count: async () => 1 } : decline;
+  assert.equal(await portal.authenticate(synthetic), true);
+  assert.equal(clicks, 1);
+  assert.equal(state.saved, 1);
+  assert.deepEqual(state.phases, ['authenticating', 'ready']);
+});
+
+test('optional quick PIN is declined once; mandatory or mixed security prompts remain manual', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const offer = 'Придумайте код. Для быстрого входа в личный кабинет. Работает только в том браузере, где был установлен';
   for (const { suffix = '', choices = 1, install = 1, enabled = true, explicitLogin = false } of [
     {}, { suffix: '. Подтвердите новое устройство' }, { suffix: '. CAPTCHA' }, { suffix: '. Подтвердите платёж' },
     { suffix: '. Введите код из SMS' }, { suffix: '. Введите пароль' }, { suffix: '. Подтвердите вход' },
     { choices: 0 }, { choices: 2 }, { install: 0 }, { enabled: false }, { explicitLogin: true },
   ]) {
-    let clicks = 0; const phases = [];
-    const portal = new Portal({}, async () => {}, { onPhase: phase => phases.push(phase), persist: () => assert.fail('must not persist') });
+    let clicks = 0, waits = 0; const phases = [];
+    const portal = new Portal({}, async () => {}, { onPhase: (phase, reason) => phases.push({ phase, reason }), persist: () => assert.fail('must not persist') });
     const decline = { or() { return this; }, filter() { return this; }, count: async () => choices, isEnabled: async () => enabled,
       click: async () => { clicks++; throw new RuntimeError('synthetic_ambiguous_click'); } };
     portal.page = { url: () => 'https://id.tbank.ru/auth/step', getByRole: (_role, { name }) => name === 'Установить'
-      ? { filter() { return this; }, count: async () => install } : decline };
+      ? { filter() { return this; }, count: async () => install } : decline,
+      waitForTimeout: async ms => { now += ms; waits++; } };
     // Four visual cells can be driven by one generic masked input, which also
     // matches the broad password selector used by the regular login flow.
     portal.inspectAuth = async () => ({ text: offer + suffix, challenge: 'manual', hasExplicitLogin: explicitLogin,
@@ -347,8 +378,28 @@ test('optional quick PIN is declined once; mandatory or mixed security prompts r
       assert.equal(await portal.authenticate(synthetic), false, 'resume must not click twice after an ambiguous result');
       assert.equal(clicks, 1);
     } else { assert.equal(await portal.authenticate(synthetic), false); assert.equal(clicks, 0); }
-    assert.equal(phases.at(-1), 'user_required');
+    const security = Boolean(suffix || explicitLogin);
+    assert.deepEqual(phases.at(-1), { phase: 'user_required', reason: security ? 'security_challenge'
+      : clicks ? 'quick_pin_result_unresolved' : 'quick_pin_unavailable' });
+    assert.equal(waits, security ? 0 : 30);
   }
+});
+
+test('a security prompt supersedes a pending quick PIN without another click', async () => {
+  const { portal, state } = manualCodePortal({
+    text: 'Придумайте код. Для быстрого входа в личный кабинет. Работает только в том браузере',
+    afterWait: value => { value.text += ' Подтвердите платёж'; },
+  });
+  let clicks = 0;
+  portal.page.getByRole = () => ({
+    or() { return this; }, filter() { return this; }, count: async () => 1,
+    isEnabled: async () => true, click: async () => { clicks++; },
+  });
+  assert.equal(await portal.authenticate(synthetic), false);
+  assert.equal(clicks, 1);
+  assert.equal(state.waits, 1);
+  assert.equal(state.saved, 0);
+  assert.deepEqual(state.phases, ['authenticating', 'user_required']);
 });
 
 test('account shell without logout requires both exact links into the official account area', async () => {
@@ -592,7 +643,7 @@ test('start reuses the running exact lease; new calls cannot renew or use a prev
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
   assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.36.9');
-  assert.equal(release.release.version, '2.3.16');
+  assert.equal(release.release.version, '2.3.17');
 });
 test('client obtains its controller from the common host before any native or credential I/O', {
   skip: !['darwin', 'win32'].includes(process.platform),

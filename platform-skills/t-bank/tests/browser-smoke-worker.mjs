@@ -164,10 +164,23 @@ else{if(document.getElementById('otp').value!=='654321')throw Error('synthetic c
           ? `<div style="display:flex;gap:8px">${'<span style="width:40px;height:40px;background:#ddd"></span>'.repeat(4)}</div>
              <input type="password" maxlength="4" oninput="throw Error('PIN must not be entered')">`
           : '<input inputmode="numeric">'.repeat(4);
+        // The current bank button wraps its label. Simulate a delayed enable
+        // and leave the form visible after dispatch to catch a stale reread.
+        const decline = scenario === 'password-anonymous-button'
+          ? `<button disabled id="skip"><div><span><span>Не сейчас</span></span></div></button>
+             <script>
+               const skip = document.querySelector('#skip');
+               setTimeout(() => { skip.disabled = false; }, 1200);
+               skip.onclick = () => {
+                 skip.onclick = () => { throw Error('PIN skip repeated') };
+                 setTimeout(() => { location.href = '/auth/skip-quick-pin'; }, 1200);
+               };
+             </script>`
+          : '<a href="/auth/skip-quick-pin">Не сейчас</a>';
         await route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<h1>Придумайте код</h1>
           <p>Для быстрого входа в личный кабинет. Работает только в том браузере, где был установлен</p>
           ${pinFields}<p>Используйте только личные устройства</p>
-          <a href="/auth/skip-quick-pin">Не сейчас</a><button onclick="throw Error('PIN must not be installed')">Установить</button>` }); return;
+          ${decline}<button onclick="throw Error('PIN must not be installed')">Установить</button>` }); return;
       }
       if (url.pathname === '/auth/skip-quick-pin') {
         // A fresh client navigation is routed again by Playwright; following

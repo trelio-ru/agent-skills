@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "originalSha256": "7cc0e72e7430f24f8fa4dec8424dfcd4a5854e887da725e7397a447d59fd6d5b",
+  "originalSha256": "3eebda48157ce580494e5c6939cd41a918c7216f2d5842e3eed030bea70acb53",
   "sections": [
     {
       "file": "part-01.md",
@@ -11,8 +11,8 @@
     },
     {
       "file": "part-02.md",
-      "bytes": 7328,
-      "sha256": "96716fd1a35b8bb9bf79150f2d3d88336d8b1db06cd76f25e353b27bd9ee3cc0",
+      "bytes": 7373,
+      "sha256": "6667c8b153a0e838e608985c612b89ca4f38b1474a327cb1b56c835fe713edea",
       "relocatedLinks": [
         {
           "from": "references/payment-workflow-boundaries.md",

@@ -5,7 +5,7 @@ import os from 'node:os';
 
 export const LEASE_MS = 30 * 60 * 1000;
 export const SKILL = 't-bank';
-export const RUNTIME_VERSION = '1.3.16';
+export const RUNTIME_VERSION = '1.3.17';
 
 export async function prepareCallerController(env = process.env) {
   const url = String(env.TRELIO_BROWSER_SESSION_MODULE_URL || '');
@@ -261,6 +261,45 @@ export function challengeKind(text, hasCodeInput) {
   }
   if (/push|пуш|подтвердите.*(телефон|приложени)|биометри/i.test(text)) return 'manual';
   return 'none';
+}
+
+// Both sign-in paths observe the same T-ID page. Remove only the offer's
+// own words before checking for a second prompt, even if its OTP field has
+// not mounted yet. A PIN shown beside a security step is never optional here.
+export function isQuickPinOffer(text) {
+  const otherText = text.replace(/придумайте\s+код|для\s+быстрого\s+входа\s+в\s+личный\s+кабинет/gi, '');
+  return /придумайте\s+код/i.test(text) &&
+    /для\s+быстрого\s+входа\s+в\s+личный\s+кабинет/i.test(text) &&
+    /работает\s+только\s+в\s+том\s+браузере/i.test(text) &&
+    challengeKind(otherText, true) === 'none' &&
+    !/парол|(?:переда|соглас|разреш).{0,80}(?:доступ|данн)/i.test(otherText);
+}
+
+export const TRANSITION_GRACE_MS = 15_000;
+
+// The heading can precede the controls, and the same form can stay painted
+// while T-ID redirects. Only the outer auth loop may reobserve it: that loop
+// renews the native permit check and classifies every new challenge. Neither
+// interval extends the login deadline or the underlying session lease.
+export class QuickPinTransition {
+  sent = false;
+  deadline = 0;
+
+  async advance(canDecline, click) {
+    const now = Date.now();
+    if (this.sent) return now < this.deadline ? null : 'quick_pin_result_unresolved';
+    if (!canDecline) {
+      this.deadline ||= now + TRANSITION_GRACE_MS;
+      return now < this.deadline ? null : 'quick_pin_unavailable';
+    }
+
+    // A failed click can still have reached the bank. Keep this guard across
+    // resume and start a fresh redirect interval only on the first dispatch.
+    this.sent = true;
+    this.deadline = now + TRANSITION_GRACE_MS;
+    await click();
+    return null;
+  }
 }
 
 export async function privateStat(file, directory = false) {
