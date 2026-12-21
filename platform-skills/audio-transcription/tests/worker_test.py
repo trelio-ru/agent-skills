@@ -24,6 +24,37 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
+    def test_first_word_after_sentence_attaches_to_right_without_swallowing_answers(self):
+        def make(start, end, text):
+            start, end = start * 16, end * 16
+            return {"startSample": start, "endSample": end, "text": text,
+                    "words": [{"startSample": 0, "endSample": end - start, "text": text}]}
+
+        def voice(segment, speaker):
+            return {**segment, "speaker": speaker}
+
+        left = make(5000, 16160, "«Договорились.»")
+        right = make(16760, 20840, "прямо здесь.")
+        reply = make(21000, 21320, "Угу,")
+        activity = [voice(left, 1), voice(right, 1), voice(reply, 2)]
+        for prefix in ("Вот", "Тогда"):
+            word = make(16600, 16640, prefix)
+            segments = [left, word, right, reply]
+            turns = speaker_turns(segments, activity)
+            self.assertEqual([(t["speaker"], t["text"]) for t in turns],
+                             [(1, left["text"]), (1, prefix + " прямо здесь."), (2, "Угу,")])
+            self.assertEqual(turns[1]["startSample"], word["startSample"])
+            self.assertEqual(turns[1]["endSample"], right["endSample"])
+            self.assertEqual(word["text"], prefix)
+        word = make(16600, 16640, "Вот")
+        for middle, active in (
+            (make(16600, 16640, "Угу"), activity),
+            (word, activity + [voice(word, 1), voice(word, 2)]),
+            ({**word, "words": []}, activity),
+        ):
+            self.assertEqual([turn["speaker"] for turn in speaker_turns([left, middle, right, reply], active)],
+                             [1, None, 1, 2])
+
     def test_speakers_keep_raw_words_during_overlap_and_missing_alignment(self):
         segments = [{"startSample": 0, "endSample": 500, "text": "Есть 42 ответа.", "words": [
             worker.word_span("Есть", 20 / worker.RATE, 100 / worker.RATE),

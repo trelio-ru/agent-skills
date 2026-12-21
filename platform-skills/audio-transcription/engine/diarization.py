@@ -22,6 +22,9 @@ RATE = 16000
 EDGE_EVIDENCE_SAMPLES = RATE * 40 // 1000
 SPEAKER_COUNT = 8
 FAILED = "AUDIO_DIARIZATION_FAILED"
+SHORT_ANSWERS = frozenset(
+    "да нет ага угу неа ок окей ладно хорошо понятно конечно спасибо yes no yeah yep nope okay ok thanks".split()
+)
 
 
 def native_library(root, artifact, cancelled):
@@ -215,6 +218,7 @@ def speaker_turns(segments, activity):
         return None
 
     turns = []
+    unaligned = set()
     for segment in segments:
         if not segment["text"]:
             continue
@@ -226,6 +230,7 @@ def speaker_turns(segments, activity):
         def comparable(value):
             return "".join(value.split())
         if comparable(raw) != "".join(comparable(word["text"]) for word in words):
+            unaligned.add(len(turns))
             turns.append({"startSample": segment["startSample"], "endSample": segment["endSample"],
                           "speaker": None, "text": raw})
             continue
@@ -251,4 +256,34 @@ def speaker_turns(segments, activity):
         for turn in segment_turns:
             turn["text"] = turn["text"].strip()
         turns.extend(segment_turns)
-    return turns
+    # Первое слово следующего предложения иногда целиком попадает в
+    # паузу разметки. Восстанавливаем только итоговую размеченную реплику.
+    # Участки, где уже есть свидетельство другого голоса, не угадываем.
+    repaired = []
+    latest_end = 0
+    index = 0
+    while index < len(turns):
+        part = turns[index]
+        if (0 < index < len(turns) - 1 and part["speaker"] is None and index not in unaligned
+                and latest_end <= part["startSample"]):
+            left, right = turns[index - 1], turns[index + 1]
+            word = part["text"]
+            tail = left["text"].rstrip("»”’\"')]").rstrip()
+            if (left["speaker"] is not None and left["speaker"] == right["speaker"]
+                    and 0 < part["endSample"] - part["startSample"] <= RATE // 4
+                    and 0 <= right["startSample"] - part["endSample"] <= RATE // 5
+                    and right["startSample"] - left["endSample"] <= RATE * 3
+                    and tail.endswith((".", "!", "?", "…"))
+                    and word.isalpha() and word[:1].isupper() and word.casefold() not in SHORT_ANSWERS
+                    and right["text"][:1].islower()):
+                # Даже короткое наложение внутри самого слова является
+                # основанием оставить метку неопределённой.
+                first_overlaps = (bisect_right(endpoints, part["startSample"]) for endpoints in ends)
+                if not any(i < len(track) and track[i][0] < part["endSample"]
+                           for i, track in zip(first_overlaps, tracks)):
+                    part = dict(right, startSample=part["startSample"], text=word + " " + right["text"])
+                    index += 1
+        repaired.append(part)
+        latest_end = max(latest_end, part["endSample"])
+        index += 1
+    return repaired
