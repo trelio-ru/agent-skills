@@ -7,9 +7,6 @@ import {fileURLToPath} from 'node:url';
 import {artifacts, childEnvironment, ensureSetup, gigaamV4, installationPlan, modelDirectory, nemotron, performSetup, providerRoot, pythonPath, ready, startSetup, whisper} from './bootstrap.mjs';
 import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.mjs';
 
-// The catalog has its own patch history. This executable implements the
-// source-original protocol admitted by the common host/backend from 1.2.0;
-// aligning it down to the catalog version would disable genuine voice reads.
 export const RUNTIME_VERSION = '1.6.6';
 const busy = new Set(['queued', 'validating', 'loading', 'transcribing', 'diarizing']);
 // The suffix admits a local file to the worker. FFmpeg detects its container
@@ -258,7 +255,7 @@ export async function run(argv, {root = stateDirectory()} = {}) {
 }
 
 // Match the same physical entrypoint under a linked cache directory without
-// starting CLI or private source dispatch when this module is only imported.
+// starting the CLI when this module is only imported.
 const isDirectInvocation = () => {
   if (!process.argv[1]) return false;
   try {
@@ -270,13 +267,6 @@ if (isDirectInvocation()) {
   try {
     if (process.argv[2] === '__setup' && process.env.TRELIO_AUDIO_SETUP_ROOT) {
       await performSetup(process.argv[3], process.env.TRELIO_AUDIO_SETUP_ROOT, {model: process.argv[4]});
-    } else if(process.argv[2]==='source-original'||process.env.TRELIO_ASSISTANT_SOURCE_AUDIO!==undefined){
-      // A dedicated native source profile, not an ordinary CLI/setup alias.
-      // All paths/original bytes stay in the SAME bounded private pipe/job.
-      if(process.env.TRELIO_ASSISTANT_SOURCE_AUDIO!=='1'||process.argv.length!==3||process.argv[2]!=='source-original')
-        throw Error('AUDIO_SOURCE_INPUT_INVALID');
-      const {readSourceOriginalInput,processSourceOriginal}=await import('./source-original.mjs');
-      emit(await processSourceOriginal(await readSourceOriginalInput(process.stdin),{root:stateDirectory(),run}));
     } else emit(await run(process.argv.slice(2)));
   } catch (error) {
     emit({ok: false, errorCode: /^AUDIO_[A-Z_]+$/u.test(error.message) ? error.message : 'AUDIO_OPERATION_FAILED'});

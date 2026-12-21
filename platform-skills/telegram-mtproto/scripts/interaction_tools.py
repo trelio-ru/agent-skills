@@ -21,8 +21,7 @@ def add_parsers(commands, positive_id):
         p = commands.add_parser(name, help="Read exact Telegram capabilities or delete one own message")
         p.add_argument("--chat", required=True)
         if name == "profile-details":
-            # Keep opt-in personal fields on their own command. The signed
-            # assistant policy admits chat-info by prefix, including its options.
+            # Keep opt-in personal fields on their own command.
             p.add_argument("--field", action="append", choices=("phone", "birthday"), required=True)
         if name == "delete":
             def native_id(value):

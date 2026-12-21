@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "originalSha256": "80a7b073b2818d8a73744dae7bbeea88a95de1e24743af9132a807b6cd398bf6",
+  "originalSha256": "4eea3c6eeb887c2a315e207ab13f6b8fd326d45034169c63bb52f79a229cfdf7",
   "sections": [
     {
       "file": "part-01.md",
-      "bytes": 8683,
-      "sha256": "bbd52923328d60646fc9b0a64a65216022d527964fbb8d559cfc45aa2d6d3759",
+      "bytes": 8427,
+      "sha256": "f48086e14e7e801fbcaf0d98282d3d92530d934eab450df797efc047d256e521",
       "relocatedLinks": [],
       "sourceSuffix": "\n"
     },
@@ -43,8 +43,8 @@
     },
     {
       "file": "part-07.md",
-      "bytes": 12892,
-      "sha256": "cac32d31d790ca1f26b69b94a695ebb616be3f9dab1bdfe625b97563bdc865d1",
+      "bytes": 12637,
+      "sha256": "f823fb3b9c3a4e74afd1b769c24d733573b396b47bea2835aef33f4969032b2f",
       "relocatedLinks": []
     },
     {
@@ -56,8 +56,8 @@
     {
       "file": "part-09.md",
       "relocatedLinks": [],
-      "bytes": 16313,
-      "sha256": "f394a0dd96cffa2c8f4b4ac5cf03f12ad12755ac32d1ca8fce966d528a4f8b10"
+      "bytes": 16191,
+      "sha256": "6e4bd00b40f2795d311f4aa9e1785ccdf75a15d3aa1b3b6654a0914bdc10a691"
     },
     {
       "file": "part-10.md",
@@ -68,20 +68,20 @@
     {
       "file": "part-11.md",
       "relocatedLinks": [],
-      "bytes": 14511,
-      "sha256": "f3452853d5e9a82ea77e2278293fe4771396eecba48bb7abbf15dae726e2efbc"
+      "bytes": 14417,
+      "sha256": "bc336a672fde1773751aa40718b94af516f1fcf2c0d906590339f4d7274551f3"
     },
     {
       "file": "part-12.md",
       "relocatedLinks": [],
-      "bytes": 11320,
-      "sha256": "1b243bb5d1f3476c76a681373e4c9d4e80f286da48de7a46c2862b8b534e9dc6"
+      "bytes": 10964,
+      "sha256": "54f7b3f83316e0f9a16a3ac93ca0873206e3b9c421f09271af16ee8bb79f2111"
     },
     {
       "file": "part-13.md",
       "relocatedLinks": [],
-      "bytes": 11664,
-      "sha256": "d3f884a11d70eaf7b67aa1e59f726358a75c646d1e871720246235845931857c"
+      "bytes": 11534,
+      "sha256": "f657b6acb5dc75a3f4aac56bcd32fe869a717bdd76d47dcf59866f9d748cb891"
     }
   ]
 }

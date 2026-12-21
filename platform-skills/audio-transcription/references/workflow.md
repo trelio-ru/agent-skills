@@ -55,21 +55,6 @@ Nemotron такой отказ завершает подготовку. `unknown
 код. `resume` сверяет исходник и те же версии моделей, восстанавливает состояние
 голосов с начала записи и переиспользует готовые фрагменты ASR. Полный комплект
 файлов с разметкой доступен через `diarization.files` после `completed`.
-Защищённый `source-original` явно вызывает ASR без разметки и возвращает
-исходный TXT по своему контракту. `resume` старых заданий сохраняет их режим.
-
-## Работа цифрового ассистента в задаче
-
-`trelio-assistant-execution.json` v1 допускает exact prefixes `guides`, `doctor`,
-`ensure`, `setup`, `start`, `status`, `resume`, `cancel`. Host проверяет их до
-account/bootstrap и исполнения. Setup готовит закреплённую среду без входа,
-credentials или подтверждения от имени владельца. `cancel` требует прямой
-просьбы остановить job. Unknown start – только наблюдение.
-
-Task использует разрешённый локальный файл и пустую папку writable Run.
-`source-original`, `__setup` и process-only source marker остаются вне task
-policy. Native read-confirm, owner/source admission и one-start независимы.
-
 ## Модель и язык обычного файла
 
 `start --language <код|auto>` выбирает GigaAM-v4 RNN-T при `ru` (или без

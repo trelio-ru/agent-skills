@@ -81,11 +81,6 @@
         "mode": 420
       },
       {
-        "source": "trelio-assistant-execution.json",
-        "path": "trelio-assistant-execution.json",
-        "mode": 420
-      },
-      {
         "source": ".build/@js-temporal-polyfill.LICENSE",
         "path": ".build/@js-temporal-polyfill.LICENSE",
         "mode": 420

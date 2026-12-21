@@ -8,7 +8,7 @@ from dataclasses import replace
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from test_assistant_monitor import ACCOUNT, examine
+from test_monitor import ACCOUNT, examine
 from test_imap_protocol import ScriptedImap
 from test_message_reference import fetched
 from test_trelio_email import MODULE as M

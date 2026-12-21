@@ -131,10 +131,6 @@ test('the materialized get-document CLI projects exact metadata and corroborated
   const directory = await mkdtemp(join(tmpdir(), 'editor-document-fields-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const packaged = await materializeEditors(directory);
-  const policy = JSON.parse(await readFile(join(directory, 'trelio-assistant-execution.json'), 'utf8'));
-  for (const list of [policy.taskCommands, policy.readOnlyCommands]) {
-    assert.ok(list.some(entry => entry.length === 1 && entry[0] === command));
-  }
   const hostUrl = pathToFileURL(join(directory, 'host.mjs')).href;
   const features = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',
     'EMBEDDED_PICKER', 'DOCUMENT_REFERENCE', 'TEMPORARY_DOWNLOAD'];
@@ -1738,11 +1734,6 @@ test('Trash preflight reads the individual action for an exact ID among duplicat
   const directory = await mkdtemp(join(tmpdir(), 'editor-drive-delete-preflight-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const packaged = await materializeEditors(directory);
-  const policy = JSON.parse(await readFile(join(directory, 'trelio-assistant-execution.json'), 'utf8'));
-  for (const list of [policy.taskCommands, policy.readOnlyCommands]) {
-    assert.ok(list.some(entry => entry.length === 1 && entry[0] === preparation));
-    assert.ok(!list.some(entry => entry[0] === 'delete-file'));
-  }
   const protectedInput = JSON.parse(await readFile(join(directory, 'trelio-skill-input.json'), 'utf8'));
   assert.ok(protectedInput.commands.some(rule => rule.prefix[0] === preparation && rule.kind === 'json'));
   const commonFeatures = ['PRESENTATION', 'SEMANTIC_CONTROLS', 'FORM_CHECKS', 'ATTACHMENT_REDIRECT',

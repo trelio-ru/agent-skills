@@ -4100,7 +4100,6 @@ def build_parser() -> argparse.ArgumentParser:
     auth_profile.set_defaults(handler=command_authentication_browser)
     configure_parser = subparsers.add_parser("configure", help="Configure one account interactively")
     configure_parser.add_argument("--account", required=True)
-    # Doctor is admitted to assistant tasks by its signed positional prefix.
     # Keep the local settings write in the existing human setup command.
     configure_parser.add_argument("--repair-smtp", action="store_true",
                                   help="Verify and save one alternate secure port on the configured SMTP server without prompting")

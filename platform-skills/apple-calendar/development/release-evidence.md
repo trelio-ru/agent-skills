@@ -72,7 +72,7 @@ refuse before persistence. Both paths share the SAME durable encrypted writer,
 expiry checks and success completion. No provider write is added to discovery.
 
 This changes provider setup workflow inside the existing local-form/v1 API;
-there is no host ABI, command/assistant admission, tenant/account namespace,
+there is no host ABI, command admission, tenant/account namespace,
 credential transport, iCloud privilege, journal format or replay change. The
 same all-calendar grant remains visibly approved by the human's submit; existing
 bindings never expand automatically. Host minimum remains 3.31.0.

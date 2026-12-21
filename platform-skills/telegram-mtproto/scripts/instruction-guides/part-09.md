@@ -169,4 +169,3 @@ company/connection и exact составом; consume до RPC, SDK retries от
 TELEGRAM_ACTION_OUTCOME_UNKNOWN запрещает повтор создания/приглашения либо смену
 транспорта. Сначала проверь точный возвращённый createdChatId через chat-info/members;
 если native ID утрачен, сообщи неизвестный результат и не присваивай похожий чат.
-Новые команды не включены автоматически в signed task allowlist ассистента.

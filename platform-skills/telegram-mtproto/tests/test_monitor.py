@@ -18,7 +18,7 @@ from types import SimpleNamespace as NS
 from unittest import mock
 
 PATH = pathlib.Path(__file__).parents[1] / 'scripts' / 'trelio-telegram.py'
-SPEC = importlib.util.spec_from_file_location('telegram_assistant_monitor_runtime', PATH)
+SPEC = importlib.util.spec_from_file_location('telegram_monitor_runtime', PATH)
 M = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = M
 SPEC.loader.exec_module(M)
@@ -630,109 +630,11 @@ class ReferenceRead(unittest.TestCase):
     def read(self, args=None):
         return asyncio.run(M.command_message_read_async(args or self.args(), self.identity))
 
-    def audio_input(self, *, chunks=None, size=None):
-        root = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        if os.name == 'posix':
-            root.chmod(0o700)
-        body = b'OggS\x00SYNTHETIC PRIVATE ORIGINAL AUDIO'
-        self.native.message = ''
-        native = tl('Document', id=42, size=len(body) if size is None else size,
-                    attributes=[tl('DocumentAttributeAudio', voice=True)])
-        self.native.document, self.native.media = native, tl('MessageMediaDocument', document=native)
-        self.native.voice, self.native.file = native, NS(size=native.size, name=None)
-        values = [body] if chunks is None else chunks
-        outer = self
-        class Stream:
-            def __aiter__(self):
-                async def produce():
-                    for chunk in values:
-                        if isinstance(chunk, Exception):
-                            raise chunk
-                        yield chunk
-                return produce()
-            async def close(self):
-                outer.stream_closed = True
-        self.stream_closed = False
-        self.provider.iter_download = mock.Mock(side_effect=lambda *_a, **_k: Stream())
-        payload = {'schemaVersion': 1, 'requestId': '11111111-2222-4333-8444-555555555555',
-                   'directory': str(root), 'maxBytes': 20 * 1024 * 1024}
-        return root, body, payload
-
-    def read_with_audio(self, payload, args=None):
-        with mock.patch.dict(os.environ, {'TRELIO_ASSISTANT_SOURCE_MEDIA': '1'}), \
-             mock.patch.object(sys, 'stdin', NS(buffer=io.BytesIO(json.dumps(payload).encode()))):
-            return self.read(args)
-
-    def test_captionless_voice_original_keeps_exact_bytes_and_separate_unread_content_coverage(self):
-        root, body, payload = self.audio_input()
-        result = self.read_with_audio(payload)
-        self.assertEqual(result['message']['text'], '')
-        self.assertTrue(result['message']['hasMedia'])
-        self.assertEqual(result['message']['mediaType'], 'voice')
-        self.assertEqual((root / 'original.bin').read_bytes(), body)
-        self.assertEqual(result['originalAudio'], {'schemaVersion': 1, 'requestId': payload['requestId'],
-            'state': 'saved', 'sizeBytes': len(body), 'sha256': hashlib.sha256(body).hexdigest()})
-        self.assertFalse(result['coverage']['attachmentsContentRead'])
-        self.assertTrue(self.stream_closed)
-        self.assertEqual(self.provider.get_messages.await_count, 2)
-        self.provider.send_message.assert_not_awaited()
-        self.assertEqual(self.provider.calls, [], 'download may not transcribe, consume quota, ACK or register a view')
-        self.assertNotIn(str(root), json.dumps(result))
-        self.assertNotIn('SYNTHETIC PRIVATE ORIGINAL', json.dumps(result))
-
     def test_ordinary_voice_read_does_not_download_or_consume_transcription_quota(self):
-        root, _body, _payload = self.audio_input()
-        with mock.patch.dict(os.environ):
-            os.environ.pop('TRELIO_ASSISTANT_SOURCE_MEDIA', None)
-            result = self.read()
+        self.provider.iter_download = mock.Mock()
+        result = self.read()
         self.assertNotIn('originalAudio', result)
         self.provider.iter_download.assert_not_called()
-        self.assertFalse((root / 'original.bin').exists())
-
-    def test_audio_input_failure_precedes_native_client_and_never_chooses_a_cli_path(self):
-        root, _body, valid = self.audio_input()
-        for payload in [None, [], {**valid, 'schemaVersion': True}, {**valid, 'maxBytes': 1},
-                        {**valid, 'requestId': 'fake'}, {**valid, 'directory': '../relative'},
-                        {**valid, 'fileName': 'elsewhere'}, {**valid, 'directory': str(root / 'missing')}]:
-            with self.assertRaises(M.TelegramRuntimeError) as error:
-                self.read_with_audio(payload)
-            self.assertEqual(error.exception.code, 'TELEGRAM_REFERENCE_INPUT_INVALID')
-        self.client.assert_not_called()
-
-    def test_audio_download_bounds_short_overflow_and_failure_keep_truthful_unavailable_metadata(self):
-        for chunks in [[b'x'], [b'x' * 65537], [b'x' * 64], [RuntimeError('PRIVATE SDK DETAIL')]]:
-            root, _body, payload = self.audio_input(chunks=chunks)
-            result = self.read_with_audio(payload)
-            self.assertEqual(result['originalAudio']['state'], 'unavailable')
-            self.assertEqual(result['message']['mediaType'], 'voice')
-            self.assertTrue(self.stream_closed)
-            self.assertFalse((root / 'original.bin').exists())
-            self.assertNotIn('PRIVATE SDK DETAIL', json.dumps(result))
-
-    def test_oversized_original_does_not_start_stream_or_look_like_an_empty_message(self):
-        root, _body, payload = self.audio_input(size=20 * 1024 * 1024 + 1)
-        result = self.read_with_audio(payload)
-        self.assertEqual(result['originalAudio']['state'], 'too_large')
-        self.provider.iter_download.assert_not_called()
-        self.assertFalse((root / 'original.bin').exists())
-
-    def test_existing_file_is_not_overwritten_and_changed_revision_cannot_deliver_old_audio(self):
-        root, _body, payload = self.audio_input()
-        (root / 'original.bin').write_bytes(b'KEEP EXISTING')
-        result = self.read_with_audio(payload)
-        self.assertEqual(result['originalAudio']['state'], 'unavailable')
-        self.assertEqual((root / 'original.bin').read_bytes(), b'KEEP EXISTING')
-        self.provider.iter_download.assert_not_called()
-        (root / 'original.bin').unlink()
-        args = self.args()
-        before = self.native
-        replacement = message(text='CHANGED ORIGINAL')
-        self.provider.get_messages.side_effect = [before, replacement]
-        with self.assertRaises(M.TelegramRuntimeError) as error:
-            self.read_with_audio(payload, args)
-        self.assertEqual(error.exception.code, 'TELEGRAM_REFERENCE_CHANGED')
-        self.provider.send_message.assert_not_awaited()
-
     def test_expected_conversation_key_checks_scope_before_private_body_read(self):
         binding = asyncio.run(M.overview_binding(self.provider, self.identity, 'monitor/v1',
             M.monitor_account_scope(self.identity), version='monitor-checkpoint/v1'))
@@ -844,216 +746,6 @@ class ReferenceRead(unittest.TestCase):
         with mock.patch.object(M, 'identity_from_args', return_value=self.identity), \
              mock.patch.object(M, 'session_lock', return_value=mock.MagicMock()):
             self.assertEqual(M.run_async_command(args)['reference']['revision'], self.revision())
-
-    def history_args(self, before=None):
-        key = asyncio.run(M.reference_conversation_key(self.provider, self.identity, self.args()))
-        argv = ['read-reference', '--chat', '77', '--message-id', '1', '--expected-revision', self.revision(),
-                '--expected-conversation-key', key, '--history-page']
-        if before is not None:
-            argv.extend(['--history-before-id', str(before)])
-        return M.build_parser().parse_args(argv)
-
-    def native_history(self, produce):
-        # Only raw GetHistory and exact anchor lookups are supported here.
-        # An increment-views, ACK, reply lookup or download fails the test.
-        self.enterContext(mock.patch.dict(os.environ, {'TRELIO_ASSISTANT_SOURCE_HISTORY': '1'}))
-        self.enterContext(mock.patch.object(M, 'import_telethon_monitor_history',
-            return_value=(None, request('GetHistory'), None)))
-        async def dispatch(provider, call):
-            provider.calls.append(call)
-            self.assertEqual(type(call).__name__, 'GetHistory')
-            self.assertIs(call.peer, self.entity)
-            self.assertEqual((call.offset_date, call.limit, call.min_id, call.max_id, call.add_offset, call.hash),
-                             (None, 20, 0, 0, 0, 0))
-            return produce(call.offset_id)
-        self.enterContext(mock.patch.object(Provider, '__call__', dispatch))
-
-    def test_history_paginates_short_native_pages_until_empty_without_skipping_equal_text_or_newer_originals(self):
-        others = [message(i, text=str(i)) for i in range(2, 7)]
-        others[1].message = others[2].message = 'Одинаковый текст'
-        others[-1].from_id = None
-        others[-1].fwd_from = NS(from_name='PRIVATE_FORWARD')
-        others[-1].reply_to = NS(reply_to_msg_id=72, reply_to_peer_id=tl('PeerUser', user_id=99))
-        others[-1].get_reply_message = mock.AsyncMock(side_effect=AssertionError('No quote lookup'))
-        service = tl('MessageService', id=7, date=NOW, peer_id=tl('PeerUser', user_id=77), out=True,
-                     action=NS(private='PRIVATE_ACTION'))
-        self_user = tl('User', id=12345, is_self=True, first_name='Я', phone='PRIVATE_PHONE')
-        self.entity.access_hash = 'PRIVATE_HASH'
-        rows = [service, *reversed(others), self.native]
-        self.native_history(lambda offset: tl('MessagesSlice', messages=[row for row in rows
-            if offset == 0 or row.id < offset][:2], chats=[], users=[self.entity, self_user], count=999))
-        args = self.history_args()
-        pages = []
-        while True:
-            page = self.read(args)
-            pages.append(page)
-            self.assertEqual(page['reference'], {'id': 'message:77:1', 'revision': args.expected_revision,
-                                                'conversationKey': args.expected_conversation_key})
-            self.assertEqual(page['readState'], {'mode': 'history-only', 'marksRead': False,
-                                                'readReceiptsSent': False, 'viewsRegistered': False})
-            self.assertEqual(page['protocol'], 'telegram-conversation-history/v1')
-            if len(pages) == 1:
-                rows.insert(0, message(8, text='Появилось позднее'))
-            if page['nextBeforeId'] is None:
-                break
-            args.history_before_id = int(page['nextBeforeId'])
-        self.assertEqual([call.offset_id for call in self.provider.calls], [0, 6, 4, 2, 1])
-        messages = [row for page in pages for row in page['messages']]
-        self.assertEqual([row['text'] for row in messages],
-                         ['', '6', '5', 'Одинаковый текст', 'Одинаковый текст', '2', self.native.message])
-        self.assertEqual(pages[-1]['messages'], [])
-        self.assertTrue(messages[0]['service'])
-        self.assertTrue(messages[0]['outgoing'])
-        self.assertEqual(messages[0]['sender'], {'displayName': 'Я', 'username': None})
-        self.assertTrue(messages[1]['forwarded'])
-        self.assertEqual(messages[1]['sender'], {'displayName': 'Synthetic reader', 'username': None})
-        self.assertEqual(messages[1]['sentAt'], '2026-10-21T12:00:00Z')
-        self.assertNotIn('PRIVATE_', json.dumps(pages))
-        self.assertTrue(all(call == mock.call(self.entity, ids=1) for call in self.provider.get_messages.await_args_list))
-        others[-1].get_reply_message.assert_not_awaited()
-        self.provider.send_message.assert_not_awaited()
-
-    def test_history_utf8_budget_resumes_at_first_undelivered_row_and_keeps_sender_unknown(self):
-        body = '🎙' * 4000
-        rows = [message(i, text=body, sender=tl('PeerUser', user_id=99)) for i in range(6, 1, -1)]
-        self.native_history(lambda offset: tl('Messages', messages=[row for row in rows
-            if offset == 0 or row.id < offset], users=[], chats=[]))
-        args = self.history_args()
-        received = []
-        while True:
-            page = self.read(args)
-            line = json.dumps({'ok': True, **page}, ensure_ascii=False, separators=(',', ':')) + os.linesep
-            self.assertLessEqual(len(line.encode('utf8')), M.HISTORY_PAGE_BYTES)
-            received.extend(page['messages'])
-            if page['nextBeforeId'] is None:
-                break
-            args.history_before_id = int(page['nextBeforeId'])
-        self.assertGreater(len(self.provider.calls), 2)
-        self.assertEqual([row['text'] for row in received], [body] * 5)
-        self.assertTrue(all(row['sender'] is None for row in received))
-        rows[0].message = body * 8
-        with self.assertRaises(M.TelegramRuntimeError) as error:
-            self.read(self.history_args())
-        self.assertEqual(error.exception.code, 'TELEGRAM_REFERENCE_INCOMPLETE')
-
-    def test_history_fences_account_access_and_anchor_before_and_after_each_native_page(self):
-        args = self.history_args(70)
-        page = tl('Messages', messages=[message(3)], users=[self.entity], chats=[])
-        self.native_history(lambda _offset: page)
-        with mock.patch.object(self.provider, 'get_me', new=mock.AsyncMock(side_effect=[NS(id=12345), NS(id=99)])):
-            with self.assertRaises(M.TelegramRuntimeError) as caught:
-                self.read(args)
-            self.assertEqual(caught.exception.code, 'TELEGRAM_REFERENCE_SCOPE_CHANGED')
-        for current, code in [(message(text='Изменено'), 'TELEGRAM_REFERENCE_CHANGED'),
-                              (None, 'TELEGRAM_REFERENCE_UNAVAILABLE')]:
-            self.provider.get_messages.side_effect = [self.native, current]
-            with self.assertRaises(M.TelegramRuntimeError) as caught:
-                self.read(args)
-            self.assertEqual(caught.exception.code, code)
-        self.provider.calls.clear()
-        self.provider.get_messages.side_effect = [None]
-        with self.assertRaises(M.TelegramRuntimeError):
-            self.read(args)
-        self.assertEqual(self.provider.calls, [])
-        with mock.patch.object(self.provider, 'get_me', new=mock.AsyncMock(return_value=NS(id=99))):
-            with self.assertRaises(M.TelegramRuntimeError) as caught:
-                self.read(args)
-        self.assertEqual(caught.exception.code, 'TELEGRAM_REFERENCE_SCOPE_CHANGED')
-        self.assertEqual(self.provider.calls, [])
-
-    def test_history_rejects_nonadvancing_foreign_and_missing_native_vectors(self):
-        replies = [tl('MessagesNotModified', count=0), tl('Messages', users=[], chats=[]),
-                   *[tl('MessagesSlice', messages=rows, users=[], chats=[]) for rows in (
-                       [message(10)], [message(8), message(8)], [message(7), message(8)],
-                       [message(8), message(6, peer=tl('PeerUser', user_id=78))],
-                       [tl('MessageEmpty', id=7, peer_id=tl('PeerChat', chat_id=77))], [message(4)] * 21)]]
-        self.native_history(lambda _offset: replies.pop(0))
-        args = self.history_args(10)
-        while replies:
-            with self.assertRaises(M.TelegramRuntimeError) as caught:
-                self.read(args)
-            self.assertEqual(caught.exception.code, 'TELEGRAM_REFERENCE_INCOMPLETE')
-
-    def test_history_tombstone_only_page_advances_to_older_content(self):
-        tombstones = [tl('MessageEmpty', id=9), tl('MessageEmpty', id=7, peer_id=tl('PeerUser', user_id=77))]
-        self.native_history(lambda offset: tl('Messages', messages={
-            0: tombstones, 7: [message(6, text='Ранее'), tl('MessageEmpty', id=4)], 4: []
-        }[offset], chats=[], users=[]))
-        args = self.history_args()
-        first = self.read(args)
-        self.assertEqual((first['messages'], first['nextBeforeId']), ([], '7'))
-        args.history_before_id = 7
-        second = self.read(args)
-        self.assertEqual([row['text'] for row in second['messages']], ['Ранее'])
-        self.assertEqual(second['messages'][0]['sender'], {'displayName': 'Synthetic reader', 'username': None})
-        self.assertEqual(second['nextBeforeId'], '4')
-        args.history_before_id = 4
-        third = self.read(args)
-        self.assertEqual((third['messages'], third['nextBeforeId']), ([], None))
-
-    def test_history_requires_exact_incoming_scope_and_excludes_audio_before_native_io(self):
-        args = self.history_args()
-        # The published [read-reference] prefix also admits a plain task CLI.
-        # No raw flag (including a valid retained reference) grants that task
-        # the protected source-intake host's capability.
-        with mock.patch.dict(os.environ):
-            os.environ.pop('TRELIO_ASSISTANT_SOURCE_HISTORY', None)
-            with self.assertRaises(M.TelegramRuntimeError) as caught:
-                self.read(args)
-            self.assertEqual(caught.exception.code, 'TELEGRAM_REFERENCE_INPUT_INVALID')
-        self.enterContext(mock.patch.dict(os.environ, {'TRELIO_ASSISTANT_SOURCE_HISTORY': '1'}))
-        for fields in ({'expected_conversation_key': None}, {'history_page': False, 'history_before_id': 4},
-                       {'history_before_id': True}, {'history_before_id': 0}, {'history_before_id': 2**31}):
-            with self.assertRaises(M.TelegramRuntimeError) as caught:
-                self.read(NS(**{**vars(args), **fields}))
-            self.assertEqual(caught.exception.code, 'TELEGRAM_REFERENCE_INPUT_INVALID')
-        with mock.patch.dict(os.environ, {'TRELIO_ASSISTANT_SOURCE_MEDIA': '1'}), \
-             mock.patch.object(M, 'read_original_media_input', side_effect=AssertionError('Do not consume media input')):
-            with self.assertRaises(M.TelegramRuntimeError) as caught:
-                self.read(args)
-            self.assertEqual(caught.exception.code, 'TELEGRAM_REFERENCE_INPUT_INVALID')
-        self.client.assert_not_called()
-        self.native.out = True
-        with self.assertRaises(M.TelegramRuntimeError) as caught:
-            self.read(self.history_args())
-        self.assertEqual(caught.exception.code, 'TELEGRAM_REFERENCE_SCOPE_CHANGED')
-        self.assertEqual(self.provider.calls, [])
-
-    def test_actual_sdk_uncached_private_sender_uses_only_verified_native_user_and_scoped_history(self):
-        from telethon import functions, types, utils
-        self.utils = utils
-        self.enterContext(mock.patch.object(M, 'import_telethon_workflows', return_value=(None, None, utils, None, None)))
-        self.entity = types.User(id=77, first_name='Человек', username='native_user', access_hash=987654)
-        self.resolve.return_value = self.entity
-        self.native = types.Message(id=1, peer_id=types.PeerUser(77), out=False, date=NOW, message='Привет')
-        # No SDK _finish_init/cache, from_id intentionally absent as on a
-        # native incoming direct message. Names come from the exact user.
-        self.assertIsNone(self.native.sender)
-        self.assertIsNone(self.native.from_id)
-        self.assertEqual(self.read()['message']['sender'],
-                         {'id': 77, 'title': 'Человек', 'username': 'native_user'})
-        self.native.out = True
-        self.assertIsNone(self.read()['message']['sender'])
-        self.native.out = False
-        self.native.from_id = types.PeerUser(1001)
-        self.assertIsNone(self.read()['message']['sender'])
-        self.native.from_id = None
-        args = self.history_args()
-        self.enterContext(mock.patch.dict(os.environ, {'TRELIO_ASSISTANT_SOURCE_HISTORY': '1'}))
-        async def raw(provider, call):
-            provider.calls.append(call)
-            self.assertIs(type(call), functions.messages.GetHistoryRequest)
-            self.assertIs(call.peer, self.entity)
-            service = types.MessageService(id=2, peer_id=self.native.peer_id, out=False, date=NOW,
-                                           action=types.MessageActionPinMessage())
-            return types.messages.Messages(messages=[service, self.native], users=[], chats=[], topics=[])
-        with mock.patch.object(Provider, '__call__', raw):
-            result = self.read(args)
-        self.assertEqual([row['sender'] for row in result['messages']],
-                         [{'displayName': 'Человек', 'username': 'native_user'}] * 2)
-        self.assertTrue(result['messages'][0]['service'])
-        self.assertEqual(result['nextBeforeId'], '1')
-        self.assertEqual(len(self.provider.calls), 1)
 
 class ReferenceAck(unittest.TestCase):
     """Native range/read-back composition; no real session or external writes."""
@@ -1431,8 +1123,6 @@ class ReferenceAck(unittest.TestCase):
         bootstrap.assert_not_called()
         args = M.build_parser().parse_args(argv[1:] + ['--covered-reference', '9:'+'a'*64])
         self.assertEqual(M.validate_reference_ack(args), {9:'a'*64})
-        policy = json.loads((PATH.parent/'trelio-assistant-execution.json').read_text())
-        self.assertNotIn('ack-reference', json.dumps(policy))
 
 class Attention(unittest.TestCase):
     def test_native_direct_mentions_and_exact_replies_without_text_inference(self):
@@ -1443,7 +1133,7 @@ class Attention(unittest.TestCase):
                 return await M.monitor_addressed_message(client, row, utils, kind='new', channel_peer=None)
             self.assertEqual((await project(message()))['attention'], 'direct')
             group = tl('PeerChat', chat_id=55)
-            self.assertEqual((await project(message(peer=group, text='@assistant copied name')))['attention'], 'none')
+            self.assertEqual((await project(message(peer=group, text='@example copied name')))['attention'], 'none')
             self.assertEqual((await project(message(peer=group, mentioned=True)))['attention'], 'mention')
             self.assertEqual((await project(message(peer=group, mentioned=True, out=True)))['attention'], 'none')
             client.get_messages.assert_not_awaited()
@@ -1453,7 +1143,7 @@ class Attention(unittest.TestCase):
             self.assertEqual((await project(reply))['attention'], 'reply')
             client.get_messages.assert_awaited_with(group, ids=1)
             # A reply to another participant, a deleted parent or a cross-peer
-            # quote cannot borrow the assistant's displayed name/identity.
+            # quote cannot borrow the account's displayed name/identity.
             client.get_messages.return_value = message(1, peer=group)
             self.assertEqual((await project(reply))['attention'], 'none')
             client.get_messages.return_value = None

@@ -1,73 +1,6 @@
 # Голосовые сообщения и результаты
 
-## Защищённый оригинал входящего голосового
-
-`source-original` доступен только fixed host profile с process-only
-`TRELIO_ASSISTANT_SOURCE_AUDIO=1`, без дополнительного argv. Обычный CLI не
-получает такой команды. Единственный <=8KiB private stdin содержит nonce,
-путь/размер/SHA-256 оригинала и fixed job directory в уже закрытой папке host.
-Нативные owner/source/intake/recipient права проверяет host/backend, а provider
-повторно проверяет целые локальные bytes, EOF, identity, права и отсутствие
-symlink/junction/hardlink. Windows использует read-only native attributes/ACL
-helper, а не несуществующее поле FileAttributes в Node Stats.
-Windows file ownership uses the actual caller's OS token: a new file may have
-its default-owner SID rather than TokenUser. That alternate owner is accepted
-only for a file inside a protected directory owned by TokenUser, with the SAME
-user/SYSTEM-only allowed audience on both parent and leaf. No blanket group or
-administrator exception, foreign owner, ACL repair or ownership change exists;
-directory ownership remains TokenUser-only. Native CI exercises genuine token-
-created files, full ASR and rejection after adding an unrelated allowed reader.
-Его отказ сохраняет только закрытую стадию IDENTITY/PATH/KIND/ACL/OWNER/AUDIENCE;
-пути, SID, ACL и native exception не выдаются. Стадия не разрешает repair/replay.
-
-Offline doctor не устанавливает зависимости/модель. Если среда не готова,
-provider вызывает тот же `ensure` и возвращает существующее host state `queued`
-до готовности. Host продолжает читать тот же intake; нет owner setup question
-или нового ABI. Failed/unknown подготовка сохраняет свой отказ/неопределённость.
-Atomic замена worker progress `job.json` во время его проверки даёт только
-`queued` без bytes и нового start; следующий read наблюдает ту же job. ACL/link
-отказ, original и terminal transcript сохраняют строгую проверку identity.
-Только после ready exclusive fsynced `.source-attempt.json` предшествует одному ordinary
-`start`. Повторное чтение делает только `status` той же job. До start эти же проверенные bytes один раз фиксируются
-в закрытой папке job: часовой таймер исходной local-file receipt не удалит input
-работающего decoder. Эта копия живёт вместе с той же job, не в новом хранилище.
-Потерянный start без job остаётся `unknown`, никогда не resume/restart. Исходный source SHA/size,
-модель и полные выходные файлы проверяются заново. Начатый v3 source-original
-наблюдается на прежней модели, даже пока v4 ещё не установлен. Для новой
-заявки на те же байты переиспользуется только результат текущей модели.
-Завершённый результат v3 сохраняется, а частичный или неизвестный старт
-по-прежнему блокирует новый декодер. Changed package/model/source
-не разрешает второй decoder либо смешивание текста.
-
-Receipt не содержит audio/transcript/path: только closed state и размер/hash
-завершённого TXT с точной моделью. Даже completed receipt оставляет
-`contentRead:false` — host самостоятельно читает и проверяет весь UTF-8 перед
-передачей текста модели. ASR остаётся машинной расшифровкой. Нет Telegram quota,
-облака, нового аккаунта, Task/Run/ACK или права публикации. Native CI отдельно
-прогоняет этот source protocol с настоящей официальной моделью на каждой OS;
-синтетические start/status tests не заменяют inference.
-
 ## Результат и ограничения
-
-### Повторное разрешённое чтение готового оригинала
-
-Новый host-only source request может прочитать готовую расшифровку тех же
-полных bytes без ещё одного inference. Нативный host сначала заново разрешает
-и читает текущий оригинал; прежний pass, job и private путь не дают доступа.
-Provider проверяет только source claims в том же private scratch root:
-не более 256 entries и 8 совпадений по точным SHA-256/размеру. Ordinary task
-папки не участвуют. Для готового результата обязательны та же модель,
-completed job и transcript JSON, целый frozen original, полный UTF-8 TXT и
-все прежние owner/ACL/link/EOF guards. Несколько результатов допустимы лишь
-при одинаковых текстовых bytes; выбор по времени/имени запрещён.
-
-Результат копируется в новую закрытую папку текущего source request после его
-обычного fsynced claim. Отдельный source-result receipt подтверждает только
-эту копию – новая inference job/launch не создаётся. Host по-прежнему сам
-проверяет и читает полный TXT. Повтор текущего unknown start остаётся
-status-only даже при наличии чужого готового результата. Незавершённое,
-противоречивое или повреждённое совпадение не разрешает второй decoder.
-Новый native source grant и late recipient/source checks сохраняются.
 
 ASR использует максимум четыре CPU-потока и оставляет один доступный
 процессу CPU для остальных компонентов; на одном/двух CPU использует один
@@ -87,7 +20,7 @@ Terminal state публикуется после готовых файлов; sn
 и запуска перед выводом `interrupted`. В результат обычной job также входит
 `completionGuidance`. Это напоминание проверить ранее выбранное назначение
 записи перед ответом. Оно не классифицирует запись, не даёт полномочий записи
-и не меняет закрытый ответ `source-original`. Если пользователь обозначил
+или публикации. Если пользователь обозначил
 рабочую встречу, агент продолжает её по правилам Fippo с полным исходным TXT.
 При «только расшифруй» результатом остаются локальные файлы.
 

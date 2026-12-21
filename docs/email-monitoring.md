@@ -37,7 +37,7 @@ EXPUNGE и перезапись тела сервером при прежнем 
 события. После source claim точное содержимое читается в отдельном разрешённом
 контексте с проверкой аудитории. Read refs не разрешают disclosure/owner command.
 
-`test_assistant_monitor.py` использует настоящий stdlib IMAP encoder/parser
+`test_monitor.py` использует настоящий stdlib IMAP encoder/parser
 и синтетический socket stream: EXAMINE/UID SEARCH wire, sparse/partial pages,
 concurrent arrivals, replay, UIDVALIDITY/scope changes, malformed/foreign UID,
 private error canaries, SMTP-only admission и отсутствие native unlock на
@@ -201,8 +201,7 @@ LOGOUT/reparse. Синтетические wire-тесты проверяют ex
 Host-only `unsubscribe-reference --uid UID --uid-validity UIDVALIDITY
 --expected-revision SHA256 --expected-original-sha256 SHA256 --confirm` требует
 native frozen/прочитанный original, сохранённый выбор ignored UUID, текущую настройку,
-source/device/BOTH ACL и отдельно consumed one-attempt receipt. Команда не входит
-в `taskCommands`. Она использует прежние native account/guardian/PEEK helpers,
+source/device/BOTH ACL и отдельно consumed one-attempt receipt. Команда использует прежние native account/guardian/PEEK helpers,
 проверяет exact UID/revision/full RFC822 SHA и read-only policy. Адрес, URL/token
 и headers остаются внутри provider, не принимаются от модели и не сохраняются
 в SQLite/server journal. IMAP flags, SMTP, browser и mailto не используются.

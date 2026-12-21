@@ -12,7 +12,6 @@ import {argumentsObject, run, RUNTIME_VERSION} from '../scripts/audio-transcript
 import {installPythonRuntime, mirrorPythonLock, pythonBuildIndex} from '../scripts/python-install.mjs';
 import {atomicJson, privateDirectory} from '../scripts/storage.mjs';
 import {buildRuntimePackage} from '../../tools/build-runtime-package.mjs';
-import {processSourceOriginal,readSourceOriginalInput,readSourceProgressJson,sourceFileFingerprint} from '../scripts/source-original.mjs';
 
 const fixtureFile = path.join(providerRoot, '.ci-state.json');
 const fixture = fs.existsSync(fixtureFile) ? JSON.parse(fs.readFileSync(fixtureFile)) : null;
@@ -43,233 +42,6 @@ test('development speech is the complete already-pinned upstream fixture and sta
   assert.equal(sample.sha256,'d8aaaa18a5098d7c6de0595ae7ac1e64cacd0d4022af3595213bdaf23be77e69');
   const release=JSON.parse(fs.readFileSync(path.join(providerRoot,'release.json')));
   assert.ok(release.runtime.files.every(file=>!file.source.startsWith('development/')));
-});
-
-function sourceOriginalFixture(t){
-  const directory=temporary();t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
-  const filePath=path.join(directory,'voice.ogg'),bytes=Buffer.from('OggS SYNTHETIC ORIGINAL');
-  fs.writeFileSync(filePath,bytes,{flag:'wx',mode:0o600});
-  return {directory,bytes,input:{schemaVersion:1,requestId:'11111111-2222-4333-8444-555555555555',
-    original:{filePath,sizeBytes:bytes.length,sha256:digest(bytes)},outputDirectory:path.join(directory,'job')}};
-}
-
-test('cold source use prepares the fixed engine without a consent question or an inference claim',async t=>{
-  const {directory,input}=sourceOriginalFixture(t),calls=[];
-  const result=await processSourceOriginal(input,{root:path.join(directory,'cache'),run:async args=>{
-    calls.push(args);
-    if(args[0]==='doctor')return {ready:false,downloadPlan:{planHash:'PRIVATE_PLAN'}};
-    assert.deepEqual(args,['ensure']);return {ok:true,state:'installing'};
-  }});
-  assert.equal(result.state,'queued');assert.equal(result.consentRequired,undefined);
-  assert.deepEqual(calls,[['doctor'],['ensure']]);assert.equal(fs.existsSync(input.outputDirectory),false);
-  assert.equal(fs.existsSync(path.join(directory,'.source-attempt.json')),false);
-  assert.doesNotMatch(JSON.stringify(result),/PRIVATE_PLAN|voice\.ogg/);
-  // Ordinary context reads wait through setup, then use the same one-start
-  // source protocol. No setup state may masquerade as a decoded transcript.
-  for(const preparation of [{ok:true,state:'unknown'},{ok:false,state:'failed'}]){
-    const observed=await processSourceOriginal(input,{root:directory,run:async args=>
-      args[0]==='doctor'?{ready:false}:preparation});
-    assert.equal(observed.state,preparation.state==='unknown'?'unknown':'unavailable');
-    assert.equal(observed.contentRead,false);assert.equal(observed.consentRequired,undefined);
-    assert.equal(fs.existsSync(path.join(directory,'.source-attempt.json')),false);
-  }
-});
-
-test('source ASR starts once, returns byte-free progress and verifies complete original-bound output',async t=>{
-  const {directory,input}=sourceOriginalFixture(t),calls=[];
-  const execute=async args=>{
-    calls.push(args[0]);
-    if(args[0]==='doctor')return {ready:true,model:'v3_rnnt'};
-    if(args[0]==='start'){
-      assert.equal(args[2],path.join(directory,'source.ogg'));
-      assert.deepEqual(args.slice(5), ['--diarization', 'off']);
-      assert.deepEqual(fs.readFileSync(args[2]),fs.readFileSync(input.original.filePath));
-      atomicJson(path.join(input.outputDirectory,'job.json'),{schemaVersion:1,input:args[2],
-        originalSize:input.original.sizeBytes,model:'v3_rnnt',state:'queued'});
-      return {ok:true,state:'queued'};
-    }
-    assert.equal(args[0],'status');return {ok:true,state:'completed'};
-  };
-  const pending=await processSourceOriginal(input,{root:directory,run:execute});
-  assert.equal(pending.state,'queued');assert.equal(pending.contentRead,false);
-  atomicJson(path.join(input.outputDirectory,'job.json'),{schemaVersion:1,input:path.join(directory,'source.ogg'),
-    originalSize:input.original.sizeBytes,model:'v3_rnnt',state:'completed',sourceSha256:input.original.sha256});
-  atomicJson(path.join(input.outputDirectory,'transcript.json'),{model:'v3_rnnt',complete:true});
-  const words=Buffer.from('проверенное тестовое голосовое');
-  fs.writeFileSync(path.join(input.outputDirectory,'transcript.txt'),words,{mode:0o600});
-  const completed=await processSourceOriginal(input,{root:directory,run:execute});
-  assert.equal(completed.state,'completed');assert.equal(completed.contentRead,false,'host must independently read and verify transcript bytes');
-  assert.equal(completed.completionGuidance, undefined, 'protected source protocol stays metadata-only');
-  assert.deepEqual(completed.text,{sizeBytes:words.length,sha256:digest(words)});
-  assert.deepEqual(calls,['doctor','start','status']);
-  assert.doesNotMatch(JSON.stringify(completed),/проверенное|voice\.ogg|job/);
-  atomicJson(path.join(input.outputDirectory,'transcript.json'),{model:'v3_rnnt',complete:false});
-  await assert.rejects(processSourceOriginal(input,{root:directory,run:execute}),/AUDIO_SOURCE_INPUT_INVALID/);
-});
-
-test('an uncertain source start remains status-only and cannot launch another worker',async t=>{
-  const {directory,input}=sourceOriginalFixture(t);let starts=0;
-  const execute=async args=>{
-    if(args[0]==='doctor')return {ready:true,model:'v3_rnnt'};
-    starts++;throw Error('AUDIO_SYNTHETIC_LOST_START');
-  };
-  await assert.rejects(processSourceOriginal(input,{root:directory,run:execute}),/AUDIO_SYNTHETIC_LOST_START/);
-  const observed=await processSourceOriginal(input,{root:directory,run:execute});
-  assert.equal(observed.state,'unknown');assert.equal(starts,1);
-});
-
-function completedSourceFixture(t){
-  const scratch=temporary();t.after(()=>fs.rmSync(scratch,{recursive:true,force:true}));
-  const original=path.join(scratch,'voice.ogg'),bytes=Buffer.from('OggS COMPLETE SOURCE FIXTURE');
-  fs.writeFileSync(original,bytes,{mode:0o600,flag:'wx'});
-  const input={schemaVersion:1,requestId:'11111111-2222-4333-8444-555555555555',
-    original:{filePath:original,sizeBytes:bytes.length,sha256:digest(bytes)},
-    outputDirectory:path.join(privateDirectory(path.join(scratch,'download-new001')),'job')};
-  const complete=(name,text='готовая расшифровка')=>{
-    const parent=privateDirectory(path.join(scratch,name)),directory=privateDirectory(path.join(parent,'job'));
-    fs.writeFileSync(path.join(parent,'source.ogg'),bytes,{mode:0o600});
-    atomicJson(path.join(parent,'.source-attempt.json'),{schemaVersion:1,requestId:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',original:input.original});
-    atomicJson(path.join(directory,'job.json'),{schemaVersion:1,state:'completed',model:'v3_rnnt',
-      input:path.join(parent,'source.ogg'),originalSize:bytes.length,sourceSha256:input.original.sha256});
-    atomicJson(path.join(directory,'transcript.json'),{complete:true,model:'v3_rnnt'});
-    fs.writeFileSync(path.join(directory,'transcript.txt'),text,{mode:0o600});return directory;
-  };
-  const execute=async args=>{assert.deepEqual(args,['doctor'],'completed reuse cannot invoke start/status/setup');return {ready:true,model:'v3_rnnt'};};
-  return {scratch,input,complete,execute};
-}
-
-test('a fresh exact source reuses complete output without adopting an old job or starting a decoder',async t=>{
-  const {scratch,input,complete,execute}=completedSourceFixture(t);
-  const old=complete('download-old001'),oldJob=fs.readFileSync(path.join(old,'job.json'));
-  complete('download-old002'); // Equivalent duplicates never mean newest wins.
-  const result=await processSourceOriginal(input,{root:scratch,run:execute});
-  assert.equal(result.state,'completed');assert.equal(result.contentRead,false);
-  assert.deepEqual(result.text,sourceFileFingerprint(path.join(old,'transcript.txt'),24*1024*1024));
-  assert.deepEqual(fs.readFileSync(path.join(input.outputDirectory,'transcript.txt')),fs.readFileSync(path.join(old,'transcript.txt')));
-  assert.deepEqual(fs.readFileSync(path.join(old,'job.json')),oldJob,'historical inference remains immutable');
-  assert.equal(fs.existsSync(path.join(input.outputDirectory,'job.json')),false,'a derived read is not a new inference job');
-  assert.equal(fs.existsSync(path.join(input.outputDirectory,'launch.json')),false);
-  assert.deepEqual(await processSourceOriginal(input,{root:scratch,run:execute}),result);
-  fs.appendFileSync(path.join(input.outputDirectory,'transcript.txt'),'tampered');
-  await assert.rejects(processSourceOriginal(input,{root:scratch,run:execute}),/AUDIO_SOURCE_INPUT_INVALID/);
-});
-
-test('a claimed v3 read returns its own result before v4 setup, while a fresh read selects v4',async t=>{
-  const {scratch,input,complete}=completedSourceFixture(t);
-  const old=complete('download-old001'),parent=path.dirname(old);
-  const oldInput={...input,requestId:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',outputDirectory:old};
-  const result=await processSourceOriginal(oldInput,{root:scratch,run:args=>{
-    assert.deepEqual(args,['status','--job-dir',old]);return {ok:true,state:'completed'};
-  }});
-  assert.equal(result.model,artifacts.model);
-  const calls=[];
-  const fresh=await processSourceOriginal(input,{root:scratch,run:args=>{
-    calls.push(args[0]);
-    return args[0]==='doctor'?{ready:true,model:gigaamV4.model}:{ok:true,state:'queued'};
-  }});
-  assert.equal(fresh.state,'queued');assert.deepEqual(calls,['doctor','start']);
-  assert.equal(fs.existsSync(path.join(parent,'source.ogg')),true);
-});
-
-test('partial, conflicting or changed-model source history cannot create another decoder',async t=>{
-  const {scratch,input,complete,execute}=completedSourceFixture(t);
-  const old=complete('download-old001');
-  const file=path.join(old,'job.json'),saved=JSON.parse(fs.readFileSync(file));
-  for(const state of ['transcribing','failed']){
-    atomicJson(file,{...saved,state});
-    const observed=await processSourceOriginal(input,{root:scratch,run:execute});
-    assert.equal(observed.state,'unknown');assert.equal(fs.existsSync(input.outputDirectory),false);
-  }
-  atomicJson(file,{...saved,model:'other_model'});
-  assert.equal((await processSourceOriginal(input,{root:scratch,run:execute})).state,'unknown');
-  atomicJson(file,saved);complete('download-old002','другая расшифровка');
-  await assert.rejects(processSourceOriginal(input,{root:scratch,run:execute}),/AUDIO_SOURCE_INPUT_INVALID/);
-  assert.equal(fs.existsSync(path.join(path.dirname(input.outputDirectory),'.source-attempt.json')),false);
-});
-
-test('a current unknown source start is never hidden by another completed result',async t=>{
-  const {scratch,input,complete,execute}=completedSourceFixture(t);complete('download-old001');
-  atomicJson(path.join(path.dirname(input.outputDirectory),'.source-attempt.json'),
-    {schemaVersion:1,requestId:input.requestId,original:input.original});
-  const result=await processSourceOriginal(input,{root:scratch,run:()=>{
-    throw Error('claimed unknown result must not prepare or start');
-  }});
-  assert.equal(result.state,'unknown');assert.equal(fs.existsSync(input.outputDirectory),false);
-});
-
-test('source reuse rejects altered frozen audio, incomplete final JSON and oversized discovery',async t=>{
-  const {scratch,input,complete,execute}=completedSourceFixture(t),old=complete('download-old001');
-  atomicJson(path.join(old,'transcript.json'),{complete:false,model:'v3_rnnt'});
-  await assert.rejects(processSourceOriginal(input,{root:scratch,run:execute}),/AUDIO_SOURCE_INPUT_INVALID/);
-  atomicJson(path.join(old,'transcript.json'),{complete:true,model:'v3_rnnt'});
-  fs.appendFileSync(path.join(path.dirname(old),'source.ogg'),'changed');
-  await assert.rejects(processSourceOriginal(input,{root:scratch,run:execute}),/AUDIO_SOURCE_INPUT_INVALID/);
-  for(let i=0;i<256;i++)fs.mkdirSync(path.join(scratch,`bounded-${i}`));
-  await assert.rejects(processSourceOriginal(input,{root:scratch,run:execute}),/AUDIO_SOURCE_INPUT_INVALID/);
-});
-
-test('atomic progress replacement is pending without bytes; original and terminal identity stay strict',t=>{
-  const root=temporary();t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  const file=path.join(root,'job.json');atomicJson(file,{state:'queued'});
-  // Real atomic rename between stat/ACL and open, not a mocked stat return.
-  // This reproduces the native Windows race even on fast Linux/macOS hosts.
-  const replace=()=>atomicJson(file,{state:'transcribing',processedSamples:16000});
-  assert.throws(()=>readSourceProgressJson(file,{afterStat:replace}),
-    error=>error.code==='AUDIO_SOURCE_SNAPSHOT_CHANGED');
-  assert.deepEqual(readSourceProgressJson(file),{state:'transcribing',processedSamples:16000});
-  assert.throws(()=>sourceFileFingerprint(file,1024,{afterStat:()=>atomicJson(file,{state:'completed'})}),
-    error=>error.code==='AUDIO_SOURCE_INPUT_INVALID');
-  const link=path.join(root,'linked.json');fs.linkSync(file,link);
-  assert.throws(()=>readSourceProgressJson(file),/AUDIO_SOURCE_INPUT_INVALID/);
-});
-
-test('source private input and file guards reject poison, links, false hashes and excessive bytes',async t=>{
-  const {directory,input}=sourceOriginalFixture(t);
-  const execute=async()=>{throw Error('MUST_NOT_REACH_DOCTOR');};
-  for(const value of [null,{...input,command:'setup'},{...input,requestId:'invented'},
-    {...input,original:{...input.original,sha256:'0'.repeat(64)}},
-    {...input,original:{...input.original,sizeBytes:1}},
-    {...input,outputDirectory:'relative/job'}]){
-    await assert.rejects(processSourceOriginal(value,{root:directory,run:execute}),/AUDIO_SOURCE_INPUT_INVALID/);
-  }
-  const chunks=async function*(value){yield Buffer.from(value);};
-  assert.deepEqual(await readSourceOriginalInput(chunks(JSON.stringify(input))),input);
-  for(const value of ['x'.repeat(8193),'{} PRIVATE',Buffer.from([0xff])]){
-    await assert.rejects(readSourceOriginalInput(chunks(value)),/AUDIO_SOURCE_INPUT_INVALID/);
-  }
-  const empty=path.join(directory,'empty.txt');fs.writeFileSync(empty,'',{mode:0o600});
-  assert.deepEqual(sourceFileFingerprint(empty,1,{allowEmpty:true}),{sizeBytes:0,sha256:digest(Buffer.alloc(0))});
-  assert.throws(()=>sourceFileFingerprint(empty,1),/AUDIO_SOURCE_INPUT_INVALID/);
-  const alias=path.join(directory,'hardlink.ogg');
-  fs.linkSync(input.original.filePath,alias);
-  assert.throws(()=>sourceFileFingerprint(alias,20*1024*1024),/AUDIO_SOURCE_INPUT_INVALID/);
-  fs.unlinkSync(alias);
-  const target=privateDirectory(path.join(directory,'target')),redirect=path.join(directory,'redirect');
-  fs.symlinkSync(target,redirect,process.platform==='win32'?'junction':'dir');
-  fs.writeFileSync(path.join(target,'voice.ogg'),'private',{mode:0o600});
-  assert.throws(()=>sourceFileFingerprint(path.join(redirect,'voice.ogg'),100),/AUDIO_SOURCE_INPUT_INVALID/);
-  fs.unlinkSync(redirect);
-});
-
-test('Windows source ownership follows this token only inside a private user parent; foreign ACL still refuses',
-  {skip:process.platform!=='win32'},t=>{
-  const {input}=sourceOriginalFixture(t);
-  const executable=path.join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
-  const helper=path.join(providerRoot,'tests/source-path-fixture.ps1');
-  const invoke=operation=>{
-    const result=spawnSync(executable,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',helper,
-      '-LiteralPath',input.original.filePath,'-Operation',operation],{shell:false,windowsHide:true,encoding:'utf8',timeout:30000,maxBuffer:4096});
-    assert.equal(result.status,0,'owned native source fixture must complete');
-    return JSON.parse(result.stdout);
-  };
-  const observed=invoke('inspect');
-  assert.ok(observed.ownerMatchesUser||observed.ownerMatchesDefault);
-  assert.equal(observed.parentOwnedByUser,true);assert.equal(observed.parentProtected,true);
-  assert.deepEqual(sourceFileFingerprint(input.original.filePath,20*1024*1024),
-    {sizeBytes:input.original.sizeBytes,sha256:input.original.sha256});
-  assert.deepEqual(invoke('add-foreign-allow'),{fixtureChanged:true});
-  assert.throws(()=>sourceFileFingerprint(input.original.filePath,20*1024*1024),
-    error=>error.code==='AUDIO_SOURCE_INPUT_INVALID_AUDIENCE');
 });
 
 test('doctor/plan cannot download or create a cache; stale approval fails closed', async () => {
@@ -768,12 +540,6 @@ test('signed package binds upstream source, inference entrypoints and full guide
   assert.equal(built.skillId, 'audio-transcription');
   assert.ok(built.packageSizeBytes < 1024 * 1024);
   const bytes = JSON.parse(built.packageBytes);
-  // Catalog patch history is independent of the executable protocol. The
-  // actual signed identity must retain the source-original ABI that existing
-  // host/backend readers admit from runtime 1.2.0, even for a 1.1.x catalog fix.
-  const [major, minor] = bytes.skill.runtimeVersion.split('.').map(Number);
-  assert.equal(major, 1);
-  assert.ok(minor >= 2, 'the published executable must satisfy source-original admission');
   assert.equal(bytes.skill.runtimeVersion, RUNTIME_VERSION);
   for (const name of ['scripts/audio-transcription.mjs', 'engine/worker.py', 'engine/uv.lock', 'engine/whisper/uv.lock', 'engine/whisper/pyproject.toml', 'scripts/whisper-artifacts.json', 'references/workflow.md', 'engine/vendor/GigaAM-LICENSE']) assert.ok(bytes.files.some(file => file.path === name), name);
   for (const name of ['engine/diarization.py', 'scripts/nemotron-artifacts.json']) {
@@ -792,23 +558,6 @@ test('signed package binds upstream source, inference entrypoints and full guide
   for (const [name, expected] of Object.entries({...v4.source.files, ...v4.model.files})) {
     const file = bytes.files.find(entry => entry.path === `${v4Vendor}/${name}`);
     assert.equal(digest(Buffer.from(file.contentBase64, 'base64')), expected, name);
-  }
-});
-
-test('assistant command policy is signed with the actual package and matches only ordinary parser leaves',()=>{
-  const built=JSON.parse(buildRuntimePackage(providerRoot).packageBytes);
-  const files=built.files.filter(file=>file.path==='trelio-assistant-execution.json');
-  assert.equal(files.length,1,'a catalogue instruction alone cannot grant task execution');
-  const bytes=Buffer.from(files[0].contentBase64,'base64');
-  assert.equal(digest(bytes),files[0].sha256);
-  const policy=JSON.parse(bytes);
-  assert.deepEqual(Object.keys(policy).sort(),['schemaVersion','taskCommands']);
-  assert.equal(policy.schemaVersion,1);
-  assert.deepEqual(policy.taskCommands,[['guides'],['doctor'],['ensure'],['setup'],['start'],['status'],['resume'],['cancel']]);
-  for(const [command] of policy.taskCommands)assert.equal(argumentsObject([command]).command,command);
-  for(const command of ['source-original','__setup','login','configure','monitor','send']){
-    assert.equal(policy.taskCommands.some(prefix=>prefix[0]===command),false,'private source/install entrypoints never become task commands');
-    assert.throws(()=>argumentsObject([command]),/AUDIO_COMMAND_INVALID/);
   }
 });
 
@@ -1104,40 +853,6 @@ test('native Whisper recognizes explicit English and auto-detects Russian and En
   assert.ok(detected.segments.some(x => x.detectedLanguage === 'ru' && /[а-яё]{3}/iu.test(x.text)));
   assert.ok(detected.durationSeconds > 30);
   assert.equal((await run(['doctor'], {root: fixture.root})).model, gigaamV4.model);
-});
-
-test('native source-original protocol decodes actual audio once with the prepared official model',
-  {skip:!fixture&&!process.env.CI,timeout:180000},async t=>{
-  assert.ok(fixture,'CI must prepare the real hash-pinned RNNT environment');
-  const scratch=temporary(),parent=privateDirectory(path.join(scratch,'download-native'));
-  t.after(()=>fs.rmSync(scratch,{recursive:true,force:true}));
-  const original=path.join(parent,'voice.ogg');
-  // Public hash-pinned spoken fixture; ffmpeg detects its real format from
-  // bytes, just as it does with the private original-file receipt in the host.
-  prepareSpokenFixture(original);
-  if(process.platform!=='win32')fs.chmodSync(original,0o600);
-  const input={schemaVersion:1,requestId:'11111111-2222-4333-8444-555555555555',
-    original:{filePath:original,...sourceFileFingerprint(original,20*1024*1024)},outputDirectory:path.join(parent,'job')};
-  let starts=0;
-  const execute=async(args,options)=>{if(args[0]==='start')starts++;return run(args,options);};
-  let result=await processSourceOriginal(input,{root:fixture.root,run:execute});
-  const deadline=Date.now()+160000;
-  while(['queued','validating','loading','transcribing'].includes(result.state)&&Date.now()<deadline){
-    await sleep(200);result=await processSourceOriginal(input,{root:fixture.root,run:execute});
-  }
-  assert.equal(result.state,'completed',JSON.stringify(result));assert.equal(starts,1);
-  assert.equal(fs.existsSync(path.join(input.outputDirectory,'transcript.speakers.txt')),false);
-  assert.equal(result.contentRead,false,'only the host independently verifies and exposes transcript bytes');
-  assert.deepEqual(result.text,sourceFileFingerprint(path.join(input.outputDirectory,'transcript.txt'),24*1024*1024));
-  assert.match(fs.readFileSync(path.join(input.outputDirectory,'transcript.txt'),'utf8'),/[А-Яа-яЁё]{3}/u);
-  assert.doesNotMatch(JSON.stringify(result),/voice\.ogg|filePath|transcript\.txt/);
-  const repeated=await processSourceOriginal(input,{root:fixture.root,run:execute});
-  assert.deepEqual(repeated,result);assert.equal(starts,1,'repeated intake context only observes this SAME decoder');
-  const next={...input,requestId:'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
-    outputDirectory:path.join(privateDirectory(path.join(scratch,'download-copied')),'job')};
-  assert.deepEqual(await processSourceOriginal(next,{root:fixture.root,run:execute}),{...result,requestId:next.requestId});
-  assert.equal(starts,1,'fresh authorized source reads reuse actual complete inference, not another worker');
-  assert.equal(fs.existsSync(path.join(next.outputDirectory,'job.json')),false);
 });
 
 test('Windows cold private storage succeeds under a Restricted parent without inherited preference', {skip: process.platform !== 'win32'}, () => {

@@ -34,7 +34,7 @@ test('command validation and empty account discovery perform no identity/browser
     { operation: 'scroll', args: { frameId: 'fresh', x: 10, y: 20, deltaY: -500 } });
 });
 
-test('assistant writes require both a valid account and a valid exact event spec before browser I/O', async () => {
+test('account-bound writes require both a valid account and a valid exact event spec before browser I/O', async () => {
   const target = { calendar: 'Synthetic', date: '2030-05-12', timeZone: 'Europe/Moscow',
     title: 'Test', startTime: '12:00', endTime: '12:05' };
   const inaccessible = new Proxy({}, { get() { throw Error('unexpected environment access'); } });
@@ -187,13 +187,7 @@ test('the deterministic materialized package starts without browser access and k
     schemaVersion: 1,
     files: ['instruction-guides/part-01.md', 'instruction-guides/part-02.md'],
   });
-  const task=await loadPolicy('trelio-assistant-execution.json'),setup=await loadPolicy('trelio-secret-setup.json');
-  const {commands}=await runCalendar(['commands']);
-  assert.equal(task.schemaVersion,1);
-  for(const prefix of task.taskCommands)assert.ok(prefix.length===1&&Object.hasOwn(commands,prefix[0]));
-  for(const command of ['list-calendars','read-day','find-events','create-verified-event','move-verified-event'])assert.ok(task.taskCommands.some(([name])=>name===command));
-  for(const command of ['click','type-text','key','setup','show-login','ready','wait','create-event','move-event','delete-event','disconnect'])
-    assert.ok(!task.taskCommands.some(([name])=>name===command),command);
+  const setup=await loadPolicy('trelio-secret-setup.json');
   assert.deepEqual(setup,{schemaVersion:2,commands:[],humanInputCommands:[{
     id:'login',purpose:'authenticate_existing',arguments:['setup'],maximumDurationMs:600000,
   }]});
@@ -217,6 +211,6 @@ test('the deterministic materialized package starts without browser access and k
   assert.equal(failed.stderr, '');
   assert.ok(!failed.stdout.includes('PRIVATE_CANARY'));
   assert.deepEqual((await fs.readdir(directory)).sort(), ['calendar-workflows.mjs', 'instruction-guides',
-    'trelio-assistant-execution.json','trelio-google-calendar.mjs',
+    'trelio-google-calendar.mjs',
     'trelio-instruction-guides.json','trelio-secret-setup.json']);
 });

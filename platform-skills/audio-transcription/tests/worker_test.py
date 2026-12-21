@@ -95,7 +95,7 @@ class WorkerTests(unittest.TestCase):
                     "speaker": expected, "text": "Реплика.",
                 }])
 
-    def test_inference_keeps_small_assistant_computers_responsive(self):
+    def test_inference_keeps_small_computers_responsive(self):
         with mock.patch.object(worker.os, "sched_getaffinity", create=True, side_effect=OSError):
             for cpus, expected in [(None, 1), (1, 1), (2, 1), (3, 2), (32, 4)]:
                 with mock.patch.object(worker.os, "cpu_count", return_value=cpus):

@@ -98,7 +98,5 @@ for (const [slug, id, args] of [
   ] });
   const release = JSON.parse(fs.readFileSync(new URL(`${slug}/release.json`, skillsDirectory), "utf8"));
   assert.equal(release.runtime.capabilities.includes("secret-checkout"), false);
-  const taskPolicy = JSON.parse(fs.readFileSync(new URL(`${slug}/scripts/trelio-assistant-execution.json`, skillsDirectory), "utf8"));
-  assert.ok(!taskPolicy.taskCommands.some(prefix => prefix[0] === args[0]), "human setup must not become an ordinary task prefix");
   assert.ok(!args.includes("--local-account"), "the SAME host selector stays outside immutable provider argv");
 });

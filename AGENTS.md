@@ -96,13 +96,9 @@ PDF в полной выборке. При явном выборе перепр�
 только fresh human submit, fixed SDK codes, прежняя lease и никакого auth replay.
 Локальный счётчик попыток не заменяет исходный срок и ограничения Telegram.
 
-Task execution цифрового ассистента требует подписанный provider-owned
-`trelio-assistant-execution.json`; общий host проверяет его до account/provider
-I/O. Наличие setup/ACK CLI или account binding не открывает эти команды task-у.
-Контракт – [личные подключения](docs/agent-skill-connections.md#assistant-command-policy).
 Signed human-input setup uses the existing protected provider login only:
 `trelio-secret-setup.json` v2, host >=3.18.0, literal argv and SAME account selector.
-It never adds login to taskCommands, imports a human session or supplies secrets.
+It never imports a human session or supplies secrets.
 See [setup contract](docs/agent-skill-connections.md#signed-human-input-setup).
 
 Метаданные каталога: [source-поля и catalog-requirements.json](README.md#метаданные-каталога).
@@ -160,8 +156,7 @@ keys сюда не добавляются. Перед правкой прочи�
 gate обходит все provider-ы; native gate выполняется на реальной Windows.
 Личные профили Telegram следуют [контракту карточки](docs/telegram-mtproto-message-workflows.md#карточка-чата).
 `chat-info` показывает канал и активные username. Телефон и дата рождения доступны
-только через отдельный `profile-details` с явно выбранным полем и вне signed
-task surface ассистента. Используй одну свежую карточку выбранного аккаунта.
+только через отдельный `profile-details` с явно выбранным полем. Используй одну свежую карточку выбранного аккаунта.
 
 Для Telegram views/reactions, search, folder scope, cursor и context grouping читай полный
 [контракт сообщений](docs/telegram-mtproto-message-workflows.md). Обзор всех чатов
@@ -194,7 +189,7 @@ Echo its original reference only; edits/deletions never become fresh body-read
 proof. Confirm retains current revision/full unread coverage. Generic task/source
 read admission never grants ACK.
 Host-only owner `reply-reference` reuses SAME send/read-back with native private
-peer/owner/revision proof and stdin-only text; never add it to taskCommands.
+peer/owner/revision proof and stdin-only text.
 Its additive v2 private payload uses the SAME actual Telethon Markdown parser
 and native entities for send and read-only lost-result verification. V1 stays
 plain. Test real SDK UTF-16/TextUrl identity on every OS; equal label text with
@@ -242,9 +237,6 @@ Opaque conversation keys reuse the private cursor HMAC in a separate domain;
 mapped reference reads/ACK verify the original key before body/native effects.
 Keys correlate account-bound peers, never sender identity or processing authority.
 baseline/gap/ACK и отдельный HMAC purpose – в том же контракте сообщений.
-Task-команды Telegram отдельно перечислены в signed `trelio-assistant-execution.json`;
-новые parser leaves не открываются ассистенту автоматически, login/admin/ACK
-сохраняют отдельный допуск. Человеческий CLI не меняется.
 Signed `guides` читает страницы из `trelio-instruction-guides.json` без
 аккаунта и Python. Классификация `read`, `thread`, `search` и `export`
 в подписанном пакете разрешает проверенный следующий интервал в режиме чтения.
@@ -471,12 +463,11 @@ provider-копии и без повторного сохранения PNG по
 Вероятный русский из контекста – raw RNN-T GigaAM-v4 без вопроса. Английский,
 автоопределение, другие языки и обоснованная повторная попытка – Whisper Small.
 У каждой модели свой план установки. Resume держит модель/ревизию/язык,
-включая старый v3; fallback создаёт отдельную job. Новые source-original
-используют GigaAM-v4, а ранее начатые сохраняют контекст прежней job.
+включая старый v3. Повтор с другой моделью создаёт отдельную job.
 Выход содержит raw text выбранной модели без обязательного редактирования.
 Отдельно запрошенное оформление сохраняет исходник и последовательность слов.
 Обычный `start` добавляет локальные реплики с анонимными метками в отдельные
-файлы. `--diarization off` по запросу и в защищённом `source-original` пропускает
+файлы. `--diarization off` по запросу пропускает
 разметку и её установку. Сохраняй исходный текст и общие PCM samples.
 Resume хранит выбор задания, восстанавливает состояние
 говорящих с начала записи и переиспользует сохранённый ASR. Установку и native
@@ -499,9 +490,6 @@ CAF проверяется через обычный CLI с расширения
 определяет исходный запрос и сценарий встреч Trelio. См. [результат ASR](platform-skills/audio-transcription/references/workflow-source.md#результат-и-ограничения).
 Обязательны нативные first-install/inference gates на всех заявленных OS;
 синтетический decoder не заменяет проверку настоящей официальной модели.
-Task execution explicitly signs its bounded ordinary ASR command prefixes,
-including guides and fixed environment preparation; source-original/__setup
-remain outside that policy. See the workflow's task/source separation.
 The signed guide manifest points to all three ordered ASR guide pages. The
 ordinary diagnostic CLI lists those same bytes without preparing model state.
 The package regression checks the index links and the catalogue continuation
@@ -571,8 +559,7 @@ MCP его не возвращает. Explicit logout не восстанавл�
 `saved_unverified` требует визуальной проверки кабинета. Native совместимость
 host проверяется отдельно на macOS, Windows и Linux до публичного выпуска.
 Подписанный `read-listing` для квартиры сверяет точный адрес отрисованной
-страницы до и после чтения. При самостоятельной сверке ассистента используется
-тот же аккаунт, browser owner и ограниченная подписанная команда.
+страницы до и после чтения.
 Первый host account flow Avito обязан проходить реальный packaged
 `__trelio_accounts_import`: отсутствие legacy store даёт пустой bounded envelope
 без native/browser/credential IO, не ошибку и не сброс существующих snapshots.
@@ -668,9 +655,6 @@ Google Диск, Документы, Таблицы и Презентации (`
 Готовые сценарии поддерживай для повседневных операций и пакетных правок с
 точной сверкой. Для редких вариантов используй общие команды того же браузера
 и фиксируй проверенный маршрут и результат в матрице.
-Подписанный список фонового ассистента допускает до 64 команд. Сохраняй в нём
-подтверждённое чтение и типовые действия. Длинный каталог интерактивного
-навыка и отдельные подтверждения не наследуют этот допуск.
 Для защищённого JSON сверяй каталог с `trelio-skill-input.json` собранного
 пакета. Хост принимает до 16 префиксов и сам добавляет `--input-stdin`.
 В CLI Google 2.x точечные правки Документов и Таблиц идут через `edit` и имя
@@ -703,8 +687,7 @@ Google Диск, Документы, Таблицы и Презентации (`
 Права папки, адресные права и публикацию не затрагивай.
 После сверки возможной записи `open-manual` по просьбе пользователя открывает
 точную ссылку в видимом Chromium выбранного аккаунта через общий ручной режим.
-После возврата управления перечитай тот же файл. Гостевой режим и команды
-фонового ассистента ручное окно не открывают.
+После возврата управления перечитай тот же файл. В гостевом режиме ручное окно не открывается.
 Признаки меню «Файл», «Правка» и «Скачать» принадлежат навыку. Передавай их
 через общий `controlMatch` в рантайм с этой возможностью. Выбирай формат по
 видимому обозначению и сверяй точный объект по результату штатной выгрузки.
@@ -1758,11 +1741,8 @@ MAX account discovery requires the browser's native full-sync19 + complete53 mar
 MAX task policy v2 additionally denies model browser executable/window/budget
 overrides. Legacy host refusal is preserved until common enforcement is verified;
 the descriptor alone does not prove readiness or native owner identity.
-Автоотписка email – host-only one-attempt RFC8058 после модельного разбора, по тому же [контракту](docs/email-monitoring.md#автономная-отписка-от-рекламной-почты); не добавлять её в taskCommands.
+Автоотписка email – host-only one-attempt RFC8058 после модельного разбора, по тому же [контракту](docs/email-monitoring.md#автономная-отписка-от-рекламной-почты).
 Для пассивного IMAP `monitor` читай [контракт](docs/email-monitoring.md): UIDVALIDITY, scoped checkpoint, finite readonly range; без ACK/новых задач.
-Signed email task policy v3 proves only reviewed EXAMINE/PEEK, NOOP and
-metadata reads under the [shared effect contract](docs/agent-skill-connections.md#assistant-command-policy).
-File exports, attachment scratch writes/removal, sending and ACK never carry read evidence.
 Initial unread opt-in creates a separate bounded v2 stream under the original UID ceiling;
 forward v1 remains independent of UNSEEN. Never reset an existing cursor or claim an atomic historical unread snapshot.
 Opt-in conversation refs reuse bounded PEEK identity headers and the reply parser;
@@ -1984,7 +1964,6 @@ Refs не открывают mutation/ACK. V2 повторов связывае�
 MAX голосовые сначала расшифровывает штатным контролом exact сообщения.
 `transcribe` сохраняет passive guard и допускает один click, без повторного
 запроса при ожидании. Скачивание и локальная ASR – отдельные операции.
-Source/ACK и signed assistant task prefixes не расширяются автоматически.
 MAX read-only assist сохраняет штатный phone lookup для cold контакта;
 точная home-search кнопка проверяется и host gate, и browser event fence.
 Числовой redirect короткой ссылки Госключа принимается только после сверки

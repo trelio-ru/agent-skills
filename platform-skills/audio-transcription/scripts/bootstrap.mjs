@@ -116,7 +116,7 @@ export function ready(root, model = artifacts.model) {
   });
   if (model === nemotron.model) return receipt?.model === model && receipt.planHash === plan.planHash && haveArtifacts();
   // Adding a byte-identical transport must not invalidate an already completed
-  // installation or force an assistant to reinstall a ready local decoder.
+  // installation or force a reinstall of a ready local decoder.
   // Reconstruct ONLY the exact previous plan with the new mirror removed:
   // model/dependency hashes, platform, directory and original sources remain
   // bound. This accepts no prior-model/foreign installation and writes no

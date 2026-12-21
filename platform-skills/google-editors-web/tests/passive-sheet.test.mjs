@@ -286,36 +286,17 @@ test('the packaged CLI exposes only declared passive commands and never returns 
     await writeFile(target, Buffer.from(item.contentBase64, 'base64'));
   }
   const { runEditors, parseCommand } = await import(pathToFileURL(join(directory, 'trelio-google-editors.mjs')));
-  const descriptor = JSON.parse(await readFile(join(directory,'trelio-assistant-execution.json'),'utf8'));
   const catalog = await runEditors(['commands'], {});
   // Releasing new package bytes also changes the runtime version reported by
   // its entrypoint. Check the packed executable, which is what the host runs.
   const doctor = await runEditors(['doctor'], {});
   assert.equal(doctor.skillVersion, artifact.skill.runtimeVersion);
-  assert.equal(descriptor.schemaVersion, 3);
-  // The host rejects the whole policy above 64 prefixes. The interactive CLI
-  // can still offer its longer catalog without admitting it to autonomous tasks.
-  const allowed = descriptor.taskCommands.flat();
-  assert.ok(allowed.length <= 64);
-  assert.equal(new Set(allowed).size, allowed.length);
-  assert.ok(allowed.every(command => Object.hasOwn(catalog.commands, command)));
-  assert.ok(descriptor.readOnlyCommands.every(([command]) => allowed.includes(command)));
   for (const command of ['read-text', 'click', 'type-text', 'add-sheet', 'export-file', 'replace-document-text',
-    'append-sheet-rows', 'batch-update-spreadsheet']) assert.ok(allowed.includes(command), command);
+    'append-sheet-rows', 'batch-update-spreadsheet']) assert.ok(Object.hasOwn(catalog.commands, command), command);
   for (const command of ['setup', 'show-login', 'open-manual', 'disconnect', 'bulk-update-file-comments',
     'share-drive-file', 'copy-file-revision', 'convert-office-file', 'batch-update-presentation']) {
     assert.ok(Object.hasOwn(catalog.commands, command), command);
-    assert.ok(!allowed.includes(command), command);
   }
-  // Fetch can run an explicitly requested native file export. The signed
-  // read classification matches literal prefixes, so it cannot attest that
-  // only the text or folder arguments ran.
-  assert.ok(descriptor.taskCommands.some(args => args[0] === 'fetch-drive-file'));
-  assert.ok(!descriptor.readOnlyCommands.some(args => args[0] === 'fetch-drive-file'));
-  assert.deepEqual(descriptor.readOnlyCommands.flat().sort(),
-    ['commands','guides','doctor','export-slide-thumbnail','inspect-file','get-document','select-sheet','read-sheet-range','find-sheet-rows','search-sheet-rows','read-drive-folder','read-presentation','read-document-structure','find-exported-document-range',
-      'read-drive-profile','list-shared-drives','prepare-delete-file','verify-drive-share',
-      'read-presentation-structure','read-presentation-outline','read-presentation-text','read-workbook-structure','read-workbook-format-rules','read-workbook-charts','read-sheet-cells','list-drive-folder','list-drive-folder-items','list-drive-folder-page','resolve-drive-folder-item','download-drive-original','read-file-comments','list-file-revisions','select-file-revision','read-drive-metadata','search-drive','recent-drive-files','list-drive-file-versions','fetch-drive-file-version'].sort());
 
   // Feed the same materialized entrypoint an old and a new host. The old
   // host would persist a normal download if called; reject it before any I/O.
@@ -414,7 +395,6 @@ test('the packaged CLI exposes only declared passive commands and never returns 
     assert.equal(prefix.length, 1);
     return prefix[0];
   }).sort(), inputs.sort());
-  assert.ok(!allowed.includes('edit'));
   for (const subcommand of catalog.commands.edit.subcommands) {
     assert.deepEqual(parseCommand(['edit', subcommand, '--input-stdin']), { operation: subcommand, inputStdin: true });
     assert.throws(() => parseCommand([subcommand, '--spec', '{}']), /EDITORS_COMMAND_INVALID/);

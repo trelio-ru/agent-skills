@@ -42,11 +42,6 @@
         "mode": 420
       },
       {
-        "source": "scripts/trelio-assistant-execution.json",
-        "path": "trelio-assistant-execution.json",
-        "mode": 420
-      },
-      {
         "source": "scripts/trelio-email.py",
         "path": "trelio-email.py",
         "mode": 493

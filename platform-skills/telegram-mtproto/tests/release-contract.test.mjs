@@ -160,10 +160,6 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
     assert.match(source, /send --confirm --delivery-id UUID/u);
     assert.match(source, /deliveryReceipt/u);
   }
-  assert.deepEqual(releaseManifest.runtime.files.filter(file=>file.path==='trelio-source-media.json'),
-    [{source:'scripts/trelio-source-media.json',path:'trelio-source-media.json',mode:420}]);
-  assert.deepEqual(JSON.parse(await readFile(new URL('scripts/trelio-source-media.json',skillRoot),'utf8')),
-    {schemaVersion:1,protocol:'source-original-audio/v1',maximumBytes:20*1024*1024});
   assert.ok(releaseManifest.runtime.files.some(file => file.path === "conversation_tools.py"));
   assert.ok(releaseManifest.runtime.files.some(file => file.path === "channel_setup.py"));
   for (const source of [skillInstructions, connectionDocs]) {
@@ -234,26 +230,17 @@ test("Telegram package embeds only the declared distributable release input", ()
   );
 
   assert.ok(credentialFile);
-  const policy = runtimePackage.files.find(file => file.path === 'trelio-assistant-execution.json');
-  assert.ok(policy, 'the task restriction must be signed file content');
-  assert.deepEqual(JSON.parse(Buffer.from(policy.contentBase64, 'base64').toString('utf8')).taskCommands
-    .filter(prefix => ['login', 'bootstrap', 'monitor', 'delete', 'edit', 'profile-details'].includes(prefix[0])), []);
   assert.equal(
     Buffer.from(credentialFile.contentBase64, "base64").toString("utf8"),
     distributableInput,
   );
   assert.equal(runtimePackage.files.length, releaseManifest.runtime.files.length);
   assert.deepEqual(runtimePackage.capabilities, ["local-session", "network", "local-accounts-v1"]);
-  const taskPolicy = JSON.parse(Buffer.from(policy.contentBase64, "base64").toString("utf8"));
-  // The host can read these pages without a provider process. An allowed CLI
-  // command by itself does not give a recovery pass either the pages or the
-  // signed evidence it needs for a new history read.
   // The host rejects an account selector on a static guide request. Check the
   // catalogue's first instructions, since the agent cannot read the packaged
   // pages before it makes this call.
   assert.match(mainInstructions, /вызови `guides` без указания аккаунта/u);
   assert.doesNotMatch(mainInstructions, /`guides\s+--local-account\b/u);
-  assert.ok(taskPolicy.taskCommands.some(prefix => prefix.length === 1 && prefix[0] === "guides"));
   const guideDeclaration = runtimePackage.files.find(file => file.path === "trelio-instruction-guides.json");
   assert.ok(guideDeclaration, "guides must be declared in the signed package");
   const expectedGuides = guideMap.sections.map(section => `instruction-guides/${section.file}`);
@@ -265,10 +252,6 @@ test("Telegram package embeds only the declared distributable release input", ()
     assert.equal(guide.mode, 420);
     assert.ok(Buffer.from(guide.contentBase64, "base64").length <= 16 * 1024, guidePath);
   }
-  assert.deepEqual(taskPolicy.readOnlyCommands, [["read"], ["thread"], ["search"], ["export"]]);
-  assert.ok(taskPolicy.readOnlyCommands.every(prefix => taskPolicy.taskCommands.some(
-    allowed => JSON.stringify(allowed) === JSON.stringify(prefix),
-  )));
 });
 
 

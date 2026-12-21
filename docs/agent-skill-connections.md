@@ -220,57 +220,6 @@ Python mailbox/Telegram tests и ESIA authorization tests. Реальные cred
 в migration fixtures не используются; OS/browser gates остаются обязательными.
 
 
-<a id="assistant-command-policy"></a>
-
-## Команды цифрового ассистента
-
-Provider включает `trelio-assistant-execution.json` в обычный signed package
-как файл с проверенными bytes/SHA-256. Формат v1 содержит только
-`schemaVersion:1` и `taskCommands`: 1–64 literal positional prefixes из 1–3
-CLI-токенов `[a-z][a-z0-9-]{0,63}` без повторов. Общий host, а не инструкция
-модели, проверяет этот файл до account selection и повторно перед запуском
-того же process engine. Нет файла/неизвестная версия/неизвестная команда –
-закрытый отказ, без попытки legacy provider или human authorization.
-
-Prefix должен однозначно задавать действие в настоящем parser provider-а;
-global options перед ним, wildcard/regex, option-skipping и shell отсутствуют.
-Например, `["policy","show"]` разрешает только просмотр, а `["policy"]`
-ошибочно открыл бы и изменение. Новая CLI-подкоманда не становится доступной
-ассистенту автоматически. Provider tests проверяют реальные parser choices;
-host composition отдельно проверяет отказ до bootstrap/credentials.
-
-Email разрешает task-у чтение, сохранение выбранных источников и обычные
-send/reply с прежними независимыми основаниями. Configure, policy/signature
-изменения, importer, passive monitor и exact ACK не включены. Protected source
-configure и model-free monitor идут по отдельным native owner/source admissions,
-ACK требует committed processing/read proof/lease. Host account list/CRUD имеют
-собственные прежние guards. Подпись файла не разрешает отправку, не заменяет
-согласование владельца и не ослабляет read-only/unknown-outcome правила.
-Обычные human calls сохраняют прежний CLI и не требуют этого opt-in; файл
-ограничивает dedicated task execution, не создаёт новый executor или vault.
-
-Policy v2 сохраняет `taskCommands` и требует `deniedOptions`: 1–32 уникальных
-literal long options `--[a-z][a-z0-9-]{0,63}`. Тот же guard отклоняет отдельный
-токен и форму `--flag=value` до account/bootstrap. Например, MAX разрешает
-human `read --chrome PATH`, но task descriptor запрещает browser executable,
-режим окна и budget overrides. Provider обязан проверить собственные aliases/
-abbreviations: host не угадывает их по имени флага. Forbidden-looking значение
-данных также даёт fail-closed отказ. V1 не игнорирует v2 поля; неизвестная версия
-закрыта, без legacy fallback. Обычный human CLI не меняется. Общий enforcing
-runtime и exact provider/native tests должны быть проверены до task rollout;
-сам файл не включает автономную работу или source intake.
-
-Policy v3 добавляет `readOnlyCommands` к тем же разрешённым префиксам.
-Почта заявляет просмотр настроек, диагностику IMAP/SMTP через NOOP,
-список ящиков и чтение через EXAMINE/PEEK. Подписанный хост привязывает
-подтверждение к текущему проходу, версии навыка и результату команды.
-Отправка, сохранение файлов и создание или удаление временных копий
-вложений не дают такого подтверждения. Оно не отмечает писем прочитанными,
-не продвигает курсор и само по себе не разрешает повтор или завершение
-прохода. Пакету почты с policy v3 нужен хост 3.34.7 или новее.
-
-<a id="signed-human-input-setup"></a>
-
 ## Подписанное объявление ручного входа
 
 Новые packages Telegram MTProto 2.13.2, почты 2.7.3 и MAX 2.11.1 включают
@@ -299,7 +248,7 @@ binding; модель не добавляет `--account`, endpoint, парол�
 Новый пустой локальный slot нужен для авторизации уже существующего внешнего
 аккаунта; это не signup, импорт human credentials/session или копирование source
 account. Полномочия на owner setup, company binding и работу task проверяются
-независимо. Обычный `taskCommands` по-прежнему не включает login/configure.
+независимо.
 
 Человек вводит все факторы в прежнюю protected form/окно. Нет нового provider,
 vault, UI, terminal prompts или автоматизации входа; факторы не доставляются

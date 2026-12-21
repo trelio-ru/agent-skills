@@ -15,7 +15,7 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest import mock
 
-import test_assistant_monitor as base
+import test_monitor as base
 
 M = base.M
 

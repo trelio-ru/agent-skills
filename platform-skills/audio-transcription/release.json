@@ -20,18 +20,8 @@
     ],
     "files": [
       {
-        "source": "scripts/trelio-assistant-execution.json",
-        "path": "trelio-assistant-execution.json",
-        "mode": 420
-      },
-      {
         "source": "scripts/source-path.ps1",
         "path": "scripts/source-path.ps1",
-        "mode": 420
-      },
-      {
-        "source": "scripts/source-original.mjs",
-        "path": "scripts/source-original.mjs",
         "mode": 420
       },
       {

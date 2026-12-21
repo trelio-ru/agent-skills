@@ -9,7 +9,7 @@ from dataclasses import replace
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from test_assistant_monitor import ACCOUNT, examine
+from test_monitor import ACCOUNT, examine
 from test_imap_protocol import ScriptedImap
 from test_trelio_email import MODULE as M
 
@@ -216,7 +216,7 @@ class ReferenceRead(unittest.TestCase):
                                           '--uid-validity', '17', '--expected-revision', self.args().expected_revision])
         self.assertIs(args.handler, M.command_read_reference)
         # Human callers keep the common original-byte reader and existing wire
-        # contract. The assistant's stricter identity proof is an explicit mode.
+        # contract. Identity checks remain an explicit mode.
         client = ScriptedImap(examine(1, next_uid=12) + fetched())
         M.select_folder(client, 'INBOX')
         self.assertEqual(M.fetch_raw_message(client, '11'), RAW)

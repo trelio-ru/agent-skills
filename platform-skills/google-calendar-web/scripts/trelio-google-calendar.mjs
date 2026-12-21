@@ -36,9 +36,7 @@ export const manualCompletion = { success: [{ origin: 'https://calendar.google.c
 const commands = Object.freeze({
   commands: {}, guides: {}, doctor: {}, setup: {}, 'show-login': {}, ready: {}, status: {}, wait: {}, close: {}, disconnect: {},
   ...workflowCommands,
-  // The signed assistant allowlist admits only these write variants. A
-  // human recipe remains backwards-compatible; the unattended recipe must
-  // carry and positively verify the intended account before any UI input.
+  // Account-bound variants verify the selected calendar before any UI input.
   'create-verified-event': { spec: 'string', account: 'string' },
   'move-verified-event': { spec: 'string', account: 'string' },
   navigate: { url: 'string' }, screenshot: {},

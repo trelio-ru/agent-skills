@@ -53,11 +53,6 @@
         "source": "references/security.md",
         "path": "references/security.md",
         "mode": 420
-      },
-      {
-        "source": "scripts/trelio-assistant-execution.json",
-        "path": "trelio-assistant-execution.json",
-        "mode": 420
       }
     ]
   }

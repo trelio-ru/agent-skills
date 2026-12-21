@@ -166,8 +166,6 @@ test('packaged CLI guides and importer work through a symlink without credential
     else assert.deepEqual(json,{schemaVersion:1,accounts:[]});
   }
   assert.throws(()=>argumentsOf(['read','--endpoint','https://evil.example.test']));
-  const policy=JSON.parse(await fs.readFile(new URL('../trelio-assistant-execution.json',import.meta.url)));
-  assert.ok(!policy.taskCommands.some(value=>['configure','disconnect','recover-lock'].includes(value[0])));
 });
 
 test('native secure vault cold-start, Unicode path, account binding, tamper refusal and process lock', {skip:!['darwin','win32'].includes(process.platform),timeout:180000}, async t => {

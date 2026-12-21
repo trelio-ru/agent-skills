@@ -130,7 +130,7 @@ def ffmpeg_arguments(executable, input_path):
 
 
 def inference_threads():
-    # Background speech must leave a small assistant computer responsive.
+    # Background speech must leave a small computer responsive.
     # Four fixed OpenMP threads oversubscribe two-vCPU Windows machines and
     # can starve the native read/verification processes observing this job.
     # Prefer the process's actual affinity where available; no model/env

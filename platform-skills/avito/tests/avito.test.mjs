@@ -89,7 +89,7 @@ test('materialized package exposes complete signed guides without credentials or
     assert.equal(imported.stderr, '');
     assert.deepEqual(JSON.parse(imported.stdout), { schemaVersion: 1, accounts: [] });
     assert.equal(await fs.readFile(marker, 'utf8'), 'synthetic session must survive account discovery');
-    assert.deepEqual((await fs.readdir(temporary)).sort(), ['existing-session-marker', 'references', 'trelio-assistant-execution.json', 'trelio-avito.mjs']);
+    assert.deepEqual((await fs.readdir(temporary)).sort(), ['existing-session-marker', 'references', 'trelio-avito.mjs']);
     await fs.unlink(marker);
     const result = spawnSync(process.execPath, [path.join(temporary, 'trelio-avito.mjs'), 'guides'], { cwd: temporary, encoding: 'utf8', env: { HOME: temporary, USERPROFILE: temporary, SystemRoot: process.env.SystemRoot }, timeout: 15_000 });
     assert.equal(result.status, 0, result.stderr);
@@ -107,7 +107,7 @@ test('materialized package exposes complete signed guides without credentials or
       const name = path.basename(guide.path);
       assert.equal(actual.toString('utf8').replace(/\r\n/g, '\n'), (await fs.readFile(path.join(source, 'references', name), 'utf8')).replace(/\r\n/g, '\n'));
     }
-    assert.deepEqual((await fs.readdir(temporary)).sort(), ['references', 'trelio-assistant-execution.json', 'trelio-avito.mjs']);
+    assert.deepEqual((await fs.readdir(temporary)).sort(), ['references', 'trelio-avito.mjs']);
   } finally { await fs.rm(temporary, { recursive: true, force: true }); }
 });
 
@@ -259,11 +259,6 @@ test('signed apartment reads accept only exact public listing URLs before browse
   for (const flags of [['--offset','-1'], ['--offset','1e3'], ['--offset','100001'], ['--offset','NaN'],
     ['--contact','true'], ['--click','1'], ['--url',url], ['--query','test']])
     await assert.rejects(runAvito(['read-listing', '--url', url, ...flags], denied), /AVITO_COMMAND_INVALID/);
-  const built = JSON.parse(buildRuntimePackage(fileURLToPath(new URL('../', import.meta.url))).packageBytes);
-  const descriptor = JSON.parse(Buffer.from(built.files.find(f => f.path === 'trelio-assistant-execution.json').contentBase64, 'base64'));
-  assert.deepEqual(descriptor.readOnlyCommands.flat(), ['commands','guides','doctor','read-listing']);
-  const { commands } = await runAvito(['commands'], denied);
-  assert.deepEqual(descriptor.taskCommands.flat().sort(), [...Object.keys(commands).filter(c => !['disconnect','show-login'].includes(c)), 'guides','commands'].sort());
 });
 
 test('listing projection requires the signed marker and the worker’s positive confirmation of this exact document', async t => {

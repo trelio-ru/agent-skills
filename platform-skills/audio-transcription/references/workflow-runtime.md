@@ -3,7 +3,7 @@
 ## Автоматическая подготовка при использовании
 
 `doctor` и `setup` без `--approve` работают без сети. Разрешённый вызов
-`ensure/start/resume/source-original` готовит закреплённые bytes без вопроса.
+`ensure/start/resume` готовит закреплённые bytes без вопроса.
 Явный запрет загрузки действует и при смене модели.
 
 `downloadPlan.planHash` связывает платформу, каталог, uv/Python, lock и

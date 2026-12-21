@@ -11,7 +11,7 @@ import sys
 import unittest
 from unittest import mock
 
-import test_assistant_monitor as base
+import test_monitor as base
 
 M = base.M
 
@@ -103,7 +103,7 @@ class ReferenceDiagnostics(unittest.TestCase):
 import json, pathlib, sys
 from unittest import mock
 sys.path.insert(0, sys.argv[1])
-import test_assistant_monitor as base
+import test_monitor as base
 f=base.ReferenceRead(); f.setUp()
 try:
     revision=f.revision()
