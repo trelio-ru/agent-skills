@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "audio-transcription",
-    "version": "1.4.4",
-    "summary": "Из руководства убраны сведения о публикации моделей и тестовых записях. Проверка расшифровки сохранена.",
+    "version": "1.4.5",
+    "summary": "Короткое первое слово без метки присоединяется к продолжению фразы, если соседние реплики принадлежат одному говорящему. Ответы вроде «Угу» остаются отдельными.",
     "routingSummary": "Transcribe audio and video locally with GigaAM-v4 or Whisper Small and label speakers by default with Nemotron 3 Diarization."
   },
   "connection": null,
   "runtime": {
-    "version": "1.6.5",
+    "version": "1.6.6",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "scripts/audio-transcription.mjs",
