@@ -147,7 +147,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
       assert.ok(source.includes(field), `Missing delivered Telegram profile contract: ${field}`);
     }
   }
-  assert.equal(releaseManifest.release.version, "2.21.6");
+  assert.equal(releaseManifest.release.version, "2.22.0");
   // Publication binds this reviewed source summary to the immutable release;
   // the catalog title/description must not become an inferred routing fallback.
   assert.match(releaseManifest.release.routingSummary, /^[\x20-\x7e]{12,180}$/u);
@@ -155,12 +155,18 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
   assert.equal(Object.hasOwn(releaseManifest.release, "state"), false);
   // Catalog and executable versions advance independently. The common host's
   // original-audio admission starts at runtime 2.17.0.
-  assert.equal(releaseManifest.runtime.version, "2.22.6");
+  assert.equal(releaseManifest.runtime.version, "2.23.0");
   for (const source of [skillInstructions, connectionDocs]) {
     assert.match(source, /send --confirm --delivery-id UUID/u);
     assert.match(source, /deliveryReceipt/u);
     assert.match(source, /sendStage=upload_file/u);
     assert.match(source, /schedule_after_upload/u);
+  }
+  assert.ok(releaseManifest.runtime.files.some(file => file.path === "attachment_tools.py"));
+  for (const source of [skillInstructions, connectionDocs]) {
+    for (const option of ["--video-quality", "--as-file", "1080p60", "4k60", "videoWidth", "videoHeight", "videoDuration"]) {
+      assert.ok(source.includes(option), `Missing Telegram attachment contract: ${option}`);
+    }
   }
   assert.ok(releaseManifest.runtime.files.some(file => file.path === "conversation_tools.py"));
   assert.ok(releaseManifest.runtime.files.some(file => file.path === "channel_setup.py"));

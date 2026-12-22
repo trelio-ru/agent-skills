@@ -79,7 +79,20 @@ def verify_delivery(message, args, r):
     # A missing webpage alone never proves that preview was requested. This
     # check verifies a requested suppression; enabling preview cannot force
     # Telegram to generate a card for an unsupported URL.
-    if getattr(args, "as_photo", False):
+    if getattr(args, "video_size", None):
+        fields = r.import_attachment_tools().video_fields(message)
+        size = (fields.get("videoWidth"), fields.get("videoHeight"))
+        if size != args.video_size or (fields.get("videoDuration") or 0) <= 0:
+            raise r.TelegramRuntimeError(
+                "Telegram did not confirm the prepared video dimensions and duration. Check the message before retrying.",
+                code="TELEGRAM_ACTION_OUTCOME_UNKNOWN", details={"messageId": message.id, **fields},
+            )
+    if getattr(args, "as_file", False) and r.message_media_type(message) != "document":
+        raise r.TelegramRuntimeError(
+            "Telegram did not confirm a document. Check the message before retrying.",
+            code="TELEGRAM_ACTION_OUTCOME_UNKNOWN", details={"messageId": message.id},
+        )
+    if getattr(args, "as_photo", False) or getattr(args, "expect_photo", False):
         # A sticker and a web page with a preview both have visible pixels.
         # Only the native photo message confirms the requested delivery mode.
         media = getattr(message, "media", None)
@@ -95,7 +108,8 @@ def verify_delivery(message, args, r):
 
 
 async def delivery_readback(client, entity, message, args, r):
-    if not delivery_options(args) and not getattr(args, "as_photo", False):
+    if not delivery_options(args) and not any(getattr(args, field, None) for field in (
+            "as_photo", "expect_photo", "as_file", "video_size")):
         return message
     # UpdateShortSentMessage lacks silent metadata. Read the exact history or
     # queue entry rather than rejecting/claiming success from that short reply.

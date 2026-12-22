@@ -84,6 +84,7 @@ MAX_FILE_NAME_CHARS = 512
 CHANNEL_TOOLS_MODULE = None
 COMMUNITY_TOOLS_MODULE = None
 AUTHORING_TOOLS_MODULE = None
+ATTACHMENT_TOOLS_MODULE = None
 INTERACTION_TOOLS_MODULE = None
 # Reaction metadata travels with every normalized message, including period
 # exports. Bound it here rather than adding unbounded per-message RPC lookups.
@@ -1648,6 +1649,18 @@ def import_authoring_tools():
     return AUTHORING_TOOLS_MODULE
 
 
+def import_attachment_tools():
+    """Load the closed signed sibling without SDK/storage access at import."""
+    global ATTACHMENT_TOOLS_MODULE
+    if ATTACHMENT_TOOLS_MODULE is None:
+        source = Path(__file__).resolve().with_name("attachment_tools.py")
+        spec = importlib.util.spec_from_file_location("trelio_telegram_attachment_tools", source)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        ATTACHMENT_TOOLS_MODULE = module
+    return ATTACHMENT_TOOLS_MODULE
+
+
 def import_interaction_tools():
     """Load the signed per-chat author/capability sibling without native IO."""
     global INTERACTION_TOOLS_MODULE
@@ -2992,6 +3005,7 @@ def public_message(
         "textTruncated": text_truncated,
         "hasMedia": message.media is not None,
         "mediaType": message_media_type(message),
+        **import_attachment_tools().video_fields(message),
         # Stickers are Telegram documents. Keep the existing document kind for
         # filters and clients, and expose the more specific provider attribute.
         **({"isSticker": True} if getattr(message, "sticker", None) else {}),
@@ -5210,7 +5224,7 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
     # split an oversized answer into a text send followed by a second upload.
     if document and len(expected_text.encode("utf-16-le")) // 2 > 1024:
         raise TelegramRuntimeError("Document caption exceeds its bound.", code="TELEGRAM_OWNER_REPLY_INPUT_INVALID")
-    photo_upload = None
+    media_stack = contextlib.ExitStack()
     frozen_document = freeze_owner_reply_document(document) if document and verify_message_id is None else None
     selected_author = getattr(args, "send_as", None) is not None
     quoted = getattr(args, "quote_text", None) is not None
@@ -5319,9 +5333,7 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
 
         options = {"reply_to": target.id, "file": args.file, "parse_mode": None if exact_reference else TELEGRAM_TEXT_PARSE_MODE,
                    **import_authoring_tools().delivery_options(args)}
-        if getattr(args, "as_photo", False):
-            photo_upload, _ = import_authoring_tools().freeze_file(args, sys.modules[__name__])
-            options["file"] = photo_upload
+        await import_attachment_tools().prepare(args, options, media_stack, sys.modules[__name__])
         if rich_owner:
             # Parse exactly once, pass native entities to the existing SDK
             # sender. It must not parse the rendered text a second time.
@@ -5336,7 +5348,7 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
             await publish_online_presence(client)
         started = True
         with import_interaction_tools().request_fence(client, schedule_at if args.file else None, sys.modules[__name__]):
-            sent = await client.send_message(entity, (expected_text if rich_owner else text) or None, **options)
+            sent = await import_attachment_tools().deliver(client, entity, (expected_text if rich_owner else text) or None, **options)
         exact_provider_message(sent, entity, sent.id, utils)
         sent = await import_authoring_tools().delivery_readback(client, entity, sent, args, sys.modules[__name__])
         if not sent.out or getattr(sent, "reply_to_msg_id", None) != target.id or sent.message != expected_text:
@@ -5375,8 +5387,7 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
             raise TelegramRuntimeError("The Telegram reply target was verified, but preview preparation failed. Nothing was sent.") from error
         raise TelegramRuntimeError("Cannot validate the Telegram reply target; nothing was sent.") from error
     finally:
-        if photo_upload is not None:
-            photo_upload.close()
+        media_stack.close()
         if frozen_document is not None:
             frozen_document.close()
         try:
@@ -6444,8 +6455,7 @@ def outgoing_text(args: argparse.Namespace) -> str:
         text = args.message or ""
     if len(text) > MAX_MESSAGE_CHARS:
         raise TelegramRuntimeError(f"Telegram text exceeds {MAX_MESSAGE_CHARS} characters.")
-    if getattr(args, "as_photo", False) and not args.file:
-        raise TelegramRuntimeError("--as-photo requires --file.")
+    import_attachment_tools().select(args, sys.modules[__name__])
     if not text and not args.file:
         raise TelegramRuntimeError("send requires --message, --message-file or --file.")
     return text
@@ -6615,7 +6625,7 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             # give us better evidence about an earlier dispatch failure.
             with contextlib.suppress(Exception):
                 await client.disconnect()
-    photo_upload = None
+    media_stack = contextlib.ExitStack()
     mutation_started = False
     try:
         await ensure_authorized(client)
@@ -6633,9 +6643,7 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             "parse_mode": TELEGRAM_TEXT_PARSE_MODE,
             **import_authoring_tools().delivery_options(args),
         }
-        if getattr(args, "as_photo", False):
-            photo_upload, _ = import_authoring_tools().freeze_file(args, sys.modules[__name__])
-            send_options["file"] = photo_upload
+        await import_attachment_tools().prepare(args, send_options, media_stack, sys.modules[__name__])
         if schedule_at is not None:
             # Avoid starting a slow upload if login or peer resolution already
             # exhausted the lead time. Check again at the actual media RPC.
@@ -6643,7 +6651,7 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             send_options["schedule"] = schedule_at
         mutation_started = True
         with import_interaction_tools().request_fence(client, schedule_at if args.file else None, sys.modules[__name__]):
-            sent = await client.send_message(entity, text or None, **send_options)
+            sent = await import_attachment_tools().deliver(client, entity, text or None, **send_options)
         sent = await import_authoring_tools().delivery_readback(client, entity, sent, args, sys.modules[__name__])
         result = {
             "sent": schedule_at is None,
@@ -6651,6 +6659,7 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             "chat": public_entity(entity),
             **({"conversationReference": conversation} if conversation is not None else {}),
             "messageId": sent.id,
+            **import_attachment_tools().video_fields(sent),
             **({"mediaType": message_media_type(sent) if getattr(sent, "media", None) else None} if args.file else {}),
             "parseMode": TELEGRAM_TEXT_PARSE_MODE_NAME,
             "policyMode": mode,
@@ -6682,8 +6691,7 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             code="TELEGRAM_ACTION_OUTCOME_UNKNOWN" if mutation_started else None,
         ) from error
     finally:
-        if photo_upload is not None:
-            photo_upload.close()
+        media_stack.close()
         try:
             await client.disconnect()
         except Exception as error:
@@ -7209,7 +7217,8 @@ def runtime_dependencies_ready(python: Path) -> bool:
         result = subprocess.run(
             [str(python), "-I", "-B", "-c",
              "import runpy, sys; runtime = runpy.run_path(sys.argv[1]); "
-             "runtime['import_telethon_workflows'](); runtime['import_qrcode']()",
+             "runtime['import_telethon_workflows'](); runtime['import_qrcode'](); "
+             "runtime['import_attachment_tools']().ffmpeg()",
              str(Path(__file__).resolve())],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             check=False, timeout=10,
@@ -8025,7 +8034,7 @@ def build_parser() -> argparse.ArgumentParser:
     reply_body.add_argument("--message")
     reply_body.add_argument("--message-file")
     reply.add_argument("--file", type=upload_path)
-    reply.add_argument("--as-photo", action="store_true", help="Send a local JPEG, PNG or still WebP as a Telegram photo")
+    import_attachment_tools().add_options(reply)
     reply.add_argument("--schedule-at")
     reply.add_argument("--confirm", action="store_true")
     import_authoring_tools().delivery_parsers(reply)
@@ -8118,7 +8127,7 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--message")
     send.add_argument("--message-file")
     send.add_argument("--file", type=upload_path)
-    send.add_argument("--as-photo", action="store_true", help="Send a local JPEG, PNG or still WebP as a Telegram photo")
+    import_attachment_tools().add_options(send)
     send.add_argument(
         "--schedule-at",
         help="Future RFC 3339 timestamp with seconds and an explicit UTC offset or Z",

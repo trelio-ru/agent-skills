@@ -533,6 +533,18 @@ class InteractionTests(unittest.TestCase):
         self.assertEqual([type(req).__name__ for req in self.client.calls], ["GetSendAsRequest"])
         self.client.send_message.assert_not_awaited()
 
+    def test_video_approval_binds_quality_even_if_both_modes_send_documents(self):
+        path = pathlib.Path(self.temp) / "camera.mov"
+        path.write_bytes(b"synthetic frozen content")
+        command = ("send", "--chat", "@group", "--file", str(path), "--send-as", "self")
+        standard = self.cli(*command, "--dry-run")["preview"]["file"]
+        self.assertEqual((standard["mediaType"], standard["videoQuality"]), ("video", "1080p"))
+        high = self.cli(*command, "--video-quality", "1080p60", "--dry-run")
+        self.assertEqual(high["preview"]["file"]["mediaType"], "document")
+        with self.assertRaises(M.TelegramRuntimeError):
+            self.cli(*command, "--video-quality", "4k60", "--confirm", "--approval-hash", high["approvalHash"])
+        self.client.send_message.assert_not_awaited()
+
     def test_explicit_file_preview_freezes_original_bytes_and_blocks_changed_file(self):
         path = pathlib.Path(self.temp) / "image.png"
         path.write_bytes(b"\x89PNG\r\n\x1a\nSYNTHETIC_ONLY")

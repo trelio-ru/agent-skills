@@ -97,7 +97,7 @@ reply target, время и delivery options. Затем при прямом п�
 
 Явный автор связывается с одноразовым approval на пять минут, actual account,
 company/connection, runtime version, текстом и файлами. Один local regular файл
-до 20 MiB, без URL/symlink; JPEG/PNG – фото, MP4 – видео, прочие файлы – документы.
+до 20 MiB, без URL/symlink. Выбор режима вложения описан в части 02.
 Его имя/размер/SHA-256 включены в preview; bytes заморожены до upload. Подпись –
 до 1024 символов, текст без файла – до 4096 после Telegram Markdown. Для schedule
 минимум 60 секунд проверяется также на решающем RPC после upload.

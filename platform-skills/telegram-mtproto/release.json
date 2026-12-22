@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.21.6",
-    "summary": "Telegram загружает крупные вложения по нескольку частей одновременно. При временном сбое навык повторяет только передачу нужной части и сообщает, если до отправки сообщения дело не дошло. Перед отложенной отправкой он ещё раз проверяет время.",
+    "version": "2.22.0",
+    "summary": "Фото отправляются с автоматическим уменьшением, видео — в MP4 до 1080p и 30 кадров в секунду с правильными пропорциями. Можно выбрать более компактное видео, отправить 1080p или 4K с частотой до 60 кадров в секунду файлом либо сохранить оригинал без изменений.",
     "routingSummary": "Primary Telegram transport. Read, search, send, and manage Telegram messages, files, and chats, create and configure broadcast channels.",
     "catalogRouting": {
       "integrationRouting": {
@@ -36,7 +36,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.22.6",
+    "version": "2.23.0",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",
@@ -98,6 +98,11 @@
       {
         "source": "scripts/community_tools.py",
         "path": "community_tools.py",
+        "mode": 420
+      },
+      {
+        "source": "scripts/attachment_tools.py",
+        "path": "attachment_tools.py",
         "mode": 420
       },
       {

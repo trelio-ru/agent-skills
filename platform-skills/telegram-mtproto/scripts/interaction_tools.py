@@ -5,7 +5,7 @@ existing one-use journal binds previews to the actual account and fresh target;
 Telegram remains the final ACL authority and offers no atomic content CAS.
 """
 import argparse
-import copy
+import contextlib
 import re
 from contextlib import contextmanager
 from datetime import date
@@ -443,13 +443,18 @@ async def explicit_send(client, entity, target, args, identity, me, r, u, markdo
         raise r.TelegramRuntimeError("Telegram message/caption exceeds its supported bound.")
     scheduled = r.parse_schedule_at(args.schedule_at) if args.schedule_at else None
     options = authoring.delivery_options(args)
+    media_stack = contextlib.ExitStack()
     frozen = None
     try:
         file_row = None
         if args.file:
-            file_args = copy.copy(args)
-            file_args.as_file = False
-            frozen, file_row = authoring.freeze_file(file_args, r)
+            frozen, file_row = authoring.freeze_file(args, r)
+            media_stack.enter_context(frozen)
+            if args.video_quality:
+                # The same bytes must not authorize a different preset. The
+                # preview binds the source, requested transform and native type.
+                file_row.update(videoQuality=args.video_quality,
+                                mediaType="document" if args.as_file else "video")
         operation = {"version": VERSION, "command": args.command, "chatId": u.get_peer_id(entity),
                      "sender": selected, "body": raw, "file": file_row, "delivery": options,
                      "scheduledAt": r.format_utc_datetime(scheduled) if scheduled else None,
@@ -465,12 +470,14 @@ async def explicit_send(client, entity, target, args, identity, me, r, u, markdo
         if scheduled:
             r.assert_schedule_lead_time(scheduled)
         r.scheduled_approval(identity, me.id, operation, args.approval_hash)
+        upload = {"file": frozen, "force_document": file_row is not None and file_row["mediaType"] == "document"}
+        media = r.import_attachment_tools()
+        await media.prepare(args, upload, media_stack, r, frozen=frozen)
         try:
             with request_fence(client, scheduled, r):
-                sent = await client.send_message(entity, raw or None, file=frozen, send_as=sender,
+                sent = await media.deliver(client, entity, raw or None, send_as=sender,
                     reply_to=target.id if target is not None else None, schedule=scheduled,
-                    force_document=file_row is not None and file_row["mediaType"] == "document",
-                    parse_mode=r.TELEGRAM_TEXT_PARSE_MODE, clear_draft=False, **options)
+                    parse_mode=r.TELEGRAM_TEXT_PARSE_MODE, clear_draft=False, **upload, **options)
             r.exact_provider_message(sent, entity, sent.id, u)
             after = await r.get_scheduled_target(client, entity, sent.id) if scheduled else await client.get_messages(entity, ids=sent.id)
             r.exact_provider_message(after, entity, sent.id, u)
@@ -499,8 +506,7 @@ async def explicit_send(client, entity, target, args, identity, me, r, u, markdo
             raise r.TelegramRuntimeError("Telegram selected-author delivery is not fully verified. Read exact chat/queue before any retry.",
                                          code="TELEGRAM_ACTION_OUTCOME_UNKNOWN") from error
     finally:
-        if frozen is not None:
-            frozen.close()
+        media_stack.close()
 
 
 async def run(args, identity, r):

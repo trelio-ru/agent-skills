@@ -284,7 +284,7 @@ class MessageWorkflowsTests(unittest.TestCase):
 
         self.client.send_message.side_effect = send
         result = self.call(M.command_send_async, "send", "--chat", "old_group", "--file", str(path),
-                           "--as-photo", "--message", "Фото", "--confirm")
+                           "--message", "Фото", "--confirm")
         self.assertEqual((result["messageId"], result["mediaType"]), (99, "photo"))
         self.assertEqual(self.client.reads, [(peer_id(self.group), 99)])
         self.assertEqual(path.read_bytes(), original)
@@ -352,17 +352,18 @@ class MessageWorkflowsTests(unittest.TestCase):
         self.assertEqual(result["message"]["mediaType"], "photo")
         self.assertIn((peer_id(self.group), 99), self.client.reads)
 
-    def test_file_send_preserves_sdk_mode_unless_requested(self):
+    def test_as_file_preserves_webp_as_document(self):
         from PIL import Image
         path = pathlib.Path(self.temp) / "attachment.webp"
         Image.new("RGB", (20, 20)).save(path, "WEBP")
         msg = self.message(99, media=tl_type("MessageMediaDocument")(), document=TL(id=2))
         self.client.send_message.return_value = msg
         result = self.call(M.command_send_async, "send", "--chat", "old_group",
-                           "--file", str(path), "--confirm")
+                           "--file", str(path), "--as-file", "--confirm")
         self.assertEqual(self.client.send_message.await_args.kwargs["file"], str(path))
         self.assertEqual(result["mediaType"], "document")
-        self.assertFalse(self.client.reads)
+        self.assertTrue(self.client.send_message.await_args.kwargs["force_document"])
+        self.assertEqual(self.client.reads, [(peer_id(self.group), 99)])
 
         path.write_text("invalid image")
         with self.assertRaisesRegex(M.TelegramRuntimeError, "readable JPEG"):
