@@ -209,6 +209,11 @@ Telegram отправляет фото через общий `send|reply --file 
 Сверяй тип принятого сообщения. Режим обычного файла сохраняет поведение SDK.
 [Контракт](docs/telegram-mtproto-message-workflows.md#отправка-фотографии).
 
+Для [одиночных вложений Telegram](docs/telegram-mtproto-message-workflows.md#загрузка-одного-вложения)
+проверяй сбой одного фрагмента и такую же ошибку при публикации через настоящий
+SDK с подменой сети. Повтор допустим только для тех же байтов временной части.
+Проверяй завершение остальных загрузок при отказе и время перед публикацией.
+
 Telegram `send --delivery-id` supports one immediate own text send under the
 existing session lock and send policy. Persist the exact request digest before
 MTProto and the returned message ID before read-back. Only read the same ID when

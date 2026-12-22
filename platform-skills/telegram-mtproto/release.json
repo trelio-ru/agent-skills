@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.21.5",
-    "summary": "В руководстве по Telegram обновлены инструкции по работе с историей чатов и вложениями. Удалены устаревшие служебные команды.",
+    "version": "2.21.6",
+    "summary": "Telegram загружает крупные вложения по нескольку частей одновременно. При временном сбое навык повторяет только передачу нужной части и сообщает, если до отправки сообщения дело не дошло. Перед отложенной отправкой он ещё раз проверяет время.",
     "routingSummary": "Primary Telegram transport. Read, search, send, and manage Telegram messages, files, and chats, create and configure broadcast channels.",
     "catalogRouting": {
       "integrationRouting": {
@@ -36,7 +36,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.22.5",
+    "version": "2.22.6",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",

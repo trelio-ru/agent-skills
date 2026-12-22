@@ -353,6 +353,19 @@ class InteractionTests(unittest.TestCase):
         with self.assertRaisesRegex(M.TelegramRuntimeError, "Premium"):
             self.cli("send", "--chat", "@group", "--message", "Привет", "--send-as", "@editorial", "--dry-run")
 
+    def test_failed_upload_does_not_reopen_author_approval(self):
+        path = pathlib.Path(self.temp) / "small.txt"
+        path.write_text("synthetic")
+        args = ("send", "--chat", "@group", "--file", str(path), "--send-as", "@editorial")
+        preview = self.cli(*args, "--dry-run")
+        self.client.send_message.side_effect = M.FilePreparationError("Upload failed.", "upload_file")
+        with self.assertRaises(M.FilePreparationError) as failure:
+            self.cli(*args, "--confirm", "--approval-hash", preview["approvalHash"])
+        self.assertEqual(failure.exception.details["deliveryState"], "not_started")
+        with self.assertRaisesRegex(M.TelegramRuntimeError, "approval"):
+            self.cli(*args, "--confirm", "--approval-hash", preview["approvalHash"])
+        self.client.send_message.assert_awaited_once()
+
     def test_wrong_delivered_author_is_unknown_and_token_stays_consumed(self):
         args = ("send", "--chat", "@group", "--message", "Привет", "--send-as", "@editorial")
         preview = self.cli(*args, "--dry-run")

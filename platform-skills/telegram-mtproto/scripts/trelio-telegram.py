@@ -1837,6 +1837,92 @@ def require_app_credentials(identity: Identity) -> tuple[int, str, bool]:
     return api_id, api_hash, legacy_cache_removed
 
 
+class FilePreparationError(TelegramRuntimeError):
+    """Positive evidence that this single message never reached sendMedia."""
+
+    def __init__(self, message: str, stage: str):
+        super().__init__(message, code="TELEGRAM_SEND_PREPARATION_FAILED",
+                         details={"sendStage": stage, "deliveryState": "not_started"})
+
+
+def single_file_client(base):
+    """Specialize only single attachment sends, after the private SDK bootstrap.
+
+    Telethon calls upload_file from inside send_message. Keep its caption, MIME,
+    photo handling and final request intact. Albums and owner-reference replies
+    have separate delivery contracts and never use this client.
+    """
+    from telethon import errors, functions, helpers, types
+
+    class FileClient(base):
+        async def __call__(self, request, *args, **kwargs):
+            # Only a temporary part is replaceable. Reuse the very same request
+            # (upload ID, index, total and bytes), even if other workers have
+            # advanced the stream. A matching RPC error at sendMedia is unknown
+            # and must never enter this loop. Flood and ACL errors pass through.
+            if isinstance(request, (functions.upload.SaveFilePartRequest, functions.upload.SaveBigFilePartRequest)):
+                for delay in (1, 2, 4):
+                    try:
+                        return await super().__call__(request, *args, **kwargs)
+                    except errors.RpcCallFailError:
+                        await asyncio.sleep(delay)
+            return await super().__call__(request, *args, **kwargs)
+
+        async def upload_file(self, file, **options):
+            try:
+                # Use the native big-file format only for ordinary local paths.
+                # Telethon keeps its stream handling, filename inference, small
+                # file checksum and any special upload options in all other cases.
+                if (isinstance(file, str) and os.path.splitext(file)[1]
+                        and all(value is None for value in options.values())):
+                    size = os.path.getsize(file)
+                    if size > 10 * 1024 * 1024:
+                        with open(file, "rb") as stream:
+                            return await self._upload_big_file(stream, size)
+                return await super().upload_file(file, **options)
+            except Exception as error:
+                # This boundary ends before the SDK constructs SendMediaRequest.
+                # Never infer the delivery state from exception text or an RPC
+                # type seen outside upload_file. Do not disclose paths or bytes.
+                raise FilePreparationError(
+                    "Telegram file upload failed before message dispatch. No message was sent by this call.",
+                    "upload_file",
+                ) from error
+
+        async def _upload_big_file(self, stream, size):
+            # Telegram recommends 512 KiB parts and a local queue. Four workers
+            # overlap network waits on the existing connection while keeping
+            # just 2 MiB of part payloads in flight, independent of file size.
+            part_size = 512 * 1024
+            count = (size + part_size - 1) // part_size
+            indices = iter(range(count))
+            file_id = helpers.generate_random_long()
+
+            async def worker():
+                for index in indices:
+                    # No await between taking an index and reading its bytes.
+                    # Completion order cannot change offsets or advance a retry.
+                    length = min(part_size, size - index * part_size)
+                    block = stream.read(length)
+                    if len(block) != length:
+                        raise OSError("Incomplete Telegram upload source.")
+                    if not await self(functions.upload.SaveBigFilePartRequest(file_id, index, count, block)):
+                        raise RuntimeError("Telegram did not accept a file part.")
+
+            workers = [asyncio.create_task(worker()) for _ in range(4)]
+            try:
+                await asyncio.gather(*workers)
+            finally:
+                # gather propagates the first failure without stopping siblings.
+                # Drain them before closing the stream or releasing the session.
+                for task in workers:
+                    task.cancel()
+                await asyncio.gather(*workers, return_exceptions=True)
+            return types.InputFileBig(file_id, count, os.path.basename(stream.name))
+
+    return FileClient
+
+
 def build_client(args: argparse.Namespace, identity: Identity):
     api_id, api_hash, _legacy_cache_removed = require_app_credentials(identity)
     TelegramClient, _, _ = import_telethon()
@@ -1884,6 +1970,8 @@ def build_client(args: argparse.Namespace, identity: Identity):
         request_policy["auto_reconnect"] = False
     if getattr(args, "send_as", None) is not None or getattr(args, "quote_text", None) is not None:
         request_policy["receive_updates"] = False
+    if getattr(args, "command", None) in {"send", "reply"} and getattr(args, "file", None):
+        TelegramClient = single_file_client(TelegramClient)
     return TelegramClient(
         str(session_path(identity)),
         api_id,
@@ -5247,7 +5335,8 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
         if exact_reference:
             await publish_online_presence(client)
         started = True
-        sent = await client.send_message(entity, (expected_text if rich_owner else text) or None, **options)
+        with import_interaction_tools().request_fence(client, schedule_at if args.file else None, sys.modules[__name__]):
+            sent = await client.send_message(entity, (expected_text if rich_owner else text) or None, **options)
         exact_provider_message(sent, entity, sent.id, utils)
         sent = await import_authoring_tools().delivery_readback(client, entity, sent, args, sys.modules[__name__])
         if not sent.out or getattr(sent, "reply_to_msg_id", None) != target.id or sent.message != expected_text:
@@ -5272,6 +5361,9 @@ async def command_reply_async(args: argparse.Namespace, identity: Identity) -> d
                 "chat": public_entity(entity), "replyToMessageId": target.id,
                 "message": (await public_messages([sent], entity))[0], "policyMode": mode,
                 "retryPolicy": "Do not retry automatically after an ambiguous failure."}
+    except FilePreparationError:
+        # Entering send_message does not mean the attachment reached sendMedia.
+        raise
     except Exception as error:
         if started:
             if isinstance(error, TelegramRuntimeError) and error.code == "TELEGRAM_ACTION_OUTCOME_UNKNOWN":
@@ -6545,13 +6637,13 @@ async def command_send_async(args: argparse.Namespace, identity: Identity) -> di
             photo_upload, _ = import_authoring_tools().freeze_file(args, sys.modules[__name__])
             send_options["file"] = photo_upload
         if schedule_at is not None:
-            # Re-check immediately before the decisive RPC. A timestamp that
-            # was safe before login/peer resolution may now be close enough
-            # for Telegram to convert it into an immediate message.
+            # Avoid starting a slow upload if login or peer resolution already
+            # exhausted the lead time. Check again at the actual media RPC.
             assert_schedule_lead_time(schedule_at)
             send_options["schedule"] = schedule_at
         mutation_started = True
-        sent = await client.send_message(entity, text or None, **send_options)
+        with import_interaction_tools().request_fence(client, schedule_at if args.file else None, sys.modules[__name__]):
+            sent = await client.send_message(entity, text or None, **send_options)
         sent = await import_authoring_tools().delivery_readback(client, entity, sent, args, sys.modules[__name__])
         result = {
             "sent": schedule_at is None,

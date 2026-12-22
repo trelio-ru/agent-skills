@@ -402,7 +402,14 @@ def request_fence(client, scheduled, r):
     async def guarded(sender, request, *args, **kwargs):
         for row in request if isinstance(request, (list, tuple)) else [request]:
             if type(row).__name__ in {"SendMessageRequest", "SendMediaRequest"}:
-                r.assert_schedule_lead_time(scheduled)
+                try:
+                    r.assert_schedule_lead_time(scheduled)
+                except r.TelegramRuntimeError as error:
+                    # The original RPC has not run yet. This remains true even
+                    # if Telegram has already accepted every temporary part.
+                    if type(row).__name__ == "SendMediaRequest":
+                        raise r.FilePreparationError(str(error), "schedule_after_upload") from error
+                    raise
         return await original(sender, request, *args, **kwargs)
     client._call = guarded
     try:
@@ -484,6 +491,10 @@ async def explicit_send(client, entity, target, args, identity, me, r, u, markdo
             return r.import_community_tools().bounded_result({"sent": scheduled is None, "scheduled": scheduled is not None, "scheduledAt": operation["scheduledAt"],
                     "sender": selected, "chat": r.public_entity(entity), "messageId": after.id,
                     "replyToMessageId": target.id if target is not None else None, "message": c.public_row(r, after, entity)}, r)
+        except r.FilePreparationError:
+            # The preview has already been consumed. A failed part upload did
+            # not publish a message and does not restore that one-use approval.
+            raise
         except Exception as error:
             raise r.TelegramRuntimeError("Telegram selected-author delivery is not fully verified. Read exact chat/queue before any retry.",
                                          code="TELEGRAM_ACTION_OUTCOME_UNKNOWN") from error
