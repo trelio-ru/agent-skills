@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "release": {
+    "skillId": "audio2txt",
+    "catalogSlug": "audio2txt",
+    "catalogVisibility": "platform",
+    "marketplaceCategory": "knowledge",
+    "version": "1.0.0",
+    "title": "Audio2TXT",
+    "description": "Поиск записей в Audio2TXT, чтение и правка расшифровок, экспорт, словарь, общие ссылки и контроль расходов.",
+    "routingSummary": "Find recordings in Audio2TXT, read and edit transcripts, export text, manage sharing and check transcription costs.",
+    "searchTerms": [
+      "Audio2TXT",
+      "audio2txt.ru",
+      "Аудио2текст",
+      "кабинет Audio2TXT",
+      "расшифровки Audio2TXT",
+      "Audio2TXT recordings",
+      "Audio2TXT transcripts"
+    ],
+    "summary": "Агент может найти запись по фразе, прочитать расшифровку с таймкодами, исправить реплики и имена говорящих, получить ссылку на экспорт и проверить баланс."
+  },
+  "remoteMcp": {
+    "schemaVersion": 5,
+    "transport": "streamable_http",
+    "endpoint": "https://audio2txt.ru/mcp",
+    "protocolVersion": "2025-03-26",
+    "authentication": {
+      "type": "oauth2_pkce",
+      "clientRegistration": "dynamic",
+      "scopes": [
+        "cabinet:read",
+        "cabinet:write"
+      ]
+    },
+    "toolPolicy": {
+      "mode": "exact_with_selective_confirmation",
+      "readTools": [
+        "list_recordings",
+        "job_status",
+        "get_transcript",
+        "get_audio",
+        "get_export",
+        "get_sharing",
+        "get_settings",
+        "get_account",
+        "get_balance",
+        "get_balance_history",
+        "get_receipts",
+        "list_catalogue",
+        "preview_catalogue"
+      ],
+      "writeTools": [
+        "start_upload",
+        "upload_chunk",
+        "finish_upload",
+        "edit_transcript",
+        "rename_recording",
+        "trash_recording",
+        "restore_recording",
+        "delete_audio",
+        "set_sharing",
+        "set_bookmark",
+        "start_order",
+        "continue_order",
+        "retry_order",
+        "cancel_order",
+        "update_settings",
+        "submit_catalogue",
+        "withdraw_catalogue"
+      ],
+      "confirmationTools": [
+        "delete_audio",
+        "submit_catalogue"
+      ]
+    },
+    "headers": {},
+    "credentialHelp": null
+  }
+}
