@@ -102,3 +102,20 @@ test('tag source reuses the other OS job from the same exact PR run', async () =
   latestRun = { ...run, id: run.id + 1, conclusion: 'failure' };
   await assert.rejects(verify(), /tagged_source_missing_green_pr_gate/u);
 });
+
+test('capacity adapter retains the Python matrix, package check and exact OS', async () => {
+  const {localProviderTests} = await import('./local-provider-tests.mjs');
+  const policy = localProviderTests([{skill: 'telegram-mtproto', language: 'python', os: 'macos-latest'}]);
+  const job = {name: 'telegram-mtproto (macos-latest)', labels: ['macos-latest']};
+  assert.ok(policy.supports(job));
+  assert.ok(!policy.supports({...job, labels: ['windows-latest']}));
+  assert.ok(!policy.supports({...job, name: 'Package builder regressions'}));
+  // Record the command plan only. No network or live account is needed.
+  const calls = [];
+  policy.run({job, source: process.cwd(), root: process.cwd(),
+    command: (file, args) => calls.push([file, ...args])});
+  assert.ok(calls.some(row => row.includes('--check') && row.includes('platform-skills/telegram-mtproto')));
+  assert.ok(calls.some(row => row[0] === 'python3.11' && row.includes('venv')));
+  assert.ok(calls.some(row => row.includes('platform-skills/telegram-mtproto/tests/requirements.txt')));
+  assert.deepEqual(calls.at(-1).slice(1), ['-m', 'unittest', 'discover', '-s', 'platform-skills/telegram-mtproto/tests', '-p', 'test_*.py']);
+});

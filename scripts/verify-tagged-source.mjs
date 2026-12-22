@@ -1,4 +1,4 @@
-import { effectiveHostedJobs } from '@trelio/git-coordinator/hosted-ci';
+import { effectiveHostedJobs, verifyCapacityJobs } from '@trelio/git-coordinator/hosted-ci';
 
 const nativePlatforms = ['macos-latest', 'windows-latest'];
 const nativeJobs = (prefix, platforms = nativePlatforms) => platforms.map(os => `${prefix} (${os})`);
@@ -26,7 +26,8 @@ export async function verifySourceGate(github, context, skill) {
       ...context.repo, workflow_id: file, event: 'pull_request', head_sha: context.sha, per_page: 1,
     });
     const run = inventory.workflow_runs[0];
-    if (run?.status !== 'completed' || run.conclusion !== 'success' || run.head_sha !== context.sha
+    const providerCapacity = file === 'platform-skill-runtimes.yml' && run?.conclusion !== 'success';
+    if (run?.status !== 'completed' || (!providerCapacity && run.conclusion !== 'success') || run.head_sha !== context.sha
       || run.path !== `.github/workflows/${file}` || run.event !== 'pull_request') {
       throw Error(`tagged_source_missing_green_pr_gate: ${file}`);
     }
@@ -42,12 +43,25 @@ export async function verifySourceGate(github, context, skill) {
       if (data.jobs.length !== 25 || page >= 80) throw Error('incomplete_tagged_source_job_inventory');
     }
     const jobs = effectiveHostedJobs(run, pages);
+    // This public template verifier has no write authority. Recheck the
+    // independent scheduler diagnostic and maintainer status from the public
+    // repository. Keep the release token scoped to actions/contents only.
+    const local = providerCapacity ? await verifyCapacityJobs({
+      repo: 'trelio-ru/agent-skills', run, pages, names,
+      supports: job => ['macos-latest', 'ubuntu-latest'].includes(job.labels?.[0])
+        && job.name === 'telegram-mtproto (' + job.labels[0] + ')',
+      get: async endpoint => {
+        const response = await fetch('https://api.github.com/' + endpoint, {redirect: 'error'});
+        if (!response.ok) throw Error('Cannot read public Telegram CI proof: ' + response.status);
+        return response.json();
+      },
+    }) : new Set();
     for (const name of names) {
       const job = jobs.find(entry => entry.name === name);
-      if (job?.status !== 'completed' || job.conclusion !== 'success') throw Error(`tagged_source_missing_required_job: ${name}`);
+      if (job?.status !== 'completed' || (job.conclusion !== 'success' && !local.has(job.id))) throw Error(`tagged_source_missing_required_job: ${name}`);
     }
     const { data: current } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: run.id });
-    if (current.run_attempt !== run.run_attempt || current.status !== 'completed' || current.conclusion !== 'success') {
+    if (current.run_attempt !== run.run_attempt || current.status !== 'completed' || current.conclusion !== run.conclusion) {
       throw Error('tagged_source_changed_during_verification');
     }
   }

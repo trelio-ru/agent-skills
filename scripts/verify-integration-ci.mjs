@@ -1,5 +1,6 @@
 import {verifyHosted} from '@trelio/git-coordinator/hosted-ci';
 import {readChangedFiles, selectProviderRegressionsAtHead} from '../platform-skills/tools/select-provider-regressions.mjs';
+import {localProviderTests} from './local-provider-tests.mjs';
 const [mode, sha] = process.argv.slice(2);
 if (mode !== '--prepare' || !/^[a-f0-9]{40}$/u.test(sha ?? '')) throw Error('Use --prepare SHA');
 const files = readChangedFiles('refs/remotes/origin/main', sha);
@@ -31,7 +32,7 @@ if (general) {
   if (selected.runPackageTool) jobs.push('Package builder regressions');
   if (selected.runSourceTests) jobs.push("Public provider source regressions");
   jobs.push(...selected.hostedMatrix.include.map(row => `${row.skill} (${row.os})`));
-  requirements.push({file: 'platform-skill-runtimes.yml', jobs});
+  requirements.push({file: 'platform-skill-runtimes.yml', jobs, local: localProviderTests(selected.hostedMatrix.include)});
 }
 // GitHub-hosted runners may remain queued longer than the shared default.
 // One fixed budget covers the whole verification. Failed CI still stops it.

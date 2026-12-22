@@ -1946,8 +1946,10 @@ Windows venv handoff удерживает только новую цепочку
 Job Object; native parent-death/timeout regression проверяет освобождение lock.
 Первый explicit Telegram login готовит только отсутствующий venv тем же bootstrap
 до provider auth; existing sessions и read/task/ACK admission не расширяются.
-Проверки идут через GitHub-hosted CI на нужных OS. Локальные full gates и VM не
-заменяют CI без доказанного billing/quota blocker и отдельного решения о VM.
+GitHub запускает проверки на нужных ОС. Если машина не назначена, применяй
+[частичный локальный прогон](docs/git-coordination.md#нехватка-машин-github).
+Переключение всего CI требует подтверждённой проблемы оплаты или квоты.
+Запуск Windows VM требует отдельного решения пользователя.
 
 Теги skill-<skill-id>-vX.Y.Z и выпущенные package bytes неизменяемы.
 Каждый release tag резервируй через `npm run git:integrate -- --tag <tag>` и подтверждай запуск его workflow
@@ -2219,6 +2221,8 @@ signed Chromium Trelio и отдельное подключение Яндекс
 принимают последнюю запись каждого обязательного задания того же SHA.
 Успешные задания других OS сохраняют силу, пока их собственный результат
 не изменился. Отдельный более новый запуск с ошибкой блокирует публикацию.
+
+Для незапущенного задания используй [правило нехватки машин](docs/git-coordination.md#нехватка-машин-github).
 
 После commit – `npm run git:integrate`: очередь до fresh fetch/rebase, final CI
 и guarded push/read-back. Вливания идут FIFO перед ожидающим релизом.

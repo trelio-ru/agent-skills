@@ -1,0 +1,52 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+// The matrix selected from this SHA is the only source of runnable provider
+// names and test files. Never execute commands supplied by an annotation.
+// Native Windows workers and dedicated workflows have different prerequisites.
+export function localProviderTests(rows) {
+  const selected = new Map(rows.filter(row => ['macos-latest', 'ubuntu-latest'].includes(row.os))
+    .map(row => [row.skill + ' (' + row.os + ')', row]));
+  return {
+    supports(job) {
+      const row = selected.get(job.name);
+      return Boolean(row && job.labels?.[0] === row.os && ['node', 'python'].includes(row.language));
+    },
+    run({job, command, root, source}) {
+      if (!process.versions.node.startsWith('22.')) throw Error('Provider CI requires Node.js 22');
+      const row = selected.get(job.name), dir = 'platform-skills/' + row.skill;
+      // Match the workflow checkout, including the exact shared browser
+      // contract. An unrelated checkout in the user's workspace is not proof.
+      const workflow = fs.readFileSync(path.join(source, '.github/workflows/platform-skill-runtimes.yml'), 'utf8');
+      const revision = /repository: trelio-ru\/agent-workspaces-runtime\s+ref: ([a-f0-9]{40}|v\d+\.\d+\.\d+)\s+path: _contracts\/agent-workspaces-runtime/u.exec(workflow)?.[1];
+      if (!revision) throw Error('Missing exact browser contract pin');
+      const contract = '_contracts/agent-workspaces-runtime';
+      command('git', ['init', '-q', contract]);
+      command('git', ['-C', contract, 'fetch', '--quiet', '--depth=1',
+        'https://github.com/trelio-ru/agent-workspaces-runtime.git', revision]);
+      command('git', ['-C', contract, 'checkout', '-q', '--detach', 'FETCH_HEAD']);
+      command('node', ['platform-skills/tools/prepare-provider.mjs', '--skill', row.skill, '--mode', 'prepare-test']);
+      if (fs.existsSync(path.join(source, dir, 'release.json')) || !fs.existsSync(path.join(source, dir, 'remote-mcp.json'))) {
+        // Same synthetic package input as the PR. No real Telegram identity.
+        command('node', ['platform-skills/tools/build-runtime-package.mjs', '--skill-dir', dir, '--check'],
+          {TRELIO_TELEGRAM_APP_CREDENTIAL_JSON: JSON.stringify({api_id: '12345', api_hash: 'a'.repeat(32)})});
+      }
+      if (row.language === 'node') {
+        if (['max-web', 'whatsapp-web'].includes(row.skill)) {
+          command('npm', ['ci', '--prefix', dir, '--ignore-scripts', '--no-audit', '--no-fund']);
+        }
+        command('node', ['--test', '--test-concurrency=1', row.test_file]);
+        return;
+      }
+      // A fresh venv is disposable with the source tree. Use the native
+      // interpreter selected by Actions, never the operator's SDK environment.
+      const venv = path.join(root, 'venv'), python = path.join(venv, 'bin', 'python');
+      command('python3.11', ['-m', 'venv', venv]);
+      const env = {PATH: path.dirname(python) + path.delimiter + process.env.PATH};
+      const install = ['-m', 'pip', 'install', '--disable-pip-version-check'];
+      command(python, [...install, 'tzdata>=2025.2,<2027'], env);
+      if (row.skill === 'telegram-mtproto') command(python, [...install, '-r', dir + '/tests/requirements.txt'], env);
+      command(python, ['-m', 'unittest', 'discover', '-s', dir + '/tests', '-p', 'test_*.py'], env);
+    },
+  };
+}
