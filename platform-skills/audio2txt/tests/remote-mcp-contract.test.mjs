@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const { remoteMcp } = JSON.parse(readFileSync(new URL("../remote-mcp.json", import.meta.url), "utf8"));
+const remoteMcp = JSON.parse(readFileSync(new URL("../trelio-remote-mcp.json", import.meta.url), "utf8"));
 
 test("Audio2TXT uses the public server and personal OAuth, with no shared credential", () => {
   assert.equal(remoteMcp.endpoint, "https://audio2txt.ru/mcp");
@@ -33,7 +33,7 @@ test("Editing stays separate from reading and destructive commands keep their lo
 test("The published conversion keeps timing and anonymous speakers without leaking job metadata", async () => {
   // Exercise the actual user-facing example, so the snippet cannot drift from
   // the two supported JSON formats. Only this tracked source is executable.
-  const markdown = readFileSync(new URL("../SKILL.md", import.meta.url), "utf8");
+  const markdown = readFileSync(new URL("../references/audio2txt.md", import.meta.url), "utf8");
   // Git for Windows can check out SKILL.md with CRLF line endings.
   const code = markdown.replaceAll("\r\n", "\n").split("```js\n")[1].split("\n```")[0];
   const { transcript } = await import("data:text/javascript," + encodeURIComponent("export " + code));
@@ -60,4 +60,53 @@ test("The published conversion keeps timing and anonymous speakers without leaki
   });
   assert.throws(() => transcript({ ...raw, complete: false }, labels, title, import_id));
   assert.throws(() => transcript({ ...raw, segments: [] }, null, title, import_id));
+});
+
+import { realpathSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildRuntimePackage } from "../../tools/build-runtime-package.mjs";
+
+test("An isolated Audio2TXT package runs without another skill or an OAuth session", async t => {
+  // Reconstruct the exact .skillpkg under an unrelated temp directory. Importing
+  // scripts from the source tree could mask missing files or sibling imports.
+  const root = mkdtempSync(path.join(realpathSync(tmpdir()), "audio2txt-package-"));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const built = buildRuntimePackage(fileURLToPath(new URL("../", import.meta.url)));
+  const pkg = JSON.parse(built.packageBytes);
+  assert.equal(pkg.skill.id, "audio2txt");
+  for (const file of pkg.files) {
+    const target = path.join(root, "package", file.path);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, Buffer.from(file.contentBase64, "base64"));
+  }
+  const entry = path.join(root, "package", pkg.entrypoint.path);
+  const { run } = await import(pathToFileURL(entry).href);
+  const empty = {root: path.join(root, "fresh")};
+  assert.equal((await run(["guides"], empty)).guides.length, 4);
+  const doctor = await run(["doctor"], empty);
+  assert.equal(doctor.ready, false);
+  assert.equal(doctor.runtimeVersion, pkg.skill.runtimeVersion);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(root, "package", "trelio-remote-mcp.json"))), remoteMcp);
+
+  // Optional native smoke uses an existing local model cache and a public
+  // speech sample. CI's offline package check never fetches personal material.
+  if (!process.env.AUDIO2TXT_TEST_SAMPLE) return;
+  const output = path.join(root, "result");
+  const start = await run(["start", "--input", process.env.AUDIO2TXT_TEST_SAMPLE,
+    "--output-dir", output, "--language", "ru"]);
+  assert.equal(start.state, "queued");
+  let status;
+  const deadline = Date.now() + 120000;
+  do {
+    await delay(500);
+    status = await run(["status", "--job-dir", output]);
+  } while (["queued", "validating", "loading", "transcribing", "diarizing"].includes(status.state)
+    && Date.now() < deadline);
+  assert.equal(status.state, "completed", JSON.stringify(status));
+  assert.equal(status.files.length, 3);
+  assert.match(readFileSync(status.files[0], "utf8"), /[а-я]{4}/iu);
+  assert.ok(JSON.parse(readFileSync(status.diarization.files[1])).turns.length);
 });

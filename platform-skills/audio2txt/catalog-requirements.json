@@ -3,5 +3,5 @@
   "companySetup": false,
   "personalAccount": "optional",
   "authorization": "browser",
-  "connectionLabel": "Для локальной работы нужен навык «Локальная расшифровка аудио». Вход в Audio2TXT нужен только для кабинета."
+  "connectionLabel": "Для локальной расшифровки вход не нужен. Подключите кабинет Audio2TXT, чтобы работать с записями и сохранять текст."
 }

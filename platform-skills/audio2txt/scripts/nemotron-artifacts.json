@@ -1,0 +1,37 @@
+{
+  "model": "nemotron-3",
+  "repository": "nvidia/Nemotron-3-Diarization",
+  "revision": "f667ed73aee57d40cc39428eb768b4fd87a0a29e",
+  "modelLicense": "OpenMDW-1.1",
+  "runtimeVersion": "0.3.0",
+  "runtimeSource": "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/tag/v0.3.0",
+  "modelArtifact": {
+    "name": "Nemotron-3-Diarization.q8_0.gguf",
+    "url": "https://huggingface.co/nvidia/Nemotron-3-Diarization/resolve/f667ed73aee57d40cc39428eb768b4fd87a0a29e/Nemotron-3-Diarization.q8_0.gguf",
+    "bytes": 107012128,
+    "sha256": "08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1"
+  },
+  "platforms": {
+    "darwin-arm64": {
+      "name": "nemo-speech-0.3.0-macos-aarch64-cpu.tar.gz",
+      "url": "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.3.0/nemo-speech-0.3.0-macos-aarch64-cpu.tar.gz",
+      "bytes": 6895976,
+      "sha256": "2c3a7a719b778daeb14f147e011891f16e4b2ac62388d8b8d8b365cc2eebdf15",
+      "library": "lib/libnemo_speech_asr_c.1.dylib"
+    },
+    "linux-x64": {
+      "name": "nemo-speech-0.3.0-linux-x86_64-cpu.tar.gz",
+      "url": "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.3.0/nemo-speech-0.3.0-linux-x86_64-cpu.tar.gz",
+      "bytes": 9605101,
+      "sha256": "255f12b722ab15b2a38a51cf125d56e3fa97058b528f7e895b39d6a473deb06e",
+      "library": "lib/libnemo_speech_asr_c.so.1"
+    },
+    "win32-x64": {
+      "name": "nemo-speech-0.3.0-windows-x86_64-cpu.zip",
+      "url": "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.3.0/nemo-speech-0.3.0-windows-x86_64-cpu.zip",
+      "bytes": 8694509,
+      "sha256": "4ed9740e361e4653f56c3dce7d1e81883a1c8b831c1bd7d01567fff1130b5b05",
+      "library": "bin/nemo_speech_asr_c.dll"
+    }
+  }
+}

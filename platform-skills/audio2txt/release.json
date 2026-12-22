@@ -1,0 +1,289 @@
+{
+  "schemaVersion": 2,
+  "release": {
+    "skillId": "audio2txt",
+    "version": "1.2.0",
+    "summary": "Локальная расшифровка встроена в Audio2TXT. Можно получить текст с разметкой по говорящим без входа и установки других навыков. Сохранение в кабинет доступно по запросу.",
+    "routingSummary": "Transcribe audio and video locally, optionally save text to Audio2TXT, find recordings, edit and export transcripts, manage sharing and check costs."
+  },
+  "connection": null,
+  "runtime": {
+    "version": "1.6.7",
+    "minimumHostVersion": "3.37.0",
+    "entrypoint": {
+      "path": "scripts/audio-transcription.mjs",
+      "interpreter": "node"
+    },
+    "capabilities": [
+      "network",
+      "local-session"
+    ],
+    "files": [
+      {
+        "source": "scripts/source-path.ps1",
+        "path": "scripts/source-path.ps1",
+        "mode": 420
+      },
+      {
+        "source": "scripts/artifacts.json",
+        "path": "scripts/artifacts.json",
+        "mode": 420
+      },
+      {
+        "source": "scripts/audio-transcription.mjs",
+        "path": "scripts/audio-transcription.mjs",
+        "mode": 493
+      },
+      {
+        "source": "scripts/bootstrap.mjs",
+        "path": "scripts/bootstrap.mjs",
+        "mode": 420
+      },
+      {
+        "source": "scripts/private-storage.ps1",
+        "path": "scripts/private-storage.ps1",
+        "mode": 420
+      },
+      {
+        "source": "scripts/storage.mjs",
+        "path": "scripts/storage.mjs",
+        "mode": 420
+      },
+      {
+        "source": "engine/pyproject.toml",
+        "path": "engine/pyproject.toml",
+        "mode": 420
+      },
+      {
+        "source": "engine/uv.lock",
+        "path": "engine/uv.lock",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/GigaAM-LICENSE",
+        "path": "engine/vendor/GigaAM-LICENSE",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/__init__.py",
+        "path": "engine/vendor/gigaam/__init__.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/decoder.py",
+        "path": "engine/vendor/gigaam/decoder.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/decoding.py",
+        "path": "engine/vendor/gigaam/decoding.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/encoder.py",
+        "path": "engine/vendor/gigaam/encoder.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/model.py",
+        "path": "engine/vendor/gigaam/model.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/onnx_utils.py",
+        "path": "engine/vendor/gigaam/onnx_utils.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/preprocess.py",
+        "path": "engine/vendor/gigaam/preprocess.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/timestamps_utils.py",
+        "path": "engine/vendor/gigaam/timestamps_utils.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/types.py",
+        "path": "engine/vendor/gigaam/types.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/utils.py",
+        "path": "engine/vendor/gigaam/utils.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/gigaam/vad_utils.py",
+        "path": "engine/vendor/gigaam/vad_utils.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/origin.json",
+        "path": "engine/vendor/origin.json",
+        "mode": 420
+      },
+      {
+        "source": "engine/worker.py",
+        "path": "engine/worker.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/diarization.py",
+        "path": "engine/diarization.py",
+        "mode": 420
+      },
+      {
+        "source": "scripts/nemotron-artifacts.json",
+        "path": "scripts/nemotron-artifacts.json",
+        "mode": 420
+      },
+      {
+        "source": "references/workflow.md",
+        "path": "references/workflow.md",
+        "mode": 420
+      },
+      {
+        "source": "references/workflow-runtime.md",
+        "path": "references/workflow-runtime.md",
+        "mode": 420
+      },
+      {
+        "source": "references/workflow-source.md",
+        "path": "references/workflow-source.md",
+        "mode": 420
+      },
+      {
+        "source": "trelio-instruction-guides.json",
+        "path": "trelio-instruction-guides.json",
+        "mode": 420
+      },
+      {
+        "source": "scripts/whisper-artifacts.json",
+        "path": "scripts/whisper-artifacts.json",
+        "mode": 420
+      },
+      {
+        "source": "engine/whisper/pyproject.toml",
+        "path": "engine/whisper/pyproject.toml",
+        "mode": 420
+      },
+      {
+        "source": "engine/whisper/uv.lock",
+        "path": "engine/whisper/uv.lock",
+        "mode": 420
+      },
+      {
+        "source": "scripts/gigaam-v4-artifacts.json",
+        "path": "scripts/gigaam-v4-artifacts.json",
+        "mode": 420
+      },
+      {
+        "source": "engine/v4/pyproject.toml",
+        "path": "engine/v4/pyproject.toml",
+        "mode": 420
+      },
+      {
+        "source": "engine/v4/uv.lock",
+        "path": "engine/v4/uv.lock",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/LICENSE",
+        "path": "engine/vendor/v4/LICENSE",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/config.json",
+        "path": "engine/vendor/v4/config.json",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/e2e_tokenizer.model",
+        "path": "engine/vendor/v4/e2e_tokenizer.model",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/__init__.py",
+        "path": "engine/vendor/v4/gigaam/__init__.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/decoder.py",
+        "path": "engine/vendor/v4/gigaam/decoder.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/decoding.py",
+        "path": "engine/vendor/v4/gigaam/decoding.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/encoder.py",
+        "path": "engine/vendor/v4/gigaam/encoder.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/language.py",
+        "path": "engine/vendor/v4/gigaam/language.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/model.py",
+        "path": "engine/vendor/v4/gigaam/model.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/preprocess.py",
+        "path": "engine/vendor/v4/gigaam/preprocess.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/streaming.py",
+        "path": "engine/vendor/v4/gigaam/streaming.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/timestamps_utils.py",
+        "path": "engine/vendor/v4/gigaam/timestamps_utils.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/types.py",
+        "path": "engine/vendor/v4/gigaam/types.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/gigaam/utils.py",
+        "path": "engine/vendor/v4/gigaam/utils.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/origin.json",
+        "path": "engine/vendor/v4/origin.json",
+        "mode": 420
+      },
+      {
+        "source": "engine/vendor/v4/raw_tokenizer.model",
+        "path": "engine/vendor/v4/raw_tokenizer.model",
+        "mode": 420
+      },
+      {
+        "source": "scripts/python-install.mjs",
+        "path": "scripts/python-install.mjs",
+        "mode": 420
+      },
+      {
+        "source": "trelio-remote-mcp.json",
+        "path": "trelio-remote-mcp.json",
+        "mode": 420
+      },
+      {
+        "source": "references/audio2txt.md",
+        "path": "references/audio2txt.md",
+        "mode": 420
+      }
+    ]
+  }
+}

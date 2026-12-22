@@ -1,66 +1,32 @@
 ---
 name: audio2txt
-description: Transcribe locally via audio-transcription, optionally save the text to Audio2TXT, find recordings, edit and export transcripts, manage sharing and check costs.
+description: Transcribe audio and video locally, optionally save text to Audio2TXT, find recordings, edit and export transcripts, manage sharing and check costs.
 metadata:
   catalog_title: "Audio2TXT"
-  catalog_description: "Расшифровка на устройстве через навык «Локальная расшифровка аудио». По просьбе можно сохранить текст в Audio2TXT без загрузки звука. В кабинете доступны поиск, правка, экспорт и баланс."
+  catalog_description: "Расшифровывает аудио и видео на устройстве без входа. По просьбе сохраняет текст с таймкодами и говорящими в Audio2TXT без загрузки звука. В кабинете можно искать записи, править и выгружать текст, проверять баланс."
 ---
 
 # Audio2TXT
 
-Для готовой записи в кабинете переходи к личному подключению. Для файла
-на устройстве по умолчанию расшифруй его локально. Платная обработка
-на сервере требует отдельного поручения.
+Для файла на устройстве используй встроенный движок. Не вызывай Remote MCP
+и не проверяй вход, пока пользователь не попросит сохранить текст в кабинете.
+Платная серверная обработка требует отдельного поручения.
 
 ## Локально
 
-В той же компании и проекте запроси `get_agent_skill` для
-`audio-transcription` с `sections=[instructions,execution]`. Следуй его
-руководству и `runtimeExecution.localAction`. Если навык не добавлен,
-предложи [добавить его](https://fippo.to/skills/audio-transcription/).
-Не подменяй локальный запуск загрузкой на сервер.
+Прочитай `get_agent_skill` с `sections=[instructions,execution]` в текущей
+области. Выполняй команды через `runtimeExecution.localAction`, передавай
+argv в `parameters.arguments`. Вызови `guides` и до обработки прочитай все
+части по порядку через `nextCall` или `nextGuidePart`, включая руководство
+Audio2TXT по сохранению текста. При `AGENT_SKILL_RELEASE_CHANGED` перечитай навык.
 
-Верни готовые файлы. Без прямой просьбы сохранить текст в Audio2TXT
-на этом закончи, даже если кабинет уже подключён. Для локального режима
-не вызывай Remote MCP, проверку подключения или вход.
-
-## Сохранить локальный результат в Audio2TXT
-
-Только по просьбе пользователя после `completed` проверь личное подключение
-и схему `import_transcript`. Если вход или запись недоступны, оставь
-локальные файлы и объясни, чего не хватает для сохранения. Не запускай
-распознавание повторно.
-
-Сформируй аргументы на устройстве из `transcript.json` и, если есть,
-`transcript.speakers.json` того же задания. Передай короткое название
-без пути и новый UUID в виде 32 строчных шестнадцатеричных цифр на один
-импорт. Пример для Code Mode сохраняет неизвестного говорящего и переводит
-отсчёты в миллисекунды.
-
-```js
-function transcript(raw, labels, title, import_id) {
-  if (!raw.complete) throw Error("Распознавание ещё идёт");
-  const ms = n => Math.round(n * 1000 / raw.sampleRate);
-  const speaker_names = {};
-  const cues = (labels?.turns?.length ? labels.turns : raw.segments)
-    .filter(r => r.text.trim())
-    .map(r => {
-      const speaker = r.speaker == null ? null : "s" + r.speaker;
-      if (speaker) speaker_names[speaker] = "Говорящий " + r.speaker;
-      return {start_ms: ms(r.startSample), end_ms: ms(r.endSample), speaker, text: r.text};
-    });
-  if (!cues.length) throw Error("Нет распознанной речи");
-  return {import_id, title, duration_ms: Math.round(raw.durationSeconds * 1000), cues, speaker_names};
-}
-```
-
-Передай результат функции напрямую в `arguments` одного вызова
-`import_transcript`. Не выводи длинный текст в чат или контекст модели.
-Не отправляй звук, файлы задания, пути и интервалы активности. Если клиент
-не может передать весь результат, сохрани локальные файлы и сообщи об этом.
-При потере ответа повтори тот же импорт с прежним `import_id`. При конфликте
-остановись и сверь запись. Проверь `job_id` через `get_transcript` с
-`limit=1`, дай ссылку на редактор из `url`. Импорт бесплатный.
+Запусти `start --input <absolute-file> --output-dir <absolute-new-dir> --language ru`
+для русского. Для других языков укажи код или `auto`. Следуй `nextCommand`.
+Проверяй `status --job-dir <directory>` до завершения. Верни TXT, SRT,
+JSON и разметку по говорящим. Если пользователь просил сохранить результат
+в Audio2TXT, передай только текст с таймкодами и говорящими через
+`import_transcript` по инструкции из `references/audio2txt.md`.
+При недоступности кабинета оставь локальные файлы. Звук не отправляй.
 
 ## Личное подключение
 
