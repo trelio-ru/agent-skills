@@ -5,10 +5,10 @@
     "catalogSlug": "audio2txt",
     "catalogVisibility": "platform",
     "marketplaceCategory": "knowledge",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "title": "Audio2TXT",
-    "description": "Поиск записей в Audio2TXT, чтение и правка расшифровок, экспорт, словарь, общие ссылки и контроль расходов.",
-    "routingSummary": "Find recordings in Audio2TXT, read and edit transcripts, export text, manage sharing and check transcription costs.",
+    "description": "Расшифровка на устройстве через навык «Локальная расшифровка аудио». По просьбе можно сохранить текст в Audio2TXT без загрузки звука. В кабинете доступны поиск, правка, экспорт и баланс.",
+    "routingSummary": "Transcribe locally via audio-transcription, optionally save the text to Audio2TXT, find recordings, edit and export transcripts, manage sharing and check costs.",
     "searchTerms": [
       "Audio2TXT",
       "audio2txt.ru",
@@ -16,9 +16,12 @@
       "кабинет Audio2TXT",
       "расшифровки Audio2TXT",
       "Audio2TXT recordings",
-      "Audio2TXT transcripts"
+      "Audio2TXT transcripts",
+      "локальная расшифровка Audio2TXT",
+      "сохранить расшифровку в Audio2TXT",
+      "Audio2TXT local transcription"
     ],
-    "summary": "Агент может найти запись по фразе, прочитать расшифровку с таймкодами, исправить реплики и имена говорящих, получить ссылку на экспорт и проверить баланс."
+    "summary": "Теперь можно расшифровать файл локально без входа. По просьбе агент сохранит в Audio2TXT текст с таймкодами и говорящими. Аудио останется на устройстве, минуты не спишутся."
   },
   "remoteMcp": {
     "schemaVersion": 5,
@@ -54,6 +57,7 @@
         "start_upload",
         "upload_chunk",
         "finish_upload",
+        "import_transcript",
         "edit_transcript",
         "rename_recording",
         "trash_recording",

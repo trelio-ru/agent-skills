@@ -19,5 +19,5 @@ assert.deepEqual(readAgentSkillSourceMetadata(readSource("SKILL.md"), release.sk
 
 const requirements = normalizeCatalogRequirements(JSON.parse(readSource("catalog-requirements.json")));
 assert.equal(requirements.companySetup, false);
-assert.equal(requirements.personalAccount, "required");
+assert.equal(requirements.personalAccount, "optional");
 assert.equal(requirements.authorization, "browser");

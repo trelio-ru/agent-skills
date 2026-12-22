@@ -1,18 +1,68 @@
 ---
 name: audio2txt
-description: Find recordings in the user's Audio2TXT account, transcribe uploads, read and edit timed transcripts, share or export results and check costs.
+description: Transcribe locally via audio-transcription, optionally save the text to Audio2TXT, find recordings, edit and export transcripts, manage sharing and check costs.
 metadata:
   catalog_title: "Audio2TXT"
-  catalog_description: "Поиск записей в Audio2TXT, чтение и правка расшифровок, экспорт, словарь, общие ссылки и контроль расходов."
+  catalog_description: "Расшифровка на устройстве через навык «Локальная расшифровка аудио». По просьбе можно сохранить текст в Audio2TXT без загрузки звука. В кабинете доступны поиск, правка, экспорт и баланс."
 ---
 
 # Audio2TXT
 
-Используй для записей и кабинета audio2txt.ru. Локальный файл без просьбы
-загрузить его в Audio2TXT оставь у пользователя. Не передавай его в облако
-для обычной локальной расшифровки.
+Для готовой записи в кабинете переходи к личному подключению. Для файла
+на устройстве по умолчанию расшифруй его локально. Платная обработка
+на сервере требует отдельного поручения.
 
-## Подключение
+## Локально
+
+В той же компании и проекте запроси `get_agent_skill` для
+`audio-transcription` с `sections=[instructions,execution]`. Следуй его
+руководству и `runtimeExecution.localAction`. Если навык не добавлен,
+предложи [добавить его](https://fippo.to/skills/audio-transcription/).
+Не подменяй локальный запуск загрузкой на сервер.
+
+Верни готовые файлы. Без прямой просьбы сохранить текст в Audio2TXT
+на этом закончи, даже если кабинет уже подключён. Для локального режима
+не вызывай Remote MCP, проверку подключения или вход.
+
+## Сохранить локальный результат в Audio2TXT
+
+Только по просьбе пользователя после `completed` проверь личное подключение
+и схему `import_transcript`. Если вход или запись недоступны, оставь
+локальные файлы и объясни, чего не хватает для сохранения. Не запускай
+распознавание повторно.
+
+Сформируй аргументы на устройстве из `transcript.json` и, если есть,
+`transcript.speakers.json` того же задания. Передай короткое название
+без пути и новый UUID в виде 32 строчных шестнадцатеричных цифр на один
+импорт. Пример для Code Mode сохраняет неизвестного говорящего и переводит
+отсчёты в миллисекунды.
+
+```js
+function transcript(raw, labels, title, import_id) {
+  if (!raw.complete) throw Error("Распознавание ещё идёт");
+  const ms = n => Math.round(n * 1000 / raw.sampleRate);
+  const speaker_names = {};
+  const cues = (labels?.turns?.length ? labels.turns : raw.segments)
+    .filter(r => r.text.trim())
+    .map(r => {
+      const speaker = r.speaker == null ? null : "s" + r.speaker;
+      if (speaker) speaker_names[speaker] = "Говорящий " + r.speaker;
+      return {start_ms: ms(r.startSample), end_ms: ms(r.endSample), speaker, text: r.text};
+    });
+  if (!cues.length) throw Error("Нет распознанной речи");
+  return {import_id, title, duration_ms: Math.round(raw.durationSeconds * 1000), cues, speaker_names};
+}
+```
+
+Передай результат функции напрямую в `arguments` одного вызова
+`import_transcript`. Не выводи длинный текст в чат или контекст модели.
+Не отправляй звук, файлы задания, пути и интервалы активности. Если клиент
+не может передать весь результат, сохрани локальные файлы и сообщи об этом.
+При потере ответа повтори тот же импорт с прежним `import_id`. При конфликте
+остановись и сверь запись. Проверь `job_id` через `get_transcript` с
+`limit=1`, дай ссылку на редактор из `url`. Импорт бесплатный.
+
+## Личное подключение
 
 Возьми инструкции и исполнение из `get_agent_skill`. Проверь выбранное
 личное подключение через `doctor_remote_agent_skill`. Для входа используй

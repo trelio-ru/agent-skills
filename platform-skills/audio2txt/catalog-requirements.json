@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "companySetup": false,
-  "personalAccount": "required",
+  "personalAccount": "optional",
   "authorization": "browser",
-  "connectionLabel": "Личный вход в Audio2TXT"
+  "connectionLabel": "Для локальной работы нужен навык «Локальная расшифровка аудио». Вход в Audio2TXT нужен только для кабинета."
 }
