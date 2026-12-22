@@ -34,7 +34,8 @@ test("The published conversion keeps timing and anonymous speakers without leaki
   // Exercise the actual user-facing example, so the snippet cannot drift from
   // the two supported JSON formats. Only this tracked source is executable.
   const markdown = readFileSync(new URL("../SKILL.md", import.meta.url), "utf8");
-  const code = markdown.split("```js\n")[1].split("\n```")[0];
+  // Git for Windows can check out SKILL.md with CRLF line endings.
+  const code = markdown.replaceAll("\r\n", "\n").split("```js\n")[1].split("\n```")[0];
   const { transcript } = await import("data:text/javascript," + encodeURIComponent("export " + code));
   const raw = { complete: true, sampleRate: 16000, durationSeconds: 1.5006, segments: [
     { startSample: 0, endSample: 12000, text: " " },
