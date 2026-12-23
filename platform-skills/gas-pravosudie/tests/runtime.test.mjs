@@ -365,7 +365,7 @@ test('a replaced court tab is rebound without creating or focusing another page'
 
 test('runtime release binds the common protected-snapshot contract', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
-  assert.equal(release.release.version, '4.1.15');
+  assert.equal(release.release.version, '4.1.16');
   assert.equal(release.runtime.version, RUNTIME_VERSION);
   assert.equal(release.runtime.minimumHostVersion, '3.36.9');
   assert.deepEqual(release.runtime.browserSession, {
@@ -411,6 +411,17 @@ test('filing preparation protects signed bytes and verifies the actual uploaded 
   assert.match(preparation, /После загрузки и на итоговом экране/u);
   assert.match(preparation, /видимое[\s\S]*русское название с количеством листов/u);
   assert.match(instructions, /Финальное `Отправить`[\s\S]*прямого поручения/u);
+});
+
+// Проверяем пункт самого руководства. Упоминание Госуслуг для входа через
+// ЕСИА или в краткой навигации не гарантирует проверку судебной почты.
+test('case status includes court mail and attachments unless the request names a single source', () => {
+  const instructions = readSkillInstructions(new URL('../', import.meta.url)).replace(/\r\n?/gu, '\n');
+  const firstStep = instructions.split('## Проверка статуса\n')[1]?.split('\n2. ')[0];
+  assert.ok(firstStep, 'порядок проверки статуса должен быть в обязательной части');
+  const step = firstStep.replace(/\s+/gu, ' ');
+  assert.match(step, /кабинете ГАС.*публичную картотеку.*навык «Госуслуги».*«Госпочте».*письма суда по этому делу.*вложения/u);
+  assert.match(step, /только один источник.*ограничься им/u);
 });
 
 // These are delivery/semantic guards for the agent's mandatory corpus, not a
