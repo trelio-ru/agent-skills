@@ -1,0 +1,3 @@
+# The engine and its signed files must match audio-transcription byte for byte.
+* text eol=lf
+engine/audio2txt/*.onnx.gz binary

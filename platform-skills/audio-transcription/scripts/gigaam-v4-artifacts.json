@@ -1,16 +1,43 @@
 {
   "schemaVersion": 1,
   "model": "v4_rnnt",
-  "revision": "180301a192bb45bc2b2ca122e0d4aab24ffe7a96",
-  "repository": "ai-sage/GigaAM-v4",
+  "revision": "f19f6cc687410b5e9e5bb5953f8415feda43fc51",
+  "sherpa": "1.13.1",
   "models": [
     {
-      "name": "model.safetensors",
-      "url": "https://huggingface.co/ai-sage/GigaAM-v4/resolve/180301a192bb45bc2b2ca122e0d4aab24ffe7a96/model.safetensors",
-      "bytes": 486276070,
-      "sha256": "2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a",
+      "name": "encoder.int8.onnx",
+      "url": "https://huggingface.co/Altushkins/GigaAM-v4-onnx/resolve/f19f6cc687410b5e9e5bb5953f8415feda43fc51/gigaam-v4-rnnt/encoder.int8.onnx",
+      "bytes": 240177640,
+      "sha256": "0d46e94184d9894ccef618cb2a2f9cfe6579a5bb82bb3a8ee2a8f36ecc06154e",
       "fallbackUrls": [
-        "https://trelio.ru/media/model-artifacts/gigaam/2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a/model.safetensors"
+        "https://audio2txt.ru/audio/local-assets/model/f19f6cc/encoder.int8.onnx"
+      ]
+    },
+    {
+      "name": "decoder.onnx",
+      "url": "https://huggingface.co/Altushkins/GigaAM-v4-onnx/resolve/f19f6cc687410b5e9e5bb5953f8415feda43fc51/gigaam-v4-rnnt/decoder.onnx",
+      "bytes": 4600192,
+      "sha256": "556831dbabe2e889d1ec3cfa7e28a3e246ad675fca43639542bd2816a2e88ad2",
+      "fallbackUrls": [
+        "https://audio2txt.ru/audio/local-assets/model/f19f6cc/decoder.onnx"
+      ]
+    },
+    {
+      "name": "joiner.onnx",
+      "url": "https://huggingface.co/Altushkins/GigaAM-v4-onnx/resolve/f19f6cc687410b5e9e5bb5953f8415feda43fc51/gigaam-v4-rnnt/joiner.onnx",
+      "bytes": 2712926,
+      "sha256": "7f827da91e0663858b729100c6ee729ed6ad767d3d5f558cae2a9eafda77bd37",
+      "fallbackUrls": [
+        "https://audio2txt.ru/audio/local-assets/model/f19f6cc/joiner.onnx"
+      ]
+    },
+    {
+      "name": "tokens.txt",
+      "url": "https://huggingface.co/Altushkins/GigaAM-v4-onnx/resolve/f19f6cc687410b5e9e5bb5953f8415feda43fc51/gigaam-v4-rnnt/tokens.txt",
+      "bytes": 9982,
+      "sha256": "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923",
+      "fallbackUrls": [
+        "https://audio2txt.ru/audio/local-assets/model/f19f6cc/tokens.txt"
       ]
     }
   ]

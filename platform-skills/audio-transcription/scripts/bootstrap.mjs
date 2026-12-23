@@ -27,7 +27,9 @@ export async function fileDigest(file) {
 
 export function modelDirectory(root, model) {
   if (model === artifacts.model) return root;
-  if ([gigaamV4.model, whisper.model, nemotron.model].includes(model)) return path.join(root, model);
+  // Leave the previous decoder and in-flight jobs untouched during upgrade.
+  if (model === gigaamV4.model || model === nemotron.model) return path.join(root, model + '-onnx');
+  if (model === whisper.model) return path.join(root, model);
   throw Error('AUDIO_MODEL_INVALID');
 }
 
@@ -41,20 +43,12 @@ function engineSource(model) {
 export function installationPlan(root = stateDirectory(), model = artifacts.model) {
   modelDirectory(root, model); // Validate the identity before interpreting signed plan data.
   if (model === nemotron.model) {
-    const native = nemotron.platforms[platformKey];
-    // The pinned binaries target macOS 13.3 and glibc 2.29. An older host
-    // can still run its usual ASR; do not download an unusable companion.
-    const glibc = process.platform === 'linux' ? process.report.getReport().header.glibcVersionRuntime : '';
-    const [major, minor] = (glibc || '').split('.').map(Number);
-    const [darwinMajor, darwinMinor] = os.release().split('.').map(Number);
-    if (!native || (process.platform === 'linux' && !(major > 2 || major === 2 && minor >= 29))
-      || (process.platform === 'darwin' && (darwinMajor < 22 || darwinMajor === 22 && darwinMinor < 4))) {
-      throw Error('AUDIO_DIARIZATION_PLATFORM_UNSUPPORTED');
-    }
+    // Both ASR environments already include ONNX Runtime. The common
+    // speaker pass needs only the two pinned graphs, data and configuration.
     const material = {schemaVersion: 1, platform: platformKey, directory: path.resolve(root), model,
       revision: nemotron.revision, runtimeVersion: nemotron.runtimeVersion,
-      models: [native, nemotron.modelArtifact], requiredFreeBytes: 256 * 1024 ** 2,
-      sources: ['github.com/NVIDIA/NeMo-Speech.cpp', 'huggingface.co', 'cas-bridge.xethub.hf.co', 'us.aws.cdn.hf.co'],
+      models: nemotron.models, requiredFreeBytes: 256 * 1024 ** 2,
+      sources: ['huggingface.co', 'cas-bridge.xethub.hf.co', 'us.aws.cdn.hf.co', 'audio2txt.ru'],
       localAudioOnly: true};
     return {...material, planHash: digest(JSON.stringify(material))};
   }
@@ -62,9 +56,12 @@ export function installationPlan(root = stateDirectory(), model = artifacts.mode
   const usesHuggingFace = useWhisper || model === gigaamV4.model;
   const modelManifest = useWhisper ? whisper : model === gigaamV4.model ? gigaamV4 : artifacts;
   const uv = artifacts.uv[platformKey];
-  // PyTorch discontinued current Intel macOS wheels. Do not silently substitute
-  // an older model/runtime or claim untested binary compatibility on that CPU.
+  // The signed lockfiles only cover Apple Silicon on macOS.
   if (!uv || platformKey === 'darwin-x64') throw Error('AUDIO_PLATFORM_UNSUPPORTED');
+  // The signed ONNX Runtime wheel for both models targets macOS 13.
+  if (model === gigaamV4.model && process.platform === 'darwin' && Number(os.release().split('.')[0]) < 22) {
+    throw Error('AUDIO_PLATFORM_UNSUPPORTED');
+  }
   // Whisper's hash-locked PyAV wheel for Apple Silicon requires macOS 14.
   if (useWhisper && process.platform === 'darwin' && Number(os.release().split('.')[0]) < 23) {
     throw Error('AUDIO_WHISPER_PLATFORM_UNSUPPORTED');
@@ -78,8 +75,8 @@ export function installationPlan(root = stateDirectory(), model = artifacts.mode
     requiredFreeBytes: 4 * 1024 ** 3,
     sources: ['github.com/astral-sh/uv', 'github.com/astral-sh/python-build-standalone', 'pypi.org', 'files.pythonhosted.org',
       ...(!usesHuggingFace ? ['download.pytorch.org', 'cdn.chatwm.opensmodel.sberdevices.ru', 'trelio.ru']
-        : [...(useWhisper ? [] : ['download.pytorch.org']), 'huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co',
-          ...(model === gigaamV4.model ? ['trelio.ru'] : [])])],
+        : ['huggingface.co', 'us.aws.cdn.hf.co', 'cas-bridge.xethub.hf.co',
+          ...(model === gigaamV4.model ? ['audio2txt.ru'] : [])])],
     localAudioOnly: true, dependencyMirror: pythonBuildIndex};
   return {...material, planHash: digest(JSON.stringify(material))};
 }
@@ -135,15 +132,13 @@ export async function downloadArtifact(artifact, target, {fetcher = fetch, retry
   const matches = item => item.url === artifact.url
     && item.bytes === artifact.bytes && item.sha256 === artifact.sha256;
   const pinned = whisper.models.find(matches) ?? gigaamV4.models.find(matches)
-    ?? (matches(nemotron.modelArtifact) ? nemotron.modelArtifact : undefined);
-  // This is a fixed public checkpoint mirror, never a model/env URL override
-  // or general Trelio HTTP client. Validate the COMPLETE signed source list
-  // before the first request; query strings/credentials/ports are not admitted.
-  const v4 = pinned === gigaamV4.models[0];
-  const mirrorName = v4 ? 'model.safetensors' : 'v3_rnnt.ckpt';
-  const mirrorUrl = `https://trelio.ru/media/model-artifacts/gigaam/${artifact.sha256}/${mirrorName}`;
+    ?? nemotron.models.find(matches);
+  // Bind fallback to the exact artifact from the signed manifest. A
+  // model mirror is never a redirect target or a configurable base URL.
+  const mirrorUrl = pinned ? pinned.fallbackUrls?.[0]
+    : `https://trelio.ru/media/model-artifacts/gigaam/${artifact.sha256}/v3_rnnt.ckpt`;
   if (!Array.isArray(mirrors) || mirrors.length > 1 || !/^[a-f0-9]{64}$/u.test(artifact.sha256)
-    || pinned && !v4 && mirrors.length || mirrors.some(url => url !== mirrorUrl)) throw Error('AUDIO_DOWNLOAD_ORIGIN_DENIED');
+    || mirrors.some(url => !mirrorUrl || url !== mirrorUrl)) throw Error('AUDIO_DOWNLOAD_ORIGIN_DENIED');
   // Every origin, redirect, retry, backoff and body uses ONE original deadline.
   // Failover is a bounded read of the SAME size/hash, not another installation
   // attempt, a TLS bypass or permission to try different model bytes.
@@ -167,17 +162,15 @@ export async function downloadArtifact(artifact, target, {fetcher = fetch, retry
 
 function permittedArtifactOrigin(url, artifact, mirrorUrl, pinned) {
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return false;
-  // The Trelio file is a separately selected fallback, never an upstream
+  // Each mirror is a separately selected fallback, never an upstream
   // redirect. Its endpoint must serve the exact file without any redirect.
-  if (url.hostname === 'trelio.ru' || artifact.url === mirrorUrl) {
+  if (['trelio.ru', 'audio2txt.ru'].includes(url.hostname) || artifact.url === mirrorUrl) {
     return artifact.url === mirrorUrl && artifact.fallbackUrls?.includes(mirrorUrl) && url.href === mirrorUrl;
   }
   if (pinned) {
-    const upstream = pinned === gigaamV4.models[0] ? gigaamV4 : pinned === nemotron.modelArtifact ? nemotron : null;
-    const repository = upstream?.repository ?? 'Systran/faster-whisper-small';
-    const revision = upstream?.revision ?? whisper.revision;
-    const cachePath = `/api/resolve-cache/models/${repository}/${revision}/${pinned.name}`;
-    if (url.hostname === 'huggingface.co') return url.href === pinned.url || url.pathname === cachePath;
+    const upstream = !whisper.models.includes(pinned);
+    const cachePath = '/api/resolve-cache/models' + new URL(pinned.url).pathname.replace('/resolve/', '/');
+    if (url.hostname === 'huggingface.co') return url.href === pinned.url || url.pathname.replace(/%2F/giu, '/') === cachePath;
     // Only the weights can use signed Hugging Face Xet redirects. The
     // repository-specific origin and final full digest fence both models.
     return (upstream || pinned.name === 'model.bin')
@@ -406,10 +399,8 @@ export async function performSetup(approvedHash, root, {
       // Reuse the normal durable installer claim. This companion needs only
       // pinned data and native libraries; the selected ASR owns Python/FFmpeg.
       const directory = privateDirectory(path.join(root, 'models'));
-      state('runtime-download');
-      await downloadArtifact(plan.models[0], path.join(directory, plan.models[0].name), {fetcher});
       state('model-download');
-      await downloadArtifact(plan.models[1], path.join(directory, plan.models[1].name), {fetcher});
+      for (const file of plan.models) await downloadArtifact(file, path.join(directory, file.name), {fetcher});
       atomicJson(path.join(root, 'installed.json'), {planHash: plan.planHash, model, installedAt: new Date().toISOString()});
       atomicJson(path.join(root, 'setup.json'), {state: 'ready', stage: 'complete'});
       return;
@@ -426,7 +417,7 @@ export async function performSetup(approvedHash, root, {
     state('runtime-install');
     const installed = await installRuntime(executable, ['sync', '--frozen', '--no-dev', '--no-install-project',
       '--managed-python', '--python', artifacts.pythonVersion,
-      ...(model === whisper.model ? ['--no-build'] : []), '--project', path.join(root, 'engine')],
+      ...(model === whisper.model || model === gigaamV4.model ? ['--no-build'] : []), '--project', path.join(root, 'engine')],
       childEnvironment(root), {lockPath: path.join(root, 'engine', 'uv.lock')});
     if (installed.error || installed.status !== 0 || !fs.existsSync(pythonPath(root))) {
       // Only a provider-owned synthetic CI harness can inject this callback.
@@ -434,12 +425,14 @@ export async function performSetup(approvedHash, root, {
       installerFailure?.(installed);
       throw Error('AUDIO_ENGINE_INSTALL_FAILED');
     }
-    if (model === whisper.model) {
+    if (model === whisper.model || model === gigaamV4.model) {
       // A wheel can install successfully while its native imports fail on the
       // current OS. Check the real worker environment before promising ready.
-      const probe = spawnSync(pythonPath(root), ['-I', '-c', 'from faster_whisper import WhisperModel'],
+      const probeCode = model === whisper.model ? 'from faster_whisper import WhisperModel'
+        : `import sherpa_onnx, onnxruntime, imageio_ffmpeg; assert sherpa_onnx.__version__ == '${gigaamV4.sherpa}'`;
+      const probe = spawnSync(pythonPath(root), ['-I', '-c', probeCode],
         {shell: false, windowsHide: true, env: childEnvironment(root), stdio: 'ignore', timeout: 60000});
-      if (probe.error || probe.status !== 0) throw Error('AUDIO_WHISPER_RUNTIME_IMPORT_FAILED');
+      if (probe.error || probe.status !== 0) throw Error(model === whisper.model ? 'AUDIO_WHISPER_RUNTIME_IMPORT_FAILED' : 'AUDIO_ENGINE_INSTALL_FAILED');
     }
     state('model-download');
     for (const model of plan.models) await downloadArtifact(model, path.join(root, 'models', model.name), {fetcher});

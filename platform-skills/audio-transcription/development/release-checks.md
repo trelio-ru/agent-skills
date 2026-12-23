@@ -1,6 +1,37 @@
 # Проверки перед выпуском
 
-## Публикация моделей
+## Единый движок Audio2TXT
+
+Обновляй оба навыка вместе из одной проверенной рабочей копии
+[Audio2TXT](https://github.com/ivaschru/audio2txt). Сайт, сервер, приложения
+и навыки используют один порядок обработки. Меняй нарезку, разметку,
+обработку наложений и сборку реплик в Audio2TXT. В пакеты входят
+самодостаточные копии для автономной установки. Общий адаптер меняй в
+`audio-transcription`. Параметры, словари и результаты личного кабинета
+остаются в отдельной части `audio2txt`.
+
+Из каталога `platform-skills/audio-transcription` выполни
+
+```sh
+uv run --no-project --with onnx==1.19.1 --python 3.12 python -IB development/sync-engine.py "$AUDIO2TXT"
+uv run --no-project --with onnx==1.19.1 --python 3.12 python -IB development/sync-engine.py "$AUDIO2TXT" --check
+node development/prepare-ci.mjs
+node --test tests/runtime.test.mjs ../audio2txt/tests/remote-mcp-contract.test.mjs
+node development/check-parity.mjs "$(node -p 'require("./.ci-state.json").root')" "$MAC_CLI" "$MODELS"
+```
+
+Скрипт синхронизации запускает из указанной копии генератор графов Windows.
+Сверь происхождение и изменения этой копии до запуска. Проверь ревизию и
+SHA-256 в `development/engine-origin.json`. Для версии Sherpa из
+`shared/transcription/sherpa.version` обновляй оба пакета в `engine/v4/pyproject.toml`
+и пересобирай lock через `uv lock --no-build`. Файлы `.onnx.gz` содержат только
+описания графов с внешними тензорами. Веса скачивает установщик по манифесту.
+Проверка на Mac сравнивает установочные пакеты и приложение на публичных
+записях с одним голосом, двумя голосами и перебиваниями. Требуется совпадение
+текста, таймкодов, длительности и говорящих с разметкой и без неё.
+Версия локального runtime одна на оба пакета. Версии карточек независимы.
+
+## Публикация зеркала для старых заданий GigaAM-v3
 
 Maintainer публикует только проверенную byte-identical копию с её license notice.
 Private staging под `/opt/trelio-media/.model-staging/`

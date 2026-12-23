@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "audio-transcription",
-    "version": "1.4.6",
-    "summary": "Инструкция по расшифровке описывает доступные способы передачи исходной записи. Убран старый режим загрузки вложений.",
+    "version": "1.5.0",
+    "summary": "Общий движок Audio2TXT распознаёт речь, определяет говорящих и отдельно обрабатывает перебивания. Для других языков сохранён Whisper Small.",
     "routingSummary": "Transcribe audio and video locally with GigaAM-v4 or Whisper Small and label speakers by default with Nemotron 3 Diarization."
   },
   "connection": null,
   "runtime": {
-    "version": "1.6.7",
+    "version": "1.7.0",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "scripts/audio-transcription.mjs",
@@ -130,8 +130,78 @@
         "mode": 420
       },
       {
-        "source": "engine/diarization.py",
-        "path": "engine/diarization.py",
+        "source": "engine/native.py",
+        "path": "engine/native.py",
+        "mode": 420
+      },
+      {
+        "source": "engine/adapter.mjs",
+        "path": "engine/adapter.mjs",
+        "mode": 420
+      },
+      {
+        "source": "engine/worker-host.mjs",
+        "path": "engine/worker-host.mjs",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/LICENSE",
+        "path": "engine/audio2txt/LICENSE",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/MODELS.md",
+        "path": "engine/audio2txt/MODELS.md",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/diarizer/nemotron-diarization-web.LICENSE.txt",
+        "path": "engine/audio2txt/diarizer/nemotron-diarization-web.LICENSE.txt",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/diarizer/onnxruntime.LICENSE",
+        "path": "engine/audio2txt/diarizer/onnxruntime.LICENSE",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/diarizer/worker.mjs",
+        "path": "engine/audio2txt/diarizer/worker.mjs",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/gigaam.onnx.gz",
+        "path": "engine/audio2txt/gigaam.onnx.gz",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/model-cache-v2.js",
+        "path": "engine/audio2txt/model-cache-v2.js",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/nemotron.onnx.gz",
+        "path": "engine/audio2txt/nemotron.onnx.gz",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/pcm.js",
+        "path": "engine/audio2txt/pcm.js",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/joined-cues.mjs",
+        "path": "engine/audio2txt/joined-cues.mjs",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/recognize.mjs",
+        "path": "engine/audio2txt/recognize.mjs",
+        "mode": 420
+      },
+      {
+        "source": "engine/audio2txt/worker-pcm-v3.js",
+        "path": "engine/audio2txt/worker-pcm-v3.js",
         "mode": 420
       },
       {
@@ -187,86 +257,6 @@
       {
         "source": "engine/v4/uv.lock",
         "path": "engine/v4/uv.lock",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/LICENSE",
-        "path": "engine/vendor/v4/LICENSE",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/config.json",
-        "path": "engine/vendor/v4/config.json",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/e2e_tokenizer.model",
-        "path": "engine/vendor/v4/e2e_tokenizer.model",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/__init__.py",
-        "path": "engine/vendor/v4/gigaam/__init__.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/decoder.py",
-        "path": "engine/vendor/v4/gigaam/decoder.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/decoding.py",
-        "path": "engine/vendor/v4/gigaam/decoding.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/encoder.py",
-        "path": "engine/vendor/v4/gigaam/encoder.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/language.py",
-        "path": "engine/vendor/v4/gigaam/language.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/model.py",
-        "path": "engine/vendor/v4/gigaam/model.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/preprocess.py",
-        "path": "engine/vendor/v4/gigaam/preprocess.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/streaming.py",
-        "path": "engine/vendor/v4/gigaam/streaming.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/timestamps_utils.py",
-        "path": "engine/vendor/v4/gigaam/timestamps_utils.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/types.py",
-        "path": "engine/vendor/v4/gigaam/types.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/gigaam/utils.py",
-        "path": "engine/vendor/v4/gigaam/utils.py",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/origin.json",
-        "path": "engine/vendor/v4/origin.json",
-        "mode": 420
-      },
-      {
-        "source": "engine/vendor/v4/raw_tokenizer.model",
-        "path": "engine/vendor/v4/raw_tokenizer.model",
         "mode": 420
       },
       {

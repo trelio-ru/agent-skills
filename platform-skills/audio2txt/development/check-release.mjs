@@ -22,3 +22,19 @@ assert.equal(requirements.authorization, "browser");
 // scope or endpoint needs a separate reviewed Remote MCP release first.
 assert.equal(createHash("sha256").update(readSource("trelio-remote-mcp.json")).digest("hex"),
   "1a955beeea6ea3b62f13acfa88b64bf533d72006cad9d4699384a56b5803c65c");
+
+// Compare the exact signed file sets even when CI selects this provider
+// alone. Account-specific routes and guide indexes have their own contract.
+const local = new URL('../../audio-transcription/', import.meta.url);
+const common = manifest => manifest.runtime.files.filter(file =>
+  /^(engine|scripts)\//u.test(file.path) || file.path.startsWith('references/workflow'));
+const expected = JSON.parse(readFileSync(new URL('release.json', local)));
+const actual = JSON.parse(readSource('release.json'));
+assert.equal(actual.runtime.version, expected.runtime.version);
+assert.deepEqual(actual.runtime.entrypoint, expected.runtime.entrypoint);
+assert.deepEqual(common(actual), common(expected));
+for (const file of common(expected)) {
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  assert.equal(sha(readFileSync(new URL('../' + file.source, import.meta.url))),
+    sha(readFileSync(new URL(file.source, local))), file.path);
+}

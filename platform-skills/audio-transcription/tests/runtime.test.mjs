@@ -542,21 +542,19 @@ test('signed package binds upstream source, inference entrypoints and full guide
   const bytes = JSON.parse(built.packageBytes);
   assert.equal(bytes.skill.runtimeVersion, RUNTIME_VERSION);
   for (const name of ['scripts/audio-transcription.mjs', 'engine/worker.py', 'engine/uv.lock', 'engine/whisper/uv.lock', 'engine/whisper/pyproject.toml', 'scripts/whisper-artifacts.json', 'references/workflow.md', 'engine/vendor/GigaAM-LICENSE']) assert.ok(bytes.files.some(file => file.path === name), name);
-  for (const name of ['engine/diarization.py', 'scripts/nemotron-artifacts.json']) {
+  for (const name of ['engine/native.py', 'engine/adapter.mjs', 'engine/worker-host.mjs', 'scripts/nemotron-artifacts.json']) {
     assert.ok(bytes.files.some(file => file.path === name), name);
   }
   assert.ok(!bytes.files.some(file => /\.(?:ckpt|safetensors|wav|m4a|exe|whl|gguf|dll|dylib)$/u.test(file.path)));
   const upstream = JSON.parse(fs.readFileSync(path.join(providerRoot, 'engine/vendor/origin.json')));
   for (const [name, expected] of Object.entries(upstream.files)) assert.equal(digest(fs.readFileSync(path.join(providerRoot, 'engine/vendor/gigaam', name))), expected);
-  for (const name of ['engine/v4/pyproject.toml','engine/v4/uv.lock','engine/vendor/v4/gigaam/__init__.py',
-    'engine/vendor/v4/origin.json','scripts/gigaam-v4-artifacts.json','scripts/python-install.mjs']) {
-    assert.ok(bytes.files.some(file => file.path === name), name);
-  }
-  const v4Vendor = 'engine/vendor/v4';
-  const v4 = JSON.parse(fs.readFileSync(path.join(providerRoot, v4Vendor, 'origin.json')));
-  assert.equal(v4.model.revision, gigaamV4.revision);
-  for (const [name, expected] of Object.entries({...v4.source.files, ...v4.model.files})) {
-    const file = bytes.files.find(entry => entry.path === `${v4Vendor}/${name}`);
+  for (const name of ['engine/v4/pyproject.toml', 'engine/v4/uv.lock', 'scripts/gigaam-v4-artifacts.json',
+    'scripts/python-install.mjs']) assert.ok(bytes.files.some(file => file.path === name), name);
+  const source = JSON.parse(fs.readFileSync(path.join(providerRoot, 'development/engine-origin.json')));
+  assert.equal(source.sherpa, gigaamV4.sherpa);
+  assert.equal(bytes.files.some(f => f.path.startsWith('engine/vendor/v4/')), false);
+  for (const [name, expected] of Object.entries(source.files)) {
+    const file = bytes.files.find(entry => entry.path === `engine/audio2txt/${name}`);
     assert.equal(digest(Buffer.from(file.contentBase64, 'base64')), expected, name);
   }
 });
@@ -607,9 +605,9 @@ test('materialized package CLI lists every signed guide page through a symlink b
 test('prepared host actually uses a managed Python and official checksum-pinned model', {skip: !fixture && !process.env.CI}, () => {
   assert.ok(fixture, 'CI must run its provider-owned first-install preparation');
   assert.equal(ready(v4Root, gigaamV4.model), true);
-  const result = spawnSync(pythonPath(v4Root), ['-I', '-c', 'import torch,torchaudio,imageio_ffmpeg;print(torch.__version__);print(torchaudio.__version__)'], {env: childEnvironment(v4Root), encoding: 'utf8', shell: false, timeout: 60000});
+  const result = spawnSync(pythonPath(v4Root), ['-I', '-c', 'import sherpa_onnx,onnxruntime,imageio_ffmpeg;print(sherpa_onnx.__version__)'], {env: childEnvironment(v4Root), encoding: 'utf8', shell: false, timeout: 60000});
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /2\.8\.0/u);
+  assert.equal(result.stdout.trim(), gigaamV4.sherpa);
   for (const item of gigaamV4.models) assert.equal(fs.statSync(path.join(v4Root, 'models', item.name)).size, item.bytes);
   const installed=fs.readFileSync(path.join(v4Root,'installed.json'));
   assert.equal(ensureSetup(v4Root,{model:gigaamV4.model,launcher:()=>{throw Error('READY_CACHE_MUST_NOT_LAUNCH');}}).state,'ready');
@@ -644,7 +642,7 @@ test('native Windows Python gets its machine marker after a real host-filtered N
 
 test('worker subprocess covers sample preservation, cancellation/resume, corrupt source and OS lock', {skip: !fixture && !process.env.CI, timeout: 120000}, () => {
   assert.ok(fixture);
-  const result = spawnSync(pythonPath(v4Root), ['-I', path.join(providerRoot, 'tests/worker_test.py')], {shell: false, env: childEnvironment(v4Root), encoding: 'utf8', timeout: 110000});
+  const result = spawnSync(pythonPath(v4Root), ['-I', path.join(providerRoot, 'tests/worker_test.py'), process.execPath], {shell: false, env: childEnvironment(v4Root), encoding: 'utf8', timeout: 110000});
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /OK/u);
 });
@@ -867,4 +865,79 @@ test('Windows cold private storage succeeds under a Restricted parent without in
   const after = spawnSync(executable, ['-NoProfile', '-NonInteractive', '-Command', 'Get-ExecutionPolicy -List | ConvertTo-Json -Compress'], {encoding: 'utf8', shell: false});
   assert.equal(after.stdout, before.stdout);
   fs.rmSync(root, {recursive: true});
+});
+
+test('both installable packages bind the same Audio2TXT code and model plans', () => {
+  const local = JSON.parse(buildRuntimePackage(providerRoot).packageBytes);
+  const cabinet = JSON.parse(buildRuntimePackage(path.join(providerRoot, '../audio2txt')).packageBytes);
+  assert.equal(local.skill.runtimeVersion, cabinet.skill.runtimeVersion);
+  const engine = pkg => Object.fromEntries(pkg.files
+    .filter(file => /^(engine|scripts)\//u.test(file.path) || file.path.startsWith('references/workflow'))
+    .map(file => [file.path, digest(Buffer.from(file.contentBase64, 'base64'))]));
+  assert.deepEqual(engine(local), engine(cabinet));
+});
+
+test('model cache admits the encoded nested path only for the pinned GigaAM token file', async t => {
+  const root = temporary();
+  t.after(() => fs.rmSync(root, {recursive: true}));
+  const tokens = gigaamV4.models.find(file => file.name === 'tokens.txt');
+  const url = new URL(tokens.url);
+  const location = '/api/resolve-cache/models' + url.pathname.replace('/resolve/', '/')
+    .replace('/tokens.txt', '%2Ftokens.txt');
+  const download = suffix => downloadArtifact(tokens, path.join(root, 'tokens.txt'), {
+    fetcher: async target => target.href === tokens.url ?
+      new Response(null, {status: 307, headers: {location: location + suffix}}) : new Response(null, {status: 403}),
+  });
+  await assert.rejects(download(''), /AUDIO_DOWNLOAD_FAILED/u);
+  await assert.rejects(download('%2Fother'), /AUDIO_DOWNLOAD_ORIGIN_DENIED/u);
+});
+
+test('shared worker assigns a word at a pause only with uncontested activity', {timeout: 15000}, async t => {
+  const {Worker} = await import('node:worker_threads');
+  const {once} = await import('node:events');
+  const root = temporary();
+  const pcm = path.join(root, 'silence');
+  fs.writeFileSync(pcm, Buffer.alloc(22 * 32000));
+  const worker = new Worker(new URL('../engine/worker-host.mjs', import.meta.url),
+    {workerData: {path: pcm, speech: false, config: {}}});
+  t.after(async () => {
+    await worker.terminate();
+    fs.rmSync(root, {recursive: true});
+  });
+  async function assemble(words, turns) {
+    worker.postMessage({type: 'separate-overlaps', pcm: true, words, turns});
+    for (;;) {
+      const [data] = await once(worker, 'message');
+      if (data.type === 'progress') continue;
+      assert.equal(data.type, 'result', data.message);
+      return data.document.cues;
+    }
+  }
+  const first = {speaker: 0, start: 100, end: 620};
+  const later = {speaker: 1, start: 1400, end: 1800};
+  for (const [turns, expected] of [
+    [[first], '1'], [[later, first], '1'], [[{...later, start: 1000}, first], null],
+    [[{...first, end: 330}, later], null], [[{...first, end: 290}, later], null],
+  ]) {
+    const [cue] = await assemble([{text: 'Реплика.', start: 300, end: 1100}], turns);
+    assert.equal(cue.speaker, expected);
+  }
+  const words = [{start: 5000, end: 16160, text: '«Договорились.»'},
+    {start: 16600, end: 16640, text: 'Вот'}, {start: 16760, end: 20840, text: 'прямо здесь.'},
+    {start: 21000, end: 21320, text: 'Угу,'}];
+  const turns = [{...words[0], speaker: 0}, {...words[2], speaker: 0}, {...words[3], speaker: 1}];
+  const {joinedCues} = await import('../engine/audio2txt/joined-cues.mjs');
+  const raw = await assemble(words, turns);
+  const cues = joinedCues(raw);
+  assert.equal(raw[1].speaker, null);
+  assert.equal(raw[1].text, 'Вот');
+  const reply = raw.map((cue, index) => index === 1 ? {...cue, text: 'Угу'} : cue);
+  assert.deepEqual(joinedCues(reply), reply);
+  const overlap = [{start: 0, end: 16601, speaker: '2', text: 'Другой голос.'}, ...raw];
+  assert.deepEqual(joinedCues(overlap), overlap);
+  assert.deepEqual(cues.map(c => [c.speaker, c.text]), [
+    ['1', words[0].text], ['1', 'Вот прямо здесь.'], ['2', 'Угу,'],
+  ]);
+  assert.equal(cues[1].start, words[1].start);
+  assert.equal(cues[1].end, words[2].end);
 });

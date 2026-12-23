@@ -16,7 +16,9 @@ import wave
 
 ENGINE = Path(__file__).resolve().parents[1] / "engine"
 sys.path.insert(0, str(ENGINE))
-from diarization import speaker_turns
+import native
+
+NODE = sys.argv.pop() if len(sys.argv) > 1 else "node"
 
 spec = importlib.util.spec_from_file_location("audio_worker", ENGINE / "worker.py")
 worker = importlib.util.module_from_spec(spec)
@@ -24,76 +26,18 @@ spec.loader.exec_module(worker)
 
 
 class WorkerTests(unittest.TestCase):
-    def test_first_word_after_sentence_attaches_to_right_without_swallowing_answers(self):
-        def make(start, end, text):
-            start, end = start * 16, end * 16
-            return {"startSample": start, "endSample": end, "text": text,
-                    "words": [{"startSample": 0, "endSample": end - start, "text": text}]}
-
-        def voice(segment, speaker):
-            return {**segment, "speaker": speaker}
-
-        left = make(5000, 16160, "«Договорились.»")
-        right = make(16760, 20840, "прямо здесь.")
-        reply = make(21000, 21320, "Угу,")
-        activity = [voice(left, 1), voice(right, 1), voice(reply, 2)]
-        for prefix in ("Вот", "Тогда"):
-            word = make(16600, 16640, prefix)
-            segments = [left, word, right, reply]
-            turns = speaker_turns(segments, activity)
-            self.assertEqual([(t["speaker"], t["text"]) for t in turns],
-                             [(1, left["text"]), (1, prefix + " прямо здесь."), (2, "Угу,")])
-            self.assertEqual(turns[1]["startSample"], word["startSample"])
-            self.assertEqual(turns[1]["endSample"], right["endSample"])
-            self.assertEqual(word["text"], prefix)
-        word = make(16600, 16640, "Вот")
-        for middle, active in (
-            (make(16600, 16640, "Угу"), activity),
-            (word, activity + [voice(word, 1), voice(word, 2)]),
-            ({**word, "words": []}, activity),
-        ):
-            self.assertEqual([turn["speaker"] for turn in speaker_turns([left, middle, right, reply], active)],
-                             [1, None, 1, 2])
-
-    def test_speakers_keep_raw_words_during_overlap_and_missing_alignment(self):
-        segments = [{"startSample": 0, "endSample": 500, "text": "Есть 42 ответа.", "words": [
-            worker.word_span("Есть", 20 / worker.RATE, 100 / worker.RATE),
-            worker.word_span("42", 200 / worker.RATE, 300 / worker.RATE),
-            worker.word_span("ответа.", 360 / worker.RATE, 450 / worker.RATE),
-        ]}, {"startSample": 500, "endSample": 900, "text": "спасибо", "words": []}]
-        turns = speaker_turns(segments, [
-            {"startSample": 0, "endSample": 310, "speaker": 1},
-            {"startSample": 190, "endSample": 470, "speaker": 2},
-        ])
-        self.assertEqual([(t["speaker"], t["text"]) for t in turns], [
-            (1, "Есть"), (None, "42"), (2, "ответа."), (None, "спасибо"),
-        ])
-
-    def test_speaker_at_pause_edge_uses_only_uncontested_voice(self):
-        def samples(milliseconds):
-            return milliseconds * worker.RATE // 1000
-
-        segments = [{
-            "startSample": 0, "endSample": samples(2000), "text": "Реплика.",
-            "words": [{"text": "Реплика.", "startSample": samples(300), "endSample": samples(1100)}],
-        }]
-        first = {"startSample": samples(100), "endSample": samples(620), "speaker": 1}
-        later = {"startSample": samples(1400), "endSample": samples(1800), "speaker": 2}
-        crossing = {**later, "startSample": samples(1000)}
-        brief = {**first, "endSample": samples(330)}
-        silence = {**first, "endSample": samples(290)}
-        for activity, expected in (
-            ([first], 1),
-            ([later, first], 1),
-            ([crossing, first], None),
-            ([brief, later], None),
-            ([silence, later], None),
-        ):
-            with self.subTest(activity=activity):
-                self.assertEqual(speaker_turns(segments, activity), [{
-                    "startSample": samples(300), "endSample": samples(1100),
-                    "speaker": expected, "text": "Реплика.",
-                }])
+    def test_activity_and_turns_use_the_same_speaker_numbers(self):
+        state = self.state()
+        state.update(diarization={}, processedSamples=16000)
+        result = {"activity": [{"speaker": 0, "start": 0, "end": 800}],
+                  "document": {"cues": [{"speaker": "1", "start": 100, "end": 600, "text": "Да."},
+                                        {"speaker": None, "start": 810, "end": 990, "text": "А?"}]}}
+        result["display"] = result["document"]["cues"]
+        worker.write_audio2txt_speakers(self.job, state, result)
+        data = json.loads((self.job / "transcript.speakers.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["activity"][0]["speaker"], 1)
+        self.assertEqual([t["speaker"] for t in data["turns"]], [1, None])
+        self.assertEqual(data["turns"][0]["startSample"], 1600)
 
     def test_inference_keeps_small_computers_responsive(self):
         with mock.patch.object(worker.os, "sched_getaffinity", create=True, side_effect=OSError):
@@ -151,6 +95,40 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("Русский текст № 1", (self.job / "transcript.srt").read_text(encoding="utf-8"))
         self.assertTrue(json.loads((self.job / "transcript.json").read_text(encoding="utf-8"))["complete"])
 
+    def test_portable_worker_resumes_at_saved_pcm_cursor_not_last_token(self):
+        state = self.state()
+        model = worker.GIGAAM_V4
+        state.update(model=model["model"], modelRevision=model["revision"], language="ru")
+        worker.atomic_json(self.job / "job.json", state)
+        writes = worker.atomic_json
+        calls = []
+
+        def cancel_checkpoint(file, value):
+            writes(file, value)
+            if file.name == "job.json" and value.get("processedSamples"):
+                writes(self.job / "cancel.json", {"runId": "first"})
+
+        def speech(samples):
+            calls.append(len(samples))
+            return {"text": str(len(calls)), "tokens": [str(len(calls))], "timestamps": [0.1]}
+
+        with mock.patch.object(worker, "verify_model_files"), mock.patch.object(native, "gigaam", return_value=speech):
+            with mock.patch.object(worker, "atomic_json", side_effect=cancel_checkpoint):
+                worker.process_job(self.job, self.root, "first", model_name=model["model"], node=NODE)
+            saved = self.state()
+            self.assertEqual(saved["state"], "cancelled")
+            self.assertEqual(len(saved["segments"]), 1)
+            self.assertGreater(saved["processedSamples"], saved["segments"][0]["endSample"])
+            self.assertFalse(list(self.job.rglob("*.pcm")))
+            worker.process_job(self.job, self.root, "second", resume=True, model_name=model["model"], node=NODE)
+        final = self.state()
+        self.assertEqual(final["state"], "completed")
+        self.assertEqual(final["processedSamples"], len(self.pcm) // 2)
+        self.assertEqual(final["segments"][0], saved["segments"][0])
+        self.assertEqual(final["segments"][1]["startSample"], (saved["processedSamples"] // 16 + 100) * 16)
+        self.assertEqual([s["text"] for s in final["segments"]], [str(i+1) for i in range(len(calls))])
+        self.assertFalse(list(self.job.rglob("*.pcm")))
+
     def test_diarization_failure_keeps_completed_raw_asr_for_retry(self):
         state = self.state()
         model = worker.GIGAAM_V4
@@ -158,27 +136,33 @@ class WorkerTests(unittest.TestCase):
                      diarization={key: worker.NEMOTRON[key] for key in ("model", "revision", "runtimeVersion")})
         worker.atomic_json(self.job / "job.json", state)
 
-        def decode(_pcm):
-            return {"text": "Слова", "words": [worker.word_span("Слова", 0, 0.5)]}
+        # Run the real ASR worker and force only speaker setup to fail.
+        # The two JSON files are deliberately invalid Nemotron configs.
+        models = self.root / "models"
+        models.mkdir()
+        for name in ("config.json", "processor_config.json"):
+            (models / name).write_text("invalid", encoding="utf-8")
+        def decode(samples):
+            return {"text": "Слова", "tokens": ["Слова"], "timestamps": [0.1]}
 
-        with mock.patch.object(worker, "gigaam_v4_decoder", return_value=decode), \
-                mock.patch.object(worker, "start_diarizer", side_effect=OSError):
-            worker.process_job(self.job, self.root, "first", model_name=model["model"], diarization_root=self.root)
+        with mock.patch.object(worker, "verify_model_files"), mock.patch.object(native, "gigaam", return_value=decode):
+            worker.process_job(self.job, self.root, "first", model_name=model["model"], diarization_root=self.root, node=NODE)
         self.assertEqual(self.state()["errorCode"], "AUDIO_DIARIZATION_FAILED")
         self.assertTrue(self.state()["transcriptionComplete"])
         raw_path = self.job / "transcript.json"
         raw = raw_path.read_bytes()
         self.assertTrue(json.loads(raw)["complete"])
         self.assertFalse((self.job / "transcript.speakers.json").exists())
-        diarizer = mock.Mock()
-        diarizer.finish.return_value = [{"startSample": 0, "endSample": len(self.pcm) // 2, "speaker": 1}]
-        with mock.patch.object(worker, "start_diarizer", return_value=diarizer), \
-                mock.patch.object(worker, "gigaam_v4_decoder", side_effect=AssertionError("ASR already complete")):
-            worker.process_job(self.job, self.root, "retry", resume=True, model_name=model["model"], diarization_root=self.root)
-        self.assertEqual(self.state()["state"], "completed")
+        self.assertEqual(self.state()["processedSamples"], len(self.pcm) // 2)
+        # A second attempt must start at the acknowledged offset, even when
+        # the speaker model still cannot initialize.
+        unused = mock.Mock(side_effect=AssertionError("ASR already complete"))
+        with mock.patch.object(worker, "verify_model_files"), mock.patch.object(native, "gigaam", return_value=unused):
+            worker.process_job(self.job, self.root, "retry", resume=True, model_name=model["model"],
+                               diarization_root=self.root, node=NODE)
+        unused.assert_not_called()
+        self.assertEqual(self.state()["errorCode"], "AUDIO_DIARIZATION_FAILED")
         self.assertEqual(raw_path.read_bytes(), raw)
-        self.assertEqual(b"".join(call.args[0] for call in diarizer.push.call_args_list), self.pcm)
-        self.assertIn("Спикер 1", (self.job / "transcript.speakers.txt").read_text(encoding="utf-8"))
 
     def test_queued_cancellation_is_not_lost_on_startup(self):
         worker.atomic_json(self.job / "cancel.json", {"runId": "first"})

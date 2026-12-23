@@ -75,7 +75,7 @@ try {
       }
       if (url.href === artifact.fallbackUrls[0]) {
         counts.modelMirror++;
-        process.stdout.write('Downloading the exact model from the public Trelio mirror.\n');
+        process.stdout.write('Downloading the exact model from the public Audio2TXT mirror.\n');
       }
       return fetch(url, options);
     },

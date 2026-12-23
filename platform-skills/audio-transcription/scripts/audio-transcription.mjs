@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {artifacts, childEnvironment, ensureSetup, gigaamV4, installationPlan, modelDirectory, nemotron, performSetup, providerRoot, pythonPath, ready, startSetup, whisper} from './bootstrap.mjs';
 import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.mjs';
 
-export const RUNTIME_VERSION = '1.6.7';
+export const RUNTIME_VERSION = '1.7.0';
 const busy = new Set(['queued', 'validating', 'loading', 'transcribing', 'diarizing']);
 // The suffix admits a local file to the worker. FFmpeg detects its container
 // from the bytes because some recorders save CAF audio with an .m4a suffix.
@@ -109,7 +109,7 @@ function launchWorker(directory, stateRoot, {resume = false, diarizationRoot = n
   // a PID read from a job file, so recycled PIDs cannot become a kill target.
   const worker = spawn(pythonPath(stateRoot), ['-I', path.join(providerRoot, 'engine', 'worker.py'),
     '--job-dir', directory, '--state-dir', stateRoot, '--run-id', runId,
-    '--model', model, ...(diarizationRoot ? ['--diarization-root', diarizationRoot] : []), ...(resume ? ['--resume'] : [])],
+    '--model', model, '--node', process.execPath, ...(diarizationRoot ? ['--diarization-root', diarizationRoot] : []), ...(resume ? ['--resume'] : [])],
     {shell: false, windowsHide: true, detached: true, stdio: 'ignore', env: childEnvironment(stateRoot)});
   worker.on('error', () => {
     const current = readJson(path.join(directory, 'launch.json'));
@@ -246,7 +246,7 @@ export async function run(argv, {root = stateDirectory()} = {}) {
   if (preparation) return preparation;
   if (diarizationRoot) privateDirectory(path.join(diarizationRoot, 'models'));
   atomicJson(path.join(directory, 'job.json'), {schemaVersion: 1, id: randomUUID(), model,
-    modelRevision: model === whisper.model ? whisper.revision : gigaamV4.revision, language,
+    engineVersion: RUNTIME_VERSION, modelRevision: model === whisper.model ? whisper.revision : gigaamV4.revision, language,
     ...(diarizationRoot ? {diarization: {model: nemotron.model, revision: nemotron.revision, runtimeVersion: nemotron.runtimeVersion}} : {}),
     ...(diarizationSkipped ? {diarizationSkipped} : {}),
     state: 'queued', runId: randomUUID(), input: path.resolve(input), originalSize: stat.size, originalMtimeMs: stat.mtimeMs,

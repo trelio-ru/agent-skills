@@ -176,59 +176,18 @@ def load_model(state_root, cancelled):
     return model.float().eval(), torch
 
 
-def gigaam_v4_decoder(state_root, cancelled, *, word_times=False):
-    directory = state_root / "models"
-    verify_model_files(directory, GIGAAM_V4, cancelled)
-    vendor = ENGINE / "vendor" / "v4"
-    # A worker handles exactly one job. Give Hydra's signed gigaam.* targets
-    # only the source revision for this decoder, independently of the v3 cache.
-    sys.path.insert(0, str(vendor))
-    import torch
-    from gigaam.model import GigaAMDualASR
-    from omegaconf import OmegaConf
-    from safetensors.torch import load_file
-
-    torch.set_num_threads(inference_threads())
-    config = OmegaConf.create(json.loads((vendor / "config.json").read_text(encoding="utf-8"))["cfg"])
-    for decoding in config.decodings.values():
-        decoding.model_path = str(vendor / decoding.model_path)
-    model = GigaAMDualASR(config)
-    # This distribution wraps parameters in model.*. Use the pinned tensor
-    # file and require the complete state, with no pickle or repository code.
-    weights = load_file(str(directory / "model.safetensors"), device="cpu")
-    if not all(key.startswith("model.") for key in weights):
-        raise RuntimeError("AUDIO_MODEL_INTEGRITY_FAILED")
-    model.load_state_dict({key.removeprefix("model."): value for key, value in weights.items()}, strict=True)
-    del weights
-    model.eval()
-
-    def decode_raw(encoded, lengths, audio_lengths):
-        # The raw RNN-T head is the benchmarked verbatim decoder; the other
-        # head in the same published checkpoint reformats recognized speech.
-        return model._decode_head(model.heads["raw"], model.decodings["raw"], encoded, lengths, audio_lengths, word_times)
-
-    def decode(pcm):
-        if word_times:
-            text, words = transcribe_pcm(model, torch, pcm, decode_raw, minimum_samples=1600, include_words=True)
-            return {"text": text, "words": [word_span(word.text, word.start, word.end) for word in words]}
-        return {"text": transcribe_pcm(model, torch, pcm, decode_raw, minimum_samples=1600)}
-
-    return decode
-
-
-def transcribe_pcm(model, torch, pcm, decode=None, *, minimum_samples=320, include_words=False):
+def transcribe_pcm(model, torch, pcm):
     if not any(pcm):
-        return ("", []) if include_words else ""
+        return ""
     # Pad only very short final fragments. The legacy model needs one 20 ms
-    # analysis window; v4's causal convolution also needs room to downsample.
+    # analysis window. All new jobs use Audio2TXT's own worker padding.
     # Stored timestamps still describe the original, unpadded source samples.
-    pcm = pcm + b"\0" * max(0, minimum_samples * 2 - len(pcm))
+    pcm = pcm + b"\0" * max(0, 320 * 2 - len(pcm))
     with torch.inference_mode():
         audio = torch.frombuffer(bytearray(pcm), dtype=torch.int16).float().div_(32768).unsqueeze(0)
         lengths = torch.tensor([audio.shape[-1]], dtype=torch.long)
         encoded, encoded_lengths = model.forward(audio, lengths)
-        result = (decode or model._decode)(encoded, encoded_lengths, lengths)
-    return result[0] if include_words else result[0][0]
+        return model._decode(encoded, encoded_lengths, lengths)[0][0]
 
 
 def word_span(text, start, end):
@@ -288,7 +247,7 @@ def write_text(directory, name, body):
 
 
 def write_outputs(directory, state):
-    # These are raw ASR segments, not diarization or precise word alignment.
+    # Keep the ASR pass separate from the final speaker document.
     # Empty results stay in JSON; omitting them from TXT/SRT changes no audio.
     segments = state["segments"]
     text = "\n\n".join(f"[{clock(s['startSample'])} – {clock(s['endSample'])}]\n{s['text']}" for s in segments if s["text"])
@@ -307,9 +266,9 @@ def write_outputs(directory, state):
     atomic_json(directory / "transcript.json", output)
 
 
-def write_speaker_outputs(directory, state, activity, turns):
+def write_speaker_outputs(directory, state, activity, turns, display):
     rows = []
-    for turn in turns:
+    for turn in display:
         label = f"Спикер {turn['speaker']}" if turn["speaker"] is not None else "Говорящий не определён"
         rows.append(f"[{clock(turn['startSample'])} – {clock(turn['endSample'])}] {label}\n{turn['text']}")
     write_text(directory, "transcript.speakers.txt", "\n\n".join(rows) + "\n")
@@ -317,33 +276,24 @@ def write_speaker_outputs(directory, state, activity, turns):
                 "durationSeconds": state["processedSamples"] / RATE, "activity": activity, "turns": turns})
 
 
-def start_diarizer(resources, root, cancelled):
-    # Isolated Python omits the script directory; resolve only our signed
-    # provider implementation, never a module alongside the user's audio.
-    sys.path.insert(0, str(ENGINE))
-    from diarization import native_library, open_diarizer
+def write_audio2txt_speakers(directory, state, result):
+    # Keep the public skill schema, including its sample-based timestamps.
+    def convert(item, *, activity=False):
+        # Nemotron activity channels start at zero. The assembled document
+        # uses decimal strings starting at one, with null for unknown speakers.
+        speaker = item["speaker"]
+        return {"startSample": item["start"] * 16, "endSample": item["end"] * 16,
+                "speaker": int(speaker) + int(activity) if speaker is not None else None}
 
-    platform = {"darwin": "darwin-arm64", "linux": "linux-x64", "win32": "win32-x64"}[sys.platform]
-    archive = NEMOTRON["platforms"][platform]
-    model = NEMOTRON["modelArtifact"]
-    models = root / "models"
-    verify_model_files(models, {"models": [archive, model]}, cancelled)
-    library = native_library(root, archive, cancelled)
-    if library is None or cancelled():
-        raise Cancelled()
-    return resources.enter_context(open_diarizer(library, models / model["name"]))
-
-
-def diarization_error(error):
-    code = str(error)
-    if code in {"AUDIO_MODEL_INTEGRITY_FAILED", "AUDIO_DIARIZATION_INTEGRITY_FAILED"}:
-        return "AUDIO_DIARIZATION_INTEGRITY_FAILED"
-    return "AUDIO_DIARIZATION_FAILED"
+    activity = [convert(span, activity=True) for span in result["activity"]]
+    turns = [{**convert(cue), "text": cue["text"]} for cue in result["document"]["cues"]]
+    display = [{**convert(cue), "text": cue["text"]} for cue in result["display"]]
+    write_speaker_outputs(directory, state, activity, turns, display)
 
 
 def process_job(directory, state_root, run_id, resume=False, model_loader=load_model, infer=transcribe_pcm,
-                *, model_name=ARTIFACTS["model"], diarization_root=None):
-    with job_lock(directory), contextlib.ExitStack() as diarization_resources:
+                *, model_name=ARTIFACTS["model"], diarization_root=None, node=None):
+    with job_lock(directory):
         job_file = directory / "job.json"
         state = json.loads(job_file.read_text(encoding="utf-8"))
         if state["state"] == "completed":
@@ -387,9 +337,6 @@ def process_job(directory, state_root, run_id, resume=False, model_loader=load_m
         stderr_thread = None
         monitor_stop = threading.Event()
         monitor = None
-        diarizer = None
-        diarization_failure = None
-        raw_complete = word_times and state.get("transcriptionComplete") is True
         started = time.monotonic()
         try:
             source = Path(state["input"])
@@ -407,25 +354,76 @@ def process_job(directory, state_root, run_id, resume=False, model_loader=load_m
                 raise RuntimeError("AUDIO_SOURCE_CHANGED")
             state.update(sourceSha256=fingerprint, state="loading")
             save()
-            if word_times:
-                try:
-                    diarizer = start_diarizer(diarization_resources, diarization_root, cancelled)
-                except Cancelled:
-                    raise
-                except Exception as error:
-                    diarization_failure = diarization_error(error)
-            if not raw_complete:
-                if use_whisper:
-                    decode = whisper_decoder(state_root, cancelled, state["language"], word_times=word_times)
-                elif use_v4:
-                    decode = gigaam_v4_decoder(state_root, cancelled, word_times=word_times)
-                else:
-                    model, torch = model_loader(state_root, cancelled)
+            # Legacy v3 and old plain Whisper checkpoints keep their original
+            # sample boundaries. All new jobs use the same portable workers.
+            if use_v4 or (use_whisper and (state.get("engineVersion") or word_times)):
+                sys.path.insert(0, str(ENGINE))
+                import native
 
-                    def decode(pcm):
-                        return {"text": infer(model, torch, pcm)}
-            elif diarization_failure:
-                raise RuntimeError(diarization_failure)
+                def check():
+                    if cancelled():
+                        raise Cancelled()
+                    current = source.stat()
+                    if current.st_size != stat.st_size or current.st_mtime_ns != stat.st_mtime_ns:
+                        raise RuntimeError("AUDIO_SOURCE_CHANGED")
+
+                @contextlib.contextmanager
+                def watch(child):
+                    # Reap this job's child on cancellation or an exception
+                    # inside the owner. Never signal a PID taken from disk.
+                    stop = threading.Event()
+
+                    def interrupt():
+                        while not stop.wait(0.2):
+                            if cancelled():
+                                child.kill()
+                                return
+
+                    thread = threading.Thread(target=interrupt, daemon=True)
+                    thread.start()
+                    try:
+                        yield
+                    finally:
+                        stop.set()
+                        thread.join()
+                        if child.poll() is None:
+                            child.kill()
+                        child.wait()
+                        check()
+
+                if use_v4:
+                    verify_model_files(state_root / "models", GIGAAM_V4, cancelled)
+                    decode = native.gigaam(state_root / "models")
+                else:
+                    whisper = whisper_decoder(state_root, cancelled, state["language"], word_times=True)
+
+                    def decode(samples):
+                        # Whisper supplies word starts instead of BPE token
+                        # times. Use the same downstream worker for all languages.
+                        output = whisper((samples * 32768).astype("<i2").tobytes())
+                        words = output.pop("words", [])
+                        return dict(**output, tokens=[w["text"] for w in words],
+                                    timestamps=[w["startSample"] / RATE for w in words])
+
+                speakers = diarization_root / "models" if word_times else None
+                if speakers:
+                    verify_model_files(speakers, NEMOTRON, cancelled)
+                check()
+                result = native.run(directory, node, ffmpeg_arguments(ffmpeg_executable(), source), state, save,
+                                    lambda: write_outputs(directory, state), decode, speakers, check, watch)
+                check()
+                if speakers:
+                    write_audio2txt_speakers(directory, state, result)
+                state["state"] = "completed"
+                return
+
+            if use_whisper:
+                decode = whisper_decoder(state_root, cancelled, state["language"])
+            else:
+                model, torch = model_loader(state_root, cancelled)
+
+                def decode(pcm):
+                    return {"text": infer(model, torch, pcm)}
 
             state["state"] = "transcribing"
             save()
@@ -450,14 +448,6 @@ def process_job(directory, state_root, run_id, resume=False, model_loader=load_m
             completed = state["processedSamples"]
             for pcm in segment_pcm(decoder.stdout, cancelled):
                 end = offset + len(pcm) // 2
-                if diarizer is not None:
-                    # Resume replays PCM to rebuild the speaker cache from
-                    # sample zero. Durable ASR words are reused unchanged.
-                    try:
-                        diarizer.push(pcm)
-                    except Exception as error:
-                        diarization_failure = diarization_error(error)
-                        diarizer = None
                 if end <= completed:
                     offset = end
                     continue
@@ -488,27 +478,6 @@ def process_job(directory, state_root, run_id, resume=False, model_loader=load_m
                 raise RuntimeError("AUDIO_SOURCE_CHANGED")
             if cancelled():
                 raise Cancelled()
-            if word_times:
-                state.update(state="diarizing", totalSeconds=offset / RATE)
-                # Publish the full raw ASR as soon as EOF is verified. A
-                # later native failure or cancel can retry the speaker pass
-                # without discarding or rerunning the successful recognizer.
-                if not raw_complete:
-                    write_outputs(directory, {**state, "transcriptionComplete": True})
-                    state["transcriptionComplete"] = raw_complete = True
-                save()
-                if diarization_failure:
-                    raise RuntimeError(diarization_failure)
-                from diarization import speaker_turns
-                try:
-                    activity = diarizer.finish(offset)
-                    if cancelled():
-                        raise Cancelled()
-                    write_speaker_outputs(directory, state, activity, speaker_turns(state["segments"], activity))
-                except Cancelled:
-                    raise
-                except Exception as error:
-                    raise RuntimeError(diarization_error(error)) from None
             state.update(state="completed", totalSeconds=state["processedSamples"] / RATE)
         except Cancelled:
             state["state"] = "cancelled"
@@ -530,7 +499,7 @@ def process_job(directory, state_root, run_id, resume=False, model_loader=load_m
             # Publish the terminal job state only after every deliverable is
             # durable. Otherwise status could expose completed while JSON
             # still says complete=false or Windows still has a file open.
-            if not raw_complete:
+            if not state.get("transcriptionComplete"):
                 write_outputs(directory, state)
             save()
 
@@ -547,11 +516,12 @@ if __name__ == "__main__":
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--model", choices=(ARTIFACTS["model"], GIGAAM_V4["model"], WHISPER["model"]), default=ARTIFACTS["model"])
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--node", required=True)
     parser.add_argument("--diarization-root", type=Path)
     args = parser.parse_args()
     try:
         process_job(args.job_dir, args.state_dir, args.run_id, args.resume, model_name=args.model,
-                    diarization_root=args.diarization_root)
+                    diarization_root=args.diarization_root, node=args.node)
     except Exception:
         # An occupied OS lock or invalid private job cannot overwrite another
         # worker's state. The caller observes the original durable status.

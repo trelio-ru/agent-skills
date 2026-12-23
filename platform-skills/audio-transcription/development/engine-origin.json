@@ -1,0 +1,19 @@
+{
+  "repository": "https://github.com/ivaschru/audio2txt",
+  "revision": "f7f3f7e58d61efc5e064c8d8561c480e8b1b582c",
+  "sherpa": "1.13.1",
+  "files": {
+    "LICENSE": "43b5197607daafebffe6335cff4ad65e7c4ed8aaf237f77f7df4b47ae86802d2",
+    "MODELS.md": "dc3a56021a591d35e011fc880e9c4db0ec3fa0bec018031d9cc4c44a97f4d015",
+    "diarizer/nemotron-diarization-web.LICENSE.txt": "c4b777d9506c28ef9b81416a072d88f2fa612ba7f01ddc776d03d3d345eda169",
+    "diarizer/onnxruntime.LICENSE": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
+    "diarizer/worker.mjs": "1c2ebce652dd3e44421f517e58c3718f24f3d709ccd839b899494d2474c1a309",
+    "gigaam.onnx.gz": "58c0186407aae200cd4ed574e295d5c4942dd84e60cda3a060df7e97e19f1e28",
+    "joined-cues.mjs": "da9a2b7c02fa3c89bffaceecebb3a66b9b398d738939da73e81e094763e7ff8d",
+    "model-cache-v2.js": "9900d6256c7af946998a9a78168a0ccc714c6b6da0043abb4cf63c9f1c35b60c",
+    "nemotron.onnx.gz": "b7012ead2a33e5bf1d23a0f16f6a814a3a402587e03afea31b237acf8519d14d",
+    "pcm.js": "cdfe2d95aea9af29839eb6843d5735628230dfb18aa1804c09c1a1c69a1ba635",
+    "recognize.mjs": "e8c98c0b9c632812c7a5f8171e95fc5460137857e68b7cfe5e62cd8019cec550",
+    "worker-pcm-v3.js": "0fdefb60fd64f4e12dafbc3ea4800ed51d2283e5320941bedd3db11eedf1c535"
+  }
+}
