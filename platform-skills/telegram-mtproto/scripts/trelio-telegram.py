@@ -7733,9 +7733,45 @@ def command_policy(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+@contextlib.contextmanager
+def session_host_lifetime() -> Iterator[None]:
+    """Retire only this POSIX command if its supervising bridge disappears."""
+
+    if os.name != "posix":
+        # Windows keeps the launcher and the venv in its parent-bound Job.
+        yield
+        return
+
+    # The venv replaces this PID with execve. Observe the kernel's parent
+    # relationship, never look up a process by a PID saved on disk. On macOS,
+    # launchd can already have adopted us during interpreter startup.
+    parent = os.getppid()
+    if sys.platform == "darwin" and parent == 1:
+        raise SystemExit(1)
+    finished = threading.Event()
+
+    def watch_host() -> None:
+        # The SDK can be stuck in synchronous work, so an asyncio timer or
+        # cancellation of the active coroutine is insufficient. A dead host
+        # cannot send SIGTERM or collect a result. Exit with the lock held:
+        # the kernel closes the session descriptors, without logout, unlink,
+        # another request, or a window for two writers during cleanup.
+        while not finished.wait(0.25):
+            if os.getppid() != parent:
+                os._exit(1)
+
+    watcher = threading.Thread(target=watch_host, name="telegram-session-host", daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        finished.set()
+        watcher.join()
+
+
 def run_async_command(args: argparse.Namespace) -> dict[str, Any]:
     identity = identity_from_args(args)
-    with session_lock(identity):
+    with session_host_lifetime(), session_lock(identity):
         if args.command == "login":
             return asyncio.run(command_login_async(args, identity))
         if args.command == "monitor":

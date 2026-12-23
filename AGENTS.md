@@ -1950,6 +1950,9 @@ StringIO и UTF-8 locale не воспроизводят ошибки Windows co
 Переход в provider venv проверяется настоящими процессами на каждой OS:
 Windows не использует CRT exec overlay; argv, ожидание и результат ребёнка
 сохраняются. Для Telegram – [контракт перехода](docs/telegram-mtproto-message-workflows.md#переход-в-локальный-python).
+На POSIX после аварийного выхода bridge проверяй освобождение прежнего
+файла блокировки из нового процесса, сохранение входа, независимость второго
+аккаунта и единственность попытки отправки с неизвестным результатом.
 Windows venv handoff удерживает только новую цепочку в parent-bound kill-on-close
 Job Object; native parent-death/timeout regression проверяет освобождение lock.
 Первый explicit Telegram login готовит только отсутствующий venv тем же bootstrap

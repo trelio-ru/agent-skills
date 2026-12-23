@@ -343,5 +343,102 @@ with open(sys.argv[1], "a+b") as lock:
         self.exercise(kill_host=True)
 
 
+@unittest.skipUnless(sys.platform in ("darwin", "linux"), "POSIX parent lifetime and flock")
+class TelegramPosixLifetimeTests(unittest.TestCase):
+    """Kill the actual parent, then take the SAME lock from a fresh invocation.
+
+    The host and its venv child share stdout. EOF after killing the
+    host proves the provider has gone too, even when it ignores SIGTERM. The
+    bounded synthetic provider can never access an SDK or personal account.
+    """
+
+    HOST = r'''
+import subprocess, sys
+raise SystemExit(subprocess.call(sys.argv[1:]))
+'''
+    PROVIDER = r'''
+import importlib.util, pathlib, signal, sys, time
+spec = importlib.util.spec_from_file_location("lifetime_fixture", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = m
+spec.loader.exec_module(m)
+command = sys.argv[2]
+root = pathlib.Path.cwd()
+async def operation(args, identity):
+    assert m.session_path(identity).with_suffix(".session").read_bytes() == b"saved"
+    if command == "probe":
+        return {"available": True}
+    # Model an already dispatched send or a blocked read in synchronous code.
+    # The event loop cannot run cancellation handlers while this call sleeps.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open("calls", "a") as journal:
+        journal.write(args.command + "\n")
+    print("locked", flush=True)
+    deadline = time.monotonic() + 15
+    while not (root / "finish").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return {"done": True}
+m.command_read_async = m.command_send_async = operation
+sys.argv = [str(spec.origin), "send", "--chat", "fixture", "--message", "test", "--confirm"] if command == "send" else [
+    str(spec.origin), "read", "--chat", "fixture", "--limit", "10"]
+raise SystemExit(m.main())
+'''
+
+    def test_dead_host_releases_only_its_session_without_replaying_a_command(self):
+        import select
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory).resolve()
+            venv_root = root / "runtimes" / "telegram-mtproto" / "1"
+            venv.EnvBuilder(with_pip=False).create(venv_root)
+            python = str(venv_root / "bin" / "python")
+            env = {"HOME": str(root), "TRELIO_CONFIG_HOME": str(root), "TRELIO_CACHE_HOME": str(root),
+                   "TRELIO_SKILL_COMPANY_ID": "company", "TRELIO_SKILL_MEMBER_ID": "member"}
+            session = root / "integrations" / "telegram-mtproto" / "company" / "member"
+            for account in ("first", "second"):
+                (session / account / "state").mkdir(parents=True)
+                (session / account / "state" / "telegram.session").write_bytes(b"saved")
+
+            def invoke(account, command):
+                return subprocess.Popen(
+                    [sys.executable, "-I", "-B", "-c", self.HOST, python, "-I", "-B", "-c",
+                     self.PROVIDER, str(SCRIPT_PATH), command], cwd=root, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env={**env, "TRELIO_SKILL_CONNECTION_ID": account})
+
+            def locked(account, command):
+                host = invoke(account, command)
+                owners.append(host)
+                self.assertTrue(select.select([host.stdout], [], [], 5)[0])
+                self.assertEqual(host.stdout.readline(), b"locked\n")
+                return host
+
+            owners = []
+            try:
+                other = locked("second", "read")
+                for command in ("read", "send"):
+                    with self.subTest(command=command):
+                        host = locked("first", command)
+                        lock = session / "first" / "locks" / "session.lock"
+                        inode = lock.stat().st_ino
+                        with invoke("first", "probe") as busy:
+                            _, error = busy.communicate(timeout=5)
+                            self.assertEqual(json.loads(error)["details"]["diagnostic"]["category"], "local_session_busy")
+                        host.kill()
+                        self.assertEqual(host.communicate(timeout=3), (b"", b""))
+                        with invoke("first", "probe") as probe:
+                            output, error = probe.communicate(timeout=5)
+                            self.assertEqual(probe.returncode, 0, error)
+                            self.assertTrue(json.loads(output)["available"])
+                        self.assertEqual(lock.stat().st_ino, inode)
+                        self.assertIsNone(other.poll())
+                self.assertEqual((root / "calls").read_text().splitlines(), ["read", "read", "send"])
+            finally:
+                (root / "finish").touch()
+                for owner in owners:
+                    owner.communicate(timeout=5)
+            self.assertEqual(other.returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

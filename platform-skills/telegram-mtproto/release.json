@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.22.0",
-    "summary": "Фото отправляются с автоматическим уменьшением, видео — в MP4 до 1080p и 30 кадров в секунду с правильными пропорциями. Можно выбрать более компактное видео, отправить 1080p или 4K с частотой до 60 кадров в секунду файлом либо сохранить оригинал без изменений.",
+    "version": "2.22.1",
+    "summary": "Если во время вызова на macOS или Linux завершается запустивший его процесс Fippo, навык освобождает сессию Telegram. Сохранённый вход остаётся на месте. Прерванная отправка автоматически не повторяется.",
     "routingSummary": "Primary Telegram transport. Read, search, send, and manage Telegram messages, files, and chats, create and configure broadcast channels.",
     "catalogRouting": {
       "integrationRouting": {
@@ -36,7 +36,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.23.0",
+    "version": "2.23.1",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",
