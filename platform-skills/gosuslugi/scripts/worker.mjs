@@ -302,33 +302,11 @@ async function initialize() {
     authorizationAttempt = new AuthorizationAttempt(config.authorization);
   }
   await permit();
-  const runtime = await parallelHost();
-  // Only the shared host orders account access. Do not mount an old vault
-  // or request an OS unlock behind the current owner. Waiting consumes the
-  // original native lease and cannot grant permission for a later operation.
-  profileTurn = runtime.acquireBrowserProfileTurn(config.directory, {
-    deadlineAt: config.expiresAt, signal: turnAbort.signal,
-    onQueued: () => setPhase('session_queued'),
-  });
-  await profileTurn;
-  await permit();
-  turnAbort.signal.throwIfAborted();
-  await setPhase(config.authorization ? 'authorization_check' : 'unlock_required');
-  const vault = path.join(config.directory, 'vault.json');
-  let exists = false;
-  failureStage = 'vault_validation';
-  try {
-    await verifyPrivate(vault, config.helper);
-    requireThat((await fs.stat(vault)).size < 6 * 1024 * 1024, 'vault_too_large'); exists = true;
-  } catch (e) { if (e.code !== 'ENOENT') throw e; }
-  if (config.mode === 'forget') {
-    // Deleting the exact local key is crypto-erasure, not a provider logout.
-    // No browser or source/legacy credential file is opened for this operation.
-    await deleteVaultKey(config.helper, config.keyHelper, config.directory,
-      identityKey(config.identity), config.requestTitle);
-    await fs.rm(vault, { force: true }); await setPhase('forgotten'); return stop();
-  }
+  // The caller can already have a verified return. Finish that exact
+  // callback without claiming a profile, opening storage or delaying it
+  // behind another chat. The peer watcher still cancels a lost caller.
   if (config.authorization) {
+    await setPhase('authorization_check');
     config.authorizerControl = { leaseId: config.leaseId, port: server.address().port, token };
     portal = new EsiaAuthorizer(config, { permit, onPhase: setPhase, onAuthRefused, getCredentialGate });
     failureStage = 'authorization_claim';
@@ -344,9 +322,34 @@ async function initialize() {
       // and the callback/document completion checks stay with the caller.
       failureStage = 'authorization'; await authenticate(); return;
     }
-    requireThat(exists, 'credentials_required');
-    await setPhase('unlock_required');
   }
+  const runtime = await parallelHost();
+  // Only the shared host orders account access. Do not mount an old vault
+  // or request an OS unlock behind the current owner. Waiting consumes the
+  // original native lease and cannot grant permission for a later operation.
+  profileTurn = runtime.acquireBrowserProfileTurn(config.directory, {
+    deadlineAt: config.expiresAt, signal: turnAbort.signal,
+    onQueued: () => setPhase('session_queued'),
+  });
+  await profileTurn;
+  await permit();
+  turnAbort.signal.throwIfAborted();
+  const vault = path.join(config.directory, 'vault.json');
+  let exists = false;
+  failureStage = 'vault_validation';
+  try {
+    await verifyPrivate(vault, config.helper);
+    requireThat((await fs.stat(vault)).size < 6 * 1024 * 1024, 'vault_too_large'); exists = true;
+  } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  if (config.mode === 'forget') {
+    // Deleting the exact local key is crypto-erasure, not a provider logout.
+    // No browser or source/legacy credential file is opened for this operation.
+    await deleteVaultKey(config.helper, config.keyHelper, config.directory,
+      identityKey(config.identity), config.requestTitle);
+    await fs.rm(vault, { force: true }); await setPhase('forgotten'); return stop();
+  }
+  if (config.authorization) requireThat(exists, 'credentials_required');
+  await setPhase('unlock_required');
   // Existing immutable keys need fresh OS consent for THIS worker, but no
   // account metadata lock is held during the dialog. The profile turn
   // still protects the selected account. Destructive/setup leases

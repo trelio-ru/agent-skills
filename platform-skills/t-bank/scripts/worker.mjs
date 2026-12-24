@@ -166,6 +166,24 @@ async function authenticate() {
 }
 async function initialize() {
   await permit();
+  // The caller can already have a verified return. Finish that exact
+  // callback without claiming a profile, opening storage or delaying it
+  // behind another chat. The peer watcher still cancels a lost caller.
+  if (config.authorization) {
+    await setPhase('authorization_check');
+    // Claim the exact observed OAuth request and prove its native callback
+    // before opening the bank vault. Fast SSO can therefore finish without a
+    // Keychain/DPAPI read, and an unrelated page can never trigger unlock.
+    config.authorizerControl = { leaseId: config.leaseId, port: server.address().port, token };
+    portal = new TIdAuthorizer(config, { permit, onPhase: setPhase });
+    await portal.claim();
+    if (portal.completed) return stop();
+    portal.watchPeer({
+      isBusy: () => busy || stopping,
+      onReturned: async () => { if (record) await authenticate(); },
+      onLost: stop,
+    });
+  }
   const runtime = await parallelHost();
   // Only the shared host orders account access. Do not mount an old vault
   // or request an OS unlock behind the current owner. Waiting consumes the
@@ -177,7 +195,6 @@ async function initialize() {
   await profileTurn;
   await permit();
   turnAbort.signal.throwIfAborted();
-  await setPhase(config.authorization ? 'authorization_check' : 'unlock_required');
   const vault = path.join(config.directory, 'vault.json');
   let exists = false;
   try {
@@ -191,22 +208,8 @@ async function initialize() {
       identityKey(config.identity), config.requestTitle);
     await fs.rm(vault, { force: true }); await setPhase('forgotten'); return stop();
   }
-  if (config.authorization) {
-    // Claim the exact observed OAuth request and prove its native callback
-    // before opening the bank vault. Fast SSO can therefore finish without a
-    // Keychain/DPAPI read, and an unrelated page can never trigger unlock.
-    config.authorizerControl = { leaseId: config.leaseId, port: server.address().port, token };
-    portal = new TIdAuthorizer(config, { permit, onPhase: setPhase });
-    await portal.claim();
-    if (portal.completed) return stop();
-    requireThat(exists, 'credentials_required');
-    await setPhase('unlock_required');
-    portal.watchPeer({
-      isBusy: () => busy || stopping,
-      onReturned: async () => { if (record) await authenticate(); },
-      onLost: stop,
-    });
-  }
+  if (config.authorization) requireThat(exists, 'credentials_required');
+  await setPhase('unlock_required');
   // Existing immutable keys need fresh OS consent for THIS worker, but no
   // account metadata lock is held during the dialog. The profile turn
   // still protects the selected account. Destructive/setup leases
