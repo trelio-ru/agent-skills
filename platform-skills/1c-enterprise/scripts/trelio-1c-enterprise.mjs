@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
-const runtimeVersion = '1.1.5';
-const minimumHostVersion = '3.40.33';
+const runtimeVersion = '1.1.6';
+const minimumHostVersion = '3.45.2';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };
 const browserCommands = {
-  navigate: {}, setup: {}, authenticate: {}, 'credentials-setup': {},
+  'open-and-sign-in': {}, navigate: {}, setup: {}, authenticate: {}, 'credentials-setup': {},
   'credentials-status': {}, 'credentials-forget': {}, status: {}, wait: {},
   'show-login': {}, ready: {}, close: {}, screenshot: {}, click: point,
   scroll: { ...point, deltaY: 'integer', deltaX: 'integer?' },
@@ -200,6 +200,9 @@ export async function runOneC(argv, env = process.env) {
   const host = await import(moduleUrl.href);
   if (host.VISUAL_PRESENTATION_API !== 'trelio.visual-presentation/v1'
     || host.VISUAL_AUTHENTICATION_DOCUMENT_API !== 'trelio.protected-browser-auth-document/v1'
+    // Older hosts silently ignore unknown options. Without this contract
+    // simultaneous chats could open several licensed clients on one account.
+    || host.VISUAL_SINGLE_ACCOUNT_SESSION_API !== 'trelio.visual-single-account-session/v1'
     || host.VISUAL_ATTACHMENT_FILE_API !== 'trelio.visual-attachment-file/v1'
     || typeof host.runVisualSession !== 'function' || typeof host.visualSessionBinding !== 'function')
     fail('ONE_C_HOST_UPGRADE_REQUIRED');
@@ -219,15 +222,31 @@ export async function runOneC(argv, env = process.env) {
   // password delivery is the signed form at this exact publication path.
   const options = {
     origins: [base.origin], externalNavigation: true, profileAuthentication: true,
-    presentation: 'hidden', attachmentDownloads: true,
+    // One account represents one publication. The detached host owns the
+    // reservation from the first browser launch through close, including
+    // manual sign-in. Never transfer control or queue an unobserved login.
+    singleAccountSession: true, presentation: 'hidden', attachmentDownloads: true,
     // 1C exports native MXL and can use configuration-specific formats.
     // Reuse the host's opaque attachment receipt for explicit file responses.
     // An empty list adds no file-only origins to normal browser navigation.
     attachmentFilePolicy: { origins: [] },
     authentication: passwordRecipe(base, route.entry, route.postPath), env,
   };
-  const result = await host.runVisualSession({ ...options, operation,
-    args: operation === 'setup' || operation === 'navigate' ? { url: new URL(route.entry || base.href, base).href } : args });
+  // Loading the entry page alone can register an anonymous server session.
+  // For an explicitly requested sign-in, continue in the same invocation
+  // instead of parking a new client on the login screen between model turns.
+  // Ordinary navigate remains observation-only, including on an expired login.
+  const signIn = operation === 'open-and-sign-in';
+  const command = signIn ? 'navigate' : operation;
+  const result = await host.runVisualSession({ ...options, operation: command,
+    args: command === 'setup' || command === 'navigate' ? { url: new URL(route.entry || base.href, base).href } : args });
+  if (signIn && result.state === 'error' && result.reason === 'manual_control_active'
+      && result.authenticationDiagnostic === 'credential_form_visible') {
+    // Only the protected observer's positive result authorizes this transition.
+    // The host still matches the exact publication and form before input.
+    // Busy, manual input, pending or unknown outcomes never cause a retry.
+    return loginStatus('authenticate', await host.runVisualSession({ ...options, operation: 'authenticate', args: {} }));
+  }
   if (operation === 'credentials-forget' && result.state === 'not_configured') await settings.save(undefined);
   if (supplied && canRemember && result.state === 'saved_unverified'
     && (result.sessionId || !result.hasStoredSession)

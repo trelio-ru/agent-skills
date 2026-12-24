@@ -10,11 +10,12 @@ import { runOneC } from '../scripts/trelio-1c-enterprise.mjs';
 const noHost = new Proxy({}, { get() { throw new Error('unexpected host access'); } });
 const base = 'https://one-c.example.test/warehouse/ru_RU/';
 
-async function fixture(t, { documentApi = 'trelio.protected-browser-auth-document/v1', respond } = {}) {
+async function fixture(t, { sessionApi = 'trelio.visual-single-account-session/v1', documentApi = 'trelio.protected-browser-auth-document/v1', respond } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'trelio-one-c-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, 'host.mjs');
   await writeFile(file, `
+export const VISUAL_SINGLE_ACCOUNT_SESSION_API = ${JSON.stringify(sessionApi)};
 export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
 export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
 export const VISUAL_AUTHENTICATION_DOCUMENT_API = ${JSON.stringify(documentApi)};
@@ -126,6 +127,49 @@ test('navigation, manual handoff and download keep the same signed browser polic
   assert.deepEqual(download.authentication, setup.authentication);
   assert.equal(download.args.x, 28);
   assert.equal(download.args.url, undefined, 'file delivery accepts only a fresh visible control');
+});
+
+test('explicit sign-in continues only a positively observed login in the same application', async t => {
+  const calls = [];
+  const login = { state: 'error', reason: 'manual_control_active', authenticationDiagnostic: 'credential_form_visible' };
+  let observed = login;
+  const run = await fixture(t, { respond(request) {
+    calls.push(request);
+    if (request.operation === 'navigate') return observed;
+    assert.equal(request.operation, 'authenticate');
+    return { state: 'manual_input_required', reason: 'authentication_unknown' };
+  } });
+  const open = ['open-and-sign-in', '--base', base];
+  assert.equal((await run(open)).loginDiagnostic.submission, 'unknown');
+  assert.deepEqual(calls.map(call => call.operation), ['navigate', 'authenticate']);
+  assert.equal(calls[0].args.url, base);
+  assert.equal(calls[0].singleAccountSession, true);
+  assert.deepEqual(calls[0].authentication, calls[1].authentication);
+  assert.deepEqual(calls[1].args, {});
+  calls.length = 0;
+  assert.deepEqual(await run(['navigate', '--base', base]), login);
+  for (observed of [{ state: 'ready' }, { state: 'preparing' }, { state: 'error', reason: 'session_busy' },
+    { state: 'error', reason: 'manual_control_active' }, { state: 'manual_input_required', reason: 'authentication_unknown' }])
+    assert.deepEqual(await run(open), observed);
+  assert.deepEqual(calls.map(call => call.operation), Array(6).fill('navigate'));
+});
+
+test('one application per account stays opt-in across the full browser lifecycle', async t => {
+  const calls = [];
+  const run = await fixture(t, { respond({ operation, singleAccountSession }) {
+    assert.equal(singleAccountSession, true);
+    calls.push(operation);
+    // Keep the original refusal and never fall back to another login,
+    // a different account or closing an occupied browser.
+    return operation === 'navigate' ? { state: 'error', reason: 'session_busy' } : { state: 'closed' };
+  } });
+  assert.deepEqual(await run(['navigate', '--base', base]), { state: 'error', reason: 'session_busy' });
+  assert.deepEqual(calls, ['navigate']);
+  for (const command of ['credentials-status', 'setup', 'ready', 'status', 'wait', 'screenshot', 'close'])
+    await run([command, '--base', base]);
+  assert.deepEqual(calls, ['navigate', 'credentials-status', 'setup', 'ready', 'status', 'wait', 'screenshot', 'close']);
+  const older = await fixture(t, { sessionApi: '', respond() { assert.fail('must not launch on an older host'); } });
+  await assert.rejects(older(['navigate', '--base', base]), /ONE_C_HOST_UPGRADE_REQUIRED/u);
 });
 
 test('an existing pair restores the complete verified publication across commands and chats', async t => {
@@ -261,6 +305,7 @@ test('CLI returns a closed provider receipt without page details on the first pr
 export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
 export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
 export const VISUAL_AUTHENTICATION_DOCUMENT_API = 'trelio.protected-browser-auth-document/v1';
+export const VISUAL_SINGLE_ACCOUNT_SESSION_API = 'trelio.visual-single-account-session/v1';
 export function visualSessionBinding() {}
 export function runVisualSession() {
   return { kind: 'trelio.visual-browser/v1', state: 'manual_input_required',
