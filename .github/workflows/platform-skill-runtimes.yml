@@ -140,8 +140,8 @@ jobs:
         with:
           node-version: 22
       # Source imports use the pinned dependencies bundled by the release builder.
-      - name: Install exact host dependencies for native profile tests
-        if: contains(fromJSON('["gas-pravosudie","gosuslugi","t-bank"]'), matrix.skill)
+      - name: Install exact host dependencies for Node tests
+        if: matrix.language == 'node'
         run: npm ci --prefix _contracts/agent-workspaces-runtime --ignore-scripts --no-audit --no-fund
       - name: Set up Python
         if: matrix.language == 'python'
