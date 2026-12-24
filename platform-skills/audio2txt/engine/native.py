@@ -30,7 +30,7 @@ def graph(directory, name):
 def gigaam(directory):
     import sherpa_onnx
 
-    # Match the no-dictionary configuration of NativeInference/Inference.mm.
+    # Match the single GigaAM decoding mode in NativeInference/Inference.mm.
     # A new stream per waveform also isolates a separated voice from the mix.
     with graph(directory, "gigaam") as encoder:
         model = sherpa_onnx.OfflineRecognizer.from_transducer(

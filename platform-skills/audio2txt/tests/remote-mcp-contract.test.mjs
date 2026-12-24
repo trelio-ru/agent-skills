@@ -19,10 +19,10 @@ test("Editing stays separate from reading and destructive commands keep their lo
   const { mode, readTools, writeTools, confirmationTools } = remoteMcp.toolPolicy;
   assert.equal(mode, "exact_with_selective_confirmation");
   assert.equal(new Set([...readTools, ...writeTools]).size, readTools.length + writeTools.length);
-  for (const name of ["list_recordings", "get_transcript", "get_export", "preview_catalogue"]) {
+  for (const name of ["list_recordings", "get_transcript", "get_settings", "get_export", "preview_catalogue"]) {
     assert.ok(readTools.includes(name));
   }
-  for (const name of ["import_transcript", "edit_transcript", "rename_recording", "set_sharing", "finish_upload", ...confirmationTools]) {
+  for (const name of ["import_transcript", "edit_transcript", "update_settings", "rename_recording", "set_sharing", "finish_upload", ...confirmationTools]) {
     assert.ok(writeTools.includes(name));
   }
   // An irreversible audio deletion and an application for public release
@@ -86,6 +86,9 @@ test("An isolated Audio2TXT package runs without another skill or an OAuth sessi
   const { run } = await import(pathToFileURL(entry).href);
   const empty = {root: path.join(root, "fresh")};
   assert.equal((await run(["guides"], empty)).guides.length, 4);
+  // Локальный движок не должен принимать старые поля словаря даже
+  // при включённом доступе к кабинету. Проверяем собранный пакет.
+  await assert.rejects(run(["start", "--hints", "термин"], empty), /AUDIO_ARGUMENTS_INVALID/u);
   const doctor = await run(["doctor"], empty);
   assert.equal(doctor.ready, false);
   assert.equal(doctor.runtimeVersion, pkg.skill.runtimeVersion);

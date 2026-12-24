@@ -1,10 +1,10 @@
 {
   "repository": "https://github.com/ivaschru/audio2txt",
-  "revision": "f7f3f7e58d61efc5e064c8d8561c480e8b1b582c",
+  "revision": "5ba01ec2a01eb9760e163c9285c41616a7c6331f",
   "sherpa": "1.13.1",
   "files": {
     "LICENSE": "43b5197607daafebffe6335cff4ad65e7c4ed8aaf237f77f7df4b47ae86802d2",
-    "MODELS.md": "dc3a56021a591d35e011fc880e9c4db0ec3fa0bec018031d9cc4c44a97f4d015",
+    "MODELS.md": "844fb0c1c3d3b9eddc095b900595e5f0ab2f41d204e6802645752df59d8a48f6",
     "diarizer/nemotron-diarization-web.LICENSE.txt": "c4b777d9506c28ef9b81416a072d88f2fa612ba7f01ddc776d03d3d345eda169",
     "diarizer/onnxruntime.LICENSE": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c",
     "diarizer/worker.mjs": "1c2ebce652dd3e44421f517e58c3718f24f3d709ccd839b899494d2474c1a309",

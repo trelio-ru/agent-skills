@@ -120,6 +120,8 @@ test('concurrent native parents dispatch exactly one automatic installer',async 
 
 test('invalid ordinary input and old-model resume never trigger first-use preparation',async t=>{
   const root=temporary(),cache=path.join(root,'cache');t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  // Legacy decoder hints must never trigger model setup or reach inference.
+  await assert.rejects(run(['start','--hints','term'],{root:cache}),/AUDIO_ARGUMENTS_INVALID/u);
   await assert.rejects(run(['start','--input','relative.ogg','--output-dir',path.join(root,'out')],{root:cache}),/AUDIO_INPUT_OR_OUTPUT_INVALID/);
   const job=privateDirectory(path.join(root,'old-job'));
   atomicJson(path.join(job,'job.json'),{schemaVersion:1,model:'old-model',state:'cancelled'});
