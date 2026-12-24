@@ -3,7 +3,7 @@
   "release": {
     "skillId": "1c-enterprise",
     "version": "1.1.6",
-    "summary": "Для одного локального аккаунта открывается один веб-клиент. Повторный запуск в том же чате показывает текущий экран. Другой чат может начать работу после выхода первого.",
+    "summary": "Чаты с одним локальным аккаунтом работают в 1С по очереди. Пока один чат занят, остальные видят своё место и не открывают базу. Повторный вход в том же чате сохраняет текущую страницу.",
     "routingSummary": "Read and update 1C:Enterprise records, run reports, and download originals through its web client."
   },
   "connection": {
@@ -17,7 +17,7 @@
   },
   "runtime": {
     "version": "1.1.6",
-    "minimumHostVersion": "3.45.2",
+    "minimumHostVersion": "3.47.0",
     "entrypoint": { "path": "trelio-1c-enterprise.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],
     "browserSession": { "apiVersion": 1, "sessionClass": "protected-snapshot", "manualAssist": true },

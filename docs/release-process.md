@@ -146,7 +146,13 @@ rename. В результате review запиши exact base/head, измен�
 | --- | --- |
 | Только текст/карточка либо безопасная проекция диагностики; прежние success/failure, доступ, side effects и recovery сохраняются | Targeted regression изменённого пути, штатный provider gate на всех обязательных OS, instruction/package/source-boundary checks, tagged artifact и live smoke изменённого поведения |
 | Поведение одного provider внутри прежнего host ABI: parser, чтение/отправка через уже допущенную команду, локальное завершение собственных дочерних процессов | Те же native provider gates, содержательные regressions фактического поведения и профильный live smoke; затронутый межкомпонентный сценарий добавляется, если provider tests не покрывают его границу с host |
-| Новые/изменённые host ABI, signed command admission, account/session authorization или namespace, scopes/ACL, ACK/cursor/reference, unknown-outcome/replay, original-file identity или encrypted delivery; совместная правка backend/host; неясное влияние | Native gates изменённых компонентов и полный cold/fault question-system stand из канонического backend checkout с exact source pins |
+| Новые/изменённые host ABI, signed command admission, account/session authorization или namespace, scopes/ACL, ACK/cursor/reference, unknown-outcome/replay, original-file identity или encrypted delivery; совместная правка backend/host; неясное влияние | Native gates изменённых компонентов, полный актуальный product gate с интеграциями Agent Workspaces и совместная проверка изменённого пути на точных версиях provider и host, включая холодный старт и ошибки |
+
+После удаления цифровых ассистентов в продукте нет `ci:question-system`.
+Для браузерных навыков проверь реальный Chromium, доступ по аккаунту,
+отмену и восстановление после сбоя. Запиши проверенные коммиты продукта,
+хоста и навыка и границы каждой проверки. Для старых версий продукта,
+где есть стенд ассистентов, сохрани полный cold/fault прогон этого стенда.
 
 Первая строка не разрешает менять семантику отказа под видом новой ошибки.
 Например, retry вместо uncertain, успешный ответ вместо отказа или смена
@@ -165,8 +171,8 @@ provider regression на каждой обязательной OS.
 Стенд другой OS, который не исполняет изменённый native путь, не заменяет эти
 tests и не добавляется лишь ради его размера или длительности.
 
-Совместимый provider-only release не требует нового backend commit, обновления
-его question-system fixture pin, product tag/deploy или нового host release
+Совместимый provider-only release не требует нового backend commit,
+product tag/deploy или нового host release
 только ради очередной версии provider. Используй уже опубликованный совместимый
 backend/host; проверь actual readiness и exact опубликованный package до smoke.
 Если новая возможность требует их изменения, сначала выпусти и проверь нужную

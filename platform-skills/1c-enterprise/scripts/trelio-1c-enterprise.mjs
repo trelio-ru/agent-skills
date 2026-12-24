@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
 const runtimeVersion = '1.1.6';
-const minimumHostVersion = '3.45.2';
+const minimumHostVersion = '3.47.0';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };
 const browserCommands = {
@@ -202,7 +202,7 @@ export async function runOneC(argv, env = process.env) {
     || host.VISUAL_AUTHENTICATION_DOCUMENT_API !== 'trelio.protected-browser-auth-document/v1'
     // Older hosts silently ignore unknown options. Without this contract
     // simultaneous chats could open several licensed clients on one account.
-    || host.VISUAL_SINGLE_ACCOUNT_SESSION_API !== 'trelio.visual-single-account-session/v1'
+    || host.VISUAL_ACCOUNT_QUEUE_API !== 'trelio.visual-account-queue/v1'
     || host.VISUAL_ATTACHMENT_FILE_API !== 'trelio.visual-attachment-file/v1'
     || typeof host.runVisualSession !== 'function' || typeof host.visualSessionBinding !== 'function')
     fail('ONE_C_HOST_UPGRADE_REQUIRED');
@@ -224,8 +224,9 @@ export async function runOneC(argv, env = process.env) {
     origins: [base.origin], externalNavigation: true, profileAuthentication: true,
     // One account represents one publication. The detached host owns the
     // reservation from the first browser launch through close, including
-    // manual sign-in. Never transfer control or queue an unobserved login.
-    singleAccountSession: true, presentation: 'hidden', attachmentDownloads: true,
+    // manual sign-in. A waiting chat advances only on a live wait.
+    // The host queues the page opening, never the password or an action.
+    singleAccountSession: 'queue', presentation: 'hidden', attachmentDownloads: true,
     // 1C exports native MXL and can use configuration-specific formats.
     // Reuse the host's opaque attachment receipt for explicit file responses.
     // An empty list adds no file-only origins to normal browser navigation.

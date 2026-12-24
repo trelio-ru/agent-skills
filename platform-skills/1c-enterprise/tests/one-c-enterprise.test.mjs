@@ -10,12 +10,12 @@ import { runOneC } from '../scripts/trelio-1c-enterprise.mjs';
 const noHost = new Proxy({}, { get() { throw new Error('unexpected host access'); } });
 const base = 'https://one-c.example.test/warehouse/ru_RU/';
 
-async function fixture(t, { sessionApi = 'trelio.visual-single-account-session/v1', documentApi = 'trelio.protected-browser-auth-document/v1', respond } = {}) {
+async function fixture(t, { sessionApi = 'trelio.visual-account-queue/v1', documentApi = 'trelio.protected-browser-auth-document/v1', respond } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'trelio-one-c-fixture-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, 'host.mjs');
   await writeFile(file, `
-export const VISUAL_SINGLE_ACCOUNT_SESSION_API = ${JSON.stringify(sessionApi)};
+export const VISUAL_ACCOUNT_QUEUE_API = ${JSON.stringify(sessionApi)};
 export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
 export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
 export const VISUAL_AUTHENTICATION_DOCUMENT_API = ${JSON.stringify(documentApi)};
@@ -143,7 +143,7 @@ test('explicit sign-in continues only a positively observed login in the same ap
   assert.equal((await run(open)).loginDiagnostic.submission, 'unknown');
   assert.deepEqual(calls.map(call => call.operation), ['navigate', 'authenticate']);
   assert.equal(calls[0].args.url, base);
-  assert.equal(calls[0].singleAccountSession, true);
+  assert.equal(calls[0].singleAccountSession, 'queue');
   assert.deepEqual(calls[0].authentication, calls[1].authentication);
   assert.deepEqual(calls[1].args, {});
   calls.length = 0;
@@ -154,10 +154,27 @@ test('explicit sign-in continues only a positively observed login in the same ap
   assert.deepEqual(calls.map(call => call.operation), Array(6).fill('navigate'));
 });
 
+test('waiting for an account preserves position and never submits credentials on its own', async t => {
+  const calls = [];
+  const queued = { state: 'preparing', reason: 'session_queued', queuePosition: 2 };
+  const login = { state: 'error', reason: 'manual_control_active', authenticationDiagnostic: 'credential_form_visible' };
+  const run = await fixture(t, { respond({ operation, singleAccountSession }) {
+    assert.equal(singleAccountSession, 'queue');
+    calls.push(operation);
+    return operation === 'wait' ? login : operation === 'close' ? { state: 'closed' } : queued;
+  } });
+  const invoke = command => run([command, '--base', base]);
+  assert.deepEqual(await invoke('open-and-sign-in'), queued);
+  assert.deepEqual(await invoke('status'), queued);
+  assert.deepEqual(await invoke('wait'), login);
+  assert.equal((await invoke('close')).state, 'closed');
+  assert.deepEqual(calls, ['navigate', 'status', 'wait', 'close']);
+});
+
 test('one application per account stays opt-in across the full browser lifecycle', async t => {
   const calls = [];
   const run = await fixture(t, { respond({ operation, singleAccountSession }) {
-    assert.equal(singleAccountSession, true);
+    assert.equal(singleAccountSession, 'queue');
     calls.push(operation);
     // Keep the original refusal and never fall back to another login,
     // a different account or closing an occupied browser.
@@ -305,7 +322,7 @@ test('CLI returns a closed provider receipt without page details on the first pr
 export const VISUAL_PRESENTATION_API = 'trelio.visual-presentation/v1';
 export const VISUAL_ATTACHMENT_FILE_API = 'trelio.visual-attachment-file/v1';
 export const VISUAL_AUTHENTICATION_DOCUMENT_API = 'trelio.protected-browser-auth-document/v1';
-export const VISUAL_SINGLE_ACCOUNT_SESSION_API = 'trelio.visual-single-account-session/v1';
+export const VISUAL_ACCOUNT_QUEUE_API = 'trelio.visual-account-queue/v1';
 export function visualSessionBinding() {}
 export function runVisualSession() {
   return { kind: 'trelio.visual-browser/v1', state: 'manual_input_required',
