@@ -9,6 +9,11 @@ continuous-clock barrier и fresh OS unlock. Plain Chromium profile остаёт
 
 ## Параллельные чаты
 
+Host с версии 3.48.0 выдаёт место в очереди профиля до чтения хранилища.
+При `session_queued` продолжай `wait` той же сессии или отмени ожидание
+через её `stop`. Исходный срок действует и в очереди. Сеанс старой версии
+без очереди сохраняет доступ до завершения.
+
 Live supervisor/control/lease/status принадлежат observed runtime session через
 общий host API; account vault/key/AAD и native unlock сохраняются.
 [Общий контракт](../../../docs/agent-skill-connections.md#parallel-skill-sessions)

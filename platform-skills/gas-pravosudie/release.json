@@ -2,14 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gas-pravosudie",
-    "version": "4.1.16",
-    "summary": "При проверке движения дела агент также проверяет письма суда и вложения в Госпочте через навык «Госуслуги».",
+    "version": "4.1.17",
+    "summary": "Если аккаунт занят в другом чате, новый сеанс ждёт своей очереди и открывает последнюю сохранённую версию профиля.",
     "routingSummary": "Work with Russian court cases and electronic filings through GAS Pravosudie with delegated ESIA sign-in."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.21",
-    "minimumHostVersion": "3.36.9",
+    "version": "1.0.22",
+    "minimumHostVersion": "3.48.0",
     "entrypoint": {
       "path": "scripts/trelio-gas-pravosudie.mjs",
       "interpreter": "node"

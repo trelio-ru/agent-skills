@@ -39,6 +39,75 @@ export function registerParallelSessionContract(skillUrl, { identity, storageDir
     } finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   });
 
+  test('native profile turn waits before vault access, cancels and admits the next owner', {
+    skip: !['darwin', 'win32'].includes(process.platform), timeout: 90000,
+  }, async t => {
+    const host = await import(moduleUrl);
+    const { requestControl } = await import(new URL('scripts/trelio-' + identity.skill + '.mjs', skillUrl));
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'profile-turn-')));
+    const directory = storageDirectory(root, identity);
+    const workers = [];
+    let release;
+    try {
+      const helper = await nativeHelper(root);
+      await ensurePrivateDirectory(directory, helper);
+      // A deliberately invalid file type fails privateStat before any key,
+      // credential or website can be accessed. Reaching it before promotion
+      // would end the worker instead of reporting the current queue phase.
+      await ensurePrivateDirectory(path.join(directory, 'vault.json'), helper);
+      release = await host.acquireBrowserProfileTurn(directory, { deadlineAt: Date.now() + 60000 });
+      const waitForWorker = async () => {
+        const liveDirectory = host.browserExecutionDirectory(directory, { TRELIO_SKILL_RUNTIME_SESSION_ID: randomUUID() });
+        await ensurePrivateDirectory(liveDirectory, helper);
+        const sessionId = randomUUID(), startedAt = Date.now();
+        const child = spawn(helper, ['guard', process.execPath,
+          fileURLToPath(new URL('scripts/worker.mjs', skillUrl)), '45000'], {
+          detached: true, windowsHide: true, env: childEnvironment(), stdio: ['pipe', 'ignore', 'ignore'],
+        });
+        const closed = new Promise((resolve, reject) => {
+          child.once('close', resolve); child.once('error', reject);
+        });
+        workers.push({ child, closed });
+        child.stdin.end(JSON.stringify({ root, directory, liveDirectory, helper, identity, mode: 'start',
+          startedAt, expiresAt: startedAt + 1800000, browserSessionModuleUrl: moduleUrl,
+          runtimeVersion: version, leaseId: sessionId, guardPid: child.pid, profileQueue: true }) + '\n');
+        const read = async name => JSON.parse(await fs.readFile(path.join(liveDirectory, name + '.json'), 'utf8'));
+        for (;;) {
+          t.signal.throwIfAborted();
+          assert.equal(child.exitCode, null, 'the waiting worker must stay alive');
+          const state = await read('status').catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+          });
+          if (state?.phase === 'session_queued') break;
+          if (state) assert.equal(state.phase, 'starting');
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        const control = await read('control');
+        const call = command => requestControl(control, { command, sessionId });
+        const status = await call('status');
+        assert.equal(status.phase, 'session_queued');
+        assert.match(status.requiredAction, /wait.*stop/);
+        return { call, closed, read };
+      };
+      const first = await waitForWorker();
+      const last = await waitForWorker();
+      await first.call('stop');
+      await first.closed;
+      assert.equal((await first.read('status')).phase, 'closed');
+      assert.equal((await last.call('status')).phase, 'session_queued');
+      await release();
+      await last.closed;
+      assert.equal((await last.read('status')).error, 'unsafe_storage');
+      const next = await host.acquireBrowserProfileTurn(directory, { deadlineAt: Date.now() + 5000 });
+      await next();
+    } finally {
+      for (const { child } of workers) if (child.exitCode === null && child.signalCode === null) child.kill();
+      await Promise.allSettled(workers.map(({ closed }) => closed));
+      await release?.();
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
   test('two real chat CLIs address separate workers and stop only their own synthetic guardian', {
     skip: !['darwin', 'win32'].includes(process.platform), timeout: 60000,
   }, async () => {

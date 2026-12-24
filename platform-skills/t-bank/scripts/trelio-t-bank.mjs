@@ -180,7 +180,10 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
     for (const ownerDirectory of await execution.browserExecutionDirectories(directory)) {
       const previous = await optionalJson(path.join(ownerDirectory, 'lease.json'), helper);
       if (previous && await leaseAlive(previous)) requireThat(
-        !exclusive && !previous.exclusiveAccount && ownerDirectory !== directory && ownerDirectory !== liveDirectory,
+        // A pre-upgrade worker cannot participate in the host queue.
+        // Leave it in control until its original lease actually ends.
+        !exclusive && !previous.exclusiveAccount && previous.profileQueue === true &&
+          ownerDirectory !== directory && ownerDirectory !== liveDirectory,
         'stop_existing_account_session_first');
     }
   };
@@ -223,7 +226,7 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
     const requestTitle = await resolveRequestTitle(options['--request-title']);
     const now = Date.now();
     lease = {
-      leaseId: crypto.randomUUID(),
+      leaseId: crypto.randomUUID(), profileQueue: true,
       runtimeVersion: RUNTIME_VERSION,
       startedAt: authorization?.startedAt || now,
       expiresAt: authorization?.expiresAt || now + LEASE_MS,
@@ -236,7 +239,7 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
       try { await verifyPrivate(path.join(directory, 'vault.json'), helper); vaultExists = true; }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       // Initial credential setup/replacement/crypto-erasure changes the whole
-      // account. Reserve it before native UI; ordinary chat browsers stay free.
+      // account. Ordinary workers can register and then wait before unlock.
       lease.exclusiveAccount = ['configure', 'forget'].includes(command) || !vaultExists;
       await accountAvailable(lease.exclusiveAccount);
       await createPrivateFile(file, JSON.stringify(lease), helper);
@@ -253,7 +256,7 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
         requestTitle: requestTitle || null })}\n`);
       child.unref();
     } catch (error) { child.stdin.destroy(); throw error; }
-    return withSessionContinuation({ phase: 'starting', sessionId: lease.leaseId, expiresAt: lease.expiresAt, requiredAction: 'Подтвердите системную разблокировку; при первой настройке введите данные на локальной странице.' });
+    return withSessionContinuation({ phase: 'starting', sessionId: lease.leaseId, expiresAt: lease.expiresAt, requiredAction: 'Дождитесь следующего состояния через wait. Подтвердите разблокировку, когда появится системное окно.' });
   }
   if (['status', 'stop'].includes(command) && lease && !await leaseAlive(lease)) {
     requireThat(options['--session'] === lease.leaseId, 'exact_session_required');

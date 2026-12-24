@@ -21,6 +21,14 @@ Account UUID, company assignment, cwd и ambient `CODEX_THREAD_ID` не заме
 Без observed owner legacy explicit sessions сохраняются, но изоляция двух
 неразличимых implicit callers не обещается.
 
+Общий браузер с версии 3.48.0 автоматически ставит открытие сохранённого
+профиля в очередь выбранного аккаунта. Собственный процесс получает
+`acquireBrowserProfileTurn(accountDirectory, { deadlineAt, signal, onQueued })`
+из того же модуля до разблокировки. При `session_queued` продолжай `wait`
+этой сессии. Остановка прерывает ожидание. Допуск повторно проверяется после
+ожидания. Место передаётся после остановки браузера и сохранения состояния.
+Прежний процесс без `profileQueue` должен завершиться до нового запуска.
+
 Собственный supervisor берёт live root через `browserExecutionDirectory`;
 common persistent/visual browser helpers сами создают независимые contexts.
 Messenger forks переносят native auth stores, включая IndexedDB CryptoKeys,

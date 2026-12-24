@@ -25,6 +25,11 @@ export function localProviderTests(rows) {
       command('git', ['-C', contract, 'fetch', '--quiet', '--depth=1',
         'https://github.com/trelio-ru/agent-workspaces-runtime.git', revision]);
       command('git', ['-C', contract, 'checkout', '-q', '--detach', 'FETCH_HEAD']);
+      // Mirror the native workflow. These workers import the actual host
+      // queue, whose source dependencies are bundled only in a built release.
+      if (['gas-pravosudie', 'gosuslugi', 't-bank'].includes(row.skill)) {
+        command('npm', ['ci', '--prefix', contract, '--ignore-scripts', '--no-audit', '--no-fund']);
+      }
       command('node', ['platform-skills/tools/prepare-provider.mjs', '--skill', row.skill, '--mode', 'prepare-test']);
       if (fs.existsSync(path.join(source, dir, 'release.json')) || !fs.existsSync(path.join(source, dir, 'remote-mcp.json'))) {
         // Same synthetic package input as the PR. No real Telegram identity.

@@ -2,14 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "t-bank",
-    "version": "2.3.17",
-    "summary": "На экране «Придумайте код» навык дожидается кнопки «Не сейчас», нажимает её один раз и ждёт перехода в кабинет.",
+    "version": "2.3.18",
+    "summary": "Если аккаунт занят в другом чате, новый сеанс ждёт своей очереди и открывает последнюю сохранённую версию профиля.",
     "routingSummary": "Read personal T-Bank accounts and perform explicitly authorized banking operations."
   },
   "connection": null,
   "runtime": {
-    "version": "1.3.17",
-    "minimumHostVersion": "3.36.9",
+    "version": "1.3.18",
+    "minimumHostVersion": "3.48.0",
     "entrypoint": {
       "path": "scripts/trelio-t-bank.mjs",
       "interpreter": "node"

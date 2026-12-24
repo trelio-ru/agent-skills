@@ -39,12 +39,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: trelio-ru/agent-workspaces-runtime
-          ref: c0cf6b81624560c7cbedacf57077b4cbfcddc6a7
+          ref: 7fbd3efb64fdc6fa65bd93390526e9cd26560d98
           path: _contracts/agent-workspaces-runtime
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # Source imports use the pinned dependencies bundled by the release builder.
+      - name: Install exact host dependencies for native profile tests
+        run: npm ci --prefix _contracts/agent-workspaces-runtime --ignore-scripts --no-audit --no-fund
       # Verify platform independently of runner labels before native test skips.
       - name: Build exact shared Windows private-state worker
         if: runner.os == 'Windows'

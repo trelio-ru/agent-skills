@@ -64,7 +64,9 @@ const state = () => ({ sessionId: config.leaseId, phase, expiresAt: config.expir
     },
   } : {}),
   ...(phaseReason ? { reason: phaseReason } : {}),
-  requiredAction: ({ unlock_required: 'Подтвердите разблокировку в системном окне.', credentials_required: 'Переключитесь на локальную страницу Т-Банка и введите данные. Окно открыто в фоне.',
+  requiredAction: ({
+    session_queued: 'Аккаунт занят в другом чате. Продолжайте wait в этой сессии. Для отмены используйте stop.',
+    unlock_required: 'Подтвердите разблокировку в системном окне.', credentials_required: 'Переключитесь на локальную страницу Т-Банка и введите данные. Окно открыто в фоне.',
     code_required: 'Переключитесь на уже открытое окно Т‑Банка и подтвердите код. Вход продолжится автоматически.',
     user_required: phaseReason === 'quick_pin_unavailable'
       ? 'Предложение быстрого входа осталось открытым. Если доступно «Не сейчас», выберите его без установки кода, затем вызовите resume.'
@@ -85,6 +87,10 @@ async function setPhase(next, reason = null) {
 // Shared ciphertext stays in the account vault; the host serializes only
 // short state transactions and compares the exact base read by this worker.
 let snapshotRevision = null, snapshotCredentials = null;
+// Keep the pending promise as well as the cancellation signal. Shutdown
+// must join a promotion already in flight, even when no browser exists yet.
+const turnAbort = new AbortController();
+let profileTurn;
 const parallelHost = () => parallelSessionRuntime({ TRELIO_BROWSER_SESSION_MODULE_URL: config.browserSessionModuleUrl });
 async function readVaultCiphertext() {
   const file = path.join(config.directory, 'vault.json');
@@ -159,7 +165,19 @@ async function authenticate() {
   } finally { busy = false; }
 }
 async function initialize() {
-  await permit(); await setPhase(config.authorization ? 'authorization_check' : 'unlock_required');
+  await permit();
+  const runtime = await parallelHost();
+  // Only the shared host orders account access. Do not mount an old vault
+  // or request an OS unlock behind the current owner. Waiting consumes the
+  // original native lease and cannot grant permission for a later operation.
+  profileTurn = runtime.acquireBrowserProfileTurn(config.directory, {
+    deadlineAt: config.expiresAt, signal: turnAbort.signal,
+    onQueued: () => setPhase('session_queued'),
+  });
+  await profileTurn;
+  await permit();
+  turnAbort.signal.throwIfAborted();
+  await setPhase(config.authorization ? 'authorization_check' : 'unlock_required');
   const vault = path.join(config.directory, 'vault.json');
   let exists = false;
   try {
@@ -190,15 +208,14 @@ async function initialize() {
     });
   }
   // Existing immutable keys need fresh OS consent for THIS worker, but no
-  // account transaction is held while the person answers that dialog. Other
-  // chats can keep saving/reading their browser state. Destructive/setup leases
+  // account metadata lock is held during the dialog. The profile turn
+  // still protects the selected account. Destructive/setup leases
   // are already excluded atomically by the CLI's account reservation.
   if (exists) {
     key = await vaultKey(config.helper, config.keyHelper, config.directory,
       identityKey(config.identity), false, config.requestTitle);
     await permit();
   }
-  const runtime = await parallelHost();
   await runtime.withBrowserAccountState(config.directory, async () => {
     const initialCiphertext = await readVaultCiphertext();
     requireThat(!exists || initialCiphertext !== null, 'saved_credentials_changed');
@@ -247,6 +264,7 @@ async function initialize() {
 }
 async function stop() {
   if (stopping) return; stopping = true;
+  turnAbort.abort();
   if (config?.authorization) await portal?.close().catch(() => {});
   // Native guardian is the hard fallback; a hung browser close cannot prolong
   // shutdown. Killing the worker closes its pipe and makes the guardian reap
@@ -257,6 +275,9 @@ async function stop() {
   key?.fill(0); key = null; record = null;
   await owned?.browser.close().catch(() => {});
   await owned?.server.close().catch(() => {});
+  // Release only after the browser is closed. A cancelled acquisition has
+  // already removed its own ticket. It never owns the current user's turn.
+  await profileTurn?.then(release => release(), () => {});
   if (config) {
     for (const name of ['control.json', 'lease.json']) {
       const file = path.join(config.liveDirectory || config.directory, name);
@@ -359,6 +380,7 @@ try {
   await atomicWrite(path.join(config.liveDirectory || config.directory, 'control.json'), JSON.stringify({ leaseId: config.leaseId, port: server.address().port, token }), config.helper);
   await setPhase('starting');
   void initialize().catch(async error => {
+    if (turnAbort.signal.aborted) return; // Normal stop while waiting.
     finalError = error instanceof RuntimeError ? error.code : 'initialization_failed';
     finalHttpFailure = serviceHttpFailure(error);
     await setPhase('failed').catch(() => {}); await stop();

@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gosuslugi",
-    "version": "4.8.2",
-    "summary": "Из справки исключены внутренние проверки выпуска. В новой отправке в Госключ без выбора канала сначала проверяется пригодность MAX.",
+    "version": "4.8.3",
+    "summary": "Если аккаунт занят в другом чате, новый сеанс ждёт своей очереди и открывает последнюю сохранённую версию профиля.",
     "routingSummary": "Use Gosuslugi forms, POS appeals and ESIA sign-in. For new standalone Goskey requests prefer ready MAX before starting a portal session.",
     "catalogRouting": {
       "integrationRouting": {
@@ -43,8 +43,8 @@
   },
   "connection": null,
   "runtime": {
-    "version": "3.8.2",
-    "minimumHostVersion": "3.36.9",
+    "version": "3.8.3",
+    "minimumHostVersion": "3.48.0",
     "entrypoint": {
       "path": "scripts/trelio-gosuslugi.mjs",
       "interpreter": "node"
