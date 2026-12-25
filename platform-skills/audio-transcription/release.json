@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "audio-transcription",
-    "version": "1.5.0",
-    "summary": "Общий движок Audio2TXT распознаёт речь, определяет говорящих и отдельно обрабатывает перебивания. Для других языков сохранён Whisper Small.",
+    "version": "1.5.1",
+    "summary": "Уточнили работу локальной расшифровки без подсказок словаря. Распознавание речи и разделение по говорящим работают на устройстве.",
     "routingSummary": "Transcribe audio and video locally with GigaAM-v4 or Whisper Small and label speakers by default with Nemotron 3 Diarization."
   },
   "connection": null,
   "runtime": {
-    "version": "1.7.0",
+    "version": "1.7.1",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "scripts/audio-transcription.mjs",
