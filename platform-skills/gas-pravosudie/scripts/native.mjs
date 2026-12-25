@@ -58,7 +58,7 @@ export async function nativeHelper(root) {
   // Keep the native guardian identifiable in the user's process inventory.
   // ГАС is non-financial: the session key uses the current OS account without
   // a per-run LocalAuthentication or CredUI prompt.
-  const executable = path.join(cache, process.platform === 'win32' ? 'native.exe' : 'Trelio');
+  const executable = path.join(cache, process.platform === 'win32' ? 'native.exe' : 'Fippo');
   if (!await present(executable)) {
     const candidate = `${executable}.${process.pid}.build`;
     try {

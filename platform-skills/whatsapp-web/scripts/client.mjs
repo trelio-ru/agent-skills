@@ -236,7 +236,7 @@ export class WhatsAppClient {
         await this.save();
       }
     } };
-    const socket = sdk.default({ ...(version && { version }), auth, logger: this.logger, browser: sdk.Browsers.macOS('Trelio'), agent: this.network.agent,
+    const socket = sdk.default({ ...(version && { version }), auth, logger: this.logger, browser: sdk.Browsers.macOS('Fippo'), agent: this.network.agent,
       markOnlineOnConnect: false, syncFullHistory: false, emitOwnEvents: true,
       connectTimeoutMs: 30000, defaultQueryTimeoutMs: 15000,
       maxMsgRetryCount: 0, enableAutoSessionRecreation: false, enableRecentMessageCache: false,

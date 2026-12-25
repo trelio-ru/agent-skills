@@ -1236,7 +1236,7 @@ class BrowserPasswordSession:
         session = self
 
         class PasswordHandler(http.server.BaseHTTPRequestHandler):
-            server_version = "TrelioLoopback/1"
+            server_version = "FippoLoopback/1"
             sys_version = ""
 
             def setup(self) -> None:

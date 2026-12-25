@@ -99,7 +99,7 @@ def native_helper(config_directory: Path) -> Path:
         else:
             cache.mkdir(mode=0o700)
     verify_path(cache, directory=True)
-    executable = cache / ("native.exe" if sys.platform == "win32" else "Trelio")
+    executable = cache / ("native.exe" if sys.platform == "win32" else "Fippo")
     if not executable.exists():
         candidate = cache / ("build-" + uuid.uuid4().hex + (".exe" if sys.platform == "win32" else ""))
         try:

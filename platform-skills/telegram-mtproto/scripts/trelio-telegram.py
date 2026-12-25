@@ -1068,7 +1068,7 @@ class BrowserPromptSession:
         session = self
 
         class PromptHandler(http.server.BaseHTTPRequestHandler):
-            server_version = "TrelioLoopback/1"
+            server_version = "FippoLoopback/1"
             sys_version = ""
 
             def log_message(self, _format: str, *_args: Any) -> None:

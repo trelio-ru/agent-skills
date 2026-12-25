@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "1c-edo",
-    "version": "1.2.1",
-    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
+    "version": "1.2.2",
+    "summary": "При подключении к 1С ЭДО клиент представляется как Fippo. Сохранённые подключения продолжают работать.",
     "routingSummary": "Find incoming and outgoing 1C EDO documents and download stored attachments, including PDFs, within personal access rights."
   },
   "connection": {
@@ -106,7 +106,7 @@
     ]
   },
   "runtime": {
-    "version": "1.2.1",
+    "version": "1.2.2",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "trelio-1c-edo.py",

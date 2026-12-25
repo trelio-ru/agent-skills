@@ -49,7 +49,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator
 
 SKILL_ID = "1c-edo"
 CREDENTIAL_PROVIDER_NAMESPACE = SKILL_ID
-RUNTIME_VERSION = "1.2.1"
+RUNTIME_VERSION = "1.2.2"
 X_ODATA_ENV = "TRELIO_1C_EDO_X_ODATA"
 CONNECTION_CONFIG_ENV = "TRELIO_SKILL_CONNECTION_CONFIG_JSON"
 ACCESS_STATES = ("unknown", "no_access", "connected", "needs_reconnect")
@@ -1015,7 +1015,7 @@ class BrowserPromptSession:
         session = self
 
         class PromptHandler(http.server.BaseHTTPRequestHandler):
-            server_version = "TrelioLoopback/1"
+            server_version = "FippoLoopback/1"
             sys_version = ""
 
             def log_message(self, _format: str, *_args: Any) -> None:
@@ -1567,7 +1567,7 @@ def _http_open(
     headers = {
         "Accept": "application/json" if x_odata else "*/*",
         "Authorization": _basic_auth(credentials),
-        "User-Agent": f"Trelio-1C-EDO/{RUNTIME_VERSION}",
+        "User-Agent": f"Fippo-1C-EDO/{RUNTIME_VERSION}",
     }
     if x_odata is not None:
         headers["X-OData"] = x_odata

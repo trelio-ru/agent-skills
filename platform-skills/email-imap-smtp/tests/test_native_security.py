@@ -88,6 +88,10 @@ class NativeLifecycleTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temporary.cleanup()
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS process name")
+    def test_native_process_uses_public_name(self):
+        self.assertEqual(self.helper.name, "Fippo")
+
     def launch(self, mode, duration=1200, **extra):
         pid_file = self.root / ("pid-" + str(time.time_ns()))
         process = subprocess.Popen(

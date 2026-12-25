@@ -69,7 +69,7 @@ export async function nativeHelper(root) {
   await privateStat(cache, true);
   // Keep the native guardian identifiable in the user's process inventory.
   // This messenger helper never opens a LocalAuthentication prompt.
-  const executable = path.join(cache, process.platform === 'win32' ? 'native.exe' : 'Trelio');
+  const executable = path.join(cache, process.platform === 'win32' ? 'native.exe' : 'Fippo');
   if (!await present(executable)) {
     const candidate = `${executable}.${process.pid}.build`;
     try {

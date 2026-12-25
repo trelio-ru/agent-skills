@@ -58,7 +58,7 @@ func key(_ operation: String, _ account: String) throws {
         try checked(value.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) } == errSecSuccess)
         defer { value.resetBytes(in: 0..<value.count) }
         var access: SecAccess?
-        try checkedKeychain(SecAccessCreate("Trelio – WhatsApp" as CFString, nil, &access),
+        try checkedKeychain(SecAccessCreate("Fippo – WhatsApp" as CFString, nil, &access),
             fallback: "native_keychain_acl_failed")
         // This new messenger key has current-user protection, matching DPAPI
         // CurrentUser on Windows. Only the default restricted ACL gets a nil
@@ -79,6 +79,8 @@ func key(_ operation: String, _ account: String) throws {
                 try checkedKeychain(SecACLSetContents(acl, nil, description, selector), fallback: "native_keychain_acl_failed")
             }
         }
+        // The label is visible in Keychain Access. Lookup uses only service and account.
+        query[kSecAttrLabel] = "Fippo – WhatsApp"
         query[kSecAttrAccess] = access
         query[kSecValueData] = value
         try checkedKeychain(SecItemAdd(query as CFDictionary, nil), fallback: "native_keychain_write_failed")

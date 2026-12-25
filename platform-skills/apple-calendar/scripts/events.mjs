@@ -238,7 +238,7 @@ export function createEvent(changes, defaultZone, organizer) {
   check(changes.title && changes.start && changes.end, 'event_fields_required');
   const calendar = new ICAL.Component('vcalendar');
   calendar.addPropertyWithValue('version', '2.0');
-  calendar.addPropertyWithValue('prodid', `-//Trelio//Apple Calendar ${VERSION}//EN`);
+  calendar.addPropertyWithValue('prodid', `-//Fippo//Apple Calendar ${VERSION}//EN`);
   const event = new ICAL.Component('vevent');
   event.addPropertyWithValue('uid', crypto.randomUUID());
   calendar.addSubcomponent(event);

@@ -35,6 +35,33 @@ export function runPrivate(executable, args, { input, timeout = 120000, limit = 
 }
 async function present(file) { try { await fs.lstat(file); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } }
 
+// Keychain trusts the compiled caller. Recompiling even the same Swift source
+// can change the ad-hoc signature. Preserve the exact bytes for existing v1/v2
+// items while giving LocalAuthentication the current process name. Leave the
+// old pathname intact so an older signed package can still open its own item.
+async function macExecutable(cache, source, legacy) {
+  const executable = path.join(cache, 'Fippo');
+  if (!await present(executable)) {
+    const candidate = executable + '.' + randomUUID() + '.build';
+    try {
+      const previous = path.join(cache, 'Trelio');
+      if (legacy && await present(previous)) {
+        await privateStat(previous);
+        await fs.copyFile(previous, candidate);
+      } else {
+        await runPrivate('/usr/bin/swiftc', ['-O', '-o', candidate, source], { timeout: 120000 });
+      }
+      await fs.chmod(candidate, 0o700);
+      // Two chats may bootstrap together. Publish only a complete binary and
+      // never replace the winner after it has become trusted by Keychain.
+      try { await fs.link(candidate, executable); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+    } finally { await fs.rm(candidate, { force: true }); }
+  }
+  await privateStat(executable);
+  return executable;
+}
+
 export async function nativeHelper(root) {
   requireThat(['darwin', 'win32'].includes(process.platform), 'unsupported_platform');
   const source = path.join(SOURCE, process.platform === 'darwin' ? 'native-macos.swift' : 'native-windows.cs');
@@ -56,53 +83,50 @@ export async function nativeHelper(root) {
     } else await fs.mkdir(cache, { mode: 0o700 });
   }
   await privateStat(cache, true);
-  // LocalAuthentication identifies this standalone macOS caller by its actual
-  // executable name. Keep the system prompt attributable to Trelio; changing
-  // only localizedReason would still display the ambiguous name "native".
-  const executable = path.join(cache, process.platform === 'win32' ? 'native.exe' : 'Trelio');
+  if (process.platform === 'darwin') {
+    const helper = await macExecutable(cache, source, true);
+    await runPrivate(helper, ['probe']);
+    return helper;
+  }
+  const executable = path.join(cache, 'native.exe');
   if (!await present(executable)) {
-    const candidate = `${executable}.${process.pid}.build`;
+    const candidate = executable + '.' + process.pid + '.build';
     try {
-      if (process.platform === 'darwin') {
-        await runPrivate('/usr/bin/swiftc', ['-O', '-o', candidate, source], { timeout: 120000 });
-      } else {
-        const windows = process.env.SystemRoot || process.env.SYSTEMROOT;
-        const compiler = path.join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-        await runPrivate(compiler, ['/nologo', '/target:exe', '/optimize+', '/platform:anycpu', '/codepage:65001',
-          '/r:System.Security.dll', '/r:System.Web.Extensions.dll', `/out:${candidate}`, source]);
-      }
+      const windows = process.env.SystemRoot || process.env.SYSTEMROOT;
+      const compiler = path.join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+      await runPrivate(compiler, ['/nologo', '/target:exe', '/optimize+', '/platform:anycpu', '/codepage:65001',
+        '/r:System.Security.dll', '/r:System.Web.Extensions.dll', `/out:${candidate}`, source]);
       await fs.chmod(candidate, 0o700); await fs.rename(candidate, executable);
     } finally { await fs.rm(candidate, { force: true }); }
   }
   await privateStat(executable);
-  if (process.platform === 'win32') await runPrivate(executable, ['verify-directory', cache]);
+  await runPrivate(executable, ['verify-directory', cache]);
   await runPrivate(executable, ['probe']);
   return executable;
 }
 
 export async function nativeKeyHelper(root, legacyHelper) {
   if (process.platform !== 'darwin') return legacyHelper;
-  const source = path.join(SOURCE, 'native-key-macos.swift');
+  return macKeyExecutable(path.join(root, 'runtimes', 'gosuslugi'), 3);
+}
+
+async function macKeyExecutable(runtime, version) {
+  const source = path.join(SOURCE, version === 2 ? 'native-key-macos.swift' : 'native-key-v3-macos.swift');
   const hash = digest(Buffer.concat([await fs.readFile(source), Buffer.from(process.arch)]));
-  const cache = path.join(root, 'runtimes', 'gosuslugi', 'native-key-v2', hash);
+  const cache = path.join(runtime, 'native-key-v' + version, hash);
   await fs.mkdir(cache, { recursive: true, mode: 0o700 });
   await privateStat(cache, true);
-  // This helper owns only the v2 Keychain record. Keeping it separate from the
-  // frozen guardian/v1 helper prevents ordinary JS/browser updates from
-  // changing the executable identity trusted by either Keychain item.
-  const executable = path.join(cache, 'Trelio');
-  if (!await present(executable)) {
-    const candidate = `${executable}.${process.pid}.build`;
-    try {
-      await runPrivate('/usr/bin/swiftc', ['-O', '-o', candidate, source], { timeout: 120000 });
-      await fs.chmod(candidate, 0o700);
-      await fs.rename(candidate, executable);
-    } finally { await fs.rm(candidate, { force: true }); }
-  }
-  await privateStat(executable);
+  const executable = await macExecutable(cache, source, version === 2);
   const result = await runPrivate(executable, ['probe']);
-  requireThat(result.toString().trim() === 'macos-keychain-la-title-key-v2', 'native_operation_failed');
+  requireThat(result.toString().trim() === 'macos-keychain-la-title-key-v' + version, 'native_operation_failed');
   return executable;
+}
+
+// The v3 path always ends in native-key-v3/<source digest>/Fippo. Resolve
+// the sibling cache from the same host-selected runtime, never the vault or
+// a path supplied in the chat. New installations do not build a v2 helper.
+function previousKeyHelper(keyHelper) {
+  return macKeyExecutable(path.resolve(keyHelper, '../../..'), 2);
 }
 
 export async function verifyKeychain(helper) {
@@ -184,27 +208,29 @@ export async function vaultKey(helper, keyHelper, directory, account, create = f
       [create ? 'key-create' : 'key-read', path.join(directory, 'key.dpapi'), account],
       { input: nativeRequestTitleInput(requestTitle) }));
   }
-  const status = await macKeyStatus(keyHelper, 'key-status', account);
-  if (status === 'present') {
-    return decodedNativeKey(await runPrivate(keyHelper, ['key-read', account], {
-      input: nativeRequestTitleInput(requestTitle),
-    }));
-  }
-  if (create) {
-    return decodedNativeKey(await runPrivate(keyHelper, ['key-create', account], {
-      input: nativeRequestTitleInput(requestTitle),
-    }));
+  const input = nativeRequestTitleInput(requestTitle);
+  if (await macKeyStatus(keyHelper, 'key-status', account) === 'present') {
+    return decodedNativeKey(await runPrivate(keyHelper, ['key-read', account], { input }));
   }
 
-  // Existing ciphertext with no v2 item can only be opened by the byte-stable
-  // v1 helper already trusted by Keychain. That one generic owner confirmation
-  // reads the exact old key. The new helper imports it through stdin and never
-  // asks Keychain to trust a changed binary for the legacy item.
-  const legacyEncoded = await runPrivate(helper, ['key-read', account]);
+  // Never create a different key over a saved login, even if its vault is
+  // temporarily absent. Only the exact old executable reads the legacy key.
+  // Its title-free prompt is the infinitive form compatible with macOS.
+  // Cancellation or failure stops here, before any write or browser access.
+  let previous;
+  if (await macKeyStatus(keyHelper, 'v2-status', account) === 'present') {
+    previous = await previousKeyHelper(keyHelper);
+  } else if (await macKeyStatus(keyHelper, 'legacy-status', account) === 'present') {
+    previous = helper;
+  } else {
+    requireThat(create, 'native_keychain_key_missing');
+    return decodedNativeKey(await runPrivate(keyHelper, ['key-create', account], { input }));
+  }
+  const legacyEncoded = await runPrivate(previous, ['key-read', account]);
   const key = decodedNativeKey(legacyEncoded);
   try {
-    const input = JSON.stringify({ schema: 1, key: key.toString('base64') });
-    await runPrivate(keyHelper, ['key-import', account], { input, limit: 128 });
+    const packet = JSON.stringify({ schema: 1, key: key.toString('base64') });
+    await runPrivate(keyHelper, ['key-import', account], { input: packet, limit: 128 });
     return Buffer.from(key);
   } finally { key.fill(0); }
 }
@@ -215,15 +241,15 @@ export async function deleteVaultKey(helper, keyHelper, directory, account, requ
     });
     return;
   }
-  // Probe both records before mutating either. A migrated installation may
-  // require two explicit owner confirmations on the rare `forget` path; normal
-  // start/reuse uses only v2 and never touches the legacy item again.
-  const [current, legacy] = await Promise.all([
+  // Only an explicit forget can erase rollback copies. Remove the current
+  // key last so a cancelled legacy confirmation leaves the active login usable.
+  const input = nativeRequestTitleInput(requestTitle);
+  const [current, previous, legacy] = await Promise.all([
     macKeyStatus(keyHelper, 'key-status', account),
+    macKeyStatus(keyHelper, 'v2-status', account),
     macKeyStatus(keyHelper, 'legacy-status', account),
   ]);
-  if (current === 'present') await runPrivate(keyHelper, ['key-delete', account], {
-    input: nativeRequestTitleInput(requestTitle),
-  });
   if (legacy === 'present') await runPrivate(helper, ['key-delete', account]);
+  if (previous === 'present') await runPrivate(await previousKeyHelper(keyHelper), ['key-delete', account]);
+  if (current === 'present') await runPrivate(keyHelper, ['key-delete', account], { input });
 }

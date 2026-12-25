@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gosuslugi",
-    "version": "4.8.4",
-    "summary": "В разных чатах можно одновременно работать с одним аккаунтом. Закрытие окна с прежними данными не отменяет сохранённый в другом чате вход.",
+    "version": "4.8.5",
+    "summary": "В окне Touch ID теперь указано Fippo и понятно, для какого чата открывается сессия Госуслуг. Сохранённый вход переносится после системного подтверждения.",
     "routingSummary": "Use Gosuslugi forms, POS appeals and ESIA sign-in. For new standalone Goskey requests prefer ready MAX before starting a portal session.",
     "catalogRouting": {
       "integrationRouting": {
@@ -43,7 +43,7 @@
   },
   "connection": null,
   "runtime": {
-    "version": "3.8.4",
+    "version": "3.8.5",
     "minimumHostVersion": "3.48.0",
     "entrypoint": {
       "path": "scripts/trelio-gosuslugi.mjs",
@@ -100,6 +100,11 @@
       {
         "source": "scripts/native-key-macos.swift",
         "path": "scripts/native-key-macos.swift",
+        "mode": 420
+      },
+      {
+        "source": "scripts/native-key-v3-macos.swift",
+        "path": "scripts/native-key-v3-macos.swift",
         "mode": 420
       },
       {

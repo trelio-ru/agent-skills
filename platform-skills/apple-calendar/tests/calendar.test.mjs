@@ -63,6 +63,7 @@ const prop = (url,body,status='') => `<x:response><x:href>${escapeXml(url)}</x:h
 const multi = body => `<x:multistatus xmlns:x="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">${body}</x:multistatus>`;
 test('CalDAV principal/home discovery, shared privileges and REPORT use parsed namespaces and exact collection scope', async () => {
   const raw = createEvent(changes(), 'UTC'); let step=0;
+  assert.ok(raw.includes('PRODID:-//Fippo//Apple Calendar '));
   const responses = [multi(prop('https://caldav.icloud.com/','<x:current-user-principal><x:href>/123/principal/</x:href></x:current-user-principal>')),
     multi(prop('https://caldav.icloud.com/123/principal/','<c:calendar-home-set><x:href>https://p01-caldav.icloud.com/123/calendars/</x:href></c:calendar-home-set><c:calendar-user-address-set><x:href>mailto:synthetic@example.test</x:href></c:calendar-user-address-set>')),
     multi(prop(calendar.url,'<x:resourcetype><x:collection/><c:calendar/></x:resourcetype><x:displayname>Работа</x:displayname><x:current-user-privilege-set><x:privilege><x:read/></x:privilege></x:current-user-privilege-set><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>')),

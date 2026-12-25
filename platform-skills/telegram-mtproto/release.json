@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.22.1",
-    "summary": "Если во время вызова на macOS или Linux завершается запустивший его процесс Fippo, навык освобождает сессию Telegram. Сохранённый вход остаётся на месте. Прерванная отправка автоматически не повторяется.",
+    "version": "2.22.2",
+    "summary": "Локальная страница подключения Telegram теперь использует имя Fippo в заголовке ответа. Сохранённый вход остаётся действительным.",
     "routingSummary": "Primary Telegram transport. Read, search, send, and manage Telegram messages, files, and chats, create and configure broadcast channels.",
     "catalogRouting": {
       "integrationRouting": {
@@ -36,7 +36,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.23.1",
+    "version": "2.23.2",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",

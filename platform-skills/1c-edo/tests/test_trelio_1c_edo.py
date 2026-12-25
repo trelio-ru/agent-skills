@@ -123,8 +123,8 @@ class OneCEdoRuntimeTest(unittest.TestCase):
         self.assertNotIn("runtimeExecution.command` **without", source)
 
         release = json.loads(RELEASE.read_text(encoding="utf-8"))
-        self.assertEqual(release["release"]["version"], "1.2.1")
-        self.assertEqual(release["runtime"]["version"], "1.2.1")
+        self.assertEqual(release["release"]["version"], "1.2.2")
+        self.assertEqual(release["runtime"]["version"], "1.2.2")
         # Read commands also persist personal access status. Scheduling belongs
         # to the signed host policy, while this provider retains its namespace.
         self.assertEqual(release["runtime"]["minimumHostVersion"], "3.31.0")
@@ -141,7 +141,7 @@ class OneCEdoRuntimeTest(unittest.TestCase):
         return identity, config, credentials
 
     def test_browser_connect_release_and_cli_contract(self) -> None:
-        self.assertEqual(MODULE.RUNTIME_VERSION, "1.2.1")
+        self.assertEqual(MODULE.RUNTIME_VERSION, "1.2.2")
 
         default_args = MODULE.build_parser().parse_args(["connect"])
         terminal_args = MODULE.build_parser().parse_args(

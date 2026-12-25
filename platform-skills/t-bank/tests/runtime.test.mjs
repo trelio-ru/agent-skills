@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { LEASE_MS, identityFromEnv, encryptRecord, decryptRecord, normalizeCredentials, normalizeTotp, totpCode,
   challengeKind, authOrigin, tIdAuthUrl, officialUrl, providerRequestAllowed, childEnvironment, guardianConfig, RUNTIME_VERSION, RuntimeError, storageDirectory } from '../scripts/core.mjs';
 import { createPrompt, promptHtml, SAVE_WARNING, TOTP_HELP } from '../scripts/prompt.mjs';
-import { atomicWrite, createPrivateFile, nativeHelper, nativeKeyHelper, nativeRequestTitleInput,
+import { atomicWrite, createPrivateFile, nativeHelper, nativeKeyHelper, nativeRequestTitleInput, vaultKey, deleteVaultKey,
   runPrivate, ensurePrivateDirectory, verifyPrivate, keychainStatus } from '../scripts/native.mjs';
 import { launchOwnedBrowser, validatedStorage, Portal } from '../scripts/browser.mjs';
 import { parseArguments, readPagePacket, readPrivateJson, readPrivateScript, requestControl, run } from '../scripts/trelio-t-bank.mjs';
@@ -538,14 +538,82 @@ test.after(async () => { if (nativeRoot) await fs.rm(nativeRoot, { recursive: tr
 test('native helper compiles and reports exact implemented OS mechanism without opening login UI', { skip: !supported }, async () => {
   const result = (await runPrivate(helper, ['probe'])).toString();
   assert.match(result, process.platform === 'darwin' ? /macos-keychain-la-continuous-guard/ : /windows-dpapi-credui-job-continuous/);
-  if (process.platform === 'darwin') assert.equal(path.basename(helper), 'Trelio');
+  if (process.platform === 'darwin') assert.equal(path.basename(helper), 'Fippo');
   if (process.platform === 'darwin') {
     assert.notEqual(keyHelper, helper);
-    assert.match((await runPrivate(keyHelper, ['probe'])).toString(), /macos-keychain-la-title-key-v2/);
+    assert.equal(path.basename(keyHelper), 'Fippo');
+    assert.match((await runPrivate(keyHelper, ['probe'])).toString(), /macos-keychain-la-title-key-v3/);
     const account = crypto.createHash('sha256').update('synthetic-missing-bank-key').digest('hex');
     assert.equal((await runPrivate(keyHelper, ['key-status', account])).toString().trim(), 'missing');
   } else assert.equal(keyHelper, helper);
 });
+test('Fippo displays an infinitive, optional chat and the session limit in the actual Swift formatter',
+  { skip: process.platform !== 'darwin' }, async () => {
+    // Execute the deployed formatter without adding a testing operation to the
+    // signed key reader or issuing any real owner authentication request.
+    const source = await fs.readFile(new URL('../scripts/native-key-v3-macos.swift', import.meta.url), 'utf8');
+    const code = source.slice(source.indexOf('func reasonFor('), source.indexOf('func ownerConfirmation('));
+    const input = code + '\nprint(reasonFor("key-read", "Договор"))\nprint(reasonFor("key-create", nil))\nprint(reasonFor("key-delete", nil))';
+    const result = await runPrivate('/usr/bin/swift', ['-'], { input });
+    const purpose = 'открыть защищённую сессию Т‑Банка на срок до 30 минут';
+    assert.deepEqual(result.toString().trim().split('\n'), [purpose + ' для чата «Договор»', purpose,
+      'удалить сохранённый ключ доступа к Т‑Банку']);
+  });
+
+test('an existing login migrates once with the exact cached reader and survives cancellation',
+  { skip: process.platform !== 'darwin' }, async () => {
+    // Simulate each Keychain generation with a separate executable. The fixture
+    // deals only in fixed test bytes, never opens a real Keychain or UI, and
+    // fails if a title, import packet or read goes to the wrong generation.
+    const runtime = path.join(nativeRoot, 'migration');
+    const source = await fs.readFile(new URL('../scripts/native-key-macos.swift', import.meta.url));
+    const hash = crypto.createHash('sha256').update(source).update(process.arch).digest('hex');
+    const old = path.join(runtime, 'native-key-v2', hash, 'Trelio');
+    const current = path.join(runtime, 'native-key-v3', 'test', 'Fippo');
+    const first = path.join(runtime, 'native', 'test', 'Fippo');
+    const bytes = Buffer.alloc(32, 7);
+    const fixture = async (target, version) => {
+      await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+      const lines = [
+        '#!/bin/sh', 'set -eu', 'cd "$(dirname "$0")/../.."',
+        'body=$(cat)', 'case "$1" in',
+        'probe) echo macos-keychain-la-title-key-v2 ;;',
+        'key-status) if test -f current; then echo present; else echo missing; fi ;;',
+        'v2-status) if test -f second; then echo present; else echo missing; fi ;;',
+        'legacy-status) if test -f first; then echo present; else echo missing; fi ;;',
+        'key-read) test -f ' + version + ' || exit 1',
+        version === 'current' ? 'test "$body" = ' + "'" + nativeRequestTitleInput('Договор') + "'" : 'test -z "$body"',
+        'if test -f cancel; then echo native_unlock_cancelled >&2; exit 2; fi',
+        'echo ' + bytes.toString('base64') + ' ;;',
+        'key-import) test "$body" = ' + "'" + JSON.stringify({ schema: 1, key: bytes.toString('base64') }) + "'",
+        'test ! -f current && touch current ;;',
+        'key-delete) unlink ' + version + ' ;;',
+        '*) exit 1 ;;', 'esac', '',
+      ];
+      await fs.writeFile(target, lines.join('\n'), { mode: 0o700 });
+    };
+    await fixture(current, 'current');
+    await fixture(first, 'first');
+    await fixture(old, 'second');
+    const mark = file => fs.writeFile(path.join(runtime, file), '');
+    const read = () => vaultKey(first, current, runtime, 'a'.repeat(64), false, 'Договор');
+    await assert.rejects(read(), /native_keychain_key_missing/);
+    await mark('second'); await mark('cancel');
+    await assert.rejects(read(), /native_unlock_cancelled/);
+    await assert.rejects(fs.stat(path.join(runtime, 'current')), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readFile(path.join(path.dirname(old), 'Fippo')), await fs.readFile(old));
+    await fs.unlink(path.join(runtime, 'cancel'));
+    assert.deepEqual(await read(), bytes);
+    await fs.stat(path.join(runtime, 'second'));
+    assert.deepEqual(await read(), bytes);
+    await mark('first');
+    await deleteVaultKey(first, current, runtime, 'a'.repeat(64), 'Договор');
+    await assert.rejects(read(), /native_keychain_key_missing/);
+    await mark('first');
+    assert.deepEqual(await read(), bytes);
+    await fs.stat(path.join(runtime, 'current'));
+  });
+
 test('native error transport preserves known categories and suppresses arbitrary diagnostics', async () => {
   // These are synthetic process outputs, never data from a live Keychain.
   // Even a known prefix must not allow an appended OS message or credential.
@@ -643,7 +711,7 @@ test('start reuses the running exact lease; new calls cannot renew or use a prev
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
   assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.48.0');
-  assert.equal(release.release.version, '2.3.19');
+  assert.equal(release.release.version, '2.3.20');
 });
 test('client obtains its controller from the common host before any native or credential I/O', {
   skip: !['darwin', 'win32'].includes(process.platform),
@@ -700,8 +768,8 @@ test('bank native storage and guardian copies cannot drift from the reviewed Gos
   // builder path exceptions. Only branding/key namespaces differ. A security
   // fix to either copy must update the other and pass both native OS suites.
   const specialize = text => text.replaceAll('GosuslugiNative', 'TBankNative').replaceAll('gosuslugi', 't-bank')
-    .replaceAll('Госуслугами', 'Т‑Банком').replaceAll('Госуслугах', 'Т‑Банке').replaceAll('Госуслуги', 'Т‑Банк').replaceAll('Госуслуг', 'Т‑Банка');
-  for (const name of ['native.mjs', 'native-macos.swift', 'native-key-macos.swift',
+    .replaceAll('к Госуслугам', 'к Т‑Банку').replaceAll('Госуслугами', 'Т‑Банком').replaceAll('Госуслугах', 'Т‑Банке').replaceAll('Госуслуги', 'Т‑Банк').replaceAll('Госуслуг', 'Т‑Банка');
+  for (const name of ['native.mjs', 'native-macos.swift', 'native-key-macos.swift', 'native-key-v3-macos.swift',
     'native-windows.cs', 'private-directory.ps1']) {
     const source = await fs.readFile(new URL(`../../gosuslugi/scripts/${name}`, import.meta.url), 'utf8');
     assert.equal(await fs.readFile(new URL(`../scripts/${name}`, import.meta.url), 'utf8'), specialize(source), name);

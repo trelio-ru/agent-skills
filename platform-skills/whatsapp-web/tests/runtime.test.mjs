@@ -614,7 +614,9 @@ test('non-financial native key store reuses a synthetic key with encryption and 
   const root=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'whatsapp-key-store-'));
   const account=crypto.randomBytes(32).toString('hex');let helper,directory,created=false,key,restored;
   try {
-    helper=await nativeHelper(root); directory=path.join(root,'store'); await ensurePrivateDirectory(directory,helper);
+    helper=await nativeHelper(root);
+    if (process.platform === 'darwin') assert.equal(path.basename(helper), 'Fippo');
+    directory=path.join(root,'store'); await ensurePrivateDirectory(directory,helper);
     key=await vaultKey(helper,directory,account,true);created=true;
     restored=await vaultKey(helper,directory,account,false);assert.deepEqual(restored,key);
     const identity={skill:'whatsapp-web',company:'synthetic',member:'synthetic',connection:account};

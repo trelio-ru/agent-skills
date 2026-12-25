@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { LEASE_MS, identityFromEnv, encryptRecord, decryptRecord, normalizeCredentials, normalizeTotp, totpCode,
   challengeKind, qrPasswordChoice, authOrigin, officialUrl, providerRequestAllowed, childEnvironment, guardianConfig, RUNTIME_VERSION, storageDirectory } from '../scripts/core.mjs';
 import { createPrompt, promptHtml, SAVE_WARNING, TOTP_HELP } from '../scripts/prompt.mjs';
-import { atomicWrite, createPrivateFile, nativeHelper, nativeKeyHelper, nativeRequestTitleInput,
+import { atomicWrite, createPrivateFile, nativeHelper, nativeKeyHelper, nativeRequestTitleInput, vaultKey, deleteVaultKey,
   runPrivate, ensurePrivateDirectory, verifyPrivate, keychainStatus } from '../scripts/native.mjs';
 import { launchOwnedBrowser, validatedStorage, Portal, loginRole, roleChallenge, choosePersonalRole, authenticatedPortalHeader, reusableRoleStorage } from '../scripts/browser.mjs';
 import { parseArguments, requestControl, readOptionalState, run } from '../scripts/trelio-gosuslugi.mjs';
@@ -237,14 +237,13 @@ test('host identity required; headless, secret arguments and extend options do n
 test('current runtime preserves the trusted legacy macOS helper and freezes the title-aware key helper', async () => {
   // macOS binds a Keychain item's trusted-application ACL to the compiled
   // helper. Even an explanatory UI-only source change creates another binary
-  // and can force a login-keychain password dialog. Keep this JS-only release
-  // on the already trusted native implementation and make any future native
-  // change an explicit, reviewed compatibility decision.
+  // and can force a login-keychain password dialog. Require an explicit migration
+  // before making any change to a reader that owns existing keys.
   const expected = new Map([
     ['native-macos.swift', 'ceb28ce7591daae3b32e0b09e8b70347f08f12a72482834db83c87464c58ea74'],
-    // Updated only when an explicit Keychain migration with live acceptance is
-    // designed. Ordinary runtime changes must never alter this identity.
+    // Each of these readers owns a separate Keychain service.
     ['native-key-macos.swift', 'bfcca533656a827095b05b53c16649f73aa785caf075a5af9b1b37c5ae5f5285'],
+    ['native-key-v3-macos.swift', '09a0ccffd768d1f5fd9387b2451680c9248cff68bbc0a6605c7ea3aff36009dc'],
   ]);
   for (const [name, digest] of expected) {
     // Git may materialize text files with CRLF in the persistent Windows
@@ -582,14 +581,82 @@ test('a failed download drops partial bytes and reports no site URL or filesyste
 test('native helper compiles and reports exact implemented OS mechanism without opening login UI', { skip: !supported }, async () => {
   const result = (await runPrivate(helper, ['probe'])).toString();
   assert.match(result, process.platform === 'darwin' ? /macos-keychain-la-continuous-guard/ : /windows-dpapi-credui-job-continuous/);
-  if (process.platform === 'darwin') assert.equal(path.basename(helper), 'Trelio');
+  if (process.platform === 'darwin') assert.equal(path.basename(helper), 'Fippo');
   if (process.platform === 'darwin') {
     assert.notEqual(keyHelper, helper);
-    assert.match((await runPrivate(keyHelper, ['probe'])).toString(), /macos-keychain-la-title-key-v2/);
+    assert.equal(path.basename(keyHelper), 'Fippo');
+    assert.match((await runPrivate(keyHelper, ['probe'])).toString(), /macos-keychain-la-title-key-v3/);
     const account = crypto.createHash('sha256').update('synthetic-missing-key').digest('hex');
     assert.equal((await runPrivate(keyHelper, ['key-status', account])).toString().trim(), 'missing');
   } else assert.equal(keyHelper, helper);
 });
+test('Fippo displays an infinitive, optional chat and the session limit in the actual Swift formatter',
+  { skip: process.platform !== 'darwin' }, async () => {
+    // Execute the deployed formatter without adding a testing operation to the
+    // signed key reader or issuing any real owner authentication request.
+    const source = await fs.readFile(new URL('../scripts/native-key-v3-macos.swift', import.meta.url), 'utf8');
+    const code = source.slice(source.indexOf('func reasonFor('), source.indexOf('func ownerConfirmation('));
+    const input = code + '\nprint(reasonFor("key-read", "Договор"))\nprint(reasonFor("key-create", nil))\nprint(reasonFor("key-delete", nil))';
+    const result = await runPrivate('/usr/bin/swift', ['-'], { input });
+    const purpose = 'открыть защищённую сессию Госуслуг на срок до 30 минут';
+    assert.deepEqual(result.toString().trim().split('\n'), [purpose + ' для чата «Договор»', purpose,
+      'удалить сохранённый ключ доступа к Госуслугам']);
+  });
+
+test('an existing login migrates once with the exact cached reader and survives cancellation',
+  { skip: process.platform !== 'darwin' }, async () => {
+    // Simulate each Keychain generation with a separate executable. The fixture
+    // deals only in fixed test bytes, never opens a real Keychain or UI, and
+    // fails if a title, import packet or read goes to the wrong generation.
+    const runtime = path.join(nativeRoot, 'migration');
+    const source = await fs.readFile(new URL('../scripts/native-key-macos.swift', import.meta.url));
+    const hash = crypto.createHash('sha256').update(source).update(process.arch).digest('hex');
+    const old = path.join(runtime, 'native-key-v2', hash, 'Trelio');
+    const current = path.join(runtime, 'native-key-v3', 'test', 'Fippo');
+    const first = path.join(runtime, 'native', 'test', 'Fippo');
+    const bytes = Buffer.alloc(32, 7);
+    const fixture = async (target, version) => {
+      await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+      const lines = [
+        '#!/bin/sh', 'set -eu', 'cd "$(dirname "$0")/../.."',
+        'body=$(cat)', 'case "$1" in',
+        'probe) echo macos-keychain-la-title-key-v2 ;;',
+        'key-status) if test -f current; then echo present; else echo missing; fi ;;',
+        'v2-status) if test -f second; then echo present; else echo missing; fi ;;',
+        'legacy-status) if test -f first; then echo present; else echo missing; fi ;;',
+        'key-read) test -f ' + version + ' || exit 1',
+        version === 'current' ? 'test "$body" = ' + "'" + nativeRequestTitleInput('Договор') + "'" : 'test -z "$body"',
+        'if test -f cancel; then echo native_unlock_cancelled >&2; exit 2; fi',
+        'echo ' + bytes.toString('base64') + ' ;;',
+        'key-import) test "$body" = ' + "'" + JSON.stringify({ schema: 1, key: bytes.toString('base64') }) + "'",
+        'test ! -f current && touch current ;;',
+        'key-delete) unlink ' + version + ' ;;',
+        '*) exit 1 ;;', 'esac', '',
+      ];
+      await fs.writeFile(target, lines.join('\n'), { mode: 0o700 });
+    };
+    await fixture(current, 'current');
+    await fixture(first, 'first');
+    await fixture(old, 'second');
+    const mark = file => fs.writeFile(path.join(runtime, file), '');
+    const read = () => vaultKey(first, current, runtime, 'a'.repeat(64), false, 'Договор');
+    await assert.rejects(read(), /native_keychain_key_missing/);
+    await mark('second'); await mark('cancel');
+    await assert.rejects(read(), /native_unlock_cancelled/);
+    await assert.rejects(fs.stat(path.join(runtime, 'current')), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readFile(path.join(path.dirname(old), 'Fippo')), await fs.readFile(old));
+    await fs.unlink(path.join(runtime, 'cancel'));
+    assert.deepEqual(await read(), bytes);
+    await fs.stat(path.join(runtime, 'second'));
+    assert.deepEqual(await read(), bytes);
+    await mark('first');
+    await deleteVaultKey(first, current, runtime, 'a'.repeat(64), 'Договор');
+    await assert.rejects(read(), /native_keychain_key_missing/);
+    await mark('first');
+    assert.deepEqual(await read(), bytes);
+    await fs.stat(path.join(runtime, 'current'));
+  });
+
 test('native error transport preserves known categories and suppresses arbitrary diagnostics', async () => {
   // These are synthetic process outputs, never data from a live Keychain.
   // Even a known prefix must not allow an appended OS message or credential.
@@ -953,7 +1020,7 @@ test('a submitted local form returns configured through wait after cleanup, with
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
   assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.48.0');
-  assert.equal(release.release.version, '4.8.4');
+  assert.equal(release.release.version, '4.8.5');
   assert.deepEqual(release.runtime.browserSession, {
     apiVersion: 1,
     sessionClass: 'protected-snapshot',
