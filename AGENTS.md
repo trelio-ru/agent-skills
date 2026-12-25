@@ -340,7 +340,7 @@ creation evidence и exact membership read-back; missing invitees не разр�
 ancestors, включая Windows junction/reparse points.
 
 Параллельные чаты/private skills используют [общий runtime-контракт](docs/agent-skill-connections.md#parallel-skill-sessions): отдельный live owner, общий auth/CAS, resource queue без replay. Алгоритмы не копируются в provider.
-Для собственного браузерного процесса получай `acquireBrowserProfileTurn` до чтения профиля. Проверяй ожидание до разблокировки, отмену и остановку старой версии.
+Браузеры разных чатов работают параллельно по умолчанию. Только явный выбор навыка включает очередь. Проверяй одновременный запуск и сохранение входа при закрытии соседнего чата.
 Диагноз сохранения профиля даёт только host. При правке assist проверяй передачу ошибки и после подтверждения stop, включая завершившийся процесс.
 1С ЭДО и ВК Реклама используют signed account resource policy: HTTP reads могут менять access state/OAuth cache, а прежние receipt/recovery fences сохраняются. Stateless mail reads остаются параллельными без общего invocation mutex.
 Windows owner roots и atomic temp files проверяются native helpers также за MAX_PATH; exact SID/DACL и reparse guards сохраняются.

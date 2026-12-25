@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { parallelSessionRuntime } from './core.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -77,7 +78,6 @@ const state = () => ({
   expiresAt: config.expiresAt,
   browser: { headed: true, startsInactive: true, backgroundActionsDoNotFocus: true },
   requiredAction: ({
-    session_queued: 'Аккаунт занят в другом чате. Продолжайте wait в этой сессии. Для отмены используйте stop.',
     starting: 'Локальная сессия ГАС запускается в фоне.',
     opening_portal: 'Открываем ГАС «Правосудие» в фоне.',
     authorization_required: 'Выполните защищённый вызов Госуслуг с возвращёнными arguments.',
@@ -125,10 +125,6 @@ async function readVault() {
 // short state transactions and compares the exact base read by this worker.
 let snapshotRevision = null, snapshotCredentials = null;
 const credentialRevision = value => JSON.stringify({ credentials: value?.credentials ?? null, authGate: value?.authGate ?? null });
-// Keep the pending promise as well as the cancellation signal. Shutdown
-// must join a promotion already in flight, even when no browser exists yet.
-const turnAbort = new AbortController();
-let profileTurn;
 const parallelHost = () => parallelSessionRuntime({ TRELIO_BROWSER_SESSION_MODULE_URL: config.browserSessionModuleUrl });
 async function readVaultCiphertext() {
   const file = path.join(config.directory, 'vault.json');
@@ -153,6 +149,11 @@ async function publishVault(encrypted, next) {
 async function save(storage = record.storage) {
   await permit();
   const next = { schema: 1, storage };
+  // The host compares opaque ciphertext revisions. Re-encrypting an
+  // unchanged read with a fresh IV would consume the version on which a
+  // sibling is refreshing its login. Credentials and refusal fences can
+  // change in memory before save(), so compare their pinned revision too.
+  if (credentialRevision(next) === snapshotCredentials && isDeepStrictEqual(next, record)) return;
   await publishVault(encryptRecord(key, config.identity, next), next);
   record = next;
 }
@@ -160,16 +161,6 @@ async function save(storage = record.storage) {
 async function initialize() {
   await permit();
   const runtime = await parallelHost();
-  // Only the shared host orders account access. Do not mount an old vault
-  // or request an OS unlock behind the current owner. Waiting consumes the
-  // original native lease and cannot grant permission for a later operation.
-  profileTurn = runtime.acquireBrowserProfileTurn(config.directory, {
-    deadlineAt: config.expiresAt, signal: turnAbort.signal,
-    onQueued: () => setPhase('session_queued'),
-  });
-  await profileTurn;
-  await permit();
-  turnAbort.signal.throwIfAborted();
   await runtime.withBrowserAccountState(config.directory, async () => {
     await readVault();
     snapshotRevision = runtime.browserSnapshotRevision(await readVaultCiphertext());
@@ -220,7 +211,6 @@ function redact(value) {
 async function stop() {
   if (stopStarted) return;
   stopStarted = true;
-  turnAbort.abort();
   // The guardian remains the hard deadline if storage or Chromium shutdown
   // hangs. Persist only a normal court state; an in-flight ESIA transaction
   // must never be mistaken for a reusable authenticated snapshot.
@@ -235,9 +225,6 @@ async function stop() {
   await portal?.close().catch(() => {});
   await owned?.browser.close().catch(() => {});
   await owned?.server.close().catch(() => {});
-  // Release only after the browser is closed. A cancelled acquisition has
-  // already removed its own ticket. It never owns the current user's turn.
-  await profileTurn?.then(release => release(), () => {});
   key?.fill(0);
   key = null;
   record = null;
@@ -375,7 +362,7 @@ try {
   );
   await setPhase('starting');
   void initialize().catch(async error => {
-    if (turnAbort.signal.aborted) return; // Normal stop while waiting.
+    if (stopping) return; // A user stop may have interrupted startup.
     finalError = error instanceof RuntimeError ? error.code : 'initialization_failed';
     finalHttpFailure = serviceHttpFailure(error);
     await setPhase('failed').catch(() => {});

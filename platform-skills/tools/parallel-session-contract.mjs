@@ -39,11 +39,10 @@ export function registerParallelSessionContract(skillUrl, { identity, storageDir
     } finally { await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   });
 
-  test('native profile turn waits before vault access, cancels and admits the next owner', {
+  test('two native owners access their vault independently of the optional browser queue', {
     skip: !['darwin', 'win32'].includes(process.platform), timeout: 90000,
   }, async t => {
     const host = await import(moduleUrl);
-    const { requestControl } = await import(new URL('scripts/trelio-' + identity.skill + '.mjs', skillUrl));
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'profile-turn-')));
     const directory = storageDirectory(root, identity);
     const workers = [];
@@ -52,8 +51,8 @@ export function registerParallelSessionContract(skillUrl, { identity, storageDir
       const helper = await nativeHelper(root);
       await ensurePrivateDirectory(directory, helper);
       // A deliberately invalid file type fails privateStat before any key,
-      // credential or website can be accessed. Reaching it before promotion
-      // would end the worker instead of reporting the current queue phase.
+      // credential or website can be accessed. Hold the optional queue for the
+      // whole test. Both real workers must reach privateStat independently.
       await ensurePrivateDirectory(path.join(directory, 'vault.json'), helper);
       release = await host.acquireBrowserProfileTurn(directory, { deadlineAt: Date.now() + 60000 });
       const waitForWorker = async () => {
@@ -70,36 +69,14 @@ export function registerParallelSessionContract(skillUrl, { identity, storageDir
         workers.push({ child, closed });
         child.stdin.end(JSON.stringify({ root, directory, liveDirectory, helper, identity, mode: 'start',
           startedAt, expiresAt: startedAt + 1800000, browserSessionModuleUrl: moduleUrl,
-          runtimeVersion: version, leaseId: sessionId, guardPid: child.pid, profileQueue: true }) + '\n');
+          runtimeVersion: version, leaseId: sessionId, guardPid: child.pid }) + '\n');
         const read = async name => JSON.parse(await fs.readFile(path.join(liveDirectory, name + '.json'), 'utf8'));
-        for (;;) {
-          t.signal.throwIfAborted();
-          assert.equal(child.exitCode, null, 'the waiting worker must stay alive');
-          const state = await read('status').catch(error => {
-            if (error.code !== 'ENOENT') throw error;
-          });
-          if (state?.phase === 'session_queued') break;
-          if (state) assert.equal(state.phase, 'starting');
-          await new Promise(resolve => setTimeout(resolve, 100));
-        }
-        const control = await read('control');
-        const call = command => requestControl(control, { command, sessionId });
-        const status = await call('status');
-        assert.equal(status.phase, 'session_queued');
-        assert.match(status.requiredAction, /wait.*stop/);
-        return { call, closed, read };
+        await closed;
+        assert.equal((await read('status')).error, 'unsafe_storage');
       };
-      const first = await waitForWorker();
-      const last = await waitForWorker();
-      await first.call('stop');
-      await first.closed;
-      assert.equal((await first.read('status')).phase, 'closed');
-      assert.equal((await last.call('status')).phase, 'session_queued');
-      await release();
-      await last.closed;
-      assert.equal((await last.read('status')).error, 'unsafe_storage');
-      const next = await host.acquireBrowserProfileTurn(directory, { deadlineAt: Date.now() + 5000 });
-      await next();
+      // Under the old whole-session lock both workers would expire before
+      // reaching the vault. Each has a separate guardian and owner directory.
+      await Promise.all([waitForWorker(), waitForWorker()]);
     } finally {
       for (const { child } of workers) if (child.exitCode === null && child.signalCode === null) child.kill();
       await Promise.allSettled(workers.map(({ closed }) => closed));

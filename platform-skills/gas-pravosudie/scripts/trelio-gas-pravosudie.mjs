@@ -286,9 +286,9 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
     for (const ownerDirectory of await execution.browserExecutionDirectories(directory)) {
       const previous = await optionalJson(path.join(ownerDirectory, 'lease.json'), helper);
       if (previous && await leaseAlive(previous)) requireThat(
-        // A pre-upgrade worker cannot participate in the host queue.
-        // Leave it in control until its original lease actually ends.
-        !exclusive && !previous.exclusiveAccount && previous.profileQueue === true &&
+        // Each live chat owns its control endpoint and browser. Only legacy
+        // shared roots and account-wide credential changes exclude a sibling.
+        !exclusive && !previous.exclusiveAccount &&
           ownerDirectory !== directory && ownerDirectory !== liveDirectory,
         'stop_existing_account_session_first');
     }
@@ -327,7 +327,7 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
     await loadPlaywright();
     const now = Date.now();
     lease = {
-      leaseId: crypto.randomUUID(), profileQueue: true,
+      leaseId: crypto.randomUUID(),
       runtimeVersion: RUNTIME_VERSION,
       startedAt: now,
       expiresAt: now + LEASE_MS,

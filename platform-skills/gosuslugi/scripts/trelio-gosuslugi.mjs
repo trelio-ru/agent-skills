@@ -195,9 +195,9 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
     for (const ownerDirectory of await execution.browserExecutionDirectories(directory)) {
       const previous = await readOptionalState(path.join(ownerDirectory, 'lease.json'), helper);
       if (previous && await leaseAlive(previous)) requireThat(
-        // A pre-upgrade worker cannot participate in the host queue.
-        // Leave it in control until its original lease actually ends.
-        !exclusive && !previous.exclusiveAccount && previous.profileQueue === true &&
+        // Each live chat owns its control endpoint and browser. Only legacy
+        // shared roots and account-wide credential changes exclude a sibling.
+        !exclusive && !previous.exclusiveAccount &&
           ownerDirectory !== directory && ownerDirectory !== liveDirectory,
         'stop_existing_account_session_first');
     }
@@ -253,14 +253,14 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
     // OS to unlock the vault. The caller's optional wording is only a fallback
     // in clients without that ID; the title is never persisted with the lease.
     const requestTitle = await resolveRequestTitle(options['--request-title']);
-    const now = Date.now(); lease = { companyBinding: identity.account?.companyBinding ?? null, leaseId: crypto.randomUUID(), profileQueue: true, runtimeVersion: RUNTIME_VERSION, startedAt: authorization?.startedAt || now, expiresAt: authorization?.expiresAt || now + LEASE_MS, guardPid: null, authorizationRequest: authorization?.requestId || null };
+    const now = Date.now(); lease = { companyBinding: identity.account?.companyBinding ?? null, leaseId: crypto.randomUUID(), runtimeVersion: RUNTIME_VERSION, startedAt: authorization?.startedAt || now, expiresAt: authorization?.expiresAt || now + LEASE_MS, guardPid: null, authorizationRequest: authorization?.requestId || null };
     const file = path.join(liveDirectory, 'lease.json');
     await execution.withBrowserAccountState(directory, async () => {
       let vaultExists = false;
       try { await verifyPrivate(path.join(directory, 'vault.json'), helper); vaultExists = true; }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       // Initial credential setup/replacement/crypto-erasure changes the whole
-      // account. Ordinary workers can register and then wait before unlock.
+      // account. Independent launches read the account under the short host lock.
       lease.exclusiveAccount = ['configure', 'forget'].includes(command) || !vaultExists;
       await accountAvailable(lease.exclusiveAccount);
       await createPrivateFile(file, JSON.stringify(lease), helper);

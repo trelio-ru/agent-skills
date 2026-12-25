@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { parallelSessionRuntime, credentialStateRevision as credentialRevision, reconcileCredentialState } from './core.mjs';
 import { showOwnedPage } from './windows.mjs';
 import fs from 'node:fs/promises';
@@ -68,7 +69,6 @@ const state = () => {
     ? { manualReason: activeAuthorizer().manualReason } : {}),
   ...(phase === 'review_required' && reviewContext ? { review: reviewContext } : {}),
   requiredAction: ({
-    session_queued: 'Аккаунт занят в другом чате. Продолжайте wait в этой сессии. Для отмены используйте stop.',
     unlock_required: 'Подтвердите разблокировку в системном окне.', credentials_required: 'Введите данные на локальной странице.',
     code_required: 'Введите запрошенный Госуслугами код на локальной странице.',
     authorization_failed: recovery?.instruction || 'Вход во внешний сервис не подтверждён. Проверьте ошибку помощника и текущую страницу вызывающего браузера; не запускайте новый вход автоматически.',
@@ -106,10 +106,6 @@ async function setPhase(next) {
 // Shared ciphertext stays in the account vault; the host serializes only
 // short state transactions and compares the exact base read by this worker.
 let snapshotRevision = null, snapshotCredentials = null;
-// Keep the pending promise as well as the cancellation signal. Shutdown
-// must join a promotion already in flight, even when no browser exists yet.
-const turnAbort = new AbortController();
-let profileTurn;
 const parallelHost = () => parallelSessionRuntime({ TRELIO_BROWSER_SESSION_MODULE_URL: config.browserSessionModuleUrl });
 async function readVaultCiphertext() {
   const file = path.join(config.directory, 'vault.json');
@@ -147,6 +143,11 @@ async function save(storage = record.storage, base = record) {
   const next = { ...base, schema: 1, credentials: base.credentials, storage,
     storageRole: config.authorization || !portal ? base.storageRole ?? null :
       portal.selectedRoleKind === 'personal' ? 'personal' : null };
+  // The host compares opaque ciphertext revisions. Re-encrypting an
+  // unchanged read with a fresh IV would consume the version on which a
+  // sibling is refreshing its login. Credentials and refusal fences can
+  // change in memory before save(), so compare their pinned revision too.
+  if (credentialRevision(next) === snapshotCredentials && isDeepStrictEqual(next, record)) return;
   const encrypted = encryptRecord(key, config.identity, next);
   await publishVault(encrypted, next); record = next;
 }
@@ -324,16 +325,6 @@ async function initialize() {
     }
   }
   const runtime = await parallelHost();
-  // Only the shared host orders account access. Do not mount an old vault
-  // or request an OS unlock behind the current owner. Waiting consumes the
-  // original native lease and cannot grant permission for a later operation.
-  profileTurn = runtime.acquireBrowserProfileTurn(config.directory, {
-    deadlineAt: config.expiresAt, signal: turnAbort.signal,
-    onQueued: () => setPhase('session_queued'),
-  });
-  await profileTurn;
-  await permit();
-  turnAbort.signal.throwIfAborted();
   const vault = path.join(config.directory, 'vault.json');
   let exists = false;
   failureStage = 'vault_validation';
@@ -351,8 +342,8 @@ async function initialize() {
   if (config.authorization) requireThat(exists, 'credentials_required');
   await setPhase('unlock_required');
   // Existing immutable keys need fresh OS consent for THIS worker, but no
-  // account metadata lock is held during the dialog. The profile turn
-  // still protects the selected account. Destructive/setup leases
+  // account metadata lock is held during the dialog. Read the current
+  // ciphertext after consent, under the host lock. Destructive/setup leases
   // are already excluded atomically by the CLI's account reservation.
   if (exists) {
     failureStage = 'vault_unlock';
@@ -420,7 +411,6 @@ async function initialize() {
 }
 async function stop() {
   if (stopping) return; stopping = true;
-  turnAbort.abort();
   if (authorizationAttempt && ['pending', 'user_required'].includes(authorizationAttempt.status)) {
     authorizationAttempt.fail(new RuntimeError('authorization_cancelled'));
     finalError ||= 'authorization_cancelled';
@@ -437,9 +427,6 @@ async function stop() {
   key?.fill(0); key = null; record = null;
   await owned?.browser.close().catch(() => {});
   await owned?.server.close().catch(() => {});
-  // Release only after the browser is closed. A cancelled acquisition has
-  // already removed its own ticket. It never owns the current user's turn.
-  await profileTurn?.then(release => release(), () => {});
   if (config) {
     for (const name of ['control.json', 'lease.json']) {
       const file = path.join(config.liveDirectory || config.directory, name);
@@ -597,7 +584,7 @@ try {
   await atomicWrite(path.join(config.liveDirectory || config.directory, 'control.json'), JSON.stringify({ leaseId: config.leaseId, port: server.address().port, token }), config.helper);
   await setPhase('starting');
   void initialize().catch(async error => {
-    if (turnAbort.signal.aborted) return; // Normal stop while waiting.
+    if (stopping) return; // A user stop may have interrupted startup.
     finalError = error instanceof RuntimeError ? error.code : 'initialization_failed';
     finalHttpFailure = serviceHttpFailure(error);
     authorizationAttempt?.fail(error instanceof RuntimeError ? error : new RuntimeError('initialization_failed'));
