@@ -39,7 +39,9 @@ function assertBrowserInBackground(browserPid, phase = "automatic operations") {
   const front = execFileSync('/usr/bin/lsappinfo', ['front'], { encoding: 'utf8' }).trim();
   assert.match(front, /^ASN:[a-f0-9x-]+:$/i);
   const info = execFileSync('/usr/bin/lsappinfo', ['info', '-only', 'pid', front], { encoding: 'utf8' });
-  const match = info.match(/"pid"=(\d+)/); assert.ok(match, 'foreground PID is readable');
+  // lsappinfo can return the application record (pid = N) instead of the
+  // single "pid"=N property. Both identify the foreground process.
+  const match = info.match(/(?:^|\s)(?:"pid"|pid)\s*=\s*(\d+)\b/m); assert.ok(match, 'foreground PID is readable');
   assert.notEqual(Number(match[1]), browserPid, `automatic browser operations must not take OS focus: ${phase}`);
 }
 try {
