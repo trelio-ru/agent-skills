@@ -10,6 +10,21 @@ const endpoint = origin + '/profile/rs/orgs/42/emps/';
 const join = 'Присоединить нового сотрудника';
 const view = 'Посмотреть сотрудников в группе';
 const markup = `<!doctype html><meta charset="utf-8">
+  <div class="groups-list"><ul class="items">
+    <li class="item"><div class="name" onclick="this.classList.add('chosen')">Быстрый выбор</div></li>
+  </ul></div>
+  <a onclick="document.querySelector('section').hidden = false">расширенным поиском</a>
+  <section hidden>
+    ${['orgsFilter', 'sysFilter', 'groupsFilter'].map(id => `
+      <ngx-select id="${id}">
+        <div class="ngx-select__toggle" onclick="this.nextElementSibling.hidden = false">Все</div>
+        <div hidden>
+          <input class="ngx-select__search">
+          <a class="ngx-select__item" href="#" onclick="this.parentElement.hidden = true;
+            this.parentElement.previousElementSibling.textContent = this.textContent; return false">Вариант</a>
+        </div>
+      </ngx-select>`).join('')}
+  </section>
   <div class="system"><h4 class="system-header">Система</h4>
   ${['Первая группа', 'Вторая группа'].map((name, index) => `
     <div class="group-wrapper">
@@ -62,6 +77,21 @@ export async function organizationGroupsSmoke(portal, delivered) {
   await portal.action({ action: 'navigate', url: groups });
   assert.equal(portal.reviewContext().pageKind, 'official_public');
   await assert.rejects(portal.typeSecret(null, 'unused'), /secret_origin_rejected/);
+  const find = async (tag, label, filter) => {
+    const item = (await snapshot()).controls.find(c => c.tag === tag && c.label === label && c.filter === filter);
+    assert.ok(item, 'the visible control is identified by its own filter');
+    return item.ref;
+  };
+  const choose = async (...args) => portal.action({ action: 'click', ref: await find(...args) });
+  await choose('div', 'Быстрый выбор');
+  assert.equal(await portal.page.locator('.item .chosen').count(), 1);
+  await choose('a', 'расширенным поиском');
+  for (const id of ['orgsFilter', 'sysFilter', 'groupsFilter']) {
+    await choose('div', 'Все', id);
+    await find('input', '', id);
+    await choose('a', 'Вариант', id);
+    await find('div', 'Вариант', id);
+  }
   await click('Вторая группа', view);
   await portal.page.getByText('Состав группы', { exact: true }).waitFor();
   await click('Вторая группа', join);
@@ -90,8 +120,25 @@ export async function organizationGroupsSmoke(portal, delivered) {
   await portal.page.evaluate(() => window.loadList(2, 'in'));
   await failure;
   assert.deepEqual((await snapshot()).groupList, { list: 'in', state: 'blocked_by_client' });
+  // Keep the visible outcome even when the page text cuts off before the
+  // selected row. The join dialog must not erase the previous member view.
+  await portal.page.evaluate(() => {
+    document.body.prepend('x'.repeat(17000));
+    document.querySelector('.group-wrapper').insertAdjacentHTML('beforeend', '<div class="no-emps">Пусто</div>');
+    document.body.insertAdjacentHTML('beforeend',
+      '<my-modal-join-emps><ngx-select id="joinEmps" class="loading">Выбор</ngx-select></my-modal-join-emps>');
+  });
+  const empty = await snapshot();
+  assert.doesNotMatch(empty.text, /Пусто/);
+  assert.deepEqual(empty.groupView, { members: { group: 'Первая группа', state: 'empty' }, picker: 'loading' });
+  await portal.page.evaluate(() => {
+    document.querySelector('.no-emps').className = 'emps-wrapper';
+    document.querySelector('#joinEmps').classList.remove('loading');
+  });
+  const shown = await portal.snapshot(value => value.replaceAll('Первая группа', 'Группа'));
+  assert.deepEqual(shown.groupView, { members: { group: 'Группа', state: 'shown' }, picker: 'shown' });
   const ref = (await snapshot()).controls.find(control => control.label === join).ref;
-  await portal.page.locator('.name').first().evaluate(node => node.textContent = 'Новая группа');
+  await portal.page.locator('.group-info .name').first().evaluate(node => node.textContent = 'Новая группа');
   await assert.rejects(portal.action({ action: 'click', ref }), /fresh_snapshot_required/);
   await portal.page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<input autocomplete="one-time-code">'));
   await assert.rejects(snapshot(), /authentication_is_private/);
