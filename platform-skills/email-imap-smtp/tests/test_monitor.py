@@ -266,7 +266,10 @@ class Monitor(unittest.TestCase):
             with self.assertRaises(SystemExit) as caught:
                 M.main()
             self.assertEqual(caught.exception.code,2)
-            self.assertIn('EMAIL_MONITOR_INVALID_CURSOR',errors.getvalue())
+            refusal = json.loads(errors.getvalue())
+            self.assertEqual(refusal['code'], 'EMAIL_MONITOR_INVALID_CURSOR')
+            self.assertEqual(refusal['diagnostic']['code'], refusal['code'])
+            self.assertEqual(refusal['diagnostic']['stage'], 'preflight')
             native.assert_not_called(); password.assert_not_called()
 
     def test_replayed_page_uses_the_same_ids_and_revisions(self):

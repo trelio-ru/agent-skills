@@ -118,9 +118,12 @@ class TelegramCliOutputTests(unittest.TestCase):
         completed = self.run_cli("parser-error", "cp1251")
         self.assertEqual(completed.returncode, 2)
         self.assertEqual(completed.stdout, b"")
-        # argparse quotes invalid choices with repr(), so a non-printable ZWJ
-        # is intentionally escaped even though emoji/Cyrillic still need UTF-8.
-        self.assertIn(repr(UNICODE_TEXT), completed.stderr.decode("utf-8"))
+        # The parser must emit UTF-8 JSON without argparse's repr(argv), which
+        # could otherwise reveal a private title, chat link or credential.
+        refusal = json.loads(completed.stderr.decode("utf-8"))
+        self.assertEqual(refusal["code"], "SKILL_ARGUMENTS_INVALID")
+        self.assertEqual(refusal["diagnostic"]["code"], refusal["code"])
+        self.assertNotIn("Рабочий чат", json.dumps(refusal, ensure_ascii=False))
         self.assertNotIn(b"Traceback", completed.stderr)
 
 

@@ -531,8 +531,10 @@ export async function runUniDraw(argv,env=process.env,stdin=process.stdin) {
   }
 }
 
+// На Windows путь TEMP может быть в форме 8.3. Сравниваем обе стороны
+// после разрешения пути, иначе CLI молча завершится без результата.
 if (typeof process !== 'undefined' && process.argv[1] &&
-    await realpath(process.argv[1]) === fileURLToPath(import.meta.url)) {
+    await realpath(process.argv[1]) === await realpath(fileURLToPath(import.meta.url))) {
   const result=await runUniDraw(process.argv.slice(2));
   process.stdout.write(JSON.stringify(result.state === 'error' ? skillFailure(result) : result)+'\n');
   if(result.state==='error') process.exitCode=1;

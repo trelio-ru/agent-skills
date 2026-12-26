@@ -32,7 +32,7 @@ def prepare_diagnostics(entrypoint, module, config=None, *, probe=False):
         status = details.get("httpStatus", getattr(cause, "status", None))
         evidence = {"httpStatus": status} if type(status) is int and 400 <= status <= 599 else {}
         reason = observed.get("category")
-        if frame.get("reason") == "invalid_input":
+        if not code and frame.get("reason") == "invalid_input":
             code = "SKILL_ARGUMENTS_INVALID"
         elif reason == "session_expired":
             code = "SKILL_SESSION_EXPIRED"
@@ -62,7 +62,7 @@ def prepare_diagnostics(entrypoint, module, config=None, *, probe=False):
                     break
         if not code:
             return frame
-        invalid = code == "SKILL_ARGUMENTS_INVALID"
+        invalid = code == "SKILL_ARGUMENTS_INVALID" or frame.get("reason") == "invalid_input"
         startup = code in ("SKILL_PROCESS_START_FAILED", "SKILL_DEPENDENCY_MISSING")
         access = code in ("SKILL_ACCESS_DENIED", "SKILL_SESSION_EXPIRED", "TELEGRAM_SESSION_REVOKED")
         response = "httpStatus" in evidence or code == "SKILL_RESULT_MALFORMED"
@@ -82,11 +82,20 @@ def prepare_diagnostics(entrypoint, module, config=None, *, probe=False):
         return {**frame, "ok": False, "code": public_code, "diagnostic": diagnostic}
 
     class SkillArgumentParser(argparse.ArgumentParser):
+        @staticmethod
+        def reject_argument(code=None):
+            # Не разбираем текст ArgumentError. Проверка типа может передать
+            # свой закрытый код явно, до чтения аккаунта или сети.
+            frame = {"reason": "invalid_input"}
+            if code in config["codes"]:
+                frame["code"] = code
+            print(json.dumps(failure(frame)), file=sys.stderr)
+            raise SystemExit(2)
+
         def error(self, message):
             # Штатный argparse печатает неизвестный аргумент вместе со справкой
             # до входа в обработчик. Возвращаем один JSON и прежний статус 2.
-            print(json.dumps(failure({"reason": "invalid_input"})), file=sys.stderr)
-            raise SystemExit(2)
+            self.reject_argument()
 
     if probe or (module == "__main__" and sys.argv[1:] == ["diagnose"]):
         # Диагностические сценарии подаются напрямую в рабочий сериализатор

@@ -2873,7 +2873,7 @@ def email_monitor_cursor_argument(value: str) -> str:
     try:
         parse_email_monitor_cursor(value, allow_backfill=True)
     except EmailMonitorError as error:
-        raise argparse.ArgumentTypeError(error.code) from None
+        SkillArgumentParser.reject_argument(error.code)
     return value
 
 

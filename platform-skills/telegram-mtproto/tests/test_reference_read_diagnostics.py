@@ -125,7 +125,11 @@ finally:
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stdout, "")
         payload = json.loads(result.stderr)
-        self.assertEqual(payload["code"], "TELEGRAM_REFERENCE_UNAVAILABLE")
+        # The reader retains its own TELEGRAM_REFERENCE_UNAVAILABLE error.
+        # The wire protocol exposes the proven cause alongside its native stage.
+        self.assertEqual(payload["code"], "SKILL_REQUEST_TIMEOUT")
+        self.assertEqual(payload["diagnostic"]["code"], payload["code"])
+        self.assertEqual(payload["diagnostic"]["evidence"], {"timedOut": True})
         self.assertEqual(payload["details"]["diagnostic"]["stage"], "message_lookup")
         self.assertEqual(payload["details"]["diagnostic"]["category"], "timeout")
         self.assertNotIn("PRIVATE_CANARY", result.stderr)

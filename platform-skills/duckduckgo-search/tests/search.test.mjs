@@ -97,10 +97,12 @@ test('rejects invalid input without echoing it and supports the signed text inpu
     [['search', '--text', 'sentinel'], undefined],
     [['open', '--input-stdin'], '{"text":"sentinel"}'],
   ]) {
-    assert.deepEqual(cli(args, env, input), {
-      status: 1,
-      body: { schemaVersion: 1, state: 'error', code: 'MANAGED_SEARCH_INVALID_INPUT' },
-    });
+    const { status, body: { diagnostic, ...body } } = cli(args, env, input);
+    assert.equal(status, 1);
+    assert.deepEqual(body, { ok: false, schemaVersion: 1, state: 'error', code: 'MANAGED_SEARCH_INVALID_INPUT' });
+    assert.equal(diagnostic.code, body.code);
+    assert.equal(diagnostic.stage, 'preflight');
+    assert.doesNotMatch(JSON.stringify(diagnostic), /sentinel/u);
   }
   const typed = cli(['type-text', '--frameId', frameId], env, 'synthetic input');
   assert.equal(typed.status, 0);

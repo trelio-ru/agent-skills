@@ -105,6 +105,7 @@ fi
 # New providers own preparation and the complete test entrypoint in ci.json.
 for skill in "${SELECTED_SKILLS[@]}"; do
   node platform-skills/tools/prepare-provider.mjs --skill "${skill}" --mode test
+  node platform-skills/tools/verify-skill-diagnostics.mjs "${skill}"
 done
 
 if has_skill max-web; then
@@ -120,6 +121,7 @@ fi
 node --test \
   platform-skills/tools/agent-skill-refresh-contract.test.mjs \
   platform-skills/tools/agent-skill-setup-contract.test.mjs \
+  platform-skills/tools/skill-diagnostics.test.mjs \
   platform-skills/tools/build-runtime-package.test.mjs \
   platform-skills/tools/local-accounts.test.mjs \
   platform-skills/tools/select-provider-regressions.test.mjs

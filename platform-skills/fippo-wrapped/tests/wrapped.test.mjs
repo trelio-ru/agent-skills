@@ -84,5 +84,9 @@ test("the signed stdin command writes portable files without replacing a previou
   assert.doesNotMatch(first.stdout, /Тестовый участник|non-exported/u);
   const unsupported = spawnSync(process.execPath, [runtime, "build"], { input: payload, encoding: "utf8" });
   assert.equal(unsupported.status, 1);
-  assert.deepEqual(JSON.parse(unsupported.stdout), { state: "error", code: "WRAPPED_INPUT_INVALID" });
+  const { diagnostic, ...body } = JSON.parse(unsupported.stdout);
+  assert.deepEqual(body, { ok: false, state: "error", code: "WRAPPED_INPUT_INVALID" });
+  assert.equal(diagnostic.code, body.code);
+  assert.equal(diagnostic.stage, "preflight");
+  assert.doesNotMatch(unsupported.stdout, /Тестовый участник|non-exported/u);
 });

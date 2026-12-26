@@ -46,6 +46,7 @@ export function createDiagnostics({ skill, codes }, host = null, platform = 'unk
     // Код причины от браузера точнее общей фазы запуска. Сырые details
     // не передаются наружу, из них выбирается только известная константа.
     code ??= transport.get(startupDetail?.causeCode);
+    if (!code && startupDetail?.stage === 'redirect' && startupDetail.code === 'origin_not_allowed') code = 'SKILL_REDIRECT_BLOCKED';
     if (!code && startupDetail?.code === 'browser_spawn_failed') code = 'SKILL_BROWSER_SPAWN_FAILED';
     if (!code && startupDetail?.code === 'browser_exited') code = 'SKILL_BROWSER_PROCESS_LOST';
     code ??= browserReasons.get(reason);
@@ -57,9 +58,9 @@ export function createDiagnostics({ skill, codes }, host = null, platform = 'unk
     // библиотеке вымышленный сбой только из-за ненулевого кода завершения.
     if (!code) return frame.schemaVersion === 1 && frame.state === 'error' ? frame : { ...frame, ok: false };
     if (previous?.contract === contract && previous.code === code) return { ...frame, ok: false, code };
-    const invalid = code === 'SKILL_ARGUMENTS_INVALID' || /(?:COMMAND_INVALID|INVALID_COMMAND|INVALID_INPUT|UNKNOWN_COMMAND)$/u.test(code);
+    const invalid = code === 'SKILL_ARGUMENTS_INVALID' || /(?:COMMAND_INVALID|INVALID_COMMAND|INVALID_INPUT|INPUT_INVALID|UNKNOWN_COMMAND)$/u.test(code);
     const access = ['SKILL_ACCESS_DENIED', 'SKILL_SESSION_EXPIRED', 'SKILL_AUTHENTICATION_REQUIRED', 'SKILL_HTTP_401', 'SKILL_HTTP_403'].includes(code);
-    const startup = startupDetail?.stage === 'browser_spawn' || ['SKILL_PROCESS_START_FAILED', 'SKILL_DEPENDENCY_MISSING', 'SKILL_BROWSER_SPAWN_FAILED'].includes(code);
+    const startup = startupDetail?.code === 'browser_spawn_failed' || startupDetail?.stage === 'browser_spawn' || ['SKILL_PROCESS_START_FAILED', 'SKILL_DEPENDENCY_MISSING', 'SKILL_BROWSER_SPAWN_FAILED'].includes(code);
     const response = evidence.httpStatus || code === 'SKILL_RESULT_MALFORMED';
     const stage = invalid ? 'preflight' : startup ? 'startup' : response ? 'response'
       : code === 'SKILL_SESSION_EXPIRED' ? 'authentication' : 'request';

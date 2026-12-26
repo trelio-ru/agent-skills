@@ -3896,9 +3896,15 @@ test('the real CLI reports the failing browser operation after opening the exact
       encoding: 'utf8',
     });
     assert.equal(result.status, 1, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), {
-      schemaVersion: 1, state: 'error', code: 'EDITORS_BROWSER_UNAVAILABLE', outcome: 'not_dispatched', stage, browser,
+    const code = { download: 'SKILL_REDIRECT_BLOCKED', observation: 'SKILL_BROWSER_STALE_FRAME', wait: 'SKILL_ACCESS_DENIED' }[mode];
+    const { diagnostic, ...body } = JSON.parse(result.stdout);
+    assert.deepEqual(body, {
+      schemaVersion: 1, state: 'error', ok: false, code, outcome: 'not_dispatched', stage, browser,
     });
+    assert.equal(diagnostic.code, code);
+    assert.equal(diagnostic.outcome, body.outcome);
+    assert.equal(diagnostic.recovery.retry, 'forbidden');
+    if (mode === 'wait') assert.equal(diagnostic.stage, 'startup');
     assert.doesNotMatch(result.stdout, /private-|synthetic_document_1234/u);
   }
 });
