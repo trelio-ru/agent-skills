@@ -10,7 +10,7 @@ import { buildRuntimePackage } from '../../platform-skills/tools/build-runtime-p
 // читаемый ответ. После сборки сериализатор и словарь вшиты в entrypoint,
 // поэтому проверяем именно этот файл в отдельном каталоге без пользовательских
 // настроек. Для Telegram достаточно публичного шаблона без application identity.
-export function assertPackagedRefusals(t, root, cases) {
+export function assertPackagedRefusals(t, root, cases, alterProof) {
   const manifest = JSON.parse(readFileSync(new URL('release.json', root)));
   const built = buildRuntimePackage(fileURLToPath(root), {
     templateReleaseInputs: manifest.release.skillId === 'telegram-mtproto',
@@ -31,18 +31,21 @@ export function assertPackagedRefusals(t, root, cases) {
   const prefix = python ? ['-I', '-B', '-c',
     'import sys,runpy,pathlib;sys.argv.pop(0);sys.path.insert(0,str(pathlib.Path(sys.argv[0]).parent));runpy.run_path(sys.argv[0],run_name="__main__")',
   ] : [];
-  function refuse(argv, code) {
+  function invoke(argv) {
     const result = spawnSync(command, [...prefix, join(directory, pkg.entrypoint.path), ...argv], {
       cwd: directory, encoding: 'utf8', input: '', timeout: 15000, maxBuffer: 65536,
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: directory,
         USERPROFILE: directory, TRELIO_SKILL_RUNTIME_SESSION_ID: 'fixture' },
     });
     assert.ifError(result.error);
-    assert.equal(result.status, python ? 2 : 1);
     assert.notEqual(Boolean(result.stdout), Boolean(result.stderr));
     const output = result.stdout || result.stderr;
     assert.doesNotMatch(output, /PRIVATE_CANARY/);
-    const frame = JSON.parse(output);
+    return { status: result.status, frame: JSON.parse(output) };
+  }
+  function refuse(argv, code) {
+    const { status, frame } = invoke(argv);
+    assert.equal(status, python ? 2 : 1);
     assert.equal(frame.ok, false);
     assert.equal(frame.code, code);
     assert.equal(frame.diagnostic.contract, 'trelio.skill-diagnostic/v1');
@@ -59,6 +62,19 @@ export function assertPackagedRefusals(t, root, cases) {
   const path = join(directory, 'trelio-diagnostics.json');
   const proof = JSON.parse(readFileSync(path));
   assert.equal(proof.tests.timeout.evidence.timedOut, true);
+
+  // Контрольная проверка на этой же копии отличает подмену доказательств
+  // от постоянно неисправного CLI. Сначала подменяем только один факт при
+  // сохранённых восьми сценариях, затем проверяем физическую утрату данных.
+  const clean = invoke(['diagnose']);
+  assert.equal(clean.status, 0);
+  assert.equal(clean.frame.ok, true);
+  assert.ok(clean.frame.checks.some(check => check.check === 'PROVIDER' && check.result === 'not_checked'));
+  const altered = structuredClone(proof);
+  alterProof(altered.tests);
+  writeFileSync(path, JSON.stringify(altered));
+  refuse(['diagnose'], 'SKILL_RESULT_MALFORMED');
+
   delete proof.tests.timeout;
   writeFileSync(path, JSON.stringify(proof));
   refuse(['diagnose'], 'SKILL_RESULT_MALFORMED');

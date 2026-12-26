@@ -32,7 +32,12 @@ test('packaged T-Bank distinguishes a rejected request from an invalid authoriza
   assertPackagedRefusals(t, new URL('../', import.meta.url), [
     [[...request, 'PRIVATE_CANARY'], 'AUTHORIZATION_REQUEST_INVALID'],
     [[...request, crypto.randomUUID(), '--origin', 'PRIVATE_CANARY'], 'AUTHORIZATION_ORIGIN_INVALID'],
-  ]);
+    [['authorize', '--request', 'PRIVATE_CANARY'], 'AUTHORIZATION_PERMISSION_REQUIRED'],
+  ], scenarios => {
+    // Даже при полном наборе сценариев нельзя принять разрешение повторить
+    // финансовую операцию, когда результат её отправки остался неизвестен.
+    scenarios.ambiguous_mutation.recovery.retry = 'idempotent';
+  });
 });
 
 const identity = identityFromEnv({ TRELIO_SKILL_ID: 't-bank', TRELIO_SKILL_COMPANY_ID: '11111111-1111-4111-8111-111111111111', TRELIO_SKILL_MEMBER_ID: '22222222-2222-4222-8222-222222222222' });

@@ -38,7 +38,11 @@ test("packaged Telegram template diagnoses malformed references before credentia
   // Парсер не должен напечатать значение аргумента или перейти к авторизации.
   assertPackagedRefusals(t, skillRoot, [
     [["read-reference", "--message-id", "PRIVATE_CANARY"], "SKILL_ARGUMENTS_INVALID"],
-  ]);
+  ], scenarios => {
+    // Устаревшая матрица соседнего релиза не доказывает исправность этого
+    // шаблона даже при совпадении всех восьми кодов и структуры ответа.
+    scenarios.access_denied.versions.skill = "0.0.1";
+  });
 });
 
 test("packaged Telegram bootstrap resolves both exact dependency locks from its entrypoint", async () => {
