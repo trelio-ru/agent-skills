@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "sourceVersion": "4.9.1",
-  "originalSha256": "1701af9727cb0106af1af3e132e714064dc71819400ab84c33c0221d7e97d39e",
+  "originalSha256": "35f3a6dcc1d48f66bf67f33c2c2317c14192bed811f724836bb56d8df3445f91",
   "sections": [
     {
       "heading": "---",
@@ -26,8 +26,8 @@
     {
       "heading": "## Защищённый runtime",
       "file": "references/runtime-commands.md",
-      "sha256": "7942ebe9176cadd29b5bfeb7d00e5593c6c56234becf99af9112482cda05c061",
-      "bytes": 21472,
+      "sha256": "df4e06b2e735b3e31e0b4a759cf2d70b6ac01783175f9f9e3b67c25dc451fca3",
+      "bytes": 21803,
       "sourceSuffix": "\n"
     },
     {

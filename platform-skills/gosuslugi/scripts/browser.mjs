@@ -112,6 +112,23 @@ function observeGroupLists(page) {
   return () => current;
 }
 
+// A large agency can render dozens of groups. The result under the selected
+// row can be beyond the working-text limit, while another popup can coexist
+// with it. Report the visible states independently of the last HTTP response.
+// No names from the list of employees or the picker are needed here.
+function renderedGroupLists() {
+  const view = {};
+  const list = document.querySelector('.group-wrapper .no-emps, .group-wrapper .emps-wrapper');
+  if (list?.getClientRects().length) {
+    const name = list.closest('.group-wrapper').querySelector('.group-info .name');
+    if (name) view.members = { group: name.innerText.trim().replace(/\s+/g, ' '),
+      state: list.matches('.no-emps') ? 'empty' : 'shown' };
+  }
+  const picker = document.querySelector('my-modal-join-emps #joinEmps');
+  if (picker?.getClientRects().length) view.picker = picker.matches('.loading') ? 'loading' : 'shown';
+  return view;
+}
+
 // Runs inside the owned page for both snapshot and dispatch. Options are a
 // bounded extension of the existing click API, never arbitrary clickable divs.
 // Portal constructor forms may omit ARIA linkage while preserving roles.
@@ -163,6 +180,15 @@ function pageControl(node, expected = null) {
     const group = node.closest('.group-wrapper')?.querySelector('.group-info .name');
     if (group) meta.group = group.innerText.trim().replace(/\s+/g, ' ');
   }
+  // ESIA uses ngx-select without a native select or ARIA combobox. Both
+  // dependent filters initially say "Все", so the caption alone cannot
+  // identify a control. Keep the owner id on options and the search field
+  // too, including when Angular reuses a node under a different filter.
+  if (location.origin === 'https://esia.gosuslugi.ru' &&
+      node.matches('.ngx-select__toggle, .ngx-select__item, .ngx-select__search')) {
+    const filter = node.closest('ngx-select:is(#orgsFilter,#sysFilter,#groupsFilter)');
+    if (filter) meta.filter = filter.id;
+  }
   if (node.matches('label')) {
     // Retain the actual input, not its id: a label can be rebound while
     // keeping the same text and the same "for" attribute.
@@ -195,7 +221,8 @@ function pageControl(node, expected = null) {
   // Keep the actual destination and unabridged caption private until a
   // review is needed. A different href, submit target or caption beyond
   // the 160-character preview invalidates the reference like a replaced node.
-  if (node.matches('a,button,span.pseudo-link,[role="button"],input[type="submit"],input[type="image"]')) {
+  if (node.matches('a,button,span.pseudo-link,[role="button"],input[type="submit"],input[type="image"]') ||
+      meta.filter && node.matches('.ngx-select__toggle') || node.matches('.groups-list .items .item .name')) {
     const link = node.closest('a[href]');
     const submit = ['submit', 'image'].includes(meta.type.toLowerCase()) || Boolean(node.form && node.type === 'submit');
     meta.click = { fullLabel, href: link?.href ?? null, submit,
@@ -658,7 +685,11 @@ export class Portal {
     const text = await this.page.locator('body').evaluate(workingText, 16000);
     const controlsSelector = 'button,a,input,textarea,select,label,[contenteditable],[role="button"],[role="option"],.select__option[id^="react-select-"]';
     const organization = organizationProfile(pageUrl);
-    const elements = await this.page.locator(organization ? controlsSelector + ',span.pseudo-link' : controlsSelector).elementHandles();
+    // Quick selection is a div in a list of systems. Expanded search opens
+    // with another div. The individual dropdown entries are ordinary links.
+    const organizationControls = 'span.pseudo-link,.groups-list .items .item .name,' +
+      'ngx-select:is(#orgsFilter,#sysFilter,#groupsFilter) .ngx-select__toggle';
+    const elements = await this.page.locator(organization ? controlsSelector + ',' + organizationControls : controlsSelector).elementHandles();
     const controls = [];
     for (const element of elements.slice(0, 400)) {
       if (!await element.isVisible()) { await element.dispose(); continue; }
@@ -675,9 +706,12 @@ export class Portal {
       const bindingHandle = binding ? await element.evaluateHandle(pageControl, 'binding') : null;
       this.controls.set(ref, { element, meta, bindingHandle, url: this.page.url() }); controls.push({ ref, ...publicMeta, label: redactOutput(meta.label) });
     }
+    const groupView = organization && await this.page.evaluate(renderedGroupLists);
+    if (groupView?.members) groupView.members.group = redactOutput(groupView.members.group).slice(0, 160);
     await this.actionSafe(); requireThat(this.page.url() === pageUrl, 'fresh_snapshot_required');
     const groupList = organization && this.latestGroupList?.();
     return { origin: new URL(pageUrl).origin, text: redactOutput(text), controls, truncated: true,
+      ...(groupView?.members || groupView?.picker ? { groupView } : {}),
       ...(groupList ? { groupList: { ...groupList } } : {}) };
   }
   async clickReview(target, ref, redact, offset = 0) {

@@ -64,6 +64,8 @@ test('the signed runtime guide distinguishes looking up a group from granting ac
   const { guides } = await getInstructionGuides();
   const text = await fs.readFile(guides.runtime.path, 'utf8');
   assert.match(text, /controls\[\]\.group/);
+  assert.match(text, /orgsFilter.*\n.*sysFilter.*groupsFilter/);
+  assert.match(text, /groupView/);
   assert.match(text, /groupList/);
   assert.match(text, /Перед изменением доступа проверь поручение/);
 });
