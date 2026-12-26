@@ -60,7 +60,7 @@ const assertDocumentAvailable = (page) => {
   if (failure) throw new MaxRuntimeError("MAX_SERVICE_HTTP_ERROR", "MAX returned an HTTP error.", failure);
 };
 const POLICY_MODES = new Set(["confirm", "read-only"]);
-const ADAPTER_VERSION = "56";
+const ADAPTER_VERSION = "57";
 const PHOTO_DOWNLOAD_REF_PATTERN = /^max-photo\/v[12]\.[a-f0-9]{64}$/u;
 const MEMBER_REMOVE_ACTION = /(?:удалить|исключить|убрать)\s+(?:участника|из\s+(?:чата|группы|беседы))|(?:remove|kick)\s+(?:participant|member|from\s+(?:chat|group))/iu;
 const MAX_UI_READY_TIMEOUT_MS = 10_000;
@@ -2540,26 +2540,47 @@ const waitForMaxChatSurfaceOrHome = async (page, options, expectedUrl) => {
 
 const waitForGoskeyProfile = (page, candidate, timeout) => page.waitForFunction(({ chatUrl, username, publicUrl }) => {
   if (window.location.href.replace(/\/$/u, "") !== chatUrl) return false;
-  const controls = [...document.querySelectorAll('button, [role="button"]')].filter((node) => {
+  const visible = node => {
     const box = node.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && getComputedStyle(node).visibility === "visible";
-  });
+  };
+  const controlSelector = 'button, [role="button"]';
+  const controls = [...document.querySelectorAll(controlSelector)].filter(visible);
   const label = node => (node.getAttribute("aria-label") || node.getAttribute("title")
     || node.innerText || node.textContent || "").replace(/\s+/gu, " ").trim();
   const handles = controls.filter(node => label(node) === username);
+  if (handles.length !== 1) return false;
   const links = controls.filter(node => {
     const match = /^(?:Ссылка|Link) (\S+)$/iu.exec(label(node));
     return match?.[1] === publicUrl;
   });
-  if (handles.length !== 1 || links.length !== 1) return false;
+
+  // In the static layout MAX places the handle in the profile header and
+  // renders the field name and value as adjacent spans. Read them separately:
+  // innerText on the row may join them without a space. Scope the lookup to
+  // that header's own panel so another card cannot supply the missing field.
+  // A clickable row is already counted above, even if it has the same spans.
+  const profile = handles[0].closest("header")?.parentElement;
+  for (const value of profile?.querySelectorAll(".cell > .content > span + span") || []) {
+    const caption = value.previousElementSibling;
+    if (!value.closest(controlSelector) && visible(caption) && visible(value)
+      && /^(?:Ссылка|Link)$/iu.test(caption.innerText.trim()) && value.innerText.trim() === publicUrl) {
+      links.push(value);
+    }
+  }
+  if (links.length !== 1) return false;
 
   // Both exact values must belong to the same profile panel. Chat messages,
   // sidebar previews and a display name alone cannot attest the bot.
   let panel = links[0].parentElement;
   while (panel && !panel.contains(handles[0])) panel = panel.parentElement;
-  return Boolean(panel && panel !== document.body && panel !== document.documentElement
-    && !panel.querySelector('[data-message-id], [class~="messageWrapper"], textarea, [contenteditable]')
-    && controls.some(node => panel.contains(node) && /^(?:Чат|Chat)$/iu.test(label(node))));
+  if (!panel || panel === document.body || panel === document.documentElement
+    || panel.querySelector('[data-message-id], [class~="messageWrapper"], textarea, [contenteditable]')) return false;
+
+  // Return the actual navigation control from the verified card. A second
+  // page-wide lookup by text could select a different chat or a bot callback.
+  const actions = controls.filter(node => panel.contains(node) && /^(?:Чат|Chat)$/iu.test(label(node)));
+  return actions.length === 1 && actions[0];
 }, { chatUrl: candidate, username: MAX_GOSKEY_USERNAME, publicUrl: MAX_GOSKEY_PUBLIC_URL }, { timeout });
 
 const openVerifiedGoskeyRedirect = async (page, options, candidate) => {
@@ -2573,18 +2594,23 @@ const openVerifiedGoskeyRedirect = async (page, options, candidate) => {
   if (!isCandidate() || await profileAction.count() !== 1 || !isCandidate()) throw unverified();
   try {
     await profileAction.click({ timeout });
-    await waitForGoskeyProfile(page, candidate, timeout);
+    const chatAction = (await waitForGoskeyProfile(page, candidate, timeout)).asElement();
+    if (!isCandidate()) throw unverified();
+    // A fresh navigation to the numeric URL can send MAX back to home.
+    // Return through this profile's Chat button instead. The conversation
+    // may already be visible behind the panel, so wait for it to close.
+    await chatAction.click({ timeout });
+    await chatAction.waitForElementState("hidden", { timeout });
   } catch (error) {
     assertDocumentAvailable(page);
     if (error?.name !== "TimeoutError") throw error;
     throw unverified();
   }
   if (!isCandidate()) throw unverified();
-  // Discard the detail view and reopen precisely the verified numeric chat.
-  // The ordinary exact-URL path rechecks login, route and chat readiness
-  // before any caller can see history, select files or perform a mutation.
-  const opened = await openChat(page, { ...options, chat: candidate });
-  return { ...opened, method: "goskey-verified-redirect", botUsername: MAX_GOSKEY_USERNAME };
+  await assertLoggedIn(page);
+  await waitForMaxChatSurfaceOrHome(page, options, candidate);
+  if ((await inspectOpenedChatReference(page))?.url !== candidate) throw unverified();
+  return { method: "goskey-verified-redirect", url: candidate, botUsername: MAX_GOSKEY_USERNAME };
 };
 
 const openChat = async (page, options) => {

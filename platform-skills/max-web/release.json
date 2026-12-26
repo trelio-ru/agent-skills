@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "max-web",
-    "version": "2.13.16",
-    "summary": "В руководстве по MAX оставлены действующие способы чтения истории и работы с сообщениями.",
+    "version": "2.13.17",
+    "summary": "Навык MAX распознаёт текстовую ссылку в профиле официального бота «Госключа» и после проверки возвращается в тот же диалог.",
     "routingSummary": "Read and manage MAX chats, voice messages and files. Prefer a ready official MAX bot for new standalone Goskey requests.",
     "catalogRouting": {
       "integrationRouting": {
@@ -53,7 +53,7 @@
     ]
   },
   "runtime": {
-    "version": "2.13.15",
+    "version": "2.13.16",
     "minimumHostVersion": "3.34.7",
     "entrypoint": {
       "path": "trelio-max.mjs",

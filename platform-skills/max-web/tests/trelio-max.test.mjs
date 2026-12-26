@@ -207,8 +207,8 @@ test("MAX worker closure receipt is private, credential-free and cannot replace 
 
 test("MAX release opts into the shared browser session with manual assist", () => {
   const release = JSON.parse(fs.readFileSync(new URL("../release.json", import.meta.url), "utf8"));
-  assert.equal(release.release.version, "2.13.16");
-  assert.equal(release.runtime.version, "2.13.15");
+  assert.equal(release.release.version, "2.13.17");
+  assert.equal(release.runtime.version, "2.13.16");
   assert.equal(release.runtime.minimumHostVersion, "3.34.7");
   assert.deepEqual(release.runtime.browserSession, {
     apiVersion: 1,
@@ -435,7 +435,7 @@ test("MAX local policy defaults to confirm and keeps state outside workspace", (
 test("MAX exposes a versioned, content-free live probe command", () => {
   const options = parseRuntimeArguments(["probe"]);
   assert.equal(options.command, "probe");
-  assert.equal(ADAPTER_VERSION, "56");
+  assert.equal(ADAPTER_VERSION, "57");
 });
 
 test("MAX exposes bounded assisted recovery for reads and exact manual operations", () => {
@@ -1435,11 +1435,13 @@ const domPage = (html, pathname = "/") => {
     return { width: this.style.display === "none" ? 0 : 300, height: 60, right: 600 };
   };
   const context = vm.createContext({ document, window: { location: { origin: "https://web.max.ru", pathname, href: `https://web.max.ru${pathname}` }, getComputedStyle: style, innerWidth: 1280, innerHeight: 900 }, getComputedStyle: style, URL, HTMLElement: window.HTMLElement, HTMLAnchorElement: window.HTMLAnchorElement, HTMLInputElement: window.HTMLInputElement });
-  return { document, evaluate: async (callback, arg) => {
+  // A Playwright wait can return a handle to the exact node it verified.
+  // Preserve that identity inside the fixture, serialize ordinary data only.
+  const evaluateRaw = (callback, arg) => {
     context.argument = arg;
-    // Serialize only the result so cross-realm objects compare as ordinary JSON.
-    return JSON.parse(JSON.stringify(vm.runInContext(`(${callback.toString()})(argument)`, context)));
-  } };
+    return vm.runInContext(`(${callback.toString()})(argument)`, context);
+  };
+  return { document, evaluateRaw, evaluate: async (callback, arg) => JSON.parse(JSON.stringify(evaluateRaw(callback, arg))) };
 };
 const row = (title, badge = "", extra = "", attrs = "") => `<button ${attrs}><div class="avatarBadgeWrapper"><img></div><h3 class="title"><span class="name">${title}</span></h3>${badge}<span>${extra}</span></button>`;
 const unreadBadge = (count) => `<div class="badgeIcon" aria-label=", ${count} новое сообщение, "><span>${count}</span></div>`;
@@ -2116,7 +2118,7 @@ test("Goskey opening requires the exact route and a loaded chat without starting
   await assert.rejects(() => openChat(page, options), /no visible interactive UI/u);
 });
 
-const goskeyRedirectPage = ({ late = false, target = "/123", profile, routeOnProfile } = {}) => {
+const goskeyRedirectPage = ({ late = false, target = "/123", profile, routeOnProfile, routeOnChat } = {}) => {
   const alias = "/goskey_bot";
   const chat = '<main><button aria-label="Открыть профиль Госключ"></button><textarea></textarea></main>';
   let route = alias;
@@ -2138,9 +2140,22 @@ const goskeyRedirectPage = ({ late = false, target = "/123", profile, routeOnPro
       if (arg === true) return;
       if (route === alias && late) route = target;
       const dom = domPage(profileOpen ? profile : chat, route);
-      if (!await dom.evaluate(callback, arg)) {
+      const matched = dom.evaluateRaw(callback, arg);
+      if (!matched) {
         throw Object.assign(new Error("MAX predicate timed out"), { name: "TimeoutError" });
       }
+      if (profileOpen) return { asElement: () => ({
+        click: async () => {
+          assert.equal(matched.innerText, "Чат");
+          visits.push("Чат");
+          profileOpen = false;
+          if (routeOnChat) route = routeOnChat;
+        },
+        waitForElementState: async state => {
+          assert.equal(state, "hidden");
+          assert.equal(profileOpen, false);
+        },
+      }) };
     },
     getByRole: (_role, { name }) => {
       assert.match("Открыть профиль Госключ", name);
@@ -2160,23 +2175,58 @@ const goskeyProfile = ({ handle = "@goskey_bot", url = "https://max.ru/goskey_bo
   `<main><section><button>${handle}</button><button>Чат</button>
     <div role="button">Ссылка ${url}</div>${extra}</section></main>`;
 
-test("Goskey verifies an early or late numeric redirect in the live profile before reopening it", async () => {
+// MAX also renders the public address as two static spans. Keep them adjacent
+// without whitespace: concatenating the row's text loses the label boundary.
+const goskeyLinkField = (url = "https://max.ru/goskey_bot", caption = "Ссылка") =>
+  `<div class="cell"><div class="content"><span>${caption}</span><span class="body ellipsis">${url}</span></div></div>`;
+const goskeyStaticProfile = (field, handle = "@goskey_bot") =>
+  `<main><section><header><button class="botButton">${handle}</button></header>
+    <div class="actions"><button>Чат</button></div><div class="island">${field}</div></section></main>`;
+
+test("Goskey verifies a labeled, non-interactive public link in the bot profile", async () => {
+  for (const caption of ["Ссылка", "Link"]) {
+    const profile = goskeyStaticProfile(goskeyLinkField(undefined, caption));
+    const { page, visits } = goskeyRedirectPage({ profile });
+    const opened = await openChat(page, { chat: "https://web.max.ru/goskey_bot", timeoutMs: 5000 });
+    assert.equal(opened.method, "goskey-verified-redirect");
+    assert.deepEqual(visits, ["/goskey_bot", "Чат"]);
+  }
+});
+
+test("Goskey returns from the verified profile without reloading the numeric redirect", async () => {
   for (const late of [false, true]) {
     const { page, visits } = goskeyRedirectPage({ late, profile: goskeyProfile() });
     const opened = await openChat(page, { chat: "https://max.ru/goskey_bot", timeoutMs: 5000 });
     assert.deepEqual(opened, {
       method: "goskey-verified-redirect", url: "https://web.max.ru/123", botUsername: "@goskey_bot",
     });
-    assert.deepEqual(visits, ["/goskey_bot", "/123"]);
+    assert.deepEqual(visits, ["/goskey_bot", "Чат"]);
   }
+});
+
+test("Goskey rejects a route change when leaving the verified profile", async () => {
+  const { page, visits } = goskeyRedirectPage({ profile: goskeyStaticProfile(goskeyLinkField()), routeOnChat: "/456" });
+  await assert.rejects(() => openChat(page, { chat: "https://max.ru/goskey_bot", timeoutMs: 5000 }), {
+    code: "MAX_CHAT_IDENTITY_UNVERIFIED",
+    details: { reason: "goskey-profile-unverified", finalMutationActionStarted: false },
+  });
+  assert.deepEqual(visits, ["/goskey_bot", "Чат"]);
 });
 
 test("Goskey refuses a lookalike, detached profile evidence or a changed route before using the redirect", async () => {
   const options = { chat: "https://web.max.ru/goskey_bot", timeoutMs: 5000 };
   for (const fixture of [
+    { profile: goskeyStaticProfile(goskeyLinkField(), "@another_bot") },
+    { profile: goskeyStaticProfile(goskeyLinkField("https://max.ru/goskey_bot_fake")) },
+    { profile: goskeyStaticProfile(goskeyLinkField(undefined, "Описание")) },
+    { profile: goskeyStaticProfile(goskeyLinkField().replace('<span class="body', '<span style="display:none" class="body')) },
+    { profile: goskeyStaticProfile(goskeyLinkField() + goskeyLinkField()) },
+    { profile: goskeyStaticProfile(`<div data-message-id="42">${goskeyLinkField()}</div>`) },
+    { profile: goskeyStaticProfile("").replace("</main>", `<aside>${goskeyLinkField()}</aside></main>`) },
     { profile: goskeyProfile({ handle: "@another_bot" }) },
     { profile: goskeyProfile({ url: "https://max.ru/another_bot" }) },
     { profile: goskeyProfile({ extra: '<div data-message-id="42"></div>' }) },
+    { profile: goskeyProfile({ extra: "<button>Чат</button>" }) },
     { profile: goskeyProfile(), routeOnProfile: "/456" },
   ]) {
     const { page, visits } = goskeyRedirectPage(fixture);
