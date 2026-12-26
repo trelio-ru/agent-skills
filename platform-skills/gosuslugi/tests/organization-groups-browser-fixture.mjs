@@ -92,12 +92,26 @@ export async function organizationGroupsSmoke(portal, delivered) {
     await choose('a', 'Вариант', id);
     await find('div', 'Вариант', id);
   }
-  await click('Вторая группа', view);
-  await portal.page.getByText('Состав группы', { exact: true }).waitFor();
-  await click('Вторая группа', join);
-  await portal.page.getByText('Выбор сотрудника', { exact: true }).waitFor();
+  // The preceding download fixture can leave a browser-internal tab in
+  // Edge. Watch popups from this page during the actions (even ones that
+  // close immediately), then verify the result in the original document.
+  const page = portal.page;
+  let popups = 0;
+  const countPopup = () => { popups++; };
+  page.on('popup', countPopup);
+  try {
+    await click('Вторая группа', view);
+    await page.getByText('Состав группы', { exact: true }).waitFor();
+    await click('Вторая группа', join);
+    await page.getByText('Выбор сотрудника', { exact: true }).waitFor();
+  } finally {
+    page.off('popup', countPopup);
+  }
+  assert.equal(popups, 0);
+  assert.ok(portal.page === page && !page.isClosed());
+  assert.equal(page.url(), groups);
   assert.deepEqual(delivered.filter(url => url.startsWith(endpoint)), [endpoint + '1/in', endpoint + '1/out']);
-  assert.equal(portal.context.pages().length, 1);
+  assert.equal(portal.context.pages().filter(tab => /^https?:/.test(tab.url())).length, 1);
   assert.deepEqual((await snapshot()).groupList, { list: 'out', state: 'response', httpStatus: 200 });
 
   // The same requests can be triggered by a human in the visible window.
