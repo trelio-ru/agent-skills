@@ -64,7 +64,11 @@ test('the signed runtime guide distinguishes looking up a group from granting ac
   const { guides } = await getInstructionGuides();
   const text = await fs.readFile(guides.runtime.path, 'utf8');
   assert.match(text, /controls\[\]\.group/);
-  assert.match(text, /orgsFilter.*\n.*sysFilter.*groupsFilter/);
+  // These are literal field names returned by the browser. Check the names
+  // independently of the Markdown line wrapping and the checkout's LF/CRLF.
+  for (const field of ['controls[].filter', 'orgsFilter', 'sysFilter', 'groupsFilter']) {
+    assert.ok(text.includes(field), field);
+  }
   assert.match(text, /groupView/);
   assert.match(text, /groupList/);
   assert.match(text, /Перед изменением доступа проверь поручение/);
