@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { buildRuntimePackage } from "../../tools/build-runtime-package.mjs";
+import { assertPackagedRefusals } from "../../../scripts/test-support/packaged-refusals.mjs";
 
 const repositoryRoot = new URL("../../../", import.meta.url);
 // Keep corpus assembly provider-owned. The public template and the backend
@@ -31,6 +32,14 @@ const [
   readFile(new URL("platform-skills/telegram-mtproto/scripts/trelio-telegram.py", repositoryRoot), "utf8"),
 ]);
 const releaseManifest = JSON.parse(releaseSource);
+
+test("packaged Telegram template diagnoses malformed references before credential resolution", t => {
+  // Проверяем код в собранном CLI без учётных данных и без подмены провайдера.
+  // Парсер не должен напечатать значение аргумента или перейти к авторизации.
+  assertPackagedRefusals(t, skillRoot, [
+    [["read-reference", "--message-id", "PRIVATE_CANARY"], "SKILL_ARGUMENTS_INVALID"],
+  ]);
+});
 
 test("packaged Telegram bootstrap resolves both exact dependency locks from its entrypoint", async () => {
   const built = buildRuntimePackage(fileURLToPath(skillRoot), {

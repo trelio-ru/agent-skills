@@ -2309,3 +2309,7 @@ context автоматического возврата нет; release/explicit
 `node platform-skills/tools/verify-skill-diagnostics.mjs <skill-id>`.
 Проверка использует чистое окружение и синтетический ввод. Не подставляй
 действующие данные подключения. Для Telegram проверяй только template.
+В тестах пакетов Telegram, Т-Банка и WhatsApp проверяй также ранний отказ
+CLI с неверными аргументами и отказ `diagnose` при неполной или отсутствующей
+матрице. [Общая проверка](scripts/test-support/packaged-refusals.mjs)
+изменяет только распакованную тестовую копию.

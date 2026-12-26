@@ -23,6 +23,17 @@ import { needsAuthorization, validatedPagePacket, workingPageUrl } from '../scri
 import { compileScenario, executeScenario, MAX_SCRIPT_BYTES } from '../scripts/scenario.mjs';
 import { safeAuthLabels, authEvidence } from '../development/live-login-observations.mjs';
 import { resolveRequestTitle } from '../scripts/chat-title.mjs';
+import { assertPackagedRefusals } from '../../../scripts/test-support/packaged-refusals.mjs';
+
+test('packaged T-Bank distinguishes a rejected request from an invalid authorization origin', t => {
+  // Синтетическая пара UUID проходит только проверку формы запроса. До
+  // авторизации в банке и запуска нативного хранилища дело не доходит.
+  const request = ['authorize', '--confirm', '--browser-session', crypto.randomUUID(), '--request'];
+  assertPackagedRefusals(t, new URL('../', import.meta.url), [
+    [[...request, 'PRIVATE_CANARY'], 'AUTHORIZATION_REQUEST_INVALID'],
+    [[...request, crypto.randomUUID(), '--origin', 'PRIVATE_CANARY'], 'AUTHORIZATION_ORIGIN_INVALID'],
+  ]);
+});
 
 const identity = identityFromEnv({ TRELIO_SKILL_ID: 't-bank', TRELIO_SKILL_COMPANY_ID: '11111111-1111-4111-8111-111111111111', TRELIO_SKILL_MEMBER_ID: '22222222-2222-4222-8222-222222222222' });
 const synthetic = { login: '+70000000000', password: 'synthetic-not-a-real-password', totp: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' };
