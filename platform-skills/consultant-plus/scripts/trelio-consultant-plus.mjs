@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -156,7 +158,7 @@ if (process.argv[1] && await fs.realpath(process.argv[1]) === await fs.realpath(
       result.message = 'Неизвестная команда КонсультантПлюс. Вызовите commands через runtimeExecution.localAction с тем же аккаунтом. Для поиска откройте браузер навыка через open, проверьте поле через read-text, передайте запрос через type-text с parameters.browserText и отправьте через submit.';
       result.nextArguments = ['commands'];
     }
-    process.stdout.write(JSON.stringify(result) + '\n');
+    process.stdout.write(JSON.stringify(skillFailure(result, error)) + '\n');
     process.exitCode = 1;
   }
 }

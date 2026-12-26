@@ -1,3 +1,6 @@
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
+import { realpathSync } from 'node:fs';
 import { mkdtemp, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -137,15 +140,17 @@ async function run(argv, stdin) {
   return build(input);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// macOS может передать /var вместо /private/var в argv. Сверяем реальную
+// точку входа, чтобы отказ не превратился в пустой успешный ответ.
+if (process.argv[1] && process.argv[1] !== '-' && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     console.log(JSON.stringify(await run(process.argv.slice(2), process.stdin)));
   } catch (error) {
     // An OS error can contain a private path. Keep transport output short and
     // leave the report values out of logs even on failure.
-    console.log(JSON.stringify({ state: "error", code: error.code === "WRAPPED_INPUT_INVALID"
+    console.log(JSON.stringify(skillFailure({ state: "error", code: error.code === "WRAPPED_INPUT_INVALID"
       ? "WRAPPED_INPUT_INVALID"
-      : "WRAPPED_OUTPUT_UNAVAILABLE" }));
+      : "WRAPPED_OUTPUT_UNAVAILABLE" }, error)));
     process.exitCode = 1;
   }
 }

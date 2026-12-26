@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -100,7 +102,7 @@ if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileUR
     const codes = ['WORDSTAT_COMMAND_INVALID', 'WORDSTAT_PERSONAL_ACCOUNT_REQUIRED',
       'WORDSTAT_HOST_REQUIRED', 'WORDSTAT_HOST_UPGRADE_REQUIRED', 'SKILL_BROWSER_TEXT_INVALID'];
     const code = codes.includes(error.message) ? error.message : 'WORDSTAT_RUNTIME_FAILED';
-    process.stdout.write(JSON.stringify({ schemaVersion: 1, state: 'error', code }) + '\n');
+    process.stdout.write(JSON.stringify(skillFailure({ schemaVersion: 1, state: 'error', code }, error)) + '\n');
     process.exitCode = 1;
   }
 }

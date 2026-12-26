@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -110,8 +112,8 @@ if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileUR
     // Provider exceptions can contain a search URL. The public diagnostic is
     // fixed vocabulary and a failed dispatch never causes a second request.
     const safe = ['GOOGLE_SEARCH_INVALID_INPUT', 'GOOGLE_SEARCH_HOST_REQUIRED', 'GOOGLE_SEARCH_HOST_UPGRADE_REQUIRED'];
-    process.stdout.write(JSON.stringify({ schemaVersion: 1, state: 'error',
-      code: safe.includes(error.message) ? error.message : 'GOOGLE_SEARCH_RUNTIME_FAILED' }) + '\n');
+    process.stdout.write(JSON.stringify(skillFailure({ schemaVersion: 1, state: 'error',
+      code: safe.includes(error.message) ? error.message : 'GOOGLE_SEARCH_RUNTIME_FAILED' }, error)) + '\n');
     process.exitCode = 1;
   }
 }

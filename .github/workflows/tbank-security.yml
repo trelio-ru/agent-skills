@@ -59,6 +59,8 @@ jobs:
         run: node -e "if (process.platform !== process.env.EXPECTED_NATIVE_PLATFORM) throw new Error('native_security_wrong_os'); console.log(JSON.stringify({platform:process.platform,architecture:process.arch,osRelease:require('node:os').release()}))"
       - name: Validate deterministic package
         run: node platform-skills/tools/build-runtime-package.mjs --skill-dir platform-skills/t-bank --check
+      - name: Verify materialized refusals and read-only diagnostics
+        run: node platform-skills/tools/verify-skill-diagnostics.mjs t-bank
       - name: Test native crypto, ACL and independent crash cleanup
         run: node --test platform-skills/t-bank/tests/runtime.test.mjs
       - name: Test delegated T‑ID authorization boundary

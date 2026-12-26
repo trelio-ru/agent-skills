@@ -89,7 +89,7 @@ test('materialized package exposes complete signed guides without credentials or
     assert.equal(imported.stderr, '');
     assert.deepEqual(JSON.parse(imported.stdout), { schemaVersion: 1, accounts: [] });
     assert.equal(await fs.readFile(marker, 'utf8'), 'synthetic session must survive account discovery');
-    assert.deepEqual((await fs.readdir(temporary)).sort(), ['existing-session-marker', 'references', 'trelio-avito.mjs']);
+    assert.deepEqual((await fs.readdir(temporary)).sort(), ['existing-session-marker', 'references', 'trelio-avito.mjs', 'trelio-diagnostics.json']);
     await fs.unlink(marker);
     const result = spawnSync(process.execPath, [path.join(temporary, 'trelio-avito.mjs'), 'guides'], { cwd: temporary, encoding: 'utf8', env: { HOME: temporary, USERPROFILE: temporary, SystemRoot: process.env.SystemRoot }, timeout: 15_000 });
     assert.equal(result.status, 0, result.stderr);
@@ -107,7 +107,7 @@ test('materialized package exposes complete signed guides without credentials or
       const name = path.basename(guide.path);
       assert.equal(actual.toString('utf8').replace(/\r\n/g, '\n'), (await fs.readFile(path.join(source, 'references', name), 'utf8')).replace(/\r\n/g, '\n'));
     }
-    assert.deepEqual((await fs.readdir(temporary)).sort(), ['references', 'trelio-avito.mjs']);
+    assert.deepEqual((await fs.readdir(temporary)).sort(), ['references', 'trelio-avito.mjs', 'trelio-diagnostics.json']);
   } finally { await fs.rm(temporary, { recursive: true, force: true }); }
 });
 

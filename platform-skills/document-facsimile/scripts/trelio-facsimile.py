@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """Local facsimile storage and deterministic DOCX insertion; no cloud transport."""
 
+from pathlib import Path as _DiagnosticPath
+from runpy import run_path as _load_diagnostics
+skill_failure, SkillArgumentParser = _load_diagnostics(
+    str(_DiagnosticPath(__file__).resolve().parents[2] / "tools" / "skill_diagnostics.py")
+)["prepare_diagnostics"](__file__, __name__)
+
 import argparse
 import base64
 import binascii
@@ -869,8 +875,8 @@ if __name__ == "__main__":
     try:
         print(json.dumps(main(), ensure_ascii=False))
     except Failure as error:
-        print(json.dumps({"ok": False, "code": str(error)}))
+        print(json.dumps(skill_failure({"ok": False, "code": str(error)}, error)))
         sys.exit(2)
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError, OverflowError):
-        print(json.dumps({"ok": False, "code": "local_operation_failed"}))
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError, OverflowError) as error:
+        print(json.dumps(skill_failure({"ok": False, "code": "local_operation_failed"}, error)))
         sys.exit(2)

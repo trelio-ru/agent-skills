@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -158,20 +160,20 @@ export async function runYandexEditors(argv, env = process.env, stdin = process.
     if (!resultKinds.has(result?.kind) || !resultStates.has(result.state)) return fail('YAE_RESULT_INVALID');
     if (result.state !== 'error') return result;
     const rejectedBeforeInput = preDispatchRefusals.has(result.reason);
-    if (write && !rejectedBeforeInput) return fail('YAE_ACTION_UNKNOWN', { result });
+    if (write && !rejectedBeforeInput) return skillFailure(fail('YAE_ACTION_UNKNOWN', { result }), result.diagnostic);
     const denied = [401, 403].includes(result.httpStatus) || result.reason === 'authentication_required';
-    return fail('YAE_BROWSER_REFUSED', { result, category: denied ? 'access' : 'runtime',
-      outcome: rejectedBeforeInput ? 'not_dispatched' : 'confirmed_failed' });
+    return skillFailure(fail('YAE_BROWSER_REFUSED', { result, category: denied ? 'access' : 'runtime',
+      outcome: rejectedBeforeInput ? 'not_dispatched' : 'confirmed_failed' }), result.diagnostic);
   } catch (error) {
     if (error instanceof SkillFailure || error?.message === 'SKILL_BROWSER_TEXT_INVALID') {
       return fail(error.message, { category: 'validation', action: 'none' });
     }
-    return fail(dispatched && write ? 'YAE_ACTION_UNKNOWN' : 'YAE_RUNTIME_FAILED');
+    return skillFailure(fail(dispatched && write ? 'YAE_ACTION_UNKNOWN' : 'YAE_RUNTIME_FAILED'), error);
   }
 }
 
 if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileURLToPath(import.meta.url))) {
   const result = await runYandexEditors(process.argv.slice(2));
-  process.stdout.write(JSON.stringify(result) + '\n');
+  process.stdout.write(JSON.stringify(result.state === 'error' ? skillFailure(result) : result) + '\n');
   if (result.state === 'error') process.exitCode = 1;
 }

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -165,23 +167,23 @@ export async function runCalendar(argv, env = process.env) {
     }
     if (value.state !== 'error') return value;
     const uncertain = write && !notDispatched.has(value.reason);
-    return calendarFailure({ code: uncertain ? 'CALENDAR_ACTION_UNKNOWN' : 'CALENDAR_BROWSER_REFUSED',
+    return skillFailure(calendarFailure({ code: uncertain ? 'CALENDAR_ACTION_UNKNOWN' : 'CALENDAR_BROWSER_REFUSED',
       operation, write, host, checks, reason: value.reason, httpStatus: value.httpStatus,
       outcome: uncertain ? 'unknown' : 'not_dispatched', stage: value.diagnostic ? 'startup' : 'response',
-      category: value.httpStatus === 401 || value.httpStatus === 403 ? 'access' : 'runtime' });
+      category: value.httpStatus === 401 || value.httpStatus === 403 ? 'access' : 'runtime' }), value.diagnostic);
   } catch (error) {
     if (error instanceof WorkflowError) return calendarFailure({ code: error.code, operation, write, host, checks,
       stage: error.stage, outcome: error.outcome, reason: error.reason,
       category: error.code === 'CALENDAR_COMMAND_INVALID' ? 'validation' : 'runtime' });
     const code = error instanceof CalendarError ? error.code : 'CALENDAR_RUNTIME_FAILED';
-    return calendarFailure({ code, operation, write, host, checks,
+    return skillFailure(calendarFailure({ code, operation, write, host, checks,
       stage: dispatched ? 'request' : 'preflight', outcome: dispatched && write ? 'unknown' : 'not_dispatched',
-      category: code === 'CALENDAR_COMMAND_INVALID' ? 'validation' : code === 'CALENDAR_HOST_UPGRADE_REQUIRED' ? 'setup' : 'runtime' });
+      category: code === 'CALENDAR_COMMAND_INVALID' ? 'validation' : code === 'CALENDAR_HOST_UPGRADE_REQUIRED' ? 'setup' : 'runtime' }), error);
   }
 }
 
 if (process.argv[1] && await fs.realpath(process.argv[1]) === await fs.realpath(fileURLToPath(import.meta.url))) {
   const result = await runCalendar(process.argv.slice(2));
-  process.stdout.write(`${JSON.stringify(result)}\n`);
+  process.stdout.write(`${JSON.stringify(result.state === 'error' ? skillFailure(result) : result)}\n`);
   if (result.state === 'error') process.exitCode = 1;
 }

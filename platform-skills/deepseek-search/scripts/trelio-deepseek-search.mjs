@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -105,8 +107,8 @@ if (process.argv[1] && await fs.realpath(process.argv[1]) === await fs.realpath(
     // Unknown native failures may contain private page data. Keep a closed
     // diagnostic vocabulary and never retry an input from the CLI.
     const safe = ['MANAGED_SEARCH_INVALID_INPUT', 'MANAGED_SEARCH_HOST_REQUIRED', 'MANAGED_SEARCH_HOST_UPGRADE_REQUIRED', 'SKILL_BROWSER_TEXT_INVALID'];
-    process.stdout.write(JSON.stringify({ schemaVersion: 1, state: 'error',
-      code: safe.includes(error.message) ? error.message : 'MANAGED_SEARCH_RUNTIME_FAILED' }) + '\n');
+    process.stdout.write(JSON.stringify(skillFailure({ schemaVersion: 1, state: 'error',
+      code: safe.includes(error.message) ? error.message : 'MANAGED_SEARCH_RUNTIME_FAILED' }, error)) + '\n');
     process.exitCode = 1;
   }
 }

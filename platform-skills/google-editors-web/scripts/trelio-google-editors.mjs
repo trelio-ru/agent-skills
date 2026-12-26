@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
@@ -546,12 +548,12 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       ...(error.range ? { range: error.range } : {}), ...(error.reference ? { reference: error.reference } : {}),
       ...(error.browser ? { browser: error.browser } : {}), ...(error.copy ? { copy: error.copy } : {}),
       ...(error.batch ? { batch: error.batch } : {}) };
-    return failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight');
+    return skillFailure(failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight'), error);
   }
 }
 
 if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileURLToPath(import.meta.url))) {
   const result = await runEditors(process.argv.slice(2));
-  process.stdout.write(JSON.stringify(result) + '\n');
+  process.stdout.write(JSON.stringify(result.state === 'error' ? skillFailure(result) : result) + '\n');
   if (result.state === 'error') process.exitCode = 1;
 }

@@ -211,3 +211,21 @@ test('changed layout requires fresh coordinates on the same page', async (t) => 
   );
   assert.deepEqual(calls[2].args, { frameId: newFrame, x, y });
 });
+
+test('a failed browser start keeps the verified cause and the original dispatch boundary', async t => {
+  const { execute, personal, replies, calls } = await fixture(t);
+  for (const [causeCode, expected] of [['EACCES', 'SKILL_ACCESS_DENIED'], ['ETIMEDOUT', 'SKILL_REQUEST_TIMEOUT'],
+    [undefined, 'SKILL_BROWSER_SPAWN_FAILED']]) {
+    replies.push({ kind: 'trelio.visual-browser/v1', state: 'error', reason: 'bootstrap_failed',
+      diagnostic: { stage: 'browser_spawn', code: 'browser_spawn_failed', causeCode, message: 'PRIVATE_PAGE' } });
+    const result = await execute(['click', ...point], personal);
+    assert.equal(result.code, expected);
+    assert.equal(result.diagnostic.code, expected);
+    assert.equal(result.diagnostic.stage, 'startup');
+    assert.equal(result.diagnostic.outcome, 'unknown');
+    assert.equal(result.diagnostic.recovery.retry, 'forbidden');
+    assert.equal(result.diagnostic.checks.at(-1).result, 'failed');
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE_PAGE/u);
+  }
+  assert.equal(calls.length, 3);
+});

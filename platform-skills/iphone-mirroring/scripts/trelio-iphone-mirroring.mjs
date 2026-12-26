@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 
 import {
   constants as fsConstants,
@@ -81,11 +83,11 @@ const emitWrapperError = (error) => {
       "Не удалось запустить локальный runtime Видеоповтора iPhone.",
     );
 
-  process.stderr.write(`${JSON.stringify({
+  process.stderr.write(`${JSON.stringify(skillFailure({
     error: normalized.message,
     error_code: normalized.code,
     exit_code: normalized.exitCode,
-  })}\n`);
+  }, error))}\n`);
   return normalized.exitCode;
 };
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { parallelSessionRuntime } from './core.mjs';
 import { getInstructionGuides } from './instruction-guides.mjs';
 import { validateWaitOptions, waitForSessionChange, withSessionContinuation, finishedReceiptPhase } from './session-wait.mjs';
@@ -452,11 +454,11 @@ if (process.argv[1] && await fs.realpath(process.argv[1]).catch(() => '') === aw
   try {
     process.stdout.write(`${JSON.stringify(await run(process.argv.slice(2)))}\n`);
   } catch (error) {
-    process.stderr.write(`${JSON.stringify({
+    process.stderr.write(`${JSON.stringify(skillFailure({
       ...(error instanceof RuntimeError ? error.recovery : {}),
       error: error instanceof RuntimeError ? error.code : 'runtime_failed',
       ...serviceHttpFailure(error),
-    })}\n`);
+    }, error))}\n`);
     process.exitCode = 1;
   }
 }

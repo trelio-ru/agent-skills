@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { connect, check, Fault, record } from './mcp.mjs';
@@ -66,6 +68,7 @@ if (process.argv[1] && process.argv[1] !== '-' && realpathSync(process.argv[1]) 
   } catch (err) {
     const code = err instanceof Fault ? err.message :
       'local_runtime_failed';
-    console.log(JSON.stringify({ok:false, code}));
+    console.log(JSON.stringify(skillFailure({ok:false, code}, err)));
+    process.exitCode = 1;
   }
 }

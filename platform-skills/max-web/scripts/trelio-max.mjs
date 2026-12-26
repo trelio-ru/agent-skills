@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 
 /**
  * Local MAX web runtime for the Trelio skill catalog.
@@ -7685,7 +7687,10 @@ if (isDirectInvocation()) {
     });
   } else {
     main().catch((error) => {
-      output(runtimeErrorPayload(error));
+      const frame = runtimeErrorPayload(error);
+      // Не переносим в CLI произвольный текст сбоя библиотеки. Типизированный
+      // код транспорта читается из самого исключения без разбора сообщения.
+      output(skillFailure(frame.code ? frame : { ok: false }, error));
       process.exitCode = 2;
     });
   }

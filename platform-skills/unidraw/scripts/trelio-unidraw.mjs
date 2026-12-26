@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { constants } from 'node:fs';
 import { chmod, lstat, mkdir, mkdtemp, open, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
@@ -532,6 +534,6 @@ export async function runUniDraw(argv,env=process.env,stdin=process.stdin) {
 if (typeof process !== 'undefined' && process.argv[1] &&
     await realpath(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const result=await runUniDraw(process.argv.slice(2));
-  process.stdout.write(JSON.stringify(result)+'\n');
+  process.stdout.write(JSON.stringify(result.state === 'error' ? skillFailure(result) : result)+'\n');
   if(result.state==='error') process.exitCode=1;
 }

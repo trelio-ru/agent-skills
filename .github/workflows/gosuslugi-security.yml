@@ -68,6 +68,8 @@ jobs:
         run: node platform-skills/tools/build-runtime-package.mjs --skill-dir platform-skills/gosuslugi --check
       - name: Validate the pinned storage codec
         run: node platform-skills/gosuslugi/development/build-storage-codec.mjs --check
+      - name: Verify materialized refusals and read-only diagnostics
+        run: node platform-skills/tools/verify-skill-diagnostics.mjs gosuslugi
       - name: Test real native crypto, ACL and crash cleanup
         run: node --test --test-concurrency=1 platform-skills/gosuslugi/tests/instruction-guides.test.mjs platform-skills/gosuslugi/tests/runtime.test.mjs platform-skills/gosuslugi/tests/services.test.mjs platform-skills/gosuslugi/tests/authorization.test.mjs platform-skills/gosuslugi/tests/auth-safety.test.mjs platform-skills/gosuslugi/tests/esia-flow.test.mjs platform-skills/gosuslugi/tests/pos-submission.test.mjs
       - name: Install locked rich-text fixture

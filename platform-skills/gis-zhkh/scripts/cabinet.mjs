@@ -1,3 +1,6 @@
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { analyze } from './analysis.mjs';
 
@@ -190,10 +193,15 @@ export async function startHousingBrowser({ chromium, client, confirm, handleSit
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+// macOS может передать /var вместо /private/var в argv. Сверяем реальную
+// точку входа, чтобы отказ не превратился в пустой успешный ответ.
+if (process.argv[1] && process.argv[1] !== '-' && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
   if (process.argv.length === 3 && process.argv[2] === 'client') {
     process.stdout.write(
       JSON.stringify({ moduleUrl: import.meta.url, cabinetAction: 'cabinet-open' }) + '\n',
     );
-  } else process.exitCode = 2;
+  } else {
+    process.stderr.write(JSON.stringify(skillFailure({ code: 'SKILL_ARGUMENTS_INVALID' })) + '\n');
+    process.exitCode = 2;
+  }
 }

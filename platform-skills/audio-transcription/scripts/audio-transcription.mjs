@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -269,7 +271,7 @@ if (isDirectInvocation()) {
       await performSetup(process.argv[3], process.env.TRELIO_AUDIO_SETUP_ROOT, {model: process.argv[4]});
     } else emit(await run(process.argv.slice(2)));
   } catch (error) {
-    emit({ok: false, errorCode: /^AUDIO_[A-Z_]+$/u.test(error.message) ? error.message : 'AUDIO_OPERATION_FAILED'});
+    emit(skillFailure({ok: false, errorCode: /^AUDIO_[A-Z_]+$/u.test(error.message) ? error.message : 'AUDIO_OPERATION_FAILED'}, error));
     process.exitCode = 1;
   }
 }

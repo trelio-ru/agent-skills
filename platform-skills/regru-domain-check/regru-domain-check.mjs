@@ -1,3 +1,6 @@
+import { prepareDiagnostics } from '../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
+import { realpathSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { domainToASCII, domainToUnicode, pathToFileURL } from 'node:url';
 
@@ -255,13 +258,15 @@ export async function run(argv, env = process.env, stdin = process.stdin) {
   return result;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// macOS может передать /var вместо /private/var в argv. Сверяем реальную
+// точку входа, чтобы отказ не превратился в пустой успешный ответ.
+if (process.argv[1] && process.argv[1] !== '-' && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
     process.stdout.write(`${JSON.stringify(await run(process.argv.slice(2)))}\n`);
   } catch (failure) {
     const operation = commands.includes(process.argv[2]) ? process.argv[2] : 'check';
     const code = Object.hasOwn(diagnosticPolicy, failure?.code) ? failure.code : 'BROWSER_UNAVAILABLE';
-    process.stdout.write(`${JSON.stringify({schemaVersion: 1, state: 'error', diagnostic: diagnostic(code, operation, process.env, failure.evidence)})}\n`);
+    process.stdout.write(`${JSON.stringify(skillFailure({schemaVersion: 1, state: 'error', diagnostic: diagnostic(code, operation, process.env, failure.evidence)}, failure))}\n`);
     process.exitCode = 1;
   }
 }

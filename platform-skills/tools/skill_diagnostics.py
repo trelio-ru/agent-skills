@@ -1,0 +1,127 @@
+# Этот модуль не импортирует провайдера. Он используется и в исходном CLI,
+# и при сборке подписанного пакета. Установленный пакет не читает дерево Git.
+def prepare_diagnostics(entrypoint, module, config=None, *, probe=False):
+    import argparse
+    import json
+    import os
+    import re
+    import sys
+    from pathlib import Path
+
+    installed = config is not None
+    if config is None:
+        root = Path(entrypoint).resolve().parents[1]
+        release = json.loads((root / "release.json").read_text(encoding="utf-8"))
+        table = json.loads((root.parent / "tools" / "diagnostic-codes.json").read_text(encoding="utf-8"))
+        config = {"skill": release["runtime"]["version"], "codes": table[root.name]}
+    host = "" if probe else os.environ.get("TRELIO_HOST_RUNTIME_VERSION", "")
+    versions = {"skill": config["skill"], "host": host if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", host) else None,
+                "platform": sys.platform if not probe and sys.platform in ("win32", "darwin", "linux") else "unknown"}
+    contract = "trelio.skill-diagnostic/v1"
+
+    def failure(frame, cause=None):
+        # Протокольный код берём только из закрытого списка. Строки
+        # исключений, argv, адреса и содержимое сообщений не являются кодами.
+        nested = frame.get("error")
+        nested = nested if isinstance(nested, dict) else {}
+        details = frame.get("details") or nested.get("details") or {}
+        observed = details.get("diagnostic") or {}
+        raw = frame.get("code") or nested.get("code")
+        token = raw.upper() if isinstance(raw, str) and re.fullmatch(r"[a-z0-9_]+|[A-Z0-9_]+", raw) else ""
+        code = token if token in config["codes"] else None
+        status = details.get("httpStatus", getattr(cause, "status", None))
+        evidence = {"httpStatus": status} if type(status) is int and 400 <= status <= 599 else {}
+        reason = observed.get("category")
+        if frame.get("reason") == "invalid_input":
+            code = "SKILL_ARGUMENTS_INVALID"
+        elif reason == "session_expired":
+            code = "SKILL_SESSION_EXPIRED"
+        elif reason == "session_revoked" and "TELEGRAM_SESSION_REVOKED" in config["codes"]:
+            code = "TELEGRAM_SESSION_REVOKED"
+        elif reason == "local_session_busy" and "TELEGRAM_LOCAL_SESSION_BUSY" in config["codes"]:
+            code = "TELEGRAM_LOCAL_SESSION_BUSY"
+        elif not code and evidence:
+            code = ("SKILL_HTTP_401" if status == 401 else "SKILL_HTTP_403" if status == 403
+                    else "SKILL_HTTP_5XX" if status >= 500 else "SKILL_HTTP_4XX")
+        elif not code and frame.get("reason") == "invalid_response":
+            code = "SKILL_RESULT_MALFORMED"
+        elif not code and frame.get("reason") == "process_start_failed":
+            code = "SKILL_PROCESS_START_FAILED"
+        elif not code and (isinstance(cause, TimeoutError) or reason == "timeout"):
+            code = "SKILL_REQUEST_TIMEOUT"
+            evidence["timedOut"] = True
+        elif not code and (isinstance(cause, ConnectionResetError) or reason == "connection_reset"):
+            code = "SKILL_MUTATION_REPLY_LOST" if frame.get("writeAttempted") is True else "SKILL_CONNECTION_RESET"
+        elif not code and (isinstance(cause, ConnectionRefusedError) or reason == "connection_refused"):
+            code = "SKILL_CONNECTION_REFUSED"
+        elif not code:
+            for kind, label in ((ModuleNotFoundError, "SKILL_DEPENDENCY_MISSING"),
+                                (PermissionError, "SKILL_ACCESS_DENIED"), (FileNotFoundError, "SKILL_FILE_NOT_FOUND")):
+                if isinstance(cause, kind):
+                    code = label
+                    break
+        if not code:
+            return frame
+        invalid = code == "SKILL_ARGUMENTS_INVALID"
+        startup = code in ("SKILL_PROCESS_START_FAILED", "SKILL_DEPENDENCY_MISSING")
+        access = code in ("SKILL_ACCESS_DENIED", "SKILL_SESSION_EXPIRED", "TELEGRAM_SESSION_REVOKED")
+        response = "httpStatus" in evidence or code == "SKILL_RESULT_MALFORMED"
+        stage = ("preflight" if invalid or code == "TELEGRAM_LOCAL_SESSION_BUSY" else "startup" if startup
+                 else "response" if response else "authentication" if code == "SKILL_SESSION_EXPIRED" else "request")
+        diagnostic = {
+            "contract": contract, "code": code, "category": "validation" if invalid else "access" if access else "provider" if response else "runtime",
+            "operationKind": "read" if invalid or startup else "write", "operation": "skill_run", "stage": stage,
+            "outcome": "not_dispatched" if stage in ("preflight", "startup") else "unknown",
+            "checks": [{"check": "SKILL_EXECUTION", "result": "failed", "code": code}],
+            "evidence": evidence, "versions": versions,
+            "recovery": {"action": "none" if invalid else "report" if startup else "read_status",
+                         "retry": "forbidden", "diagnosticComplete": True},
+        }
+        # Сохраняем старый регистр только для того же точного кода.
+        public_code = frame["code"] if frame.get("code") == code.lower() else code
+        return {**frame, "ok": False, "code": public_code, "diagnostic": diagnostic}
+
+    class SkillArgumentParser(argparse.ArgumentParser):
+        def error(self, message):
+            # Штатный argparse печатает неизвестный аргумент вместе со справкой
+            # до входа в обработчик. Возвращаем один JSON и прежний статус 2.
+            print(json.dumps(failure({"reason": "invalid_input"})), file=sys.stderr)
+            raise SystemExit(2)
+
+    if probe or (module == "__main__" and sys.argv[1:] == ["diagnose"]):
+        # Диагностические сценарии подаются напрямую в рабочий сериализатор
+        # до импорта бизнес-модулей, доступа к профилю и разбора секретов.
+        samples = {
+            "missing_dependency": ({}, ModuleNotFoundError()),
+            "access_denied": ({}, PermissionError()),
+            "expired_session": ({"details": {"diagnostic": {"category": "session_expired"}}},),
+            "provider_5xx": ({"details": {"httpStatus": 503}},),
+            "timeout": ({}, TimeoutError()),
+            "malformed_result": ({"reason": "invalid_response"},),
+            "process_failure": ({"reason": "process_start_failed"},),
+            "ambiguous_mutation": ({"writeAttempted": True}, ConnectionResetError()),
+        }
+        tests = {name: failure(*args)["diagnostic"] for name, args in samples.items()}
+        proof = {"contract": contract, "mode": "diagnose", "readOnly": True,
+                 "bounded": True, "redaction": True, "tests": tests}
+        if probe:
+            print(json.dumps(proof, separators=(",", ":")))
+            raise SystemExit(0)
+        if installed:
+            # Версии хоста и ОС появляются только в настоящем запуске.
+            # Сравниваем повторно полученную матрицу с подписанными байтами.
+            for test in tests.values():
+                test["versions"] = {"skill": config["skill"], "host": None, "platform": "unknown"}
+            try:
+                expected = Path(entrypoint).resolve().parent / config["evidencePath"]
+                verified = json.loads(expected.read_text(encoding="utf-8")) == proof
+            except (ValueError, OSError):
+                verified = False
+            if not verified:
+                print(json.dumps(failure({"reason": "invalid_response"})))
+                raise SystemExit(2)
+        print(json.dumps({"ok": True, "contract": contract, "operation": "diagnose", "versions": versions,
+                          "checks": [{"check": "DIAGNOSTIC_SERIALIZER", "result": "passed"},
+                                     {"check": "PROVIDER", "result": "not_checked"}]}))
+        raise SystemExit(0)
+    return failure, SkillArgumentParser

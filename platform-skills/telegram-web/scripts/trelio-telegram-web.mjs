@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 
 /**
  * Local Telegram Web runtime for the Trelio skill catalog.
@@ -4543,7 +4545,10 @@ const isDirectInvocation = () => {
 };
 if (isDirectInvocation()) {
   (process.argv[2] === "__assist-worker" ? runAssistWorker() : main()).catch((error) => {
-    output(runtimeErrorPayload(error));
+    const frame = runtimeErrorPayload(error);
+    // Не переносим в CLI произвольный текст сбоя библиотеки. Типизированный
+    // код транспорта читается из самого исключения без разбора сообщения.
+    output(skillFailure(frame.code ? frame : { ok: false }, error));
     process.exitCode = 2;
   });
 }

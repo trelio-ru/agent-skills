@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -245,7 +247,7 @@ export async function executeProvider(argv, env = process.env, stdin = process.s
   const operation = Object.hasOwn(commands, argv[0]) ? argv[0] : 'unknown';
   const write = writes.has(operation);
   const progress = { dispatched: false };
-  let code, reason, timedOut, httpStatus;
+  let code, reason, timedOut, httpStatus, cause;
   try {
     const result = await runProvider(argv, env, stdin, progress);
     if (!progress.dispatched) return result;
@@ -258,6 +260,7 @@ export async function executeProvider(argv, env = process.env, stdin = process.s
       return result;
     if (result?.kind === 'trelio.visual-browser/v1' && result.state === 'error') {
       code = 'MAP_2GIS_BROWSER_ERROR';
+      cause = result.diagnostic;
       if (reasons.has(result.reason)) reason = result.reason;
       const status = result.httpStatus ?? result.documentDiagnostic?.httpStatus;
       if (Number.isInteger(status) && status >= 400 && status <= 599) httpStatus = status;
@@ -265,6 +268,7 @@ export async function executeProvider(argv, env = process.env, stdin = process.s
     } else code = 'MAP_2GIS_RESULT_INVALID';
   } catch (error) {
     code = error instanceof ProviderError ? error.message : 'MAP_2GIS_RUNTIME_FAILED';
+    cause = error;
     if (error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError') timedOut = true;
   }
   const setup = [
@@ -279,7 +283,7 @@ export async function executeProvider(argv, env = process.env, stdin = process.s
   const refused = !progress.dispatched || reason === 'invalid_input' || reason === 'stale_frame';
   const outcome = refused ? 'not_dispatched' : write ? 'unknown' : 'confirmed_failed';
   const host = env.TRELIO_HOST_RUNTIME_VERSION;
-  return {
+  return skillFailure({
     schemaVersion: 1,
     state: 'error',
     code,
@@ -320,7 +324,7 @@ export async function executeProvider(argv, env = process.env, stdin = process.s
         diagnosticComplete: invalidInput,
       },
     },
-  };
+  }, cause);
 }
 
 // A tool importing the module from stdin has "-" instead of a script path.

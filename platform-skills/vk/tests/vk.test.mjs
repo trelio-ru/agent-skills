@@ -104,7 +104,7 @@ test('packaged first-install CLI preserves existing sessions and delivers comple
     assert.equal(bytes.toString('utf8').replace(/\r\n/g, '\n'),
       (await fs.readFile(path.join(source, 'references', name), 'utf8')).replace(/\r\n/g, '\n'));
   }
-  assert.deepEqual((await fs.readdir(temporary)).sort(), ['existing-session-marker', 'references', 'trelio-vk.mjs']);
+  assert.deepEqual((await fs.readdir(temporary)).sort(), ['existing-session-marker', 'references', 'trelio-diagnostics.json', 'trelio-vk.mjs']);
   const instructions = (await fs.readFile(path.join(source, 'SKILL.md'), 'utf8')).trim();
   assert.ok(Buffer.byteLength(instructions) <= 16384);
   const data = { instructions, runtime: built.manifest, context: 'x'.repeat(4096) };

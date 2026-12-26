@@ -57,14 +57,14 @@ m.build_client = forbidden
             self.assertEqual(first.returncode, 2)
             self.assertEqual(first.stdout, '')
             payload = json.loads(first.stderr)
-            self.assertEqual(payload.get('code'), 'TELEGRAM_REQUEST_FAILED')
+            self.assertEqual(payload.get('code'), 'TELEGRAM_LOCAL_SESSION_BUSY')
             self.assertEqual(payload['details']['diagnostic'], {
                 'category': 'local_session_busy', 'stage': 'session_lock',
                 'nextStep': 'wait_for_session_owner', 'automaticRetry': False})
             self.assertNotIn(str(self.root), first.stderr)
             self.assertNotIn('SYNTHETIC_PRIVATE', first.stderr)
             # A rejected contender must not release the other process's lock.
-            self.assertEqual(json.loads(contend().stderr).get('code'), 'TELEGRAM_REQUEST_FAILED')
+            self.assertEqual(json.loads(contend().stderr).get('code'), 'TELEGRAM_LOCAL_SESSION_BUSY')
         finally:
             owner.communicate('\n', timeout=15)
         self.assertEqual(owner.returncode, 0)

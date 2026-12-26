@@ -101,7 +101,8 @@ test('lost writes, post-click auth/navigation failures and malformed replies nev
     const result = await runCalendar(argv, { ...fixture.env, RESULT: JSON.stringify({ kind: 'trelio.visual-browser/v1',
       state: 'error', reason, httpStatus: reason === 'http_document_failure' ? 503 : undefined,
       message: 'PRIVATE_PAGE_CONTENT' }) });
-    assert.equal(result.code, 'CALENDAR_ACTION_UNKNOWN');
+    assert.equal(result.code, reason === 'lease_expired' ? 'SKILL_SESSION_EXPIRED'
+      : reason === 'http_document_failure' ? 'SKILL_HTTP_5XX' : 'CALENDAR_ACTION_UNKNOWN');
     assert.equal(result.diagnostic.operationKind, 'write');
     assert.equal(result.diagnostic.outcome, 'unknown');
     assert.equal(result.diagnostic.recovery.retry, 'forbidden');
@@ -128,7 +129,7 @@ test('read diagnostics distinguish access and provider failures without leaking 
       kind: 'trelio.browser-text/v1', state: 'error', reason: 'http_document_failure', httpStatus,
       url: 'https://private.invalid/PRIVATE_CANARY', text: 'PRIVATE_PROVIDER_BODY',
     }) });
-    assert.equal(result.diagnostic.category, [401, 403].includes(httpStatus) ? 'access' : 'runtime');
+    assert.equal(result.diagnostic.category, [401, 403].includes(httpStatus) ? 'access' : 'provider');
     assert.equal(result.diagnostic.outcome, 'not_dispatched');
     assert.deepEqual(result.diagnostic.evidence, { httpStatus });
     assert.equal(result.diagnostic.recovery.retry, 'forbidden');
@@ -142,8 +143,8 @@ test('read diagnostics distinguish access and provider failures without leaking 
   assert.ok(!JSON.stringify(unknownReason).includes('PRIVATE_'));
   const missing = await runCalendar(['status'], { TRELIO_SKILL_ID: 'google-calendar-web',
     TRELIO_VISUAL_SESSION_MODULE_URL: pathToFileURL(path.join(os.tmpdir(), randomUUID(), 'missing.mjs')).href });
-  assert.equal(missing.code, 'CALENDAR_RUNTIME_FAILED');
-  assert.equal(missing.diagnostic.stage, 'preflight');
+  assert.equal(missing.code, 'SKILL_DEPENDENCY_MISSING');
+  assert.equal(missing.diagnostic.stage, 'startup');
   assert.equal(missing.diagnostic.outcome, 'not_dispatched');
 });
 
@@ -210,7 +211,7 @@ test('the deterministic materialized package starts without browser access and k
   assert.equal(JSON.parse(failed.stdout).code, 'CALENDAR_COMMAND_INVALID');
   assert.equal(failed.stderr, '');
   assert.ok(!failed.stdout.includes('PRIVATE_CANARY'));
-  assert.deepEqual((await fs.readdir(directory)).sort(), ['calendar-workflows.mjs', 'instruction-guides',
+  assert.deepEqual((await fs.readdir(directory)).sort(), ['calendar-workflows.mjs', 'instruction-guides', 'trelio-diagnostics.json',
     'trelio-google-calendar.mjs',
     'trelio-instruction-guides.json','trelio-secret-setup.json']);
 });

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -164,8 +166,8 @@ if (process.argv[1] && await fs.realpath(process.argv[1]) === await fs.realpath(
     // Host/native errors can contain private URLs, input or filesystem paths.
     // Only static provider codes cross stdout; never print the raw exception.
     const safeCodes = ['VK_COMMAND_INVALID', 'VK_HOST_REQUIRED', 'VK_HOST_UPGRADE_REQUIRED'];
-    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, state: 'error',
-      code: safeCodes.includes(error?.message) ? error.message : 'VK_RUNTIME_FAILED' })}\n`);
+    process.stdout.write(`${JSON.stringify(skillFailure({ schemaVersion: 1, state: 'error',
+      code: safeCodes.includes(error?.message) ? error.message : 'VK_RUNTIME_FAILED' }, error))}\n`);
     process.exitCode = 1;
   }
 }

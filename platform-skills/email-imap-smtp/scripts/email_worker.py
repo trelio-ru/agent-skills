@@ -95,7 +95,7 @@ def main():
         payload = {"ok": True, **result}
         code = 0
     except (runtime.MailboxError, OSError, UnicodeError, ValueError, runtime.imaplib.IMAP4.error) as error:
-        payload = runtime.error_payload(error)
+        payload = runtime.skill_failure(runtime.error_payload(error), error)
     except Exception:
         # Unexpected native/worker exceptions never expose raw private state.
         payload = {"ok": False, "error": "native_email_worker_failed"}

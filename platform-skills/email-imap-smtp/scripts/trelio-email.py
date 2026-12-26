@@ -8,6 +8,12 @@ SMTP or the independent exact-UID Seen mutation. Credentials stay outside Git.
 
 from __future__ import annotations
 
+from pathlib import Path as _DiagnosticPath
+from runpy import run_path as _load_diagnostics
+skill_failure, SkillArgumentParser = _load_diagnostics(
+    str(_DiagnosticPath(__file__).resolve().parents[2] / "tools" / "skill_diagnostics.py")
+)["prepare_diagnostics"](__file__, __name__)
+
 import argparse
 import base64
 import contextlib
@@ -4082,7 +4088,7 @@ def command_signature(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Fippo IMAP/SMTP mailbox CLI")
+    parser = SkillArgumentParser(description="Fippo IMAP/SMTP mailbox CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
     auth_parser = subparsers.add_parser("authentication-browser", help="Privately deliver one email code to an existing protected browser attempt")
     add_mailbox_arguments(auth_parser)
@@ -4475,7 +4481,7 @@ def main(*, _owned: bool = False) -> int:
                 raise MailboxError(str(error)) from None
         result = args.handler(args)
     except (MailboxError, OSError, UnicodeError, ValueError, imaplib.IMAP4.error) as error:
-        print(json.dumps(error_payload(error), ensure_ascii=False), file=sys.stderr)
+        print(json.dumps(skill_failure(error_payload(error), error), ensure_ascii=False), file=sys.stderr)
         return 2
     # The host recognizes and validates the exact browser DTO. Preserve its
     # closed shape instead of adding the ordinary CLI success flag.

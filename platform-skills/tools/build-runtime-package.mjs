@@ -6,6 +6,7 @@
  * provider release must not depend on, mutate or rebuild the generic host.
  */
 
+import { attachDiagnostics } from './build-skill-diagnostics.mjs';
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -624,6 +625,7 @@ export const buildRuntimePackage = (
 
   // Property order and compact JSON are fixed so identical source produces
   // identical package bytes and therefore the same package SHA-256 everywhere.
+  attachDiagnostics(definition, files, seenPackagePaths);
   const runtimePackage = {
     format: templateReleaseInputs ? PACKAGE_TEMPLATE_FORMAT : PACKAGE_FORMAT,
     skill: {

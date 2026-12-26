@@ -83,3 +83,7 @@ JSON и разметку по говорящим. Если пользовате�
 с единицы. Только после согласия передай те же поля и `fingerprint` в
 `submit_catalogue`. Сообщи, что заявка передана на модерацию. Проверь
 её состояние через `list_catalogue`.
+
+```trelio-diagnostics
+{"contract":"trelio.skill-diagnostic/v1","mode":"remote_mcp","readOnly":true,"host":["Сверь вход в кабинет."],"provider":["Прочитай статус записи. Отметь неизвестную причину. Не повторяй импорт."]}
+```

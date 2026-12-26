@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -156,7 +158,7 @@ if (process.argv[1] && await fs.realpath(process.argv[1]) === await fs.realpath(
   catch (error) {
     // Runtime/browser errors may contain URLs, input text or local storage.
     // Never echo a native message/stack or fall back to another implementation.
-    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, state: 'error', code: ['AVITO_COMMAND_INVALID', 'AVITO_HOST_REQUIRED', 'AVITO_HOST_UPGRADE_REQUIRED', 'AVITO_LISTING_UNVERIFIED', 'AVITO_LISTING_PREPARING'].includes(error.message) ? error.message : 'AVITO_RUNTIME_FAILED' })}\n`);
+    process.stdout.write(`${JSON.stringify(skillFailure({ schemaVersion: 1, state: 'error', code: ['AVITO_COMMAND_INVALID', 'AVITO_HOST_REQUIRED', 'AVITO_HOST_UPGRADE_REQUIRED', 'AVITO_LISTING_UNVERIFIED', 'AVITO_LISTING_PREPARING'].includes(error.message) ? error.message : 'AVITO_RUNTIME_FAILED' }, error))}\n`);
     process.exitCode = 1;
   }
 }

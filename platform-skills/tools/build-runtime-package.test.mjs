@@ -21,7 +21,7 @@ const writeFixture = (root, overrides = {}) => {
   fs.mkdirSync(path.join(skillDirectory, "scripts"), { recursive: true });
   fs.writeFileSync(
     path.join(skillDirectory, "scripts", "runtime.mjs"),
-    "#!/usr/bin/env node\nconsole.log('ok');\n",
+    "#!/usr/bin/env node\nimport { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';\nconst skillFailure = prepareDiagnostics(import.meta.url);\nconsole.log(JSON.stringify(skillFailure({ reason: 'invalid_input' })));\n",
   );
   fs.writeFileSync(
     path.join(skillDirectory, "release.json"),
@@ -68,7 +68,7 @@ test("runtime package build is deterministic and content-addressed", () => {
     assert.equal(parsed.files[0].path, "runtime.mjs");
     assert.match(parsed.files[0].sha256, /^[0-9a-f]{64}$/u);
     assert.equal(first.manifest.files[0].contentBase64, undefined);
-    assert.equal(first.manifest.files[0].sizeBytes, 39);
+    assert.equal(first.manifest.files[0].sizeBytes, Buffer.from(parsed.files[0].contentBase64, "base64").length);
   } finally {
     fs.rmSync(temporaryRoot, { recursive: true, force: true });
   }
