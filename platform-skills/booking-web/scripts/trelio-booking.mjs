@@ -5,7 +5,7 @@ import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'booking-web';
-const RUNTIME_VERSION = '1.0.0';
+const RUNTIME_VERSION = '1.1.0';
 // Native select-option is used for visible form lists, e.g. the age of a child.
 // Older hosts can display those controls but cannot verify the selected label.
 const MINIMUM_HOST_VERSION = '3.40.13';

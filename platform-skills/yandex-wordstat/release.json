@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "yandex-wordstat",
-    "version": "1.0.1",
-    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
+    "version": "1.1.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Read Yandex Wordstat keyword frequencies, related searches, trends, and regional statistics, and download CSV reports."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.1",
+    "version": "1.1.0",
     "minimumHostVersion": "3.36.7",
     "entrypoint": { "path": "trelio-yandex-wordstat.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "russian-post-registered-mail",
-    "version": "1.1.1",
-    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
+    "version": "1.2.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Send and track Russian Post electronic registered letters with delivery evidence and delegated ESIA sign-in."
   },
   "connection": null,
   "runtime": {
-    "version": "1.1.1",
+    "version": "1.2.0",
     "minimumHostVersion": "3.36.13",
     "entrypoint": { "path": "scripts/post-cabinet.mjs", "interpreter": "node" },
     "capabilities": ["browser"],

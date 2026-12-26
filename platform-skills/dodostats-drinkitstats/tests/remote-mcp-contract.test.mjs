@@ -17,10 +17,11 @@ test("marketplace manifest keeps one public combined skill", async () => {
     catalogSlug: "dodostats-drinkitstats",
     catalogVisibility: "platform",
     marketplaceCategory: "business",
-    version: "1.1.0",
+    version: "1.1.2",
     title: "DodoStats / DrinkitStats",
     description:
       "Read-only анализ выручки Dodo и Drinkit по сохранённым снимкам: доступность данных, поиск точек, сводки, динамика, рейтинги и сравнение локаций.",
+    routingSummary: "Compare saved Dodo and Drinkit revenue snapshots, trends and rankings.",
     searchTerms: [
       "DodoStats",
       "DrinkitStats",
@@ -34,7 +35,7 @@ test("marketplace manifest keeps one public combined skill", async () => {
       "рейтинг кофеен",
     ],
     summary:
-      "Разрешить навыку автоматически использовать все актуальные строго read-only методы DodoStats и DrinkitStats.",
+      "Инструкция помогает отдельно проверить подключение Fippo и доступность сервиса в режиме чтения.",
   });
 });
 

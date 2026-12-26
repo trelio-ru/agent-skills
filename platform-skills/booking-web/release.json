@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "booking-web",
-    "version": "1.0.0",
-    "summary": "Поиск жилья, сравнение тарифов и работа с бронированиями в браузере.",
+    "version": "1.1.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Search Booking.com for stays, compare rates and cancellation terms, and access bookings and property messages in the managed browser."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.1.0",
     "minimumHostVersion": "3.40.13",
     "entrypoint": { "path": "trelio-booking.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

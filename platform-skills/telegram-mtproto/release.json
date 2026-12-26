@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.22.2",
-    "summary": "Локальная страница подключения Telegram теперь использует имя Fippo в заголовке ответа. Сохранённый вход остаётся действительным.",
+    "version": "2.23.0",
+    "summary": "Навык показывает, когда сеанс Telegram занят или отозван, требуется повторный вход или истекло время ожидания ответа. Проверка диагностики работает без обращения к переписке.",
     "routingSummary": "Primary Telegram transport. Read, search, send, and manage Telegram messages, files, and chats, create and configure broadcast channels.",
     "catalogRouting": {
       "integrationRouting": {
@@ -36,7 +36,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.23.2",
+    "version": "2.24.0",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",

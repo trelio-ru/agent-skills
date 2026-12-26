@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "2gis",
-    "version": "1.0.2",
-    "summary": "Сокращены инструкция по работе в браузере и пример локального расчёта. Формат данных сохранён.",
+    "version": "1.1.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Find 2GIS branches, check opening hours and plan multi-stop routes against arrival deadlines."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.2",
+    "version": "1.1.0",
     "minimumHostVersion": "3.40.13",
     "entrypoint": {
       "path": "trelio-2gis.mjs",

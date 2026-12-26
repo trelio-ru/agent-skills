@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMoveLabels, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseDriveFetch, parseWorkflow, pickerFieldLabels, setupDriveAccount, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
-export const SKILL_VERSION = '2.1.3';
+export const SKILL_VERSION = '2.2.0';
 // This is the first published host with the generic document-reference v2
 // contract. The skill declares the selector syntax for each Google editor.
 export const MINIMUM_HOST_VERSION = '3.40.34';

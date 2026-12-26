@@ -106,7 +106,7 @@ test('package, discovery, catalog and local observations', async (t) => {
   }
   assert.deepEqual(await execute(['analyze', '--input-stdin'], guest, sample), analyze(sample));
   assert.deepEqual(buildRuntimePackage(root).packageBytes, built.packageBytes);
-  assert.deepEqual(pkg.skill, { id: 'kinopoisk', runtimeVersion: '1.0.2' });
+  assert.deepEqual(pkg.skill, { id: 'kinopoisk', runtimeVersion: '1.1.0' });
   const metadata = readAgentSkillSourceMetadata(
     await readFile(path.join(root, 'SKILL.md'), 'utf8'),
     pkg.skill.id,

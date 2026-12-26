@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "yandex-go",
-    "version": "1.0.2",
-    "summary": "Сокращены инструкция по работе в браузере и пример локального расчёта. Формат данных сохранён.",
+    "version": "1.1.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Reconcile Yandex Go trip history and receipts for business travel, including refunds and missing evidence."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.0.2",
+    "version": "1.1.0",
     "minimumHostVersion": "3.40.13",
     "entrypoint": {
       "path": "trelio-yandex-go.mjs",

@@ -69,7 +69,7 @@ async function fixture(t, { without = '' } = {}) {
 test('cold discovery, catalog and signed input declarations match the materialized CLI', async t => {
   const { built, pkg, cli, dir, calls } = await fixture(t);
   assert.deepEqual(buildRuntimePackage(root).packageBytes, built.packageBytes);
-  assert.deepEqual(pkg.skill, { id: 'booking-web', runtimeVersion: '1.0.0' });
+  assert.deepEqual(pkg.skill, { id: 'booking-web', runtimeVersion: '1.1.0' });
   assert.equal(pkg.browserSession.sessionClass, 'protected-snapshot');
   assert.equal(pkg.browserSession.manualAssist, true);
   const metadata = readAgentSkillSourceMetadata(await readFile(path.join(root, 'SKILL.md'), 'utf8'), pkg.skill.id);

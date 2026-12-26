@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "unidraw",
-    "version": "1.0.4",
-    "summary": "Подготовленные схемы и списки правок передаются напрямую. Отдельный JSON-файл для вызова больше не нужен.",
+    "version": "1.1.0",
+    "summary": "Схемы и правки передаются напрямую без промежуточного JSON-файла. Навык сообщает причину отказа при запуске и корректно возвращает результат из временной папки Windows.",
     "routingSummary": "Create, inspect, and edit native Unidraw boards and diagrams with a managed browser."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "0.2.4",
+    "version": "1.2.5",
     "minimumHostVersion": "3.36.9",
     "entrypoint": { "path": "trelio-unidraw.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

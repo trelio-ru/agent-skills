@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.3.6",
-    "summary": "Для привязанного устройства и локальной программы на Mac используется имя Fippo. Повторно сканировать QR-код не требуется.",
+    "version": "2.4.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Read WhatsApp without clearing unread counts, explicitly mark one chat as read, and manage messages, media and groups."
   },
   "connection": {
@@ -18,7 +18,7 @@
     ]
   },
   "runtime": {
-    "version": "2.3.6",
+    "version": "2.4.0",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",

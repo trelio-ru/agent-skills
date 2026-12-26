@@ -19,6 +19,17 @@ def prepare_diagnostics(entrypoint, module, config=None, *, probe=False):
                 "platform": sys.platform if not probe and sys.platform in ("win32", "darwin", "linux") else "unknown"}
     contract = "trelio.skill-diagnostic/v1"
 
+    # В monitor/read-reference верхний код может обозначать только
+    # операцию. Уточнять его разрешено по закрытой категории SDK и при
+    # наличии целевого кода в словаре именно этого адаптера.
+    telegram_categories = {
+        "session_revoked": "TELEGRAM_SESSION_REVOKED",
+        "rate_limit": "TELEGRAM_RATE_LIMITED", "slowmode": "TELEGRAM_RATE_LIMITED",
+        "chat_unavailable": "TELEGRAM_ACCESS_DENIED",
+        "admin_required": "TELEGRAM_PERMISSION_REQUIRED", "write_forbidden": "TELEGRAM_PERMISSION_REQUIRED",
+        "text_forbidden": "TELEGRAM_PERMISSION_REQUIRED", "media_forbidden": "TELEGRAM_PERMISSION_REQUIRED",
+    }
+
     def failure(frame, cause=None):
         # Протокольный код берём только из закрытого списка. Строки
         # исключений, argv, адреса и содержимое сообщений не являются кодами.
@@ -34,12 +45,17 @@ def prepare_diagnostics(entrypoint, module, config=None, *, probe=False):
         reason = observed.get("category")
         if not code and frame.get("reason") == "invalid_input":
             code = "SKILL_ARGUMENTS_INVALID"
-        elif reason == "session_expired":
+        elif not code and frame.get("reason") == "invalid_host_context":
+            code = "SKILL_HOST_CONTEXT_INVALID"
+        elif not code and reason == "session_expired":
             code = "SKILL_SESSION_EXPIRED"
-        elif reason == "session_revoked" and "TELEGRAM_SESSION_REVOKED" in config["codes"]:
-            code = "TELEGRAM_SESSION_REVOKED"
-        elif reason == "local_session_busy" and "TELEGRAM_LOCAL_SESSION_BUSY" in config["codes"]:
+        elif not code and reason == "authorization_required":
+            code = "SKILL_AUTHENTICATION_REQUIRED"
+        elif not code and reason == "local_session_busy" and observed.get("stage") == "session_lock" and (
+                "TELEGRAM_LOCAL_SESSION_BUSY" in config["codes"]):
             code = "TELEGRAM_LOCAL_SESSION_BUSY"
+        elif not code and isinstance(reason, str) and telegram_categories.get(reason) in config["codes"]:
+            code = telegram_categories[reason]
         elif not code and evidence:
             code = ("SKILL_HTTP_401" if status == 401 else "SKILL_HTTP_403" if status == 403
                     else "SKILL_HTTP_5XX" if status >= 500 else "SKILL_HTTP_4XX")
@@ -62,12 +78,13 @@ def prepare_diagnostics(entrypoint, module, config=None, *, probe=False):
                     break
         if not code:
             return frame
-        invalid = code == "SKILL_ARGUMENTS_INVALID" or frame.get("reason") == "invalid_input"
+        invalid = code in ("SKILL_ARGUMENTS_INVALID", "SKILL_HOST_CONTEXT_INVALID") or frame.get("reason") == "invalid_input"
         startup = code in ("SKILL_PROCESS_START_FAILED", "SKILL_DEPENDENCY_MISSING")
-        access = code in ("SKILL_ACCESS_DENIED", "SKILL_SESSION_EXPIRED", "TELEGRAM_SESSION_REVOKED")
+        authentication = code in ("SKILL_AUTHENTICATION_REQUIRED", "SKILL_SESSION_EXPIRED", "TELEGRAM_SESSION_REVOKED")
+        access = authentication or code in ("SKILL_ACCESS_DENIED", "TELEGRAM_ACCESS_DENIED", "TELEGRAM_PERMISSION_REQUIRED")
         response = "httpStatus" in evidence or code == "SKILL_RESULT_MALFORMED"
         stage = ("preflight" if invalid or code == "TELEGRAM_LOCAL_SESSION_BUSY" else "startup" if startup
-                 else "response" if response else "authentication" if code == "SKILL_SESSION_EXPIRED" else "request")
+                 else "response" if response else "authentication" if authentication else "request")
         diagnostic = {
             "contract": contract, "code": code, "category": "validation" if invalid else "access" if access else "provider" if response else "runtime",
             "operationKind": "read" if invalid or startup else "write", "operation": "skill_run", "stage": stage,

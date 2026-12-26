@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'instagram-web';
-const RUNTIME_VERSION = '1.1.1';
+const RUNTIME_VERSION = '1.2.0';
 const MINIMUM_HOST_VERSION = '3.35.11';
 const ORIGIN = 'https://www.instagram.com';
 // Start at the public homepage so Instagram presents its normal sign-in entry

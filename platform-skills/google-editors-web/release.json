@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-editors-web",
-    "version": "2.1.3",
-    "summary": "Убраны устаревшие правила фонового запуска. Работа с документами и таблицами Google через MCP сохранена.",
+    "version": "2.2.0",
+    "summary": "При работе с документами навык различает блокировку перехода, устаревший экран и отказ в доступе при запуске браузера. Повторная запись без проверки результата запрещена.",
     "routingSummary": "Search Google Drive, manage file access and Trash, import Office files, and read, edit and export Google Docs, Sheets and Slides."
   },
   "connection": {
@@ -17,7 +17,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.1.3",
+    "version": "2.2.0",
     "minimumHostVersion": "3.40.34",
     "entrypoint": { "path": "trelio-google-editors.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

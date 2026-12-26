@@ -39,7 +39,7 @@ function diagnostic(code, operation, env, evidence = {}) {
     operation, stage, outcome, checks: [],
     evidence: Number.isInteger(evidence?.httpStatus) && evidence.httpStatus >= 400 && evidence.httpStatus <= 599
       ? {httpStatus: evidence.httpStatus} : {},
-    versions: {skill: '1.0.1', host: /^\d+\.\d+\.\d+$/u.test(host || '') ? host : null,
+    versions: {skill: '1.1.0', host: /^\d+\.\d+\.\d+$/u.test(host || '') ? host : null,
       platform: ['darwin', 'linux', 'win32'].includes(process.platform) ? process.platform : 'unknown'},
     recovery: {action, retry, diagnosticComplete: code !== 'RESULT_UNCONFIRMED'},
   };

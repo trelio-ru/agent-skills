@@ -122,7 +122,7 @@ export async function build(input) {
 }
 
 async function run(argv, stdin) {
-  if (argv.length === 1 && argv[0] === "doctor") return { state: "ready", runtimeVersion: "1.0.0" };
+  if (argv.length === 1 && argv[0] === "doctor") return { state: "ready", runtimeVersion: "1.1.0" };
   if (argv.length !== 2 || argv[0] !== "build" || argv[1] !== "--input-stdin") throw invalid();
   const chunks = [];
   let size = 0;

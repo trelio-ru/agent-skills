@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "apple-calendar",
-    "version": "1.0.10",
-    "summary": "В новых событиях Apple Calendar и при подключении к iCloud теперь указано Fippo. Существующие события и настройки календарей сохраняются.",
+    "version": "1.1.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Read and manage iCloud calendars through CalDAV, including availability, recurring events, reminders, invitations and RSVP on macOS and Windows."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.10",
+    "version": "1.1.0",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "scripts/trelio-apple-calendar.mjs",

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
-const runtimeVersion = '1.1.6';
+const runtimeVersion = '1.2.0';
 const minimumHostVersion = '3.47.0';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };

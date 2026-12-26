@@ -33,7 +33,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-VERSION = "1.1.2"
+VERSION = "1.2.0"
 MAX_PNG = 8 * 1024 * 1024
 MAX_BUNDLE = MAX_PNG * 2
 MAX_DOCX = 64 * 1024 * 1024

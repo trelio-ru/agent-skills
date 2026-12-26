@@ -5,7 +5,7 @@ import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const skillId = 'yandex-wordstat';
-const version = '1.0.1';
+const version = '1.1.0';
 const minimumHostVersion = '3.36.7';
 const home = 'https://wordstat.yandex.ru/';
 const origin = new URL(home).origin;

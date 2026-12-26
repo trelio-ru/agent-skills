@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "google-calendar-web",
-    "version": "1.1.9",
-    "summary": "Из инструкции по работе с Google Календарём убраны устаревшие указания для фонового запуска.",
+    "version": "1.2.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Read Google Calendar schedules and manage events through the managed browser without the Google Calendar API."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.9",
+    "version": "1.2.0",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-google-calendar.mjs",

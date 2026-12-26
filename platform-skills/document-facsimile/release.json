@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "document-facsimile",
-    "version": "1.1.2",
-    "summary": "Уточнено использование вымышленных подписей при проверке документов.",
+    "version": "1.2.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Insert authorized signature images into DOCX and PDF documents."
   },
   "connection": null,
   "runtime": {
-    "version": "1.1.2",
+    "version": "1.2.0",
     "minimumHostVersion": "3.38.9",
     "entrypoint": {
       "path": "scripts/trelio-facsimile.py",
