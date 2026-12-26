@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { accountBlock, accountRecoveryHelp, ACCOUNT_RECOVERY_URL, activeCredentialGate, AuthorizationAttempt, authorizationFailure, closedDiagnostics,
-  credentialGate, recoveredCredentialGate, portalAuthResumeState } from '../scripts/auth-safety.mjs';
+  credentialGate, credentialsRejected, recoveredCredentialGate, portalAuthResumeState } from '../scripts/auth-safety.mjs';
 import { waitForSessionChange, withSessionContinuation } from '../scripts/session-wait.mjs';
 import { decryptRecord, encryptRecord, RuntimeError } from '../scripts/core.mjs';
 import { EsiaAuthorizer } from '../scripts/esia-authorizer.mjs';
@@ -150,6 +150,22 @@ test('blocked ESIA cannot type login, password, TOTP or click again on resume or
   next.returnCallback();
   assert.equal(await next.authorizer.authenticate(credentials), true, 'human completion can return the same transaction');
   assert.equal(next.authorizer.completed, true);
+});
+
+test('transport and organization messages cannot create a saved credential refusal', () => {
+  // Both portal login and delegated authorization use this same decision.
+  // "Слишком много" on a Chromium error page used to persist across sessions.
+  for (const text of [
+    'Сайт выполнил переадресацию слишком много раз.\nERR_TOO_MANY_REDIRECTS',
+    'Слишком много переадресаций',
+    'Слишком много сотрудников для выбора',
+    'Истек срок действия сессии',
+  ]) assert.equal(credentialsRejected(text), false, text);
+  for (const text of [
+    'Введён неверный пароль', 'Неправильный код', 'Слишком много попыток входа',
+    'Слишком много\nнеудачных попыток', 'Вы слишком много раз ввели код',
+    'Пароль введён слишком много раз',
+  ]) assert.equal(credentialsRejected(text), true, text);
 });
 
 test('a rejected credential blocks a fresh authorizer without treating it as a timed account block', async () => {

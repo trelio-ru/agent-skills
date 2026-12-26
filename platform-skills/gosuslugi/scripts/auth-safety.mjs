@@ -37,7 +37,17 @@ export function accountBlock(text) {
 }
 
 export function credentialsRejected(text) {
-  return /неверн.*(пароль|код)|неправильн.*(пароль|код)|слишком много/i.test(String(text).slice(0, 16000));
+  const message = String(text).slice(0, 16000);
+  if (/неверн.*(пароль|код)|неправильн.*(пароль|код)/i.test(message)) return true;
+
+  // A rejection is persisted in the encrypted account across browser sessions.
+  // Chromium also says "слишком много раз" after a redirect loop. Require
+  // evidence of a login attempt or a credential limit before saving a refusal.
+  // Keep the caller's actual account block and sent flags independent of this.
+  const limit = message.replace(/\s+/gu, ' ');
+  return /слишком много (?:(?:неудачных|неверных|ошибочных|последовательных) )?(?:попыток|входов|паролей|кодов)/iu.test(limit) ||
+    /слишком много раз (?:пытал[аи]сь войти|(?:вв[её]л[аи]?|вводил[аи]?|введ[её]н) (?:пароль|код|логин))/iu.test(limit) ||
+    /(?:пароль|код|логин) (?:был )?введ[её]н слишком много раз/iu.test(limit);
 }
 
 export function credentialGate(reason, retryAfterHours = null, now = Date.now()) {
