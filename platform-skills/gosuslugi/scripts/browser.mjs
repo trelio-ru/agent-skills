@@ -65,6 +65,53 @@ export async function launchOwnedBrowser({ playwright, permit, channel = process
   } catch { await server.kill().catch(() => {}); throw new RuntimeError('browser_ownership_failed'); }
 }
 
+// ESIA serves both credentials and ordinary organization screens. Keep
+// authOrigin intact for OAuth, callback validation and delegated login. In
+// this owned portal the organization UI must never receive a stored secret.
+function organizationProfile(value) {
+  const url = new URL(value);
+  return url.origin === 'https://esia.gosuslugi.ru' && /^\/profile\/org(?:\/|$)/.test(url.pathname);
+}
+function authenticationPage(value) {
+  return authOrigin(value) && !organizationProfile(value);
+}
+
+// The two group controls leave the spinner running on a failed GET. Observe
+// the browser's own requests, including manual clicks, without replaying them.
+// Keep only the latest result for this document. An earlier response must not
+// replace a later selection, and no URL, body or employee ID leaves the page.
+function observeGroupLists(page) {
+  let current;
+  const reads = new WeakMap();
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) current = undefined; });
+  page.on('request', request => {
+    if (request.method() !== 'GET' || !['xhr', 'fetch'].includes(request.resourceType()) ||
+        !organizationProfile(page.url()) || request.frame() !== page.mainFrame()) return;
+    const url = new URL(request.url());
+    if (url.origin !== 'https://esia.gosuslugi.ru') return;
+    const list = /^\/profile\/rs\/orgs\/[^/]+\/emps\/[^/]+\/(in|out)\/?$/.exec(url.pathname)?.[1];
+    if (!list) return;
+    current = { list, state: 'pending' };
+    reads.set(request, current);
+  });
+  page.on('response', response => {
+    const result = reads.get(response.request());
+    if (!result) return;
+    result.httpStatus = response.status();
+    // A site interstitial can return HTML with status 200 instead of JSON.
+    // Even a JSON response proves only delivery, never membership or a grant.
+    result.state = !response.ok() ? 'http_error' :
+      /json/i.test(response.headers()['content-type'] ?? '') ? 'response' : 'unexpected_content';
+  });
+  page.on('requestfailed', request => {
+    const result = reads.get(request);
+    // Chromium appends ".Inspector" when routing aborted the request.
+    if (result) result.state = /^net::ERR_BLOCKED_BY_CLIENT(?:\.Inspector)?$/.test(request.failure()?.errorText)
+      ? 'blocked_by_client' : 'failed';
+  });
+  return () => current;
+}
+
 // Runs inside the owned page for both snapshot and dispatch. Options are a
 // bounded extension of the existing click API, never arbitrary clickable divs.
 // Portal constructor forms may omit ARIA linkage while preserving roles.
@@ -109,6 +156,13 @@ function pageControl(node, expected = null) {
   const fullLabel = (node.getAttribute('aria-label') ||
     (caption.matches('input,textarea,select') ? '' : caption.textContent) || '').trim().replace(/\s+/g, ' ');
   const meta = { tag: node.tagName.toLowerCase(), type: node.getAttribute('type') || '', label: fullLabel.slice(0, 160) };
+  // ESIA repeats the same action labels in every row. Keep the row name
+  // with the reference so a user can select a group and re-rendering a span
+  // for another group invalidates the old click, even with identical text.
+  if (node.matches('span.pseudo-link')) {
+    const group = node.closest('.group-wrapper')?.querySelector('.group-info .name');
+    if (group) meta.group = group.innerText.trim().replace(/\s+/g, ' ');
+  }
   if (node.matches('label')) {
     // Retain the actual input, not its id: a label can be rebound while
     // keeping the same text and the same "for" attribute.
@@ -141,7 +195,7 @@ function pageControl(node, expected = null) {
   // Keep the actual destination and unabridged caption private until a
   // review is needed. A different href, submit target or caption beyond
   // the 160-character preview invalidates the reference like a replaced node.
-  if (node.matches('a,button,[role="button"],input[type="submit"],input[type="image"]')) {
+  if (node.matches('a,button,span.pseudo-link,[role="button"],input[type="submit"],input[type="image"]')) {
     const link = node.closest('a[href]');
     const submit = ['submit', 'image'].includes(meta.type.toLowerCase()) || Boolean(node.form && node.type === 'submit');
     meta.click = { fullLabel, href: link?.href ?? null, submit,
@@ -335,6 +389,7 @@ export class Portal {
       if (!owned) return page.close().catch(() => {});
     }); });
     this.page = await this.context.newPage();
+    this.latestGroupList = observeGroupLists(this.page);
     // Playwright sets download policy when creating the context, before we
     // know which document the user will request. Only a single explicit
     // download action may collect an event from this owned page.
@@ -381,7 +436,7 @@ export class Portal {
     const text = await this.page.locator('body').innerText({ timeout: 10000 });
     const login = this.page.locator('input#login:visible');
     let password = this.page.locator('input[type="password"]:visible, input#password:visible, input[autocomplete="current-password"]:visible');
-    if (authOrigin(this.page.url()) && this.loginSent && !this.passwordSent && await login.count() === 0 && await password.count() === 0) {
+    if (authenticationPage(this.page.url()) && this.loginSent && !this.passwordSent && await login.count() === 0 && await password.count() === 0) {
       const onlyInput = this.page.locator('input:visible:not(#login):not([autocomplete="one-time-code"])');
       // ESIA also uses a text-type password component. Accept it only after
       // our login step, with a visible exact password label and one input.
@@ -404,7 +459,7 @@ export class Portal {
     return { text, login, password, code, qrChoice, challenge: challengeKind(text, hasCode) };
   }
   async typeSecret(locator, value, delay) {
-    await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');
+    await this.permit(); requireThat(authenticationPage(this.page.url()), 'secret_origin_rejected');
     requireThat(await locator.count() === 1, 'auth_input_ambiguous');
     await locator.fill('');
     // ESIA observes individual keyboard events; filling the complete value
@@ -412,7 +467,7 @@ export class Portal {
     await locator.pressSequentially(value, { delay });
   }
   async authSubmit(pattern) {
-    await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');
+    await this.permit(); requireThat(authenticationPage(this.page.url()), 'secret_origin_rejected');
     const button = this.page.getByRole('button', { name: pattern }).filter({ visible: true });
     requireThat(await button.count() === 1, 'auth_submit_ambiguous');
     // Exactly one submission. A timeout after click is ambiguous, not grounds
@@ -439,7 +494,7 @@ export class Portal {
         await this.onAuthRefused('credentials_rejected'); this.manualReason = 'credentials_rejected';
         this.onPhase('user_required'); return false;
       }
-      if (!authOrigin(this.page.url())) {
+      if (!authenticationPage(this.page.url())) {
         const url = new URL(this.page.url());
         const notFound = /^\/404\/?$/.test(url.pathname) || /ничего не нашлось|страница не найдена|страницу не найд|нет такой страницы/i.test(current.text);
         const login = this.page.getByRole('button', { name: 'Войти', exact: true })
@@ -512,7 +567,7 @@ export class Portal {
           // Human input may take minutes: recheck origin AND challenge before
           // typing. Never send a code into a changed login/password page.
           const fresh = await this.inspectAuth();
-          requireThat(authOrigin(this.page.url()) && fresh.challenge === current.challenge &&
+          requireThat(authenticationPage(this.page.url()) && fresh.challenge === current.challenge &&
             await fresh.code.count() === count, 'auth_challenge_changed');
           let providerSubmitted = false;
           const observeSubmission = request => {
@@ -545,7 +600,7 @@ export class Portal {
             code = null;
             await this.page.waitForTimeout(1200);
             const after = await this.inspectAuth();
-            if (!providerSubmitted && authOrigin(this.page.url()) && after.challenge === current.challenge) {
+            if (!providerSubmitted && authenticationPage(this.page.url()) && after.challenge === current.challenge) {
               const button = this.page.getByRole('button', { name: /^(Продолжить|Подтвердить|Войти)$/i }).filter({ visible: true });
               requireThat(await button.count() <= 1, 'auth_submit_ambiguous');
               if (await button.count() === 1 && await button.isEnabled()) await this.authSubmit(/^(Продолжить|Подтвердить|Войти)$/i);
@@ -576,7 +631,7 @@ export class Portal {
   }
   async actionSafe() {
     await this.permit();
-    requireThat(officialUrl(this.page.url()) && !authOrigin(this.page.url()), 'authentication_is_private');
+    requireThat(officialUrl(this.page.url()) && !authenticationPage(this.page.url()), 'authentication_is_private');
     requireThat(await this.page.locator('input[type="password"]:visible, input[autocomplete="one-time-code"]:visible').count() === 0, 'authentication_is_private');
   }
   reviewContext() {
@@ -587,7 +642,7 @@ export class Portal {
       const url = new URL(this.page?.url());
       if (url.protocol !== 'https:' || url.username || url.password)
         return { pageKind: 'browser_internal', origin: null };
-      if (authOrigin(url.href)) return { pageKind: 'official_auth', origin: url.origin };
+      if (authenticationPage(url.href)) return { pageKind: 'official_auth', origin: url.origin };
       if (officialUrl(url.href)) return { pageKind: 'official_public', origin: url.origin };
       return { pageKind: 'external_https', origin: url.origin };
     } catch {
@@ -601,7 +656,9 @@ export class Portal {
     for (const control of this.controls.values()) { await control.element.dispose(); await control.bindingHandle?.dispose(); }
     this.controls.clear(); this.snapshotId++;
     const text = await this.page.locator('body').evaluate(workingText, 16000);
-    const elements = await this.page.locator('button,a,input,textarea,select,label,[contenteditable],[role="button"],[role="option"],.select__option[id^="react-select-"]').elementHandles();
+    const controlsSelector = 'button,a,input,textarea,select,label,[contenteditable],[role="button"],[role="option"],.select__option[id^="react-select-"]';
+    const organization = organizationProfile(pageUrl);
+    const elements = await this.page.locator(organization ? controlsSelector + ',span.pseudo-link' : controlsSelector).elementHandles();
     const controls = [];
     for (const element of elements.slice(0, 400)) {
       if (!await element.isVisible()) { await element.dispose(); continue; }
@@ -610,15 +667,18 @@ export class Portal {
       if (/password|hidden/.test(meta.type) || /парол|одноразов|TOTP|SMS|смс/i.test(meta.label)) { await element.dispose(); continue; }
       const ref = `${this.snapshotId}:${controls.length + 1}`;
       // Binding details and the payment destination remain in private RAM;
-      // the agent only needs the control identity and redacted display label.
-      const { binding, paymentListUrl, click, ...publicMeta } = meta;
+      // expose only redacted captions and the group preview for repeated links.
+      const { binding, paymentListUrl, click, group, ...publicMeta } = meta;
+      if (group) publicMeta.group = redactOutput(group).slice(0, 160);
       // Retain the actual screen or owner/list nodes as well as metadata, so
       // moving a control into an identical replacement container is stale.
       const bindingHandle = binding ? await element.evaluateHandle(pageControl, 'binding') : null;
       this.controls.set(ref, { element, meta, bindingHandle, url: this.page.url() }); controls.push({ ref, ...publicMeta, label: redactOutput(meta.label) });
     }
     await this.actionSafe(); requireThat(this.page.url() === pageUrl, 'fresh_snapshot_required');
-    return { origin: new URL(pageUrl).origin, text: redactOutput(text), controls, truncated: true };
+    const groupList = organization && this.latestGroupList?.();
+    return { origin: new URL(pageUrl).origin, text: redactOutput(text), controls, truncated: true,
+      ...(groupList ? { groupList: { ...groupList } } : {}) };
   }
   async clickReview(target, ref, redact, offset = 0) {
     if (!offset) {
@@ -649,7 +709,7 @@ export class Portal {
   async action(packet, redact) {
     await this.actionSafe();
     if (packet.action === 'navigate') {
-      requireThat(officialUrl(packet.url) && !authOrigin(packet.url), 'provider_url_rejected');
+      requireThat(officialUrl(packet.url) && !authenticationPage(packet.url), 'provider_url_rejected');
       await this.page.goto(packet.url, { waitUntil: 'domcontentloaded' }); this.controls.clear(); return;
     }
     const target = this.controls.get(packet.ref);
@@ -889,7 +949,7 @@ export function roleChallenge(text, hasAuthFields) {
 async function requireChooser(portal) {
   await portal.permit();
   const current = await portal.inspectAuth();
-  requireThat(authOrigin(portal.page.url()) && roleChallenge(current.text,
+  requireThat(authenticationPage(portal.page.url()) && roleChallenge(current.text,
     await current.login.count() + await current.password.count() + await current.code.count() > 0), 'role_chooser_required');
   return portal.page.url();
 }
@@ -897,7 +957,7 @@ async function requireChooser(portal) {
 export async function choosePersonalRole(portal, current) {
   if (portal.roleChoiceClicked) return false;
   const url = portal.page.url();
-  if (!authOrigin(url) || !roleChallenge(current.text,
+  if (!authenticationPage(url) || !roleChallenge(current.text,
     await current.login.count() + await current.password.count() + await current.code.count() > 0)) return false;
   // ESIA can combine the fixed personal-role label with a sign-in action and
   // the account name in one element. Accept only one bounded visible match;

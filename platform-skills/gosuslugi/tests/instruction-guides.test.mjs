@@ -60,6 +60,14 @@ test('portal ambiguity guides require immediate same-session continuation while 
   assert.match(main, /не повторяй пароль или submit/u);
 });
 
+test('the signed runtime guide distinguishes looking up a group from granting access', async () => {
+  const { guides } = await getInstructionGuides();
+  const text = await fs.readFile(guides.runtime.path, 'utf8');
+  assert.match(text, /controls\[\]\.group/);
+  assert.match(text, /groupList/);
+  assert.match(text, /Перед изменением доступа проверь поручение/);
+});
+
 test('guides work before identity, browser binding or native credential access', async () => {
   assert.deepEqual(parseArguments(['guides']), { command: 'guides', options: {} });
   assert.throws(() => parseArguments(['guides', '--input-file', '/private/file']));
