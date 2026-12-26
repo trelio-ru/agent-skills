@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { goskeyResultBrowserSmoke } from './goskey-result-browser-fixture.mjs';
+import { organizationGroupsSmoke, organizationRoute } from './organization-groups-browser-fixture.mjs';
 import { Portal } from '../scripts/browser.mjs';
 
 // Exercise Portal.open itself. The transport below replaces only the final
@@ -13,6 +14,7 @@ export async function staticAssetsSmoke(browser, permit, helper) {
     await context.route('**/*', async route => {
       const url = new URL(route.request().url());
       delivered.push(url.origin + url.pathname);
+      if (url.origin === 'https://esia.gosuslugi.ru') return organizationRoute(route, url);
       const headers = { 'Access-Control-Allow-Origin': url.pathname.startsWith('/sf-portal-st/')
         ? 'https://www.gosuslugi.ru' : 'https://fssp.gosuslugi.ru' };
       if (url.href === 'https://www.gosuslugi.ru/') {
@@ -126,6 +128,7 @@ export async function staticAssetsSmoke(browser, permit, helper) {
     await assert.rejects(portal.action({ action: 'navigate', url: 'https://gu-st.ru/htdocs/tpl/index/index-123.html' }), /provider_url_rejected/);
     assert.deepEqual(await portal.storage(), { cookies: [], origins: [] });
     await goskeyResultBrowserSmoke(portal, helper);
+    await organizationGroupsSmoke(portal, delivered);
     await assert.rejects(portal.page.goto('https://gu-st.ru/htdocs/tpl/index/index-123.html'));
   } finally {
     await portal.close();
