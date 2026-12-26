@@ -1020,7 +1020,7 @@ test('a submitted local form returns configured through wait after cleanup, with
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
   assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.48.0');
-  assert.equal(release.release.version, '4.8.5');
+  assert.equal(release.release.version, '4.9.0');
   assert.deepEqual(release.runtime.browserSession, {
     apiVersion: 1,
     sessionClass: 'protected-snapshot',

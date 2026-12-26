@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "edits-mac",
-    "version": "1.0.3",
-    "summary": "Первое подключение Edits проходит только через форму в браузере. Навык использует сохранённый ключ, не меняет настройки сервера и не требует подтверждения переключения окон.",
+    "version": "1.1.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Edit video projects in Edits on Mac through the local automation server, preview frames, revise cuts and check exported files."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.3",
+    "version": "1.1.0",
     "minimumHostVersion": "3.36.10",
     "entrypoint": {
       "path": "edits.mjs",

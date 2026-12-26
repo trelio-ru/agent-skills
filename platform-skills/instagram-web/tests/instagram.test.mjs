@@ -198,13 +198,13 @@ test('manual setup belongs to the selected account and older hosts fail before b
   assert.equal(stale.calls.length, 0);
 });
 
-test('release package includes only provider source and the guest opt-in; packaged CLI cold-starts offline', async t => {
+test('release package includes provider source, diagnostics and the guest opt-in; packaged CLI cold-starts offline', async t => {
   const root = new URL('../', import.meta.url);
   const release = JSON.parse(await fs.readFile(new URL('release.json', root), 'utf8'));
   const { packageBytes } = buildRuntimePackage(fileURLToPath(root));
   const built = JSON.parse(packageBytes);
   assert.deepEqual(built.files.map(file => file.path).sort(),
-    ['trelio-instagram.mjs', 'trelio-visual-guest-profile.json']);
+    ['trelio-diagnostics.json', 'trelio-instagram.mjs', 'trelio-visual-guest-profile.json']);
   const guest = built.files.find(file => file.path === 'trelio-visual-guest-profile.json');
   assert.equal(Buffer.from(guest.contentBase64, 'base64').toString('utf8').trim(), '{"schemaVersion":1}');
   assert.deepEqual(built.browserSession, { apiVersion: 1, sessionClass: 'protected-snapshot',

@@ -1,3 +1,5 @@
+import { prepareDiagnostics } from '../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -136,7 +138,7 @@ if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileUR
     // adapter codes can cross the CLI boundary.
     const codes = ['MANAGED_SEARCH_INVALID_INPUT', 'MANAGED_SEARCH_HOST_REQUIRED', 'MANAGED_SEARCH_HOST_UPGRADE_REQUIRED'];
     const code = codes.includes(error.message) ? error.message : 'MANAGED_SEARCH_RUNTIME_FAILED';
-    process.stdout.write(JSON.stringify({ schemaVersion: 1, state: 'error', code }) + '\n');
+    process.stdout.write(JSON.stringify(skillFailure({ schemaVersion: 1, state: 'error', code }, error)) + '\n');
     process.exitCode = 1;
   }
 }

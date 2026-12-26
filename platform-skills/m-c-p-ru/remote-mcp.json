@@ -5,7 +5,7 @@
     "catalogSlug": "m-c-p-ru",
     "catalogVisibility": "platform",
     "marketplaceCategory": "development",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "title": "m-c-p.ru",
     "description": "Создание и обновление сайтов с предпросмотром. Публикация на поддомене m-c-p.ru или своём домене, формы и заявки.",
     "routingSummary": "Stage, preview, publish, and restore static sites and manage forms and domains through the user's hosting account.",
@@ -19,7 +19,7 @@
       "публикация сайта",
       "формы сайта"
     ],
-    "summary": "Навык автоматически подхватывает новые команды из каталога m-c-p.ru для подключённого аккаунта."
+    "summary": "Инструкция помогает отдельно проверить подключение Fippo и доступность сервиса в режиме чтения."
   },
   "remoteMcp": {
     "schemaVersion": 6,

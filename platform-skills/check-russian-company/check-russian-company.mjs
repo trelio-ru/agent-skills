@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,7 +10,7 @@ import { checks, kadInput, publicReviewUrls, RegistryReadError, requireCompanyIn
   from './registry-workflows.mjs';
 
 const ID = 'check-russian-company';
-const VERSION = '1.0.2';
+const VERSION = '1.1.0';
 const MINIMUM_HOST = '3.34.36';
 // All checks in this skill reuse one encrypted guest snapshot. The host
 // validates its cookies before launch, so every process restoring that
@@ -317,7 +319,7 @@ export async function run(argv, env = process.env, bind = loadHost) {
 
 if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileURLToPath(import.meta.url))) {
   const result = await run(process.argv.slice(2));
-  process.stdout.write(JSON.stringify(result) + '\n');
+  process.stdout.write(JSON.stringify(result.status === 'unavailable' ? skillFailure(result) : result) + '\n');
   // Keep machine-readable diagnostics available to the generic runtime bridge.
   // A bounded refused operation is a valid protocol response.
 }

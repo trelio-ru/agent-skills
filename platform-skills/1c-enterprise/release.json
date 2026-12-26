@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "1c-enterprise",
-    "version": "1.1.6",
-    "summary": "Чаты с одним локальным аккаунтом работают в 1С по очереди. Пока один чат занят, остальные видят своё место и не открывают базу. Повторный вход в том же чате сохраняет текущую страницу.",
+    "version": "1.2.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Read and update 1C:Enterprise records, run reports, and download originals through its web client."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.6",
+    "version": "1.2.0",
     "minimumHostVersion": "3.47.0",
     "entrypoint": { "path": "trelio-1c-enterprise.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

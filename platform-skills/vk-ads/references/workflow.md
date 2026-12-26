@@ -1,6 +1,6 @@
 # VK Ads API и сценарии
 
-Runtime 1.7.5, host >=3.36.10, macOS/Windows. Фиксированный origin
+Runtime 1.8.0, host >=3.36.10, macOS/Windows. Фиксированный origin
 `https://ads.vk.com`, redirect:error, v2 REST. Старый социальный VK API не
 используется. Иерархия: UI кампания = ad_plan, группа = ad_group (либо campaign
 в режиме совместимости), объявление = banner. Режим задаёт человек при

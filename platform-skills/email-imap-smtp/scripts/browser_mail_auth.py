@@ -90,13 +90,13 @@ def received_at(client, uid, runtime):
     # whether this exact UID arrived during the active browser request.
     status, rows = runtime.email_ack_metadata(client, "fetch", str(uid), "(UID INTERNALDATE)")
     if status != "OK" or not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], bytes):
-        raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
+        raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
     match = re.fullmatch(rb'[1-9][0-9]{0,9} \((?:UID ([1-9][0-9]{0,9}) INTERNALDATE "([^"]{26})"|INTERNALDATE "([^"]{26})" UID ([1-9][0-9]{0,9}))\)', rows[0], re.I)
     if not match or int(match[1] or match[4]) != uid:
-        raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
+        raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
     value = imaplib.Internaldate2tuple(b'INTERNALDATE "' + (match[2] or match[3]) + b'"')
     if value is None:
-        raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
+        raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
     return int(time.mktime(value) * 1000)
 
 
@@ -108,7 +108,7 @@ def read_baseline(account, args, runtime):
         runtime.select_folder(client, folder)
         fresh_validity, fresh_next = runtime.email_monitor_position(client)
         if fresh_validity != validity or fresh_next < next_uid:
-            raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
+            raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
         return {"scope": scope, "uidValidity": validity, "lastUid": fresh_next - 1}
 
 
@@ -120,7 +120,7 @@ def find_code(account, args, spec, runtime):
         validity, next_uid = runtime.email_monitor_position(client)
         base = spec["baseline"]
         if base["scope"] != scope or base["uidValidity"] != validity or next_uid <= base["lastUid"]:
-            raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
+            raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
         # Baseline is captured BEFORE the browser sends any code. No UNSEEN
         # predicate: another device may read this current message. Old UIDs,
         # including codes received in the same wall-clock second, stay excluded.
@@ -128,23 +128,23 @@ def find_code(account, args, spec, runtime):
         if lower > upper:
             return None
         if upper - lower >= 500:
-            raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_AMBIGUOUS")
+            raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_AMBIGUOUS")
         sender = spec["sender"]
         if not isinstance(sender, str) or not re.fullmatch(r"[^\s<>@\"\\]+@[^\s<>@\"\\]+\.[^\s<>@\"\\]+", sender):
-            raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MATCHER_INVALID")
+            raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MATCHER_INVALID")
         status, rows = runtime.email_ack_metadata(client, "search", None, "UID", f"{lower}:{upper}", "FROM", '"' + sender + '"')
         if status != "OK" or not isinstance(rows, list) or len(rows) != 1 or rows[0] is not None and not isinstance(rows[0], bytes):
             raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_UNAVAILABLE")
         uids = (rows[0] or b"").split()
         if len(uids) > 20 or len(set(uids)) != len(uids):
-            raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_AMBIGUOUS")
+            raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_AMBIGUOUS")
         for encoded in uids:
             if not re.fullmatch(rb"[1-9][0-9]{0,9}", encoded) or not lower <= int(encoded) <= upper:
-                raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
+                raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
             uid = int(encoded)
             runtime.require_credential_lease()
             if int(time.time() * 1000) >= spec["expiresAt"]:
-                raise runtime.MailboxError("EMAIL_BROWSER_AUTH_EXPIRED")
+                raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_EXPIRED")
             arrived = received_at(client, uid, runtime)
             if not spec["requestedAt"] - 1000 <= arrived <= spec["expiresAt"]:
                 continue
@@ -158,9 +158,9 @@ def find_code(account, args, spec, runtime):
         runtime.select_folder(client, folder)
         fresh_validity, fresh_next = runtime.email_monitor_position(client)
         if fresh_validity != validity or fresh_next < next_uid:
-            raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
+            raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_CHANGED")
     if len(candidates) > 1:
-        raise runtime.MailboxError("EMAIL_BROWSER_AUTH_MAIL_AMBIGUOUS")
+        raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_MAIL_AMBIGUOUS")
     return candidates[0] if candidates else None
 
 
@@ -192,7 +192,7 @@ def complete(args, runtime, host=None):
     """Public result contains status only, never the code, message or matcher."""
     request_handle(args.request)
     if runtime.selected_local_account() is None:
-        raise runtime.MailboxError("EMAIL_BROWSER_AUTH_BOUND_ACCOUNT_REQUIRED")
+        raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_BOUND_ACCOUNT_REQUIRED")
     host = host or (lambda message: private_host(message, runtime))
     account = runtime.load_account(args.account)
     runtime.require_imap(account)
@@ -274,9 +274,9 @@ def profile(args, runtime):
     """
     brand = args.brand
     if not isinstance(brand, str) or not 2 <= len(brand) <= 80 or not re.fullmatch(r"[\w .-]+", brand):
-        raise runtime.MailboxError("EMAIL_BROWSER_AUTH_INPUT_INVALID")
+        raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_INPUT_INVALID")
     if runtime.selected_local_account() is None:
-        raise runtime.MailboxError("EMAIL_BROWSER_AUTH_BOUND_ACCOUNT_REQUIRED")
+        raise runtime.MailboxDiagnosticError("EMAIL_BROWSER_AUTH_BOUND_ACCOUNT_REQUIRED")
     account = runtime.load_account(args.account)
     runtime.require_imap(account)
     results, candidate_limit_reached, oversized_skipped = [], False, 0

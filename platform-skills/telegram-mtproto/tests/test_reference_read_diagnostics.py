@@ -38,7 +38,11 @@ class ReferenceDiagnostics(unittest.TestCase):
 
     def test_unauthorized_session_and_binding_failure_are_distinct_before_lookup(self):
         self.fixture.provider.authorized = False
-        self.refusal("authorization", "authorization_required")
+        error = self.refusal("authorization", "authorization_required")
+        frame = M.skill_failure(error.public_payload(), error)
+        self.assertEqual(frame["code"], "SKILL_AUTHENTICATION_REQUIRED")
+        self.assertEqual(frame["diagnostic"]["stage"], "authentication")
+        self.assertEqual(frame["diagnostic"]["code"], frame["code"])
         self.fixture.provider.get_messages.assert_not_awaited()
         self.fixture.provider.authorized = True
         with mock.patch.object(self.fixture.provider, "get_me", side_effect=TimeoutError("PRIVATE_CANARY")):
@@ -47,13 +51,38 @@ class ReferenceDiagnostics(unittest.TestCase):
 
     def test_peer_resolution_and_native_lookup_have_different_stages(self):
         self.fixture.resolve.side_effect = ValueError("PRIVATE_CANARY")
-        self.refusal("peer_resolution")
+        unresolved = self.refusal("peer_resolution")
+        wire = M.skill_failure(unresolved.public_payload(), unresolved)
+        self.assertEqual(wire["code"], "TELEGRAM_REFERENCE_UNAVAILABLE")
+        self.assertNotIn("diagnostic", wire)
         self.fixture.provider.get_messages.assert_not_awaited()
         self.fixture.resolve.side_effect = None
         self.fixture.provider.get_messages.side_effect = TimeoutError("PRIVATE_CANARY")
         error = self.refusal("message_lookup", "timeout")
         self.assertIsNot(error.__cause__, error)
         self.fixture.provider.get_messages.assert_awaited_once()
+
+    def test_typed_categories_keep_concrete_codes_and_preserve_uncertain_writes(self):
+        for category, expected in (("session_revoked", "TELEGRAM_SESSION_REVOKED"),
+                                   ("local_session_busy", "TELEGRAM_LOCAL_SESSION_BUSY"),
+                                   ("rate_limit", "TELEGRAM_RATE_LIMITED"),
+                                   ("chat_unavailable", "TELEGRAM_ACCESS_DENIED"),
+                                   ("write_forbidden", "TELEGRAM_PERMISSION_REQUIRED")):
+            with self.subTest(category=category):
+                details = {"diagnostic": {"category": category, "stage": "session_lock"}}
+                wire = M.skill_failure({"ok": False, "code": "TELEGRAM_REQUEST_FAILED", "details": details})
+                self.assertEqual(wire["code"], expected)
+                self.assertEqual(wire["diagnostic"]["code"], expected)
+                original = "TELEGRAM_SERIES_DELIVERY_UNKNOWN"
+                write = M.skill_failure({"ok": False, "code": original, "details": details})
+                self.assertEqual(write["code"], original)
+                self.assertEqual(write["diagnostic"]["recovery"]["retry"], "forbidden")
+
+    def test_session_lock_requires_native_stage_evidence(self):
+        wire = M.skill_failure({"ok": False, "code": "TELEGRAM_REQUEST_FAILED",
+            "details": {"diagnostic": {"category": "local_session_busy", "stage": "message_lookup"}}})
+        self.assertEqual(wire["code"], "TELEGRAM_REQUEST_FAILED")
+        self.assertNotIn("diagnostic", wire)
 
     def test_empty_lookup_does_not_claim_deletion_or_reference_mismatch(self):
         args = self.fixture.args()
@@ -125,7 +154,11 @@ finally:
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(result.stdout, "")
         payload = json.loads(result.stderr)
-        self.assertEqual(payload["code"], "TELEGRAM_REFERENCE_UNAVAILABLE")
+        # The reader retains its own TELEGRAM_REFERENCE_UNAVAILABLE error.
+        # The wire protocol exposes the proven cause alongside its native stage.
+        self.assertEqual(payload["code"], "SKILL_REQUEST_TIMEOUT")
+        self.assertEqual(payload["diagnostic"]["code"], payload["code"])
+        self.assertEqual(payload["diagnostic"]["evidence"], {"timedOut": True})
         self.assertEqual(payload["details"]["diagnostic"]["stage"], "message_lookup")
         self.assertEqual(payload["details"]["diagnostic"]["category"], "timeout")
         self.assertNotIn("PRIVATE_CANARY", result.stderr)

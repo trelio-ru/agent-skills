@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'booking-web';
-const RUNTIME_VERSION = '1.0.0';
+const RUNTIME_VERSION = '1.1.0';
 // Native select-option is used for visible form lists, e.g. the age of a child.
 // Older hosts can display those controls but cannot verify the selected label.
 const MINIMUM_HOST_VERSION = '3.40.13';
@@ -192,7 +194,7 @@ export async function executeBooking(argv, env = process.env, stdin = process.st
   const operation = Object.hasOwn(commands, argv[0]) ? argv[0] : 'unknown';
   const write = writes.has(operation);
   const progress = { dispatched: false };
-  let code, reason, timedOut, httpStatus;
+  let code, reason, timedOut, httpStatus, cause;
   try {
     const result = await runBooking(argv, env, stdin, progress);
     if (!progress.dispatched || (operation === 'read-property' && result?.state === 'observed'
@@ -201,6 +203,7 @@ export async function executeBooking(argv, env = process.env, stdin = process.st
       && states.has(result.state)) return result;
     if (result?.kind === 'trelio.visual-browser/v1' && result.state === 'error') {
       code = 'BOOKING_BROWSER_ERROR';
+      cause = result.diagnostic;
       if (reasons.has(result.reason)) reason = result.reason;
       const status = result.httpStatus ?? result.documentDiagnostic?.httpStatus;
       if (Number.isInteger(status) && status >= 400 && status <= 599) httpStatus = status;
@@ -208,6 +211,7 @@ export async function executeBooking(argv, env = process.env, stdin = process.st
     } else code = 'BOOKING_RESULT_INVALID';
   } catch (error) {
     code = error instanceof BookingError ? error.message : 'BOOKING_RUNTIME_FAILED';
+    cause = error;
     if (error?.code === 'ETIMEDOUT' || error?.name === 'TimeoutError') timedOut = true;
   }
   const setup = ['BOOKING_HOST_REQUIRED', 'BOOKING_HOST_UPGRADE_REQUIRED', 'BOOKING_PERSONAL_ACCOUNT_REQUIRED'].includes(code);
@@ -219,7 +223,7 @@ export async function executeBooking(argv, env = process.env, stdin = process.st
   const refused = !progress.dispatched || reason === 'invalid_input' || reason === 'stale_frame';
   const outcome = refused ? 'not_dispatched' : write ? 'unknown' : 'confirmed_failed';
   const host = env.TRELIO_HOST_RUNTIME_VERSION;
-  return { schemaVersion: 1, state: 'error', code, ...(reason ? { reason } : {}),
+  return skillFailure({ schemaVersion: 1, state: 'error', code, ...(reason ? { reason } : {}),
     diagnostic: {
       contract: 'trelio.skill-diagnostic/v1', code, operation, operationKind: write ? 'write' : 'read',
       category: invalidInput ? 'validation' : setup ? 'setup' : access ? 'access' : httpStatus ? 'provider' : 'runtime',
@@ -231,7 +235,7 @@ export async function executeBooking(argv, env = process.env, stdin = process.st
         platform: ['darwin', 'linux', 'win32'].includes(process.platform) ? process.platform : 'unknown' },
       recovery: { action: code === 'BOOKING_HOST_UPGRADE_REQUIRED' ? 'update' : setup ? 'configure'
         : invalidInput ? 'none' : 'read_status', retry: 'forbidden', diagnosticComplete: invalidInput || verification },
-    } };
+    } }, cause);
 }
 
 // A tool importing the module from stdin has "-" instead of a script path.

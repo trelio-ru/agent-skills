@@ -86,6 +86,9 @@ test('refuses argv query text and unpaced Enter; bad input has no echoed private
     ['key', '--frameId', 'frame', '--key', 'Enter'], ['submit', '--frameId', 'frame', '--x', '1'],
     ['setup', '--target', 'outside'], ['open', '--input-stdin'], ['setup', '--target', 'ai', '--input-stdin'],
   ]) {
-    assert.deepEqual(exec(args), { exit: 1, schemaVersion: 1, state: 'error', code: 'GOOGLE_SEARCH_INVALID_INPUT' });
+    const { diagnostic, ...frame } = exec(args);
+    assert.deepEqual(frame, { exit: 1, ok: false, schemaVersion: 1, state: 'error', code: 'GOOGLE_SEARCH_INVALID_INPUT' });
+    assert.equal(diagnostic.code, frame.code);
+    assert.equal(diagnostic.outcome, 'not_dispatched');
   }
 });

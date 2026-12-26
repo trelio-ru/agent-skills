@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "email-imap-smtp",
-    "version": "2.11.3",
-    "summary": "В macOS и на локальной странице подключения почты используется название Fippo. Настройки почтовых ящиков сохраняются.",
+    "version": "2.12.0",
+    "summary": "Ошибки чтения почты теперь точнее указывают на неверную привязку аккаунта или позицию чтения. Проверка диагностики не открывает почтовый ящик.",
     "routingSummary": "Read and send email over IMAP/SMTP, inspect attachments locally, and use an optional protected webmail session when the protocol connection is unavailable."
   },
   "connection": null,
   "runtime": {
-    "version": "2.13.3",
+    "version": "2.14.0",
     "minimumHostVersion": "3.38.2",
     "entrypoint": {
       "path": "trelio-email.py",

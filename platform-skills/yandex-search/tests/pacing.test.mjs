@@ -258,3 +258,21 @@ test('rejects client overrides and unpaced Enter, while the exact package can di
     assert.deepEqual(JSON.parse(result.stdout),{schemaVersion:1,accounts:[]});
   } finally { await fs.rm(dir, {recursive:true,force:true}); }
 });
+
+test('search CLI projects a typed failure only, without inspecting the private message', async t => {
+  const { env } = await fixture(t);
+  for (const [code, expected] of [['ETIMEDOUT', 'SKILL_REQUEST_TIMEOUT'], ['EACCES', 'SKILL_ACCESS_DENIED'],
+    ['UNREVIEWED', 'MANAGED_SEARCH_RUNTIME_FAILED']]) {
+    const file = new URL(env.TRELIO_VISUAL_SESSION_MODULE_URL);
+    const source = await fs.readFile(file, 'utf8');
+    await fs.writeFile(file, source.replace('return input;', "throw Object.assign(new Error('EACCES PRIVATE_TEXT'), { code: env.SYNTHETIC });"));
+    const child = spawnSync(process.execPath, [path.join(root, 'scripts/trelio-yandex-search.mjs'), 'status'],
+      { env: { ...env, SYNTHETIC: code }, input: '', encoding: 'utf8', timeout: 15000 });
+    assert.equal(child.status, 1);
+    assert.doesNotMatch(child.stdout + child.stderr, /PRIVATE_TEXT/u);
+    const result = JSON.parse(child.stdout);
+    assert.equal(result.code, expected);
+    if (code === 'UNREVIEWED') assert.equal(result.diagnostic, undefined);
+    else assert.equal(result.diagnostic.code, expected);
+  }
+});

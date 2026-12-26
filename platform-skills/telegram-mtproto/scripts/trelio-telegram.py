@@ -9,6 +9,12 @@ skill/company/member/connection namespace.
 
 from __future__ import annotations
 
+from pathlib import Path as _DiagnosticPath
+from runpy import run_path as _load_diagnostics
+skill_failure, SkillArgumentParser = _load_diagnostics(
+    str(_DiagnosticPath(__file__).resolve().parents[2] / "tools" / "skill_diagnostics.py")
+)["prepare_diagnostics"](__file__, __name__)
+
 import argparse
 import asyncio
 import base64
@@ -731,7 +737,7 @@ def session_lock(identity: Identity, *, allow_removed: bool = False) -> Iterator
                 msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as error:
                 raise TelegramRuntimeError("This Telegram session is already used by another process.",
-                    code="TELEGRAM_REQUEST_FAILED", details={"diagnostic": {
+                    code="TELEGRAM_LOCAL_SESSION_BUSY", details={"diagnostic": {
                         "category": "local_session_busy", "stage": "session_lock",
                         "nextStep": "wait_for_session_owner", "automaticRetry": False}}) from error
         else:
@@ -741,7 +747,7 @@ def session_lock(identity: Identity, *, allow_removed: bool = False) -> Iterator
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as error:
                 raise TelegramRuntimeError("This Telegram session is already used by another process.",
-                    code="TELEGRAM_REQUEST_FAILED", details={"diagnostic": {
+                    code="TELEGRAM_LOCAL_SESSION_BUSY", details={"diagnostic": {
                         "category": "local_session_busy", "stage": "session_lock",
                         "nextStep": "wait_for_session_owner", "automaticRetry": False}}) from error
         # Fence under the SAME native lock as session use: a process selected
@@ -7942,7 +7948,7 @@ def windows_upload_path(value: str) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Fippo Telegram MTProto runtime")
+    parser = SkillArgumentParser(description="Fippo Telegram MTProto runtime")
     add_connection_arguments(parser)
     commands = parser.add_subparsers(dest="command", required=True)
     # All public --file consumers share this conversion, including the SDK
@@ -8373,7 +8379,7 @@ def main() -> int:
         # Never print arbitrary SDK/network/filesystem exception strings: they
         # can contain private paths, request bodies or connection credentials.
         # Existing recovery/outcome codes retain precedence over causal hints.
-        print(json.dumps(error_payload, ensure_ascii=False), file=sys.stderr)
+        print(json.dumps(skill_failure(error_payload, error), ensure_ascii=False), file=sys.stderr)
         return 2
     finally:
         shutdown_browser_prompt_session()

@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "fippo-wrapped",
-    "version": "1.0.0",
-    "summary": "Персональный отчёт по доступной активности выбранной компании и экспорт видео и карточек в браузере.",
+    "version": "1.1.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Build an offline personal Fippo annual recap with story video and cards from the selected company's accessible activity."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.0",
+    "version": "1.1.0",
     "minimumHostVersion": "3.40.13",
     "entrypoint": { "path": "scripts/wrapped.mjs", "interpreter": "node" },
     "capabilities": [],

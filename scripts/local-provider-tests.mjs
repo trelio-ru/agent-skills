@@ -36,6 +36,9 @@ export function localProviderTests(rows) {
         command('node', ['platform-skills/tools/build-runtime-package.mjs', '--skill-dir', dir, '--check'],
           {TRELIO_TELEGRAM_APP_CREDENTIAL_JSON: JSON.stringify({api_id: '12345', api_hash: 'a'.repeat(32)})});
       }
+      // A local replacement must validate the materialized CLI as well as the
+      // package builder. Neither a source-only run nor a stub proves the frame.
+      command('node', ['platform-skills/tools/verify-skill-diagnostics.mjs', row.skill]);
       if (row.language === 'node') {
         if (['max-web', 'whatsapp-web'].includes(row.skill)) {
           command('npm', ['ci', '--prefix', dir, '--ignore-scripts', '--no-audit', '--no-fund']);

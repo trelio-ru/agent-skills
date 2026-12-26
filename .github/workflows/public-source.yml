@@ -20,6 +20,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Verify every active diagnostic procedure
+        run: node platform-skills/tools/verify-skill-diagnostics.mjs --inventory
       - name: Audit the tracked public snapshot
         run: node platform-skills/tools/check-public-source.mjs
       - name: Select checks from the exact pull-request diff

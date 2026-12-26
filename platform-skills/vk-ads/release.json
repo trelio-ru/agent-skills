@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "vk-ads",
-    "version": "1.7.6",
-    "summary": "Сокращены инструкции по диагностике и работе с кабинетом. Проверки выпуска перенесены в документацию для разработчиков.",
+    "version": "1.8.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Manage VK Ads campaigns, groups, creatives and audiences; read performance and recent delivery statistics with scoped plans and verified results."
   },
   "connection": null,
   "runtime": {
-    "version": "1.7.5",
+    "version": "1.8.0",
     "minimumHostVersion": "3.36.10",
     "entrypoint": {
       "path": "scripts/trelio-vk-ads.mjs",

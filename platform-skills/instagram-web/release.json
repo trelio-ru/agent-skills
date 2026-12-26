@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "instagram-web",
-    "version": "1.1.1",
-    "summary": "Чтение голосовых в Direct со встроенной расшифровкой Instagram и локальным распознаванием при необходимости",
+    "version": "1.2.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Use Instagram in the managed browser to work with Direct messages, voice notes, profiles, posts, Reels, and attachments."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.1",
+    "version": "1.2.0",
     "minimumHostVersion": "3.35.11",
     "entrypoint": { "path": "trelio-instagram.mjs", "interpreter": "node" },
     "capabilities": ["browser", "local-session", "network", "local-accounts-v1"],

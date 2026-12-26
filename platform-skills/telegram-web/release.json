@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-web",
-    "version": "2.5.7",
-    "summary": "Упрощена навигация по руководству. Уточнены переход к веб-версии и проверка завершения сессии.",
+    "version": "2.6.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Read and manage Telegram Web chats, messages and files when it is the sole route or the primary transport is unavailable for the operation.",
     "catalogRouting": {
       "integrationRouting": {
@@ -37,7 +37,7 @@
     ]
   },
   "runtime": {
-    "version": "2.5.6",
+    "version": "2.6.0",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "trelio-telegram-web.mjs",

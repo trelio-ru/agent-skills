@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
@@ -7,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {artifacts, childEnvironment, ensureSetup, gigaamV4, installationPlan, modelDirectory, nemotron, performSetup, providerRoot, pythonPath, ready, startSetup, whisper} from './bootstrap.mjs';
 import {atomicJson, privateDirectory, readJson, stateDirectory} from './storage.mjs';
 
-export const RUNTIME_VERSION = '1.7.1';
+export const RUNTIME_VERSION = '1.8.0';
 const busy = new Set(['queued', 'validating', 'loading', 'transcribing', 'diarizing']);
 // The suffix admits a local file to the worker. FFmpeg detects its container
 // from the bytes because some recorders save CAF audio with an .m4a suffix.
@@ -269,7 +271,7 @@ if (isDirectInvocation()) {
       await performSetup(process.argv[3], process.env.TRELIO_AUDIO_SETUP_ROOT, {model: process.argv[4]});
     } else emit(await run(process.argv.slice(2)));
   } catch (error) {
-    emit({ok: false, errorCode: /^AUDIO_[A-Z_]+$/u.test(error.message) ? error.message : 'AUDIO_OPERATION_FAILED'});
+    emit(skillFailure({ok: false, errorCode: /^AUDIO_[A-Z_]+$/u.test(error.message) ? error.message : 'AUDIO_OPERATION_FAILED'}, error));
     process.exitCode = 1;
   }
 }

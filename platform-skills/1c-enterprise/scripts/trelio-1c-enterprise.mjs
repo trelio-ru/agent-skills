@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const skillId = '1c-enterprise';
-const runtimeVersion = '1.1.6';
+const runtimeVersion = '1.2.0';
 const minimumHostVersion = '3.47.0';
 const frame = { frameId: 'string' };
 const point = { ...frame, x: 'integer', y: 'integer' };
@@ -271,7 +273,7 @@ if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileUR
     // private addresses or session state. Only fixed provider codes leave.
     const codes = ['ONE_C_COMMAND_INVALID', 'ONE_C_HOST_REQUIRED', 'ONE_C_ACCOUNT_REQUIRED', 'ONE_C_HOST_UPGRADE_REQUIRED'];
     const code = codes.includes(error?.message) ? error.message : 'ONE_C_RUNTIME_FAILED';
-    process.stdout.write(`${JSON.stringify({ schemaVersion: 1, state: 'error', code })}\n`);
+    process.stdout.write(`${JSON.stringify(skillFailure({ schemaVersion: 1, state: 'error', code }, error))}\n`);
     process.exitCode = 1;
   }
 }

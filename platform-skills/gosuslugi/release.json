@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gosuslugi",
-    "version": "4.8.5",
-    "summary": "В окне Touch ID теперь указано Fippo и понятно, для какого чата открывается сессия Госуслуг. Сохранённый вход переносится после системного подтверждения.",
+    "version": "4.9.0",
+    "summary": "При запуске из временной папки Windows навык теперь возвращает результат и сообщает причину отказа. При проверке диагностики навык не обращается к порталу.",
     "routingSummary": "Use Gosuslugi forms, POS appeals and ESIA sign-in. For new standalone Goskey requests prefer ready MAX before starting a portal session.",
     "catalogRouting": {
       "integrationRouting": {
@@ -43,7 +43,7 @@
   },
   "connection": null,
   "runtime": {
-    "version": "3.8.5",
+    "version": "3.9.0",
     "minimumHostVersion": "3.48.0",
     "entrypoint": {
       "path": "scripts/trelio-gosuslugi.mjs",

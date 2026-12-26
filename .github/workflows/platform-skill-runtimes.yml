@@ -75,6 +75,7 @@ jobs:
         run: >-
           node --test
           platform-skills/tools/build-runtime-package.test.mjs
+          platform-skills/tools/skill-diagnostics.test.mjs
           platform-skills/tools/select-provider-regressions.test.mjs
 
   source-tests:
@@ -169,6 +170,8 @@ jobs:
           node platform-skills/tools/build-runtime-package.mjs
           --skill-dir platform-skills/${{ matrix.skill }}
           --check
+      - name: Verify materialized refusals and read-only diagnostics
+        run: node platform-skills/tools/verify-skill-diagnostics.mjs ${{ matrix.skill }}
       - name: Install MAX DOM regression dependencies
         if: matrix.skill == 'max-web'
         run: npm ci --prefix platform-skills/max-web --ignore-scripts --no-audit --no-fund
@@ -307,6 +310,12 @@ jobs:
         run: >-
           node platform-skills/tools/prepare-provider.mjs
           --skill ${{ steps.tag.outputs.skill_directory_id }} --mode prepare-package
+      # Запуск до подстановки учётных данных и сохранения артефакта.
+      # Для чистого Remote MCP проверяется только процедура в инструкции.
+      - name: Verify tagged skill diagnostics before retaining release
+        env:
+          SKILL_DIRECTORY: ${{ steps.tag.outputs.skill_directory_id }}
+        run: node platform-skills/tools/verify-skill-diagnostics.mjs "$SKILL_DIRECTORY"
       - name: Build exact package bytes
         if: steps.tag.outputs.release_kind == 'runtime' && steps.tag.outputs.skill_id != 'telegram-mtproto'
         run: >-

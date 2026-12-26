@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gas-pravosudie",
-    "version": "4.1.19",
-    "summary": "Локальная программа ГАС «Правосудие» на Mac теперь называется Fippo. Сохранённый профиль остаётся на месте.",
+    "version": "4.2.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Work with Russian court cases and electronic filings through GAS Pravosudie with delegated ESIA sign-in."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.24",
+    "version": "1.1.0",
     "minimumHostVersion": "3.48.0",
     "entrypoint": {
       "path": "scripts/trelio-gas-pravosudie.mjs",

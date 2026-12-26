@@ -8,6 +8,12 @@ SMTP or the independent exact-UID Seen mutation. Credentials stay outside Git.
 
 from __future__ import annotations
 
+from pathlib import Path as _DiagnosticPath
+from runpy import run_path as _load_diagnostics
+skill_failure, SkillArgumentParser = _load_diagnostics(
+    str(_DiagnosticPath(__file__).resolve().parents[2] / "tools" / "skill_diagnostics.py")
+)["prepare_diagnostics"](__file__, __name__)
+
 import argparse
 import base64
 import contextlib
@@ -176,6 +182,24 @@ def install_native_network_barriers() -> None:
 
 class MailboxError(RuntimeError):
     """Expected configuration, protocol, or user-input error."""
+
+
+class MailboxSelectionError(MailboxError):
+    """Account selection failed before argparse or native credential access."""
+
+    def __init__(self, reason: str, message: str = "Invalid host account binding."):
+        self.reason = reason
+        # Existing in-process callers display this fixed hint. Only the typed
+        # reason, never a selector or an exception string, crosses the CLI.
+        super().__init__(message)
+
+
+class MailboxDiagnosticError(MailboxError):
+    """A literal provider reason, separate from dynamic MailboxError text."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
 
 
 class EmailMonitorError(MailboxError):
@@ -367,7 +391,7 @@ def error_payload(error: Exception) -> dict[str, Any]:
                 hint = (f"{smtp_endpoint_label(previous)}. {initial_hint} "
                         f"{smtp_endpoint_label(error.details)}. {hint}")
             result.update(code=f"email_{protocol}_{error.details['stage']}_failed", hint=hint, field=field)
-    if isinstance(error, (EmailMonitorError, EmailReferenceError, EmailAckError)):
+    if isinstance(error, (MailboxDiagnosticError, EmailMonitorError, EmailReferenceError, EmailAckError)):
         result["code"] = error.code
     if isinstance(error, EmailAckError):
         result["readState"] = {"verified": False, "writeAttempted": error.attempted,
@@ -2867,7 +2891,7 @@ def email_monitor_cursor_argument(value: str) -> str:
     try:
         parse_email_monitor_cursor(value, allow_backfill=True)
     except EmailMonitorError as error:
-        raise argparse.ArgumentTypeError(error.code) from None
+        SkillArgumentParser.reject_argument(error.code)
     return value
 
 
@@ -3467,7 +3491,7 @@ def remove_temporary_attachment(directory: Path, windows_helper: Path | None) ->
             info = path.lstat()
             if (not TEMPORARY_ATTACHMENT_NAME.fullmatch(path.name) or not stat.S_ISREG(info.st_mode)
                     or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                raise MailboxError("EMAIL_ATTACHMENT_STORAGE_UNSAFE")
+                raise MailboxDiagnosticError("EMAIL_ATTACHMENT_STORAGE_UNSAFE")
         for path in children:
             path.unlink(missing_ok=True)
         directory.rmdir()
@@ -3489,13 +3513,13 @@ def command_read_attachment(args: argparse.Namespace) -> dict[str, Any]:
     # A UID can be reused when UIDVALIDITY changes. An index from the previous
     # listing is meaningful only for exactly the same RFC822 bytes.
     if hashlib.sha256(raw).hexdigest() != args.expected_message_sha256:
-        raise MailboxError("EMAIL_ATTACHMENT_MESSAGE_CHANGED")
+        raise MailboxDiagnosticError("EMAIL_ATTACHMENT_MESSAGE_CHANGED")
     part, filename = select_attachment(email.message_from_bytes(raw, policy=default), args.index)
     payload = part.get_payload(decode=True)
     if not payload or part.defects:
         raise MailboxError("EMAIL_ATTACHMENT_CONTENT_UNAVAILABLE")
     if len(payload) > MAX_TEMPORARY_ATTACHMENT_BYTES:
-        raise MailboxError("EMAIL_ATTACHMENT_TOO_LARGE")
+        raise MailboxDiagnosticError("EMAIL_ATTACHMENT_TOO_LARGE")
     native = native_runtime()
     try:
         windows_helper = native.native_helper(CONFIG_DIR) if sys.platform == "win32" else None
@@ -3540,7 +3564,7 @@ def command_read_attachment(args: argparse.Namespace) -> dict[str, Any]:
 
 def command_release_attachment(args: argparse.Namespace) -> dict[str, Any]:
     if not TEMPORARY_ATTACHMENT_ID.fullmatch(args.id):
-        raise MailboxError("EMAIL_ATTACHMENT_ID_INVALID")
+        raise MailboxDiagnosticError("EMAIL_ATTACHMENT_ID_INVALID")
     native = native_runtime()
     try:
         windows_helper = native.native_helper(CONFIG_DIR) if sys.platform == "win32" else None
@@ -4082,7 +4106,7 @@ def command_signature(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Fippo IMAP/SMTP mailbox CLI")
+    parser = SkillArgumentParser(description="Fippo IMAP/SMTP mailbox CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
     auth_parser = subparsers.add_parser("authentication-browser", help="Privately deliver one email code to an existing protected browser attempt")
     add_mailbox_arguments(auth_parser)
@@ -4314,6 +4338,12 @@ def selected_local_account() -> dict[str, Any] | None:
     if not raw:
         return None
     value = json.loads(raw)
+    # These are the fields consumed by the pre-existing binding checks below.
+    # Reject a malformed shape here, not arbitrary exceptions inside a handler.
+    if not isinstance(value, dict) or not isinstance(value.get("id"), str) or not isinstance(
+            value.get("companyBinding"), str) or "providerRef" not in value or not (
+            value["providerRef"] is None or isinstance(value["providerRef"], str)):
+        raise MailboxSelectionError("invalid_host_context")
     if not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", value.get("id", "")):
         raise MailboxError("Invalid host account binding.")
     if not re.fullmatch(r"[a-f0-9]{64}", value.get("companyBinding", "")):
@@ -4338,7 +4368,7 @@ def command_webmail(args: argparse.Namespace) -> dict[str, Any]:
     """Route the selected mailbox to the signed browser helper without opening its vault."""
     binding = selected_local_account()
     if not binding or binding["mailbox_name"] != args.account:
-        raise MailboxError("EMAIL_WEBMAIL_SELECTED_ACCOUNT_REQUIRED")
+        raise MailboxDiagnosticError("EMAIL_WEBMAIL_SELECTED_ACCOUNT_REQUIRED")
     account = load_account(args.account)
     # IMAP being disabled says nothing about a web interface. Keep the same
     # selected address/profile without requiring a working protocol mailbox.
@@ -4428,17 +4458,23 @@ def main(*, _owned: bool = False) -> int:
     if sys.argv[1:] == ["__trelio_accounts_import"]:
         print(json.dumps(import_existing_accounts(), ensure_ascii=False))
         return 0
-    binding = selected_local_account()
+    # A malformed host binding is distinct from a conflicting CLI selector.
+    # Keep this scope limited to parsing the binding. A provider failure later
+    # in the command never justifies reporting the selected account as invalid.
+    try:
+        binding = selected_local_account()
+    except (MailboxError, json.JSONDecodeError):
+        raise MailboxSelectionError("invalid_host_context") from None
     argv = sys.argv[1:]
     if binding:
         if any(arg.startswith("--account=") for arg in argv):
-            raise MailboxError("Use the host --local-account selector.")
+            raise MailboxSelectionError("invalid_input", "Use the host --local-account selector.")
         # The host selector owns account selection; a retained legacy flag may
         # only name that exact mailbox. This prevents bypassing company bindings.
         if "--account" in argv:
             index = argv.index("--account")
             if index + 1 >= len(argv) or argv[index + 1] != binding["mailbox_name"] or argv.count("--account") != 1:
-                raise MailboxError("Mailbox differs from the selected local account.")
+                raise MailboxSelectionError("invalid_input", "Mailbox differs from the selected local account.")
         elif argv and argv[0] != "accounts":
             argv = [*argv, "--account", binding["mailbox_name"]]
     parser = build_parser()
@@ -4475,7 +4511,7 @@ def main(*, _owned: bool = False) -> int:
                 raise MailboxError(str(error)) from None
         result = args.handler(args)
     except (MailboxError, OSError, UnicodeError, ValueError, imaplib.IMAP4.error) as error:
-        print(json.dumps(error_payload(error), ensure_ascii=False), file=sys.stderr)
+        print(json.dumps(skill_failure(error_payload(error), error), ensure_ascii=False), file=sys.stderr)
         return 2
     # The host recognizes and validates the exact browser DTO. Preserve its
     # closed shape instead of adding the ordinary CLI success flag.
@@ -4491,4 +4527,10 @@ if __name__ == "__main__":
     # of the console code page. Terminal input still uses its explicit TTY flow.
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except MailboxSelectionError as error:
+        # The original CLI exited with 1 before the native worker. Never echo
+        # the host binding or the legacy selector in a traceback or message.
+        print(json.dumps(skill_failure({"reason": error.reason})), file=sys.stderr)
+        raise SystemExit(1) from None

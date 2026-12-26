@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { parallelSessionRuntime } from './core.mjs';
 import { validateWaitOptions, waitForSessionChange, withSessionContinuation, finishedReceiptPhase } from './session-wait.mjs';
 import { getInstructionGuides } from './instruction-guides.mjs';
@@ -338,7 +340,9 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
   return ['status', 'review-role'].includes(command) ? withSessionContinuation(result) : result;
 }
 
-if (process.argv[1] && await fs.realpath(process.argv[1]).catch(() => '') === fileURLToPath(import.meta.url)) {
+// На Windows путь TEMP может быть в форме 8.3. Сравниваем обе стороны
+// после разрешения пути, иначе CLI молча завершится без результата.
+if (process.argv[1] && await fs.realpath(process.argv[1]).catch(() => '') === await fs.realpath(fileURLToPath(import.meta.url))) {
   try { process.stdout.write(`${JSON.stringify(await run(process.argv.slice(2)))}\n`); }
-  catch (error) { process.stderr.write(`${JSON.stringify({ error: error instanceof RuntimeError ? error.code : 'runtime_failed', ...serviceHttpFailure(error) })}\n`); process.exitCode = 1; }
+  catch (error) { process.stderr.write(`${JSON.stringify(skillFailure({ error: error instanceof RuntimeError ? error.code : 'runtime_failed', ...serviceHttpFailure(error) }, error))}\n`); process.exitCode = 1; }
 }

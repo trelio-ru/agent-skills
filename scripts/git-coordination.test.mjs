@@ -115,6 +115,8 @@ test('capacity adapter retains the Python matrix, package check and exact OS', a
   policy.run({job, source: process.cwd(), root: process.cwd(),
     command: (file, args) => calls.push([file, ...args])});
   assert.ok(calls.some(row => row.includes('--check') && row.includes('platform-skills/telegram-mtproto')));
+  assert.deepEqual(calls.find(row => row.includes('platform-skills/tools/verify-skill-diagnostics.mjs')),
+    ['node', 'platform-skills/tools/verify-skill-diagnostics.mjs', 'telegram-mtproto']);
   assert.ok(calls.some(row => row[0] === 'python3.11' && row.includes('venv')));
   assert.ok(calls.some(row => row.includes('platform-skills/telegram-mtproto/tests/requirements.txt')));
   assert.deepEqual(calls.at(-1).slice(1), ['-m', 'unittest', 'discover', '-s', 'platform-skills/telegram-mtproto/tests', '-p', 'test_*.py']);

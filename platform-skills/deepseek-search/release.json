@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "deepseek-search",
-    "version": "1.2.3",
-    "summary": "Сокращены общие правила восстановления поиска. Сохранены выбор сервиса и запрет повтора при неясном результате.",
+    "version": "1.3.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Find and verify public information with DeepSeek Search, with follow-up questions in the same conversation."
   },
   "connection": {
@@ -15,7 +15,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.2.3",
+    "version": "1.3.0",
     "minimumHostVersion": "3.36.7",
     "entrypoint": {
       "path": "trelio-deepseek-search.mjs",

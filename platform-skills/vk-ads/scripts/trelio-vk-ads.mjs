@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -244,8 +247,10 @@ export async function main(args = process.argv.slice(2), env = process.env, stdi
     throw new Fault('command_invalid');
   } finally { store.close(); }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// macOS может передать /var вместо /private/var в argv. Сверяем реальную
+// точку входа, чтобы отказ не превратился в пустой успешный ответ.
+if (process.argv[1] && process.argv[1] !== '-' && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   process.umask(0o077);
   try { const result = await main(); const output = JSON.stringify(clean(result)); check(Buffer.byteLength(output) <= 512000, 'output_too_large'); process.stdout.write(`${output}\n`); }
-  catch (error) { process.stdout.write(`${JSON.stringify({ error: error instanceof Fault ? error.code : 'runtime_failed', ...(error instanceof Fault ? error.details : {}) })}\n`); process.exitCode = 1; }
+  catch (error) { process.stdout.write(`${JSON.stringify(skillFailure({ error: error instanceof Fault ? error.code : 'runtime_failed', ...(error instanceof Fault ? error.details : {}) }, error))}\n`); process.exitCode = 1; }
 }

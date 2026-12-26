@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "avito",
-    "version": "1.6.2",
-    "summary": "Из пакета убраны устаревшие правила фонового запуска. Поиск объявлений и работа с перепиской сохранены.",
+    "version": "1.7.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Find Avito listings, read a specific apartment listing, chat with sellers, and send or receive files and voice messages in the managed browser."
   },
   "connection": {
@@ -16,7 +16,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.6.2",
+    "version": "1.7.0",
     "minimumHostVersion": "3.35.11",
     "entrypoint": {
       "path": "trelio-avito.mjs",

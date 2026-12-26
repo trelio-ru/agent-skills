@@ -63,6 +63,8 @@ jobs:
           --fetch-retry-maxtimeout=5000
       - name: Validate deterministic package
         run: node platform-skills/tools/build-runtime-package.mjs --skill-dir platform-skills/whatsapp-web --check
+      - name: Verify materialized refusals and read-only diagnostics
+        run: node platform-skills/tools/verify-skill-diagnostics.mjs whatsapp-web
       - name: Test storage, browser behavior and native cleanup on the real OS
         # Browser and native supervisor fixtures must not compete for the one
         # interactive ARM64 Windows desktop or distort wall-clock deadlines.

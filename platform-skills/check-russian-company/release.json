@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "check-russian-company",
-    "version": "1.0.2",
-    "summary": "В инструкции обновлено название сервиса на Fippo. Возможности и права доступа не изменились.",
+    "version": "1.1.0",
+    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
     "routingSummary": "Check a Russian legal entity by its tax ID in the public tax, arbitration, and bankruptcy registries."
   },
   "connection": null,
   "runtime": {
-    "version": "1.0.2",
+    "version": "1.1.0",
     "minimumHostVersion": "3.34.36",
     "entrypoint": {
       "path": "check-russian-company.mjs",

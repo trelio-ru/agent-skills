@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const SKILL_ID = 'ozon-buyer-search';
-const RUNTIME_VERSION = '1.0.1';
+const RUNTIME_VERSION = '1.1.0';
 const MINIMUM_HOST_VERSION = '3.36.9';
 const home = 'https://www.ozon.ru/';
 const origins = ['https://www.ozon.ru', 'https://ozon.ru', 'https://id.ozon.ru'];
@@ -87,8 +89,8 @@ if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileUR
   } catch (error) {
     // Order references, addresses and native errors are not public diagnostics.
     const safe = ['OZON_BUYER_INVALID_INPUT', 'OZON_BUYER_HOST_REQUIRED', 'OZON_BUYER_HOST_UPGRADE_REQUIRED'];
-    process.stdout.write(JSON.stringify({ schemaVersion: 1, state: 'error',
-      code: safe.includes(error.message) ? error.message : 'OZON_BUYER_RUNTIME_FAILED' }) + '\n');
+    process.stdout.write(JSON.stringify(skillFailure({ schemaVersion: 1, state: 'error',
+      code: safe.includes(error.message) ? error.message : 'OZON_BUYER_RUNTIME_FAILED' }, error)) + '\n');
     process.exitCode = 1;
   }
 }

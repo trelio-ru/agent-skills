@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import importlib.util
 import pathlib
+import subprocess
 import sys
 import tempfile
 import threading
@@ -58,6 +59,39 @@ class TrelioEmailTests(unittest.TestCase):
                 with mock.patch.object(sys, "argv", ["trelio-email.py", *arguments]):
                     with self.assertRaises(MODULE.MailboxError):
                         MODULE.main(_owned=True)
+
+    def test_cli_binding_failures_preserve_exit_without_credentials_or_traceback(self):
+        host = {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "companyBinding": "b" * 64,
+                "providerRef": "selected", "comment": "PRIVATE_CANARY"}
+        for binding, args, expected in (
+            ("{PRIVATE_CANARY", [], "SKILL_HOST_CONTEXT_INVALID"),
+            (json.dumps({**host, "id": "PRIVATE_CANARY"}), [], "SKILL_HOST_CONTEXT_INVALID"),
+            (json.dumps(host), ["--account", "PRIVATE_CANARY"], "SKILL_ARGUMENTS_INVALID"),
+            (json.dumps(host), ["--account=PRIVATE_CANARY"], "SKILL_ARGUMENTS_INVALID"),
+        ):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as home:
+                child = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT_PATH), "accounts", *args],
+                    env={**{k: v for k, v in os.environ.items() if k.upper() in ("PATH", "SYSTEMROOT")},
+                         "TRELIO_SKILL_ACCOUNT_JSON": binding, "USERPROFILE": home, "HOME": home},
+                    capture_output=True, text=True, encoding="utf-8", timeout=15)
+                self.assertEqual(child.returncode, 1)
+                self.assertFalse(child.stdout)
+                frame = json.loads(child.stderr)
+                self.assertFalse(frame["ok"])
+                self.assertEqual(frame["code"], expected)
+                self.assertEqual(frame["diagnostic"]["code"], expected)
+                self.assertEqual(frame["diagnostic"]["outcome"], "not_dispatched")
+                self.assertNotIn("PRIVATE_CANARY", child.stderr)
+
+    def test_literal_failure_code_cannot_be_forged_by_exception_text(self):
+        label = "EMAIL_ATTACHMENT_TOO_LARGE"
+        coded = MODULE.MailboxDiagnosticError(label)
+        payload = MODULE.skill_failure(MODULE.error_payload(coded), coded)
+        self.assertEqual(payload["diagnostic"]["code"], label)
+        plain = MODULE.MailboxError(label)
+        unclassified = MODULE.skill_failure(MODULE.error_payload(plain), plain)
+        self.assertNotIn("diagnostic", unclassified)
+        self.assertNotIn("code", unclassified)
 
     def test_message_text_prefers_plain_text(self):
         message = email.message_from_string(

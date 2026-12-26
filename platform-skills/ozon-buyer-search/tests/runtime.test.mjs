@@ -73,10 +73,16 @@ test('published package admits guest and typed input and routes buyer work throu
 
 test('no argv private URL or text; direct navigation stays on the Ozon buyer storefront', async t => {
   const { exec } = await packaged(t);
-  const refused = { exit: 1, schemaVersion: 1, state: 'error', code: 'OZON_BUYER_INVALID_INPUT' };
+  const refused = { exit: 1, ok: false, schemaVersion: 1, state: 'error', code: 'OZON_BUYER_INVALID_INPUT' };
+  const checkRefusal = (...args) => {
+    const { diagnostic, ...frame } = exec(...args);
+    assert.equal(diagnostic.code, frame.code);
+    assert.equal(diagnostic.outcome, 'not_dispatched');
+    assert.deepEqual(frame, refused);
+  };
   for (const url of ['https://seller.ozon.ru/', 'https://id.ozon.ru/', 'https://www.ozon.ru.example/', 'https://a@www.ozon.ru/']) {
-    assert.deepEqual(exec(['navigate', '--input-stdin'], JSON.stringify({ url })), refused);
+    checkRefusal(['navigate', '--input-stdin'], JSON.stringify({ url }));
   }
-  assert.deepEqual(exec(['navigate', '--url', 'https://www.ozon.ru/my/orderdetails/']), refused);
-  assert.deepEqual(exec(['type-text', '--frameId', 'fresh', '--text', 'private']), refused);
+  checkRefusal(['navigate', '--url', 'https://www.ozon.ru/my/orderdetails/']);
+  checkRefusal(['type-text', '--frameId', 'fresh', '--text', 'private']);
 });

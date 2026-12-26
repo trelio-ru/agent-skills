@@ -16,6 +16,12 @@ URL, entity, OData expression or HTTP-method escape hatch.
 
 from __future__ import annotations
 
+from pathlib import Path as _DiagnosticPath
+from runpy import run_path as _load_diagnostics
+skill_failure, SkillArgumentParser = _load_diagnostics(
+    str(_DiagnosticPath(__file__).resolve().parents[2] / "tools" / "skill_diagnostics.py")
+)["prepare_diagnostics"](__file__, __name__)
+
 import argparse
 import base64
 import contextlib
@@ -49,7 +55,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator
 
 SKILL_ID = "1c-edo"
 CREDENTIAL_PROVIDER_NAMESPACE = SKILL_ID
-RUNTIME_VERSION = "1.2.2"
+RUNTIME_VERSION = "1.3.0"
 X_ODATA_ENV = "TRELIO_1C_EDO_X_ODATA"
 CONNECTION_CONFIG_ENV = "TRELIO_SKILL_CONNECTION_CONFIG_JSON"
 ACCESS_STATES = ("unknown", "no_access", "connected", "needs_reconnect")
@@ -3981,7 +3987,7 @@ def _add_structured_search_arguments(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = SkillArgumentParser(
         prog="trelio-1c-edo",
         description="Read-only local 1C EDO runtime.",
     )
@@ -4081,10 +4087,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         print(
             json.dumps(
-                {
+                skill_failure({
                     "ok": False,
                     "error": _safe_error_payload(error),
-                },
+                }, error),
                 ensure_ascii=False,
                 separators=(",", ":"),
             ),
@@ -4107,7 +4113,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
         )
         return 130
-    except Exception:
+    except Exception as error:
         if BROWSER_PROMPT_SESSION is not None:
             BROWSER_PROMPT_SESSION.finish(
                 title="Подключение не завершено",
@@ -4118,13 +4124,13 @@ def main(argv: list[str] | None = None) -> int:
         # detailed exception remains deliberately outside agent-visible output.
         print(
             json.dumps(
-                {
+                skill_failure({
                     "ok": False,
                     "error": {
                         "code": "internal_error",
                         "message": "Runtime завершился с безопасной внутренней ошибкой.",
                     },
-                },
+                }, error),
                 ensure_ascii=False,
                 separators=(",", ":"),
             ),

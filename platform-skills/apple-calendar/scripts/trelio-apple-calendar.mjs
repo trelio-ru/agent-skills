@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import fs from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -113,10 +115,10 @@ if (isDirectInvocation()) {
   } catch (error) {
     // Raw Node/native/HTTP errors may contain URLs, local paths or credentials.
     // Only package-owned closed codes leave this process.
-    process.stdout.write(`${JSON.stringify({ state: 'error', code: error instanceof Fault ? error.code : 'calendar_runtime_failed',
+    process.stdout.write(`${JSON.stringify(skillFailure({ state: 'error', code: error instanceof Fault ? error.code : 'calendar_runtime_failed',
       ...(error instanceof Fault && error.code === 'setup_request_denied' &&
         ['form_transport','form_fields'].includes(error.details.stage) ? { stage: error.details.stage } : {}),
-      requiredAction: error.code === 'needs_reconnect' ? 'configure' : 'Inspect the exact operation without repeating a write' })}\n`);
+      requiredAction: error.code === 'needs_reconnect' ? 'configure' : 'Inspect the exact operation without repeating a write' }, error))}\n`);
     process.exitCode = 1;
   }
 }

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
+const skillFailure = prepareDiagnostics(import.meta.url);
 import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
@@ -6,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { browserFailure, directDocumentReads, driveCollectionCommands, driveFileVersionCommands, driveMoveLabels, driveMovePickerPath, drivePropertiesPath, driveRowCommands, EditorFailure, editorLink, executeWorkflow, fieldCheckPolicy, parseDriveFetch, parseWorkflow, pickerFieldLabels, setupDriveAccount, sheetPickerPath, workflowCommands } from './editor-workflows.mjs';
 
 export const SKILL_ID = 'google-editors-web';
-export const SKILL_VERSION = '2.1.3';
+export const SKILL_VERSION = '2.2.0';
 // This is the first published host with the generic document-reference v2
 // contract. The skill declares the selector syntax for each Google editor.
 export const MINIMUM_HOST_VERSION = '3.40.34';
@@ -546,12 +548,12 @@ export async function runEditors(argv, env = process.env, stdin = process.stdin)
       ...(error.range ? { range: error.range } : {}), ...(error.reference ? { reference: error.reference } : {}),
       ...(error.browser ? { browser: error.browser } : {}), ...(error.copy ? { copy: error.copy } : {}),
       ...(error.batch ? { batch: error.batch } : {}) };
-    return failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight');
+    return skillFailure(failure(code, dispatched && !noInput.has(operation) ? 'unknown' : 'not_dispatched', dispatched ? 'request' : 'preflight'), error);
   }
 }
 
 if (process.argv[1] && await realpath(process.argv[1]) === await realpath(fileURLToPath(import.meta.url))) {
   const result = await runEditors(process.argv.slice(2));
-  process.stdout.write(JSON.stringify(result) + '\n');
+  process.stdout.write(JSON.stringify(result.state === 'error' ? skillFailure(result) : result) + '\n');
   if (result.state === 'error') process.exitCode = 1;
 }
