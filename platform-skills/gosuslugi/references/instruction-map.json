@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "sourceVersion": "4.9.2",
-  "originalSha256": "35f3a6dcc1d48f66bf67f33c2c2317c14192bed811f724836bb56d8df3445f91",
+  "sourceVersion": "4.9.3",
+  "originalSha256": "2460340580ff09470a917e5fa76790e14810aa6307dd90676ee4304ed138ab5f",
   "sections": [
     {
       "heading": "---",
@@ -19,15 +19,15 @@
     {
       "heading": "## Основное правило",
       "file": "references/safety.md",
-      "sha256": "0da61e3f15c2eee2390948176f0d277f0a01a002f83bb8877e4fd26fc79903e5",
-      "bytes": 7919,
+      "sha256": "cef54b4110e84eaa00f6de23eb274cc0841949bbcad7c7f9979e31542145b9e0",
+      "bytes": 8068,
       "sourceSuffix": "\n"
     },
     {
       "heading": "## Защищённый runtime",
       "file": "references/runtime-commands.md",
-      "sha256": "df4e06b2e735b3e31e0b4a759cf2d70b6ac01783175f9f9e3b67c25dc451fca3",
-      "bytes": 21803,
+      "sha256": "5b4aa506b47424dd0af327e34bf16a9839c30e02ce3662737e2dbdce05019e69",
+      "bytes": 22256,
       "sourceSuffix": "\n"
     },
     {

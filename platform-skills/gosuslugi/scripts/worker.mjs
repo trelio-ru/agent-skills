@@ -12,7 +12,7 @@ import { loadPlaywright, launchOwnedBrowser, Portal, loginRole, reusableRoleStor
 import { boundedJson, createPrompt } from './prompt.mjs';
 import { EsiaAuthorizer } from './esia-authorizer.mjs';
 import { validatedAuthorizationRequest } from './transport.mjs';
-import { accountRecoveryHelp, activeCredentialGate, AuthorizationAttempt, authorizationFailure, credentialGate, recoveredCredentialGate, portalAuthResumeState } from './auth-safety.mjs';
+import { accountRecoveryHelp, activeCredentialGate, AuthorizationAttempt, authorizationFailure, credentialGate, previousLoginRefusal, recoveredCredentialGate, portalAuthResumeState } from './auth-safety.mjs';
 
 // Only this native-supervised process opens the encrypted record/key. During
 // delegated login, bounded input values also pass through the private browser
@@ -76,7 +76,7 @@ const state = () => {
     user_required: activeAuthorizer()?.manualReason === 'account_temporarily_blocked'
       ? recovery.instruction
       : activeAuthorizer()?.manualReason === 'credentials_rejected'
-      ? 'Госуслуги отклонили данные входа. Автоматический повтор запрещён; проверьте данные вручную или явно замените их через configure.'
+      ? 'Попытка входа остановлена. Не повторяйте ввод в этой сессии. По просьбе пользователя можно начать новый вход с системной разблокировкой.'
       : activeAuthorization() && activeAuthorizer()?.roleChoiceRequired
       ? 'Сначала самостоятельно проверьте текущий экран через review-role этой auth-сессии. При personal_available выполните resume; ошибка неподходящей команды не требует действия пользователя.'
       : portal?.roleChoiceRequired && !activeAuthorization()
@@ -154,9 +154,10 @@ async function save(storage = record.storage, base = record) {
 const getCredentialGate = () => activeCredentialGate(record?.authGate ?? stoppedCredentialGate);
 async function onAuthRefused(reason, retryAfterHours = null) {
   // Re-reading the same blocked screen must not roll its deadline forward.
-  // The gate shares the existing encrypted vault and stable identity namespace;
-  // stopping, upgrading or changing the OAuth request cannot reset it.
-  if (getCredentialGate()?.reason === reason) return;
+  // A credential warning cannot downgrade an active provider account block
+  // into a refusal which the next unlocked login could retire.
+  const current = getCredentialGate();
+  if (current?.reason === reason || current?.reason === 'account_temporarily_blocked') return;
   record = { ...record, authGate: credentialGate(reason, retryAfterHours) };
   await save();
 }
@@ -377,6 +378,11 @@ async function initialize() {
     snapshotRevision = runtime.browserSnapshotRevision(await readVaultCiphertext());
     snapshotCredentials = credentialRevision(record);
   });
+  // Only this startup path has just completed vaultKey and read the current
+  // record under the host lock. Reusing a lease, resume and attaching a caller
+  // never reach it. Use the normal revision-checked write outside the read
+  // lock so a newer refusal or a concurrent credential update always wins.
+  if (previousLoginRefusal(record?.authGate, config)) await clearCredentialGate();
   if (record && config.accountRecovered === true) await acknowledgeAccountRecovery();
   if (config.authorization) {
     requireThat(record?.credentials, 'credentials_required');

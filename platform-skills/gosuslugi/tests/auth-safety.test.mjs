@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { accountBlock, accountRecoveryHelp, ACCOUNT_RECOVERY_URL, activeCredentialGate, AuthorizationAttempt, authorizationFailure, closedDiagnostics,
-  credentialGate, credentialsRejected, recoveredCredentialGate, portalAuthResumeState } from '../scripts/auth-safety.mjs';
+  credentialGate, credentialsRejected, previousLoginRefusal, recoveredCredentialGate, portalAuthResumeState } from '../scripts/auth-safety.mjs';
 import { waitForSessionChange, withSessionContinuation } from '../scripts/session-wait.mjs';
 import { decryptRecord, encryptRecord, RuntimeError } from '../scripts/core.mjs';
 import { EsiaAuthorizer } from '../scripts/esia-authorizer.mjs';
@@ -168,7 +168,29 @@ test('transport and organization messages cannot create a saved credential refus
   ]) assert.equal(credentialsRejected(text), true, text);
 });
 
-test('a rejected credential blocks a fresh authorizer without treating it as a timed account block', async () => {
+test('a new confirmed OS unlock retires only a refusal predating that login, including legacy records', () => {
+  const identity = { company: crypto.randomUUID(), member: crypto.randomUUID() };
+  const key = crypto.randomBytes(32), startedAt = 1_790_000_000_000;
+  const legacy = { schema: 1, credentials, storageRole: 'personal', storage: { cookies: [], origins: [] },
+    authGate: { schema: 1, reason: 'credentials_rejected', observedAt: startedAt - 1, retryAt: null } };
+  const original = decryptRecord(key, identity, encryptRecord(key, identity, legacy));
+  assert.equal(activeCredentialGate(original.authGate).reason, 'credentials_rejected');
+  for (const mode of ['start', 'authorize']) {
+    const launch = { mode, startedAt };
+    assert.equal(previousLoginRefusal(original.authGate, launch), true);
+    for (const hours of [null, 72])
+      assert.equal(previousLoginRefusal(credentialGate('account_temporarily_blocked', hours, startedAt - 1), launch), false);
+    for (const when of [startedAt, startedAt + 1])
+      assert.equal(previousLoginRefusal(credentialGate('credentials_rejected', null, when), launch), false);
+    assert.equal(previousLoginRefusal(undefined, launch), false);
+  }
+  for (const mode of ['resume', 'status', 'configure'])
+    assert.equal(previousLoginRefusal(original.authGate, { mode, startedAt }), false);
+  assert.deepEqual(original, legacy);
+  key.fill(0);
+});
+
+test('a rejection still stops another authorizer in the same unlocked session', async () => {
   const first = authorizerFixture(); first.text('Неверный пароль');
   assert.equal(await first.authorizer.authenticate(credentials), false);
   assert.equal(first.authorizer.manualReason, 'credentials_rejected');

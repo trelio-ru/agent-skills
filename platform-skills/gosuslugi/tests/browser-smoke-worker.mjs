@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { loadPlaywright, launchOwnedBrowser, installPopupGuard, Portal } from '../scripts/browser.mjs';
 import { createPrompt } from '../scripts/prompt.mjs';
 import { guardianConfig } from '../scripts/core.mjs';
-import { portalAuthResumeState } from '../scripts/auth-safety.mjs';
+import { activeCredentialGate, credentialGate, portalAuthResumeState, previousLoginRefusal } from '../scripts/auth-safety.mjs';
 import { withSessionContinuation } from '../scripts/session-wait.mjs';
 import { staticAssetsSmoke } from './static-assets-fixture.mjs';
 import { optionBrowserSmoke } from './option-browser-fixture.mjs';
@@ -100,7 +100,14 @@ try {
   await form.locator('#submit').click();
   const credentials = await credentialInput; assert.equal(credentials.totp, null);
   let phase, saved, loginEntries = 0;
+  // Start with the indefinite record written by previous releases. This
+  // scene must reach the login form, submit once and return to the portal
+  // through the same browser even with that earlier refusal on disk.
+  const startedAt = Date.now();
+  let prior = credentialGate('credentials_rejected', null, startedAt - 1);
+  if (previousLoginRefusal(prior, { mode: 'start', startedAt })) prior = undefined;
   const portal = new Portal(owned.browser, permit, { onPhase: next => { phase = next; },
+    getCredentialGate: () => activeCredentialGate(prior),
     persist: async value => { saved = value; },
     askCode: async () => {
       const answer = prompt.ask('code');

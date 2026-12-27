@@ -60,6 +60,14 @@ test('portal ambiguity guides require immediate same-session continuation while 
   assert.match(main, /не повторяй пароль или submit/u);
 });
 
+test('new login instructions distinguish the previous refusal from an account block', async () => {
+  const { guides } = await getInstructionGuides();
+  for (const name of ['safety', 'runtime', 'playwright']) {
+    const text = (await fs.readFile(guides[name].path, 'utf8')).replace(/\s+/gu, ' ');
+    assert.match(text, /credentials_rejected.{1,350}системной разблокировк/u, name);
+  }
+});
+
 test('the signed runtime guide distinguishes looking up a group from granting access', async () => {
   const { guides } = await getInstructionGuides();
   const text = await fs.readFile(guides.runtime.path, 'utf8');

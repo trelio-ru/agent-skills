@@ -69,6 +69,17 @@ export function activeCredentialGate(value, now = Date.now()) {
   return { reason: value.reason, retryAt: value.retryAt };
 }
 
+// A refusal belongs to the attempt that observed it. Older releases stored
+// rejected passwords, codes and even some transport errors under the same
+// indefinite reason. Only a new confirmed login that has unlocked the OS key
+// can retire it. A parallel worker started before the refusal must still see
+// it, even if its system prompt was answered later. Provider account blocks
+// have their own recovery rules and are never retired here.
+export function previousLoginRefusal(gate, { mode, startedAt }) {
+  return (mode === 'start' || mode === 'authorize') &&
+    gate?.reason === 'credentials_rejected' && gate.observedAt < startedAt;
+}
+
 export function recoveredCredentialGate(value, userReportedRecovery) {
   requireThat(userReportedRecovery === true, 'account_recovery_confirmation_required');
   activeCredentialGate(value);
