@@ -44,15 +44,13 @@ metadata:
 Разрешённый вход включает стандартное согласие ЕСИА на просмотр профиля
 (ФИО, email, СНИЛС, список организаций). Runtime сам нажимает «Выдать разрешение».
 
-Одна попытка – один helper и одна наблюдённая transaction. После отказа,
-блокировки, timeout, потери caller или неизвестного результата сначала проверь
-exact status и безопасный отказ `login.authenticated`. Не чередуй `start` и
-`authorize`, не пересоздавай helper/caller и не повторяй пароль или submit.
-Если после `credentials_rejected` пользователь поручил войти заново,
-заверши прежнюю попытку. Новый вход с системной разблокировкой снимает
-прежнюю отметку. Блокировка аккаунта сохраняется.
-«Вход выполнен» допустимо только после verified callback этой попытки и отдельной
-проверки кабинета нужного сайта. `ready` другого портала этого не доказывает.
+Одна попытка – один helper и одна transaction. При отказе, блокировке, timeout,
+потере caller или неясном исходе проверь status и ошибку `login.authenticated`.
+Не чередуй `start` и `authorize`, не пересоздавай helper/caller и не повторяй пароль или submit.
+После `credentials_rejected` новый вход – по поручению пользователя
+с системной разблокировкой, см. `runtime`.
+Подтверди внешний вход по verified callback этой попытки и проверке
+кабинета нужного сайта. `ready` другого портала недостаточно.
 
 Пароли, OTP/TOTP, seed, cookies, tokens, authorization code, ключи и сырые данные
 сессии не выводи модели, в чат, логи, файлы Workspace или Git. Не читай credential
@@ -88,9 +86,8 @@ OpenSSL и наличие `.sig` не заменяют ГОСТ-проверку
 
 ## Исполнение
 
-До первого действия загрузи `get_agent_skill` с `sections=[instructions,execution]`.
-Команды выполняются только через текущий `runtimeExecution.localAction`,
-не через source или старый package. Правила reuse/refresh и начала одной сессии
-находятся в обязательном документе `runtime`; допуск и кэш host не меняй.
+Сначала `get_agent_skill` с `sections=[instructions,execution]`. Используй только
+текущий `runtimeExecution.localAction`. Запуск и обновление описаны в `runtime`.
+Не меняй допуск и кэш host.
 Выполняй `continuation.arguments` без вопроса. При `authRecovery=resume_available`
 это один `resume` прежней сессии, без нового входа и повтора ввода/submit.
