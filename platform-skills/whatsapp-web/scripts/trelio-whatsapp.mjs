@@ -14,12 +14,14 @@ import { childEnvironment, configRoot, identityFromEnv, importExistingAccounts, 
 import { atomicWrite, createPrivateFile, ensurePrivateDirectory, nativeHelper, SOURCE, verifyPrivate, keychainStatus, verifyKeychain } from './native.mjs';
 import { bootstrap as bootstrapBrowser, dependencies as loadPlaywright } from './dependencies.mjs';
 import { validateRequest } from './client.mjs';
+import { passiveArguments } from './passive-messages.mjs';
 import { browserStorage } from './profile.mjs';
 import { connectionDiagnosticsView, connectionDiagnosticsFields } from './connection-diagnostics.mjs';
 
 const COMMANDS = ['help', 'doctor', 'bootstrap', 'start', 'wait', 'status', 'request', 'stop', 'forget'];
 export function parseArguments(args) {
   const [command = 'doctor', ...rest] = args;
+  if (command === 'monitor' || command === 'read-reference') return { command, packet: passiveArguments(command, rest) };
   requireThat(COMMANDS.includes(command), 'unknown_command');
   const options = {};
   while (rest.length) {
@@ -97,7 +99,7 @@ async function doctor(directory, helper, root, mode = 'protocol') {
   const lease = await optionalJson(path.join(directory, 'lease.json'), helper);
   let configured = false, runtimeReady = false;
   const browser = mode === 'browser';
-  const supported = browser || process.platform === 'darwin';
+  const supported = ['darwin', 'win32'].includes(process.platform);
   try {
     await verifyPrivate(browser ? browserStorage(directory).profile : path.join(directory, 'session.json'), helper, browser);
     configured = true;
@@ -110,20 +112,19 @@ async function doctor(directory, helper, root, mode = 'protocol') {
   const diagnostics = !browser && last?.mode === 'protocol' ? connectionDiagnosticsView(last.connectionDiagnostics) : null;
   return { platform: process.platform, mode, supported, runtimeReady, storedVault: !browser && configured,
     ...(diagnostics ? { connectionDiagnostics: diagnostics } : {}),
-    ...(browser ? { storedProfile: configured } : {}), keychain,
+    ...(browser ? { storedProfile: configured } : { readOnly: process.platform === 'win32' }), keychain,
     encryption: browser ? 'none' : process.platform === 'win32' ? 'AES-256-GCM + DPAPI CurrentUser' : 'AES-256-GCM + login Keychain',
     runtimeOwnerConfirmation: false,
     leaseActive: Boolean(lease && await leaseAlive(lease)), maxSessionMinutes: 30,
-    requiredAction: !supported ? 'На Windows используйте браузерный режим: doctor --mode browser, затем start --mode browser.'
-      : keychain.status === 'action_required'
+    requiredAction: keychain.status === 'action_required'
       ? 'Восстановите доступ к связке login средствами macOS; повторный Touch ID не исправляет отказ Keychain.'
       : !runtimeReady ? 'bootstrap' : !configured ? 'start: QR-вход в локальном окне' : 'start: повторное использование сохранённой сессии WhatsApp' };
 }
-async function runPhysical(args, statusTimeoutMs = 30000) {
+async function runPhysical(args, statusTimeoutMs = 30000, { passive, readerSessionId } = {}) {
   // Metadata only: do not initialize the native guardian or browser runtime.
   if (args.length === 1 && args[0] === 'guides') return getInstructionGuides();
   if (args.length === 1 && args[0] === "__trelio_accounts_import") return importExistingAccounts();
-  const { command, options } = parseArguments(args);
+  const { command, options, packet } = parseArguments(args);
   if (command === 'wait') return waitForSessionChange(remaining =>
     runPhysical(['status', '--session', options['--session']], remaining), options);
   // The signed package includes its request schema reference; catalog agents
@@ -159,13 +160,23 @@ async function runPhysical(args, statusTimeoutMs = 30000) {
   }
   if (['start', 'forget'].includes(command)) {
     const transport=options['--mode']||'protocol';
-    requireThat(transport === 'browser' || process.platform === 'darwin', 'protocol_not_supported_on_windows');
     if (lease && await leaseAlive(lease)) {
       requireThat(command === 'start', 'stop_existing_session_first');
+      // An orphan from a killed background reader is bounded by its native
+      // deadline. A chat must not adopt a reader-only device or stop it.
+      requireThat(!lease.passive, 'session_not_ready');
       requireThat(lease.runtimeVersion === RUNTIME_VERSION, 'stop_previous_runtime_session_first');
       requireThat((lease.transport||'protocol')===transport, 'stop_other_transport_first');
       requireThat(Boolean(lease.headless)===Boolean(options['--headless']),'stop_other_browser_mode_first');
       requireThat(lease.expiresAt > Date.now(), 'expired_guard_still_running');
+      if (passive) {
+        // Match the host's shared-service registry while holding its mutex.
+        // Do not borrow an unregistered legacy service or cross a stop fence.
+        const state = await optionalJson(path.join(directory, 'service-sessions.json'), helper);
+        const owners = Object.values(state?.owners || {});
+        requireThat(state?.schemaVersion === 2 && state.serviceId === lease.leaseId &&
+          owners.some(owner => owner.phase === 'active') && !owners.some(owner => owner.phase === 'closing'), 'session_not_ready');
+      }
       if (control && control.leaseId === lease.leaseId) return withSessionContinuation({ ...await requestControl(control, { command: 'status', sessionId: lease.leaseId }), reused: true });
       return withSessionContinuation({ phase: 'starting', sessionId: lease.leaseId, expiresAt: lease.expiresAt, reused: true });
     }
@@ -175,6 +186,15 @@ async function runPhysical(args, statusTimeoutMs = 30000) {
       await verifyBrowserUnmounted(directory, lease);
       await fs.rm(path.join(directory, 'lease.json'));
       if (control && control.leaseId === lease.leaseId) await fs.rm(path.join(directory, 'control.json'));
+    }
+    if (passive) {
+      // Avoid creating credentials, installing packages or opening QR/UI in
+      // the scheduler. Recheck inside the native worker before opening a key.
+      try { await verifyPrivate(path.join(directory, 'session.json'), helper); }
+      catch (error) {
+        if (error.code === 'ENOENT') throw new RuntimeError('protocol_login_required');
+        throw error;
+      }
     }
     // Verify OS secret-store availability without an extra runtime confirmation.
     // The OS itself still controls locked-store and application trust prompts.
@@ -187,13 +207,14 @@ async function runPhysical(args, statusTimeoutMs = 30000) {
     // once or reuse the other mode's mutation journal.
     const now = Date.now(); lease = { companyBinding: identity.account?.companyBinding ?? null, leaseId: crypto.randomUUID(), runtimeVersion: RUNTIME_VERSION, transport,
       ...(transport === 'browser' ? { browserStorage: 'local_profile' } : {}),
+      ...(passive && { passive }),
       headless:options['--headless']===true, startedAt: now, expiresAt: now + LEASE_MS, guardPid: null };
     const file = path.join(directory, 'lease.json');
     await createPrivateFile(file, JSON.stringify(lease), helper);
     // Storage and process ownership are independent. Both modes retain the
     // existing native deadline/cleanup, but browser mode never requests a key
     // or mounts an encrypted volume. The old credential helper stays unchanged.
-    const child = spawn(helper, ['guard', process.execPath, path.join(SOURCE, 'worker.mjs'), String(LEASE_MS)], {
+    const child = spawn(helper, ['guard', process.execPath, path.join(SOURCE, 'worker.mjs'), String(passive ? 180_000 : LEASE_MS)], {
       detached: true, windowsHide: true, shell: false, env: { ...childEnvironment(), TRELIO_BROWSER_SESSION_MODULE_URL: process.env.TRELIO_BROWSER_SESSION_MODULE_URL }, stdio: ['pipe', 'ignore', 'ignore'] });
     try {
       await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', () => reject(new RuntimeError('guardian_start_failed'))); });
@@ -227,6 +248,10 @@ async function runPhysical(args, statusTimeoutMs = 30000) {
   }
   requireThat(lease && control && lease.leaseId === control.leaseId, 'no_active_session');
   requireThat(['status', 'stop'].includes(command) || lease.runtimeVersion === RUNTIME_VERSION, 'stop_previous_runtime_session_first');
+  if (packet) {
+    requireThat(lease.leaseId === readerSessionId && lease.transport === 'protocol' && await leaseAlive(lease), 'exact_session_required');
+    return requestControl(control, { ...packet, sessionId: lease.leaseId }, statusTimeoutMs);
+  }
   requireThat(options['--session'] === lease.leaseId, 'exact_session_required');
   let extra = {};
   if (command === 'request') {
@@ -242,7 +267,7 @@ async function runPhysical(args, statusTimeoutMs = 30000) {
   const result = await requestControl(control, { ...extra, command: command === 'request' ? extra.command : command, sessionId: lease.leaseId }, statusTimeoutMs);
   if (command === 'stop') {
     // Confirm actual process shutdown, not merely acceptance of the stop request.
-    for (let attempt = 0; attempt < (lease.transport==='browser'?150:30); attempt++) {
+    for (let attempt = 0; attempt < 300; attempt++) {
       if (!await leaseAlive(lease)) {
         await verifyBrowserUnmounted(directory, lease);
         return { phase: 'closed', sessionId: lease.leaseId };
@@ -252,6 +277,37 @@ async function runPhysical(args, statusTimeoutMs = 30000) {
     throw new RuntimeError('shutdown_not_confirmed');
   }
   return result;
+}
+
+// A passive invocation has no interactive chat lease. Inside the same host
+// mutex as withSharedAccountService, borrow the matching live protocol worker
+// or open a short-lived reader. Never send stop for a borrowed device. The
+// native guard also bounds a reader orphaned by a crashed CLI.
+async function runPassive(args) {
+  const start = await runPhysical(['start'], 30_000, { passive: args[0] });
+  const id = start.sessionId;
+  const deadline = performance.now() + 120_000;
+  let current = start;
+  try {
+    for (;;) {
+      if (current.phase === 'ready') {
+        try { return await runPhysical(args, 30_000, { readerSessionId: id }); }
+        catch (error) {
+          // Only the pre-read synchronisation barrier is retried. A body
+          // mismatch or incomplete history is final for this poll.
+          if (error.code !== 'monitor_sync_pending') throw error;
+        }
+      } else if (['failed','closed','qr_required','relink_required','disconnected'].includes(current.phase)) {
+        throw new RuntimeError(current.error === 'protocol_login_required' || current.phase === 'qr_required' ||
+          current.phase === 'relink_required' ? 'protocol_login_required' : 'provider_not_connected');
+      }
+      requireThat(performance.now() < deadline, 'monitor_sync_pending');
+      await new Promise(resolve => setTimeout(resolve, 500));
+      current = await runPhysical(['status', '--session', id]);
+    }
+  } finally {
+    if (!start.reused && current.phase !== 'closed') await runPhysical(['stop', '--session', id]);
+  }
 }
 
 // WhatsApp's linked protocol device and native IndexedDB keys cannot be
@@ -264,10 +320,13 @@ export async function run(args, statusTimeoutMs = 30000) {
   const { command, options } = parseArguments(args);
   if (command === 'wait') return waitForSessionChange(remaining =>
     run(['status', '--session', options['--session']], remaining), options);
-  if (!['start', 'status', 'stop', 'request'].includes(command)) return runPhysical(args, statusTimeoutMs);
+  if (!['start', 'status', 'stop', 'request', 'monitor', 'read-reference'].includes(command)) return runPhysical(args, statusTimeoutMs);
   const runtime = await parallelSessionRuntime();
   const directory = storageDirectory(configRoot(), identityFromEnv());
   try {
+    if (command === 'monitor' || command === 'read-reference') {
+      return await runtime.withBrowserAccountState(directory, () => runPassive(args), { waitMs: 180_000 });
+    }
     return await runtime.withSharedAccountService({ accountDirectory: directory, operation: command,
       sessionId: options['--session'],
       start: () => runPhysical(args, statusTimeoutMs),

@@ -7,7 +7,7 @@ import { connectionDiagnosticsFields } from './connection-diagnostics.mjs';
 export const LEASE_MS = 30 * 60 * 1000;
 export const SKILL = 'whatsapp-web';
 // Active workers must implement the current command and native ownership contract.
-export const RUNTIME_VERSION = '2.4.0';
+export const RUNTIME_VERSION = '2.5.0';
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // HTTP failure evidence is deliberately smaller than a browser response: a
 // status and a canonical HTTPS origin cannot contain OAuth paths, queries,
@@ -44,6 +44,15 @@ export function guardianConfig(line) {
   catch { throw new RuntimeError('guardian_config_invalid'); }
 }
 export const digest = value => crypto.createHash('sha256').update(value).digest('hex');
+
+// Windows previously admitted only the separately paired browser. Expose
+// just the protocol reads needed to select a chat/participant and follow a
+// subscription. Keep writes, downloads and browser access on their own paths.
+// The native worker, not the source CLI, makes this final platform decision.
+export function allowProtocolCommand(command, platform = process.platform) {
+  if (platform === 'win32') requireThat(['me', 'dialogs', 'contacts', 'members', 'read', 'unread', 'search',
+    'monitor', 'read-reference'].includes(command), 'protocol_read_only_on_windows');
+}
 
 // Identity comes from the verified host, never from user-editable CLI flags.
 // Version and task/Run IDs deliberately do not partition personal credentials.
@@ -104,9 +113,8 @@ export async function importExistingAccounts(env = process.env) {
     name: 'Основной аккаунт', comment: '', providerRef: JSON.stringify(identity) }] : [] };
 }
 export function configRoot(env = process.env, platform = process.platform) {
-  // Browser profiles use the same ordinary local directory on both desktop
-  // systems. The protocol transport retains its separate admission gate; OS
-  // support here must not silently authorize a switch between the two devices.
+  // Both desktop systems share the account directory convention. Browser
+  // profiles and the protocol vault remain independently paired devices.
   requireThat(['darwin', 'win32'].includes(platform), 'unsupported_platform');
   const paths = platform === 'win32' ? path.win32 : path;
   const root = env.TRELIO_CONFIG_HOME || (platform === 'win32'

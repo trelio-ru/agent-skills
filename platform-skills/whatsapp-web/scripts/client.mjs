@@ -6,13 +6,19 @@ import { prepareMedia } from './media.mjs';
 import { BROWSER_COMMANDS, validateBrowserRequest } from './browser.mjs';
 import { ConnectionDiagnostics } from './connection-diagnostics.mjs';
 import { createProtocolNetwork } from './protocol-network.mjs';
+import { arrival, isChatId, MAX_MESSAGES, passiveMessage, recordDeletion } from './passive-messages.mjs';
+export { isChatId } from './passive-messages.mjs';
 
-const MAX_MESSAGES = 10000, MAX_CHATS = 5000;
+const MAX_CHATS = 5000;
 const MUTATIONS = new Set(['send', 'reply', 'react', 'edit', 'delete', 'forward', 'create-group', 'member-add', 'member-remove', 'member-promote', 'member-demote', 'chat-update', 'chat-settings', 'mark-read', 'block', 'group-invite-revoke', 'group-join']);
 export const COMMANDS = ['me', 'resolve', 'dialogs', 'contacts', 'read', 'unread', 'search', 'history-fetch', 'history-status', 'receipts', 'members', 'blocklist', 'group-invite', 'group-invite-info', 'download', 'result', 'policy', ...MUTATIONS];
-export const isChatId = value => typeof value === 'string' && /^\d+(?:-\d+)?@(s\.whatsapp\.net|lid|g\.us)$/.test(value);
 const normalized = value => String(value || '').normalize('NFKC').trim().toLocaleLowerCase('ru');
-const stamp = value => Number(value?.toNumber?.() ?? value ?? 0);
+// A WebMessageInfo copied into the vault loses the Long prototype on its
+// top-level timestamp. Reconstruct both 32-bit limbs so the cold message
+// has the same timestamp, ordering and revision as the live SDK object.
+const stamp = value => Number.isInteger(value?.low) && Number.isInteger(value?.high)
+  ? (value.high * 0x100000000) + (value.low >>> 0)
+  : Number(value?.toNumber?.() ?? value ?? 0);
 const knownStamp = value => { const timestamp = stamp(value); return Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : null; };
 const keyId = key => JSON.stringify([key.remoteJid, key.id, Boolean(key.fromMe), key.participant || '']);
 const CONFIRMATION_WAIT_MS = 3000;
@@ -133,8 +139,8 @@ export function messageView(raw, sdk) {
 }
 
 export class WhatsAppClient {
-  constructor({ sdk, pino, permit, persist, onQr, onPhase, onFatal, saved, fetchVersion }) {
-    Object.assign(this, { sdk, permit, persist, onQr, onPhase, onFatal, fetchVersion });
+  constructor({ sdk, pino, permit, persist, onQr, onPhase, onFatal, saved, fetchVersion, accountScope, snapshotOnly = false }) {
+    Object.assign(this, { sdk, permit, persist, onQr, onPhase, onFatal, fetchVersion, accountScope, snapshotOnly });
     this.diagnostics = new ConnectionDiagnostics();
     this.network = createProtocolNetwork({ permit, onDiagnostic: value => this.diagnostics.network(value) });
     this.onPhase = phase => { this.diagnostics.phase(phase); onPhase(phase); };
@@ -151,6 +157,8 @@ export class WhatsAppClient {
     // an address-book contact or invent a synced conversation after lookup.
     this.resolvedChats = new Map(); this.historyWaiters = new Set();
     this.data.historyRequests ||= {}; this.earlyHistory = new Map();
+    this.pendingMessages = new Set();
+    this.notificationsReady = false;
     this.historyReceived = false; this.syncAt = null;
   }
   serialize() {
@@ -176,13 +184,30 @@ export class WhatsAppClient {
     for (const row of rows) if (isChatId(row.id)) collection[row.id] = { ...collection[row.id], ...row };
     const ids = Object.keys(collection); for (const id of ids.slice(0, Math.max(0, ids.length - MAX_CHATS))) delete collection[id];
   }
-  ingest(messages) {
-    for (const raw of messages) if (isChatId(raw.key?.remoteJid) && raw.key.id && raw.message) {
+  ingest(messages, live = true) {
+    for (const raw of messages) if (isChatId(raw.key?.remoteJid) && raw.key.id) {
       const attempt = raw.key.fromMe && Object.values(this.data.attempts).find(row => row.chatId === raw.key.remoteJid && row.messageId === raw.key.id);
       const id = keyId(raw.key), status = mergeStatus(mergeStatus(this.data.messages[id]?.status, raw.status, this.sdk), attempt?.providerStatus, this.sdk);
       // emitOwnEvents can append the original PENDING snapshot after a receipt.
       // Keep the stronger observation when the exact message is ingested again.
-      this.data.messages[id] = { ...raw, ...(status === null ? {} : { status }) };
+      // Historical backfill can arrive after a live edit or revocation. It
+      // must not restore a stale revision or count it as a second delivery.
+      const previous = this.data.messages[id];
+      if (!live && (previous || this.pendingMessages.has(raw.key.id))) continue;
+      // An original upsert replay after an explicit edit or revoke cannot
+      // restore the earlier content. Edits arrive via messages.update.
+      if (previous?.passiveOrder && !previous.pendingDecryption &&
+        (!previous.message || previous.message.editedMessage) && !raw.message?.editedMessage) continue;
+      const passiveOrder = arrival(this, raw, previous, live);
+      if (!raw.message) {
+        // Only an unresolved incoming ciphertext in a watched chat reserves
+        // a gap. Store no unsupported body or SDK diagnostic text.
+        if (passiveOrder && !previous) this.data.messages[id] = {
+          key: raw.key, messageTimestamp: raw.messageTimestamp, passiveOrder, pendingDecryption: true };
+        continue;
+      }
+      this.data.messages[id] = { ...raw, ...(passiveOrder && { passiveOrder }),
+        ...(previous?.passiveProof && { passiveProof: previous.passiveProof }), ...(status === null ? {} : { status }) };
       if (!this.data.chats[raw.key.remoteJid]) this.data.chats[raw.key.remoteJid] = { id: raw.key.remoteJid };
     }
     const ids = Object.keys(this.data.messages).sort((a,b) => stamp(this.data.messages[a].messageTimestamp) - stamp(this.data.messages[b].messageTimestamp));
@@ -200,7 +225,7 @@ export class WhatsAppClient {
       // devices. Read its public service worker before starting the socket,
       // without sending any account data or following a redirect.
       const current = await this.fetchVersion({
-        signal: AbortSignal.any([this.network.signal, AbortSignal.timeout(6000)]),
+        signal: AbortSignal.any([this.network.signal, AbortSignal.timeout(30000)]),
         credentials: 'omit',
         redirect: 'error',
         cache: 'no-store',
@@ -238,12 +263,14 @@ export class WhatsAppClient {
     } };
     const socket = sdk.default({ ...(version && { version }), auth, logger: this.logger, browser: sdk.Browsers.macOS('Fippo'), agent: this.network.agent,
       markOnlineOnConnect: false, syncFullHistory: false, emitOwnEvents: true,
-      connectTimeoutMs: 30000, defaultQueryTimeoutMs: 15000,
+      connectTimeoutMs: 30000, defaultQueryTimeoutMs: 30000,
       maxMsgRetryCount: 0, enableAutoSessionRecreation: false, enableRecentMessageCache: false,
       generateHighQualityLinkPreview: false, appStateMacVerification: { patch: true, snapshot: true },
       shouldIgnoreJid: jid => jid === 'status@broadcast' || jid.endsWith('@newsletter'),
       getMessage: async () => undefined });
     this.socket = socket;
+    this.notificationsReady = false;
+    this.pendingMessages.clear();
     // A refreshed login retires its socket before closing it. Queued events
     // from that socket must never revive an old QR or overwrite paired state.
     const currentEvent = fn => this.event((...args) => { if (socket === this.socket) return fn(...args); });
@@ -258,9 +285,17 @@ export class WhatsAppClient {
         await this.save(); this.wakeConfirmations();
       }
     }));
+    // Baileys emits the offline marker when all frames have arrived. Its
+    // decryption queue can still be running. Wait for the corresponding SDK
+    // upserts before advertising a baseline or closing a one-shot connection.
+    socket.ws?.on('CB:message', currentEvent(({ attrs }) => {
+      if (attrs?.offline && attrs.id && (isChatId(attrs.from) || isChatId(sdk.jidNormalizedUser(attrs.from || ''))))
+        this.pendingMessages.add(attrs.id);
+    }));
     socket.ev.on('creds.update', currentEvent(async update => { Object.assign(this.data.creds, update); await this.save(); }));
     socket.ev.on('connection.update', currentEvent(async update => {
       if (socket !== this.socket || this.closed) return;
+      if (update.receivedPendingNotifications === true) this.notificationsReady = true;
       if (update.qr) {
         await this.onQr(update.qr, () => socket === this.socket && !this.closed);
         if (socket !== this.socket || this.closed) return;
@@ -298,18 +333,23 @@ export class WhatsAppClient {
     }));
     socket.ev.on('messaging-history.set', currentEvent(async history => {
       this.acceptHistory(history);
-      this.upsert(this.data.chats, history.chats); this.upsert(this.data.contacts, history.contacts); this.ingest(history.messages);
+      this.upsert(this.data.chats, history.chats); this.upsert(this.data.contacts, history.contacts); this.ingest(history.messages, false);
       this.historyReceived = true; this.syncAt = new Date().toISOString(); await this.save();
       for (const wake of this.historyWaiters) wake();
     }));
     for (const event of ['chats.upsert','chats.update']) socket.ev.on(event, currentEvent(async rows => { this.upsert(this.data.chats,rows); await this.save(); }));
     for (const event of ['contacts.upsert','contacts.update']) socket.ev.on(event, currentEvent(async rows => { this.upsert(this.data.contacts,rows); await this.save(); }));
-    socket.ev.on('messages.upsert', currentEvent(async update => { this.ingest(update.messages); await this.save(); }));
+    socket.ev.on('messages.upsert', currentEvent(async update => {
+      this.ingest(update.messages);
+      for (const row of update.messages) this.pendingMessages.delete(row.key?.id);
+      await this.save();
+    }));
     socket.ev.on('messages.update', currentEvent(async rows => {
       for (const {key, update} of rows) {
         const id = keyId(key), message = this.data.messages[id];
         if (message) {
           const status = mergeStatus(message.status, update.status, sdk);
+          if (update.message === null) recordDeletion(this, message);
           Object.assign(message, update, status === null ? {} : { status });
         }
         await this.recordConfirmation(key, update.status, socket);
@@ -330,11 +370,16 @@ export class WhatsAppClient {
       await this.save();
     }));
     socket.ev.on('messages.delete', currentEvent(async deletion => {
-      if (deletion.all) for (const [id, raw] of Object.entries(this.data.messages)) { if (raw.key.remoteJid === deletion.jid) delete this.data.messages[id]; }
-      else for (const key of deletion.keys || []) delete this.data.messages[keyId(key)];
+      const removed = deletion.all
+        ? Object.keys(this.data.messages).filter(id => this.data.messages[id].key.remoteJid === deletion.jid)
+        : (deletion.keys || []).map(keyId);
+      for (const id of removed) {
+        recordDeletion(this, this.data.messages[id]);
+        delete this.data.messages[id];
+      }
       await this.save();
     }));
-    socket.ev.on('chats.delete', currentEvent(async ids => { for (const id of ids) { delete this.data.chats[id]; for (const [key, raw] of Object.entries(this.data.messages)) if (raw.key.remoteJid === id) delete this.data.messages[key]; } await this.save(); }));
+    socket.ev.on('chats.delete', currentEvent(async ids => { for (const id of ids) { delete this.data.chats[id]; delete this.data.streams?.[id]; for (const [key, raw] of Object.entries(this.data.messages)) if (raw.key.remoteJid === id) delete this.data.messages[key]; } await this.save(); }));
   }
   async refreshQr() {
     requireThat(!this.refreshingQr, 'qr_refresh_in_progress');
@@ -395,11 +440,10 @@ export class WhatsAppClient {
       lastMessageTimestamp: message?.timestamp ?? null, lastMessageId: message?.id ?? null };
     }).filter(chat => !query || normalized(`${chat.name} ${chat.id}`).includes(normalized(query)));
   }
-  selfChatId() {
+  selfChatId(raw = this.socket?.user?.id) {
     // The authenticated socket owns this account identity. Project only the
     // normalized chat JID: never expose its device suffix or spread the SDK
     // user object, which can contain unrelated account/session metadata.
-    const raw = this.socket?.user?.id;
     if (typeof raw !== 'string' || raw.length > 128 || !/^\d+(?::\d+)?@(s\.whatsapp\.net|c\.us|lid)$/.test(raw)) return null;
     const id = this.sdk.jidNormalizedUser(raw);
     return isChatId(id) && !id.endsWith('@g.us') ? id : null;
@@ -640,6 +684,12 @@ export class WhatsAppClient {
       wake(false);
     });
     return current();
+  }
+  // The main request parser intentionally excludes subscription commands.
+  // The authenticated control channel has a dedicated passive entry point.
+  async passive(packet) {
+    await this.permit();
+    return passiveMessage(this, packet);
   }
   async execute(packet) {
     validateRequest(packet); await this.permit();

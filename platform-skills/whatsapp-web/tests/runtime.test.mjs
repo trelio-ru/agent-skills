@@ -674,7 +674,7 @@ test('two real WhatsApp chat CLIs share a queued service but cannot stop each ot
     await atomicWrite(input, JSON.stringify({ command: 'dialogs', limit: 1 }), helper);
     const call = async (index, args) => JSON.parse((await execute(process.execPath,
       [fileURLToPath(new URL('../scripts/trelio-whatsapp.mjs', import.meta.url)), ...args], {
-        timeout: 15000, windowsHide: true, encoding: 'utf8', env: { ...childEnvironment(), TRELIO_CONFIG_HOME: root,
+        timeout: 30000, windowsHide: true, encoding: 'utf8', env: { ...childEnvironment(), TRELIO_CONFIG_HOME: root,
           TRELIO_SKILL_ID: 'whatsapp-web', TRELIO_SKILL_COMPANY_ID: company, TRELIO_SKILL_MEMBER_ID: member,
           TRELIO_SKILL_CONNECTION_ID: connection, TRELIO_SKILL_CONNECTION_CONFIG_JSON: '{}',
           TRELIO_SKILL_RUNTIME_SESSION_ID: owners[index], TRELIO_BROWSER_SESSION_MODULE_URL: moduleUrl },
@@ -682,6 +682,10 @@ test('two real WhatsApp chat CLIs share a queued service but cannot stop each ot
     // A running native service without the host's ownership record may belong
     // to an older/unbound chat. Never adopt it and later stop that chat's worker.
     await assert.rejects(call(0, ['start', '--mode', 'browser'])); assert.equal(stops, 0);
+    // A subscription cannot fall back to opening browser chats, which can
+    // send read receipts. The borrowed browser must stay alive and untouched.
+    await assert.rejects(call(0, ['monitor', '--chat', chat]), error => error.stderr.includes('stop_other_transport_first'));
+    assert.equal(stops, 0);
     // This synthetic native fixture stands in for a freshly created service;
     // normal production start persists this structural registry in the host.
     await atomicWrite(path.join(directory, 'service-sessions.json'), JSON.stringify({

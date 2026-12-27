@@ -1,9 +1,9 @@
 ---
 name: whatsapp-web
-description: Read, search, send and manage WhatsApp messages, media, chats and groups through a local protocol client or a separately paired browser with screenshots and clicks. Use for WhatsApp work and QR login in Fippo.
+description: Read, search, send and manage WhatsApp messages, media and groups. Watch incoming messages in direct chats and groups with a paired protocol device. Use for WhatsApp work and QR login in Fippo.
 metadata:
   catalog_title: "WhatsApp"
-  catalog_description: "Чаты, контакты, поиск, вложения и операции сообщений WhatsApp через отдельное связанное устройство. QR-вход, зашифрованная локальная сессия без подтверждений ОС. Версия 1.0 для macOS; история ограничена синхронизацией устройства."
+  catalog_description: "Чаты, контакты, поиск, вложения и подписки на входящие сообщения WhatsApp. QR-вход через отдельное связанное устройство. История ограничена синхронизацией устройства."
 ---
 
 # WhatsApp
@@ -32,19 +32,18 @@ metadata:
 в `parameters.arguments`. Legacy `runtimeExecution.command` допустим только
 если structured action отсутствует. Не запускай source или старый package.
 
-Сначала выполни host `account list`. Выбери подтверждённый bound/default аккаунт;
-при неоднозначности уточни выбор. Новый аккаунт создавай только после выбора
-пользователя через `account create --name НАЗВАНИЕ --comment КОММЕНТАРИЙ
---expected-revision N`. Это metadata, без входа и credentials. Затем вызови
-`guides --local-account UUID` тем же signed action.
+Сначала вызови `guides` без аккаунта через тот же signed action. Перед
+работой полностью прочитай все части по порядку, следуя `nextCall` или
+`nextGuidePart`. Если часть недоступна, обрезана или утрачена, восстанови её
+до зависимого действия. Затем выбери аккаунт через `account list`.
+Обычные команды выполняй с `--local-account UUID`.
 
-Команда возвращает только точные пути и SHA-256 документов текущего signed
-package; не открывает credentials, native store, браузер или сеть. До любой
-остальной команды **полностью прочитай все части** `guides` по порядку, каждую
-отдельным чтением. Это обязательные правила, а не необязательные справки.
-Не угадывай пути. Если часть недоступна, обрезана или утрачена после compaction,
-останови зависимое действие и восстанови полный текст. Успешный `guides` и
-название файла сами по себе не подтверждают чтение.
+Если задача зависит от ответа в WhatsApp и первая часть `guides` содержит
+`hostSubscription`, предложи подписку, если пользователь ещё не поручил
+следить за перепиской. Передай `hostSubscription.helpArguments` в
+`parameters.arguments` того же действия. Следуй справке `watch` и правилам
+из части 1. Сохраняй точные идентификаторы аккаунта и чата.
+Не используй браузер для фоновых проверок.
 
 Переиспользуй full instructions и execution declaration до 12 часов;
 не повторяй `get_agent_skill` перед каждой подкомандой. Host управляет допуском до 12 часов без продления при чтении.
@@ -75,7 +74,7 @@ snapshot; после изменения экрана другим чатом п�
 
 ## Отправка и изменения
 
-В режиме Baileys `mark-read` помечает один выбранный чат прочитанным по прямой
+На macOS в режиме Baileys `mark-read` помечает один выбранный чат прочитанным по прямой
 просьбе пользователя. Обычное чтение сохраняет счётчик. В `read-only` действие закрыто.
 
 - [Отправка и изменения](scripts/instruction-guides/part-02.md)

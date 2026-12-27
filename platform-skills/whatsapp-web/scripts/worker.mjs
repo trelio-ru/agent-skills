@@ -4,7 +4,7 @@ import http from 'node:http';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
-import { decryptRecord, encryptRecord, guardianConfig, identityKey, LEASE_MS, requireThat, RuntimeError, serviceHttpFailure } from './core.mjs';
+import { allowProtocolCommand, decryptRecord, encryptRecord, guardianConfig, identityKey, LEASE_MS, requireThat, RuntimeError, serviceHttpFailure } from './core.mjs';
 import { atomicWrite, deleteVaultKey, vaultKey, verifyPrivate } from './native.mjs';
 import { dependencies, launchOwnedBrowser } from './dependencies.mjs';
 import { WhatsAppClient } from './client.mjs';
@@ -29,7 +29,7 @@ async function permit(op = 'permit', extra = {}) {
   requireThat(!config || Date.now() < config.expiresAt, 'session_expired');
   const id = ++sequence;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { pending.delete(id); reject(new RuntimeError('guardian_unavailable')); void stop(); }, 2000);
+    const timer = setTimeout(() => { pending.delete(id); reject(new RuntimeError('guardian_unavailable')); void stop(); }, 30000);
     pending.set(id, { resolve: () => { clearTimeout(timer); resolve(); }, reject });
     guardianRequest(op, id, extra.pid);
   });
@@ -120,22 +120,29 @@ async function initialize() {
     await deleteVaultKey(config.helper,config.vaultDirectory,identityKey(config.vaultIdentity));
     await fs.rm(vault,{force:true}); await setPhase('forgotten'); return stop();
   }
+  // A scheduled poll can only unlock an already paired device. In
+  // particular a missing profile must never create a key or open a QR page.
+  if (config.passive) requireThat(exists, 'protocol_login_required');
   key=await vaultKey(config.helper,config.vaultDirectory,identityKey(config.vaultIdentity),!exists); await permit();
   if(exists) { const record=decryptRecord(key,config.vaultIdentity,await fs.readFile(vault,'utf8'));
     requireThat(record.schema===1 && (record.serialized===null || typeof record.serialized==='string'),'vault_schema_invalid'); saved=record.serialized; }
   else await save(null);
   const libs=await dependencies(config.root);
-  client=new WhatsAppClient({ ...libs, saved, permit, persist:save, onQr:showQr,
+  client=new WhatsAppClient({ ...libs, saved, permit, persist:save, snapshotOnly: config.passive === 'read-reference',
+    accountScope: identityKey(config.identity) + ':' + (config.identity.account?.companyBinding || ''),
+    onQr:config.passive ? async () => { throw new RuntimeError('protocol_login_required'); } : showQr,
     fetchVersion:libs.sdk.fetchLatestWaWebVersion,
     onPhase:value=>{void setPhase(value).catch(()=>stop());},
     onFatal:code=>{ finalError=code; void stop(); } });
+  if (config.passive) requireThat(client.data.creds.me?.id, 'protocol_login_required');
+  if (client.snapshotOnly) return setPhase('ready');
   await setPhase('connecting'); await client.connect();
 }
 async function stop() {
   if (stopStarted) return; stopStarted = true;
   // Flush the journal and Chromium's persistent profile before ending the
   // worker. The original native deadline still bounds this cleanup.
-  const hardExit=setTimeout(()=>process.exit(1),config?.transport==='browser'?15000:2000);hardExit.unref();
+  const hardExit=setTimeout(()=>process.exit(1),30000);hardExit.unref();
   await client?.beforeClose?.().catch(()=>{});
   stopping = true;
   // Native guardian is the hard fallback; a hung browser close cannot prolong
@@ -185,12 +192,18 @@ try {
       if (packet.command === 'status') { respond(200, state()); return; }
       if (packet.command === 'stop') { respond(200, { ...state(), phase: 'closing' }); setImmediate(() => { void stop(); }); return; }
       requireThat(!busy && !stopStarted && client && (phase === 'ready' || ['policy','result','history-status'].includes(packet.command)), 'session_not_ready'); busy=true;
-      try { respond(200, await client.execute(packet)); }
+      try {
+        const passive = packet.command === 'monitor' || packet.command === 'read-reference';
+        requireThat(!config.passive || packet.command === config.passive, 'unsupported_option');
+        if (passive) requireThat(config.transport === 'protocol', 'stop_other_transport_first');
+        if (config.transport === 'protocol') allowProtocolCommand(packet.command);
+        respond(200, passive ? await client.passive(packet) : await client.execute(packet));
+      }
       finally { busy=false; }
     } catch (error) { respond(400, { error: error instanceof RuntimeError ? error.code : 'operation_result_unknown', ...serviceHttpFailure(error),
       ...(error?.code === 'session_not_ready' ? connectionDiagnosticsFields(state()) : {}) }); }
   });
-  server.requestTimeout = 5000; server.headersTimeout = 5000;
+  server.requestTimeout = 30000; server.headersTimeout = 30000;
   server.on('connection', socket => socket.setTimeout(45000, () => socket.destroy()));
   server.on('clientError', (_error, socket) => socket.destroy());
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });

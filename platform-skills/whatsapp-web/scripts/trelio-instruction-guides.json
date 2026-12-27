@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "files": [
+    "scripts/instruction-guides/part-01.md",
+    "scripts/instruction-guides/part-02.md",
+    "scripts/instruction-guides/part-03.md"
+  ]
+}

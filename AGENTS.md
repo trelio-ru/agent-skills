@@ -377,6 +377,11 @@ socket. Регрессия сохраняет привязку и пределы
 Протокольный `mark-read` использует тот же [контракт WhatsApp](docs/whatsapp-web-agent-skill.md#чтение-и-изменения):
 один точный чат, граница в preview, durable claim и отдельная проверка счётчика
 на телефоне. Пассивное чтение сохраняет unread, `read-only` блокирует изменение.
+Для `watch` WhatsApp соблюдай [контракт подписок](docs/whatsapp-web-agent-skill.md#пассивные-подписки).
+Только связанное устройство Baileys, без QR или перехода в браузер при опросе.
+Сохраняй общую блокировку аккаунта, шифрованную позицию, явные удаления и
+проверку точной ревизии. На Windows открыты только нужные для подписок чтения.
+Нативный тест `passive-messages.test.mjs` запускай из корня с CI-пином хоста.
 Protocol DNS recovery – только exact публичный endpoint, bounded DoH и обычный TLS;
 system settings, other hosts, auth/mutation retries не расширяются.
 Для VK Рекламы читай полный [workflow](platform-skills/vk-ads/references/workflow.md)
@@ -1783,7 +1788,7 @@ MAX task policy v2 additionally denies model browser executable/window/budget
 overrides. Legacy host refusal is preserved until common enforcement is verified;
 the descriptor alone does not prove readiness or native owner identity.
 Автоотписка email – host-only one-attempt RFC8058 после модельного разбора, по тому же [контракту](docs/email-monitoring.md#автономная-отписка-от-рекламной-почты).
-В email-imap-smtp и telegram-mtproto файл `trelio-subscription.json` в подписанном
+В email-imap-smtp, telegram-mtproto и whatsapp-web файл `trelio-subscription.json` в подписанном
 `runtime.files` объявляет совместимость с `trelio-passive-messages/v1`. Сохраняй
 его при совместимых обновлениях. Host должен продолжать `monitor` с прежнего
 cursor и читать `read-reference` с прежней семантикой revision и conversationKey

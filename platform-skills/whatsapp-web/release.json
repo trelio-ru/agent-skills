@@ -2,9 +2,9 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.4.0",
-    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
-    "routingSummary": "Read WhatsApp without clearing unread counts, explicitly mark one chat as read, and manage messages, media and groups."
+    "version": "2.5.0",
+    "summary": "Можно ждать ответа в личных и групповых чатах WhatsApp. Фоновая проверка через связанное устройство Baileys не отмечает сообщения прочитанными.",
+    "routingSummary": "Read and watch incoming WhatsApp messages in chats and groups without clearing unread counts. Explicitly mark chats as read or manage messages, media and groups."
   },
   "connection": {
     "schemaVersion": 1,
@@ -18,8 +18,8 @@
     ]
   },
   "runtime": {
-    "version": "2.4.0",
-    "minimumHostVersion": "3.31.0",
+    "version": "2.5.0",
+    "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",
       "interpreter": "node"
@@ -154,6 +154,21 @@
       {
         "source": "scripts/protocol-network.mjs",
         "path": "scripts/protocol-network.mjs",
+        "mode": 420
+      },
+      {
+        "source": "scripts/passive-messages.mjs",
+        "path": "scripts/passive-messages.mjs",
+        "mode": 420
+      },
+      {
+        "source": "scripts/trelio-subscription.json",
+        "path": "trelio-subscription.json",
+        "mode": 420
+      },
+      {
+        "source": "scripts/trelio-instruction-guides.json",
+        "path": "trelio-instruction-guides.json",
         "mode": 420
       }
     ]

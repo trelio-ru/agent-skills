@@ -8,6 +8,8 @@ test('packaged WhatsApp rejects malformed sessions and modes without opening a p
     [['status', '--session', 'PRIVATE_CANARY'], 'SESSION_INVALID'],
     [['doctor', '--mode', 'PRIVATE_CANARY'], 'UNSUPPORTED_MODE'],
     [['forget'], 'EXPLICIT_CONFIRMATION_REQUIRED'],
+    [['monitor', '--chat', 'PRIVATE_CANARY'], 'EXACT_CHAT_ID_REQUIRED'],
+    [['read-reference', '--message-id', 'PRIVATE_CANARY'], 'REFERENCE_INVALID'],
   ], scenarios => {
     // Отказ провайдера в доступе нельзя подтвердить как сбой сервера.
     scenarios.provider_5xx.evidence.httpStatus = 403;
