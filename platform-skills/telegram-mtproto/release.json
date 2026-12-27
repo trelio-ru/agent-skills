@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.23.0",
-    "summary": "Навык показывает, когда сеанс Telegram занят или отозван, требуется повторный вход или истекло время ожидания ответа. Проверка диагностики работает без обращения к переписке.",
+    "version": "2.24.0",
+    "summary": "Навык сообщает рантайму о поддержке подписок на новые сообщения Telegram. Совместимые обновления сохраняют позицию проверки. Проверка не меняет статус прочтения.",
     "routingSummary": "Primary Telegram transport. Read, search, send, and manage Telegram messages, files, and chats, create and configure broadcast channels.",
     "catalogRouting": {
       "integrationRouting": {
@@ -36,7 +36,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.24.0",
+    "version": "2.25.0",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",
@@ -48,6 +48,11 @@
       "local-accounts-v1"
     ],
     "files": [
+      {
+        "source": "scripts/trelio-subscription.json",
+        "path": "trelio-subscription.json",
+        "mode": 420
+      },
       {
         "source": "scripts/runtime-requirements.txt",
         "path": "runtime-requirements.txt",
