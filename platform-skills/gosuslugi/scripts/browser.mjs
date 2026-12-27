@@ -377,14 +377,88 @@ async function reviewForm(node) {
   return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).join('.');
 }
 
+const ROLE_ORIGIN = 'https://roles.gosuslugi.ru';
+const roleName = value => typeof value === 'string' ? value.replace(/\s+/gu, ' ').trim() : '';
+
+// The chooser does not put the oid in the button. Its existing GET supplies
+// a short name (first visible line) and a full name (button title). Neither
+// the network order nor even the short name alone identifies an organization.
+export function organizationCandidate(rows, oid) {
+  if (!Array.isArray(rows)) return { state: 'unavailable' };
+  // Compare the ID as supplied, without coercing arrays or objects into an ID.
+  const matches = rows.filter(row => row?.oid === oid || row?.oid === Number(oid));
+  if (!matches.length) return { state: 'no_match' };
+  if (matches.length !== 1) return { state: 'ambiguous' };
+  const short = roleName(matches[0].shortName), full = roleName(matches[0].fullName);
+  if (!short || !full || /^(?:Частное|Физическое) лицо$/iu.test(short)) return { state: 'unavailable' };
+  if (rows.some(row => row !== matches[0] && roleName(row?.shortName) === short &&
+      roleName(row?.fullName) === full)) return { state: 'ambiguous' };
+  return { state: 'matched', short, full };
+}
+
+// Observe only the role list requested by this top-level chooser. Never issue
+// a request, read a login response, retain the body or export names/URLs.
+// A new document or request immediately invalidates the previous decision,
+// even when a superseded response finishes out of order.
+export function observeOrganizationRoles(page, oid) {
+  let current;
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) current = undefined; });
+  page.on('request', async request => {
+    if (request.method() !== 'GET' || !['xhr', 'fetch'].includes(request.resourceType()) ||
+        new URL(page.url()).origin !== ROLE_ORIGIN || request.frame() !== page.mainFrame()) return;
+    const url = new URL(request.url());
+    if (url.origin !== 'https://www.gosuslugi.ru' || url.pathname !== '/auth-provider/oauth/v1/roles') return;
+    const pending = current = { state: 'pending' };
+    try {
+      const response = await request.response();
+      if (pending !== current) return;
+      const choice = response?.ok() && /json/i.test(response.headers()['content-type'] ?? '')
+        ? organizationCandidate(await response.json(), oid) : { state: 'unavailable' };
+      if (pending === current) current = choice;
+    } catch {
+      if (pending === current) current = { state: 'unavailable' };
+    }
+  });
+  return () => current;
+}
+
+// Limit the automatic path to the actual role card, never a link or a form.
+// The final check runs again on the same element after the native permit.
+function organizationCard(button, target) {
+  const clean = value => (value ?? '').replace(/\s+/gu, ' ').trim();
+  return button.matches('button[type="button"]') && !button.disabled &&
+    clean(button.title) === target.full && clean(button.innerText.split('\n')[0]) === target.short;
+}
+
+async function selectOrganization(portal) {
+  const target = portal.currentOrganization?.();
+  if (!target || target.state === 'pending') return 'pending';
+  if (target.state !== 'matched') return target.state;
+  // Use the same protected chooser and one-use references as choose-role.
+  // A user can still select a role explicitly when this layout is unknown.
+  const { choices } = await portal.roles();
+  const matches = [];
+  for (const { ref } of choices) {
+    const { element } = portal.roleControls.get(ref);
+    if (await element.evaluate(organizationCard, target)) matches.push(ref);
+  }
+  if (target !== portal.currentOrganization()) return 'pending';
+  if (!matches.length) return 'pending';
+  if (matches.length !== 1) return 'ambiguous';
+  await chooseRole(portal, matches[0], target);
+  return 'selected';
+}
+
 export class Portal {
-  constructor(browser, permit, { helper, onPhase, askCode, persist, onAuthRefused = async () => {}, getCredentialGate = () => null }) {
+  constructor(browser, permit, { helper, organizationId, onPhase, askCode, persist, onAuthRefused = async () => {}, getCredentialGate = () => null }) {
     this.helper = helper;
     this.browser = browser; this.permit = permit; this.onPhase = onPhase; this.askCode = askCode; this.persist = persist;
     this.onAuthRefused = onAuthRefused; this.getCredentialGate = getCredentialGate; this.manualReason = null;
     this.controls = new Map(); this.snapshotId = 0; this.loginSent = false; this.passwordSent = false; this.codeSent = false;
     this.qrSent = false;
     this.loginEntryClicked = false;
+    this.organizationId = organizationId;
+    if (organizationId) this.organizationRole = 'pending';
     this.roleChoiceClicked = false;
     this.roleChoiceRequired = false;
     this.selectedRoleKind = null;
@@ -417,6 +491,7 @@ export class Portal {
     }); });
     this.page = await this.context.newPage();
     this.latestGroupList = observeGroupLists(this.page);
+    if (this.organizationId) this.currentOrganization = observeOrganizationRoles(this.page, this.organizationId);
     // Playwright sets download policy when creating the context, before we
     // know which document the user will request. Only a single explicit
     // download action may collect an event from this owned page.
@@ -508,7 +583,7 @@ export class Portal {
     this.manualReason = null;
     this.roleChoiceRequired = false;
     this.onPhase('authenticating'); let end = Date.now() + 90000;
-    let publicReviewCandidate = null, publicReviewSince = 0;
+    let publicReviewCandidate = null, publicReviewSince = 0, chooserSince = 0;
     while (Date.now() < end) {
       const current = await this.inspectAuth();
       const blocked = accountBlock(current.text);
@@ -534,6 +609,11 @@ export class Portal {
           await this.enterLogin();
         } else if (!notFound && !await login.count() && !await current.password.count() &&
             !await current.login.count() && !await current.code.count() && await authenticatedPortalHeader(this.page)) {
+          // A personal header alone is not proof of the requested role.
+          if (this.organizationId && !['selected', 'manual'].includes(this.organizationRole)) {
+            this.organizationRole = 'unavailable';
+            this.onPhase('review_required'); return false;
+          }
           await this.persist(await this.storage()); this.onPhase('ready'); return true;
         } else if (!await current.password.count() && !await current.login.count() && !await current.code.count()) {
           // Seasonal campaigns and other intermediate public pages are valid
@@ -570,7 +650,25 @@ export class Portal {
         if (current.challenge === 'manual') {
           this.roleChoiceRequired = roleChallenge(current.text,
             await current.login.count() + await current.password.count() + await current.code.count() > 0);
-          if (requestedRole === 'personal' && await choosePersonalRole(this, current)) {
+          if (this.organizationId && this.roleChoiceRequired && new URL(this.page.url()).origin === ROLE_ORIGIN) {
+            // A rendered heading can precede both the directory and the cards.
+            // Once dispatched, wait for the existing return without another click.
+            if (this.organizationRole === 'selected') {
+              this.roleChoiceRequired = false;
+              await this.page.waitForTimeout(500); continue;
+            }
+            if (!this.roleChoiceClicked) {
+              chooserSince ||= Date.now();
+              const result = await selectOrganization(this);
+              if (result === 'pending' && Date.now() - chooserSince < 10000) {
+                await this.page.waitForTimeout(250); continue;
+              }
+              this.organizationRole = result === 'pending' ? 'unavailable' : result;
+              if (result === 'selected') {
+                await this.page.waitForTimeout(500); continue;
+              }
+            }
+          } else if (!this.organizationId && requestedRole === 'personal' && await choosePersonalRole(this, current)) {
             this.roleChoiceRequired = false;
             await this.page.waitForTimeout(500); continue;
           }
@@ -1044,7 +1142,7 @@ export async function roleSnapshot(portal) {
   return { choices, defaultRole: 'personal' };
 }
 
-export async function chooseRole(portal, ref) {
+export async function chooseRole(portal, ref, target = null) {
   const entry = portal.roleControls?.get(ref);
   requireThat(entry, 'fresh_role_reference_required');
   requireThat(await requireChooser(portal) === entry.url && await entry.element.isVisible() && await entry.element.isEnabled() &&
@@ -1058,11 +1156,14 @@ export async function chooseRole(portal, ref) {
   requireThat(!portal.roleAttempts.has(attempt), 'role_choice_already_attempted');
   await portal.permit();
   requireThat(portal.page.url() === entry.url, 'role_chooser_changed');
+  if (target) requireThat(await entry.element.evaluate(organizationCard, target) &&
+    portal.currentOrganization() === target && portal.page.url() === entry.url, 'role_chooser_changed');
   portal.roleAttempts.add(attempt);
   const consumed = [...portal.roleControls.values()]; portal.roleControls.clear();
   portal.roleChoiceClicked = true;
   try { await entry.element.click(); }
   finally { await Promise.all(consumed.map(value => value.element.dispose().catch(() => {}))); }
-  portal.selectedRoleKind = /(?:Физическое|Частное)\s+лицо/i.test(entry.label) ? 'personal' : 'other';
+  if (portal.organizationId) portal.organizationRole = target ? 'selected' : 'manual';
+  portal.selectedRoleKind = !target && /(?:Физическое|Частное)\s+лицо/i.test(entry.label) ? 'personal' : 'other';
   portal.roleChoiceRequired = false;
 }

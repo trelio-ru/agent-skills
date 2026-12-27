@@ -13,6 +13,14 @@ provider-сессию, а generic browser fallback не открывается.
 
 1. `doctor` проверяет зависимости и наличие локального vault без чтения значений и открытия браузера. Если он возвращает `keychain.status=action_required`, разбери безопасный `error`: `native_keychain_auth_failed` означает отказ Связки ключей, а не неверный Touch ID или отсутствие входа на Госуслуги. Не повторяй `start`, не запускай setup/forget и не блокируй, не сбрасывай и не пересоздавай общую связку автоматически. Если такого blocker нет, при `bootstrap_required`/`runtimeReady=false` выполни `bootstrap` один раз.
 2. `start --confirm [--request-title TOPIC]` – запусти одну сессию Госуслуг после проверки разрешения на вход. Runtime сначала ищет проверенный заголовок; TOPIC используется только при неудаче и не сохраняется. Автоматическая работа начинается в неактивном headed-браузере без захвата фокуса; окно показывается поверх приложений только для реального ручного шага. Повторный `start` возвращает уже работающую сессию, не открывает браузер и не продлевает срок. Сохрани `sessionId` и `expiresAt`.
+   Для работы по ссылке пользователя вида `https://esia.gosuslugi.ru/profile/org/ID/...`
+   сразу используй `start --confirm --organization-url URL` без `--role`.
+   Передай адрес профиля без параметров и фрагмента. Название не нужно.
+   Дождись `ready` и `organizationRole=selected`, открой исходную рабочую ссылку
+   через `page --navigate` и проверь раздел. При `review_required` после выбора
+   проверь кабинет и продолжай через `resume` в той же вкладке.
+   Если `roleChoiceRequired=true`, см. `roles`. Не переходи на физлицо.
+
 3. `status --session SESSION_ID` – безопасный статус. `unlock_required` означает отдельное системное окно. `credentials_required` и `code_required` означают ввод пользователем на локальной странице; не читай её DOM/AX/поля и не снимай screenshot. `review_required` не означает ручной шаг: оцени безопасные `review.pageKind`/`review.origin`; для `official_public` получи `snapshot` этой же сессии, оцени текст и controls сам, при необходимости выполни точное разрешённое `page`-действие и затем `resume`. При `external_https` или `browser_internal` не ослабляй origin policy, а останови/исправь маршрут. Не проси пользователя «продолжить проверку» без конкретного распознанного challenge. Snapshot/status/review не показывают окно и не забирают фокус.
    Исключение для обычного портала: `review_required` с `auth_submit_ambiguous`
    и `authRecovery=resume_available` сразу продолжай точными `continuation.arguments`

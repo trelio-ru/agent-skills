@@ -62,6 +62,7 @@ const state = () => {
   portalReady,
   loginRole: delegatedAuthorization ? delegatedLoginRole : loginRole(config.loginRole),
   roleChoiceRequired: Boolean(activeAuthorizer()?.roleChoiceRequired),
+  ...(!activeAuthorization() && portal?.organizationRole ? { organizationRole: portal.organizationRole } : {}),
   ...(authorizationAttempt ? { authorization: authorizationAttempt.publicState() } : {}),
   ...(gate ? { credentialGate: gate } : {}),
   ...(recovery ? { accountRecovery: recovery } : {}),
@@ -401,7 +402,7 @@ async function initialize() {
     if (config.mode === 'configure') { await closePrompt(); await setPhase('configured'); return stop(); }
   }
   portal = new Portal(owned.browser, permit, { onPhase: value => { void setPhase(value).catch(() => stop()); },
-    helper: config.helper, askCode: () => input('code'), onAuthRefused, getCredentialGate,
+    helper: config.helper, organizationId: config.organizationId, askCode: () => input('code'), onAuthRefused, getCredentialGate,
     persist: storage => save(storage) });
   failureStage = 'portal_open';
   await setPhase('opening_portal');

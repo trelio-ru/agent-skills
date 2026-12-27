@@ -15,6 +15,36 @@ export async function staticAssetsSmoke(browser, permit, helper) {
       const url = new URL(route.request().url());
       delivered.push(url.origin + url.pathname);
       if (url.origin === 'https://esia.gosuslugi.ru') return organizationRoute(route, url);
+      // Simulate the existing role-list request, with a caller-specific
+      // query that must never be copied into the choice or replayed.
+      if (url.origin === 'https://roles.gosuslugi.ru') {
+        const duplicate = url.pathname === '/duplicate';
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html>
+          <h1>Войти как</h1><button type="button" onclick="location.href='/wrong'">Частное лицо</button>
+          <main></main><script>
+          fetch('https://www.gosuslugi.ru/auth-provider/oauth/v1/roles?synthetic=private')
+            .then(r => r.json()).then(rows => setTimeout(() => {
+              // The visual order differs from the response. Both companies
+              // have the same short name. Only one title belongs to oid 42.
+              for (const item of [rows[1],rows[0]${duplicate ? ',rows[0]' : ''}]) {
+                const button = document.createElement('button');
+                button.type = 'button'; button.title = item.fullName;
+                button.innerHTML = item.shortName + '<br>Руководитель';
+                button.onclick = () => location.href = 'https://www.gosuslugi.ru/selected/' + item.oid;
+                document.querySelector('main').append(button);
+              }
+            }, 350));
+          </script>` });
+      }
+      if (url.origin === 'https://www.gosuslugi.ru' && url.pathname === '/auth-provider/oauth/v1/roles') {
+        return route.fulfill({ headers: { 'Access-Control-Allow-Origin': 'https://roles.gosuslugi.ru' },
+          json: [{ oid: 42, shortName: 'Пример', fullName: 'Первая компания' },
+            { oid: 43, shortName: 'Пример', fullName: 'Вторая компания' }] });
+      }
+      if (url.href === 'https://www.gosuslugi.ru/selected/42') {
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+          '<lib-header-auth><button class="authorized-user" aria-label="Меню пользователя">Меню пользователя</button></lib-header-auth>' });
+      }
       const headers = { 'Access-Control-Allow-Origin': url.pathname.startsWith('/sf-portal-st/')
         ? 'https://www.gosuslugi.ru' : 'https://fssp.gosuslugi.ru' };
       if (url.href === 'https://www.gosuslugi.ru/') {
@@ -132,5 +162,26 @@ export async function staticAssetsSmoke(browser, permit, helper) {
     await assert.rejects(portal.page.goto('https://gu-st.ru/htdocs/tpl/index/index-123.html'));
   } finally {
     await portal.close();
+  }
+
+  // Exercise the actual Portal.open listener and the protected click on a
+  // synthetic chooser. A duplicate card must leave the user in control.
+  const org = new Portal(fixtureBrowser, permit, { helper, organizationId: '42', onPhase: () => {}, persist: () => {} });
+  try {
+    await org.open(null);
+    await org.page.goto('https://roles.gosuslugi.ru/duplicate');
+    assert.equal(await org.authenticate(null, 'manual'), false);
+    assert.equal(org.organizationRole, 'ambiguous');
+    assert.equal(org.roleChoiceRequired, true);
+    assert.equal(org.roleChoiceClicked, false);
+    await org.page.goto('https://roles.gosuslugi.ru/unique');
+    assert.equal(await org.authenticate(null, 'manual'), true);
+    assert.equal(org.organizationRole, 'selected');
+    assert.equal(org.selectedRoleKind, 'other');
+    assert.equal(org.page.url(), 'https://www.gosuslugi.ru/selected/42');
+    assert.equal(delivered.filter(url => url.includes('/selected/')).length, 1);
+    assert.equal(delivered.filter(url => url.endsWith('/v1/roles')).length, 2);
+  } finally {
+    await org.close();
   }
 }

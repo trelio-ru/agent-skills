@@ -1,4 +1,7 @@
 import './chat-title.test.mjs';
+import { EventEmitter } from 'node:events';
+import { organizationCandidate, observeOrganizationRoles } from '../scripts/browser.mjs';
+import { organizationBinding } from '../scripts/trelio-gosuslugi.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
@@ -179,6 +182,65 @@ test('role-bound reuse preserves credentials but never inherits unknown or organ
   for (const changed of [{ storageRole: undefined }, { storageRole: 'other' }, { storage: null }])
     assert.equal(reusableRoleStorage({ ...restored, ...changed }), null);
   assert.deepEqual(restored.credentials, synthetic);
+});
+
+test('only an owned start accepts an ESIA organization profile link', () => {
+  const link = 'https://esia.gosuslugi.ru/profile/org/42';
+  const start = url => parseArguments(['start', '--confirm', '--organization-url', url]);
+  for (const suffix of ['', '/', '/perms_grp', '/some-section/2/']) {
+    assert.equal(start(link + suffix).organizationId, '42');
+  }
+  for (const invalid of [link + '?code=private', link + '#state', link + '/../99', link + '%2Fother',
+    link + '/../../idp', link + 'other', link.replace('https:', 'http:'), link.replace('42', '00'),
+    link.replace('42', '9007199254740993'), link.replace('esia.', 'roles.'), link.replace('esia.', 'user@esia.'),
+    link.replace('.ru/', '.ru.invalid/'), link.replace('/org/', '/user/')]) {
+    assert.throws(() => start(invalid), /page_input_invalid/);
+  }
+  assert.throws(() => parseArguments(['start', '--organization-url', link]), /authorization_permission_required/);
+  for (const args of [['authorize'], ['page'], ['resume'], ['start', '--role', 'personal'], ['start', '--role', 'manual']]) {
+    assert.throws(() => parseArguments([...args, '--confirm', '--organization-url', link]), /unsupported_option/);
+  }
+});
+
+test('organization selection uses a unique directory binding and never copies the remaining role data', () => {
+  const target = { oid: 42, shortName: 'ООО  Пример', fullName: 'Компания Пример', unrelated: 'not-for-output' };
+  const other = { ...target, oid: 43, fullName: 'Другая компания' };
+  assert.deepEqual(organizationCandidate([other, target], '42'), { state: 'matched', short: 'ООО Пример', full: 'Компания Пример' });
+  assert.equal(organizationCandidate([target, { ...other, fullName: target.fullName }], '42').state, 'ambiguous');
+  assert.equal(organizationCandidate([target, { ...target, oid: '42' }], '42').state, 'ambiguous');
+  assert.equal(organizationCandidate([other], '42').state, 'no_match');
+  assert.equal(organizationCandidate([{ ...target, oid: [42] }], '42').state, 'no_match');
+  for (const rows of [null, {}, [{ oid: 42 }], [{ ...target, shortName: 'Частное лицо' }]]) {
+    assert.equal(organizationCandidate(rows, '42').state, 'unavailable');
+  }
+});
+
+test('a late role response cannot replace a newer choice or cross a navigation', async () => {
+  const page = new EventEmitter(), frame = {};
+  page.mainFrame = () => frame;
+  let origin = 'https://roles.gosuslugi.ru';
+  page.url = () => origin + '/roles';
+  const current = observeOrganizationRoles(page, '42');
+  const url = 'https://www.gosuslugi.ru/auth-provider/oauth/v1/roles?synthetic=private';
+  let reads = 0;
+  const request = (json, changes = {}) => page.emit('request', { method: () => 'GET',
+    resourceType: () => 'xhr', frame: () => frame, url: () => url,
+    response: async () => { reads++; return { ok: () => true, headers: () => ({ 'content-type': 'application/json' }), json }; },
+    ...changes });
+  for (const changes of [{ method: () => 'POST' }, { frame: () => ({}) }, { url: () => url.replace('www.', 'other.') },
+    { url: () => url.replace('/roles?', '/login?') }]) request(() => [], changes);
+  origin = 'https://esia.gosuslugi.ru'; request(() => []);
+  assert.equal(reads, 0);
+  origin = 'https://roles.gosuslugi.ru';
+  const late = Promise.withResolvers(), tick = () => new Promise(resolve => setImmediate(resolve));
+  request(() => late.promise); await tick();
+  request(() => []); await tick();
+  late.resolve([{ oid: 42, shortName: 'A', fullName: 'B' }]); await tick();
+  assert.deepEqual(current(), { state: 'no_match' });
+  request(() => { throw Error('private'); }); await tick();
+  assert.deepEqual(current(), { state: 'unavailable' });
+  request(() => []); page.emit('framenavigated', frame); await tick();
+  assert.equal(current(), undefined);
 });
 
 function personalRoleFixture({ count = 1, href = null, url = 'https://esia.gosuslugi.ru/roles',
@@ -748,6 +810,13 @@ test('start reuses the running exact lease; new calls cannot renew or use a prev
   await atomicWrite(path.join(directory, 'control.json'), JSON.stringify({ leaseId: lease.leaseId, port: server.address().port, token: crypto.randomBytes(32).toString('hex') }), helper);
   const a = await run(['start', '--confirm']), b = await run(['start', '--confirm']); assert.deepEqual(a, b); assert.equal(requests, 2);
   assert.deepEqual(JSON.parse(await fs.readFile(leaseFile, 'utf8')), lease);
+  const org = id => ['start', '--confirm', '--organization-url', 'https://esia.gosuslugi.ru/profile/org/' + id];
+  await assert.rejects(run(org(42)), /stop_existing_role_session_first/);
+  const binding = organizationBinding(lease.leaseId, '42');
+  await atomicWrite(leaseFile, JSON.stringify({ ...lease, organizationBinding: binding }), helper);
+  assert.deepEqual(await run(org(42)), a);
+  await assert.rejects(run(org(43)), /stop_existing_role_session_first/);
+  assert.equal(requests, 3, 'a different organization cannot inherit the active session');
   await atomicWrite(leaseFile, JSON.stringify({ ...lease, expiresAt: now - 1 }), helper); await assert.rejects(run(['start', '--confirm']), /expired_guard_still_running/);
   await atomicWrite(leaseFile, JSON.stringify({ ...lease, runtimeVersion: '0.0.0' }), helper); await assert.rejects(run(['start', '--confirm']), /stop_previous_runtime/);
 });
@@ -1020,7 +1089,7 @@ test('a submitted local form returns configured through wait after cleanup, with
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
   assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.48.0');
-  assert.equal(release.release.version, '4.9.3');
+  assert.equal(release.release.version, '4.10.0');
   assert.deepEqual(release.runtime.browserSession, {
     apiVersion: 1,
     sessionClass: 'protected-snapshot',

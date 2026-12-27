@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "sourceVersion": "4.9.3",
-  "originalSha256": "2460340580ff09470a917e5fa76790e14810aa6307dd90676ee4304ed138ab5f",
+  "sourceVersion": "4.10.0",
+  "originalSha256": "9e332605d2dac14f4e32a09821ff203564855e523563d671db434e09e9c93232",
   "sections": [
     {
       "heading": "---",
@@ -19,22 +19,22 @@
     {
       "heading": "## Основное правило",
       "file": "references/safety.md",
-      "sha256": "cef54b4110e84eaa00f6de23eb274cc0841949bbcad7c7f9979e31542145b9e0",
-      "bytes": 8068,
+      "sha256": "b055ba67bef751df1982ec4f76419734119233ca71e0b11997db8a650c982845",
+      "bytes": 8268,
       "sourceSuffix": "\n"
     },
     {
       "heading": "## Защищённый runtime",
       "file": "references/runtime-commands.md",
-      "sha256": "5b4aa506b47424dd0af327e34bf16a9839c30e02ce3662737e2dbdce05019e69",
-      "bytes": 22256,
+      "sha256": "c3c11fa7dfa44fac1eb10dbbd4655a76ed0ddd6941184652143eff705289993a",
+      "bytes": 23031,
       "sourceSuffix": "\n"
     },
     {
       "heading": "## Самостоятельная проверка экрана роли",
       "file": "references/role-review.md",
-      "sha256": "1a8f85592de62ba27bcdd0e2b2914ffdc5cfc627812cded588b1e7f478c08baa",
-      "bytes": 1925,
+      "sha256": "5bdd69e754adfa89508be2ad1ae3aaa269ba79503d14d0899748c905106e541c",
+      "bytes": 2675,
       "sourceSuffix": "\n"
     },
     {
@@ -67,8 +67,8 @@
     {
       "heading": "## Авторизация",
       "file": "references/portal-authorization.md",
-      "sha256": "5d61a4eb05d8c3ada7b80f0db7a64d2df34aa0281dac90948b6a46a6b48d2878",
-      "bytes": 2392,
+      "sha256": "d00ff5932520da0883bcbd87cd3583d9e37b7086d88a2c33e1cc8c06f6b00629",
+      "bytes": 2509,
       "sourceSuffix": "\n"
     },
     {

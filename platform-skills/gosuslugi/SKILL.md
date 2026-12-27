@@ -29,7 +29,7 @@ metadata:
 Целиком прочитай нужные сценарии перед работой.
 
 - `esia`, `playwright` – внешний вход, включая ГАС, до caller/helper
-- `roles` – осмотр и выбор роли в той же сессии
+- `roles` – выбор роли, включая ссылку на организацию
 - `pos`, `esia`, `playwright` – подготовка и подача ПОС через `createPosSubmission` из `client`
 - `goskey`, `playwright` – Госключ
 - `applications` – остальные заявления

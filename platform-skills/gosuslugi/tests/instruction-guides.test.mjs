@@ -68,6 +68,14 @@ test('new login instructions distinguish the previous refusal from an account bl
   }
 });
 
+test('organization links route directly to the owned start before a personal session is opened', async () => {
+  const { guides } = await getInstructionGuides();
+  const read = name => fs.readFile(guides[name].path, 'utf8');
+  assert.match(await read('runtime'), /start --confirm --organization-url URL/);
+  assert.match(await read('safety'), /--organization-url/);
+  assert.match(await read('roles'), /organizationRole=selected/);
+});
+
 test('the signed runtime guide distinguishes looking up a group from granting access', async () => {
   const { guides } = await getInstructionGuides();
   const text = await fs.readFile(guides.runtime.path, 'utf8');

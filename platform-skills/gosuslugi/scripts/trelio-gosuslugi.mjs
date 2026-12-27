@@ -18,6 +18,21 @@ import { bootstrapBrowser, loadPlaywright, loginRole } from './browser.mjs';
 import { readAuthorization } from './transport.mjs';
 import { resolveRequestTitle } from './chat-title.mjs';
 
+// Only the public organization identity is used for login. The caller opens
+// the actual working page with the normal page command after login. Reject
+// OAuth links, credentials and normalized dot-segment redirects at the CLI.
+export function organizationFromLink(value) {
+  const match = /^https:\/\/esia\.gosuslugi\.ru\/profile\/org\/([1-9]\d*)(?:\/[a-zA-Z0-9_-]+)*\/?$/u.exec(value);
+  requireThat(match && Number.isSafeInteger(Number(match[1])), 'page_input_invalid');
+  return match[1];
+}
+
+// A second start during unlock may only reuse its own requested identity.
+// Partition by lease so different logins never share a stable identifier.
+export function organizationBinding(leaseId, oid) {
+  return crypto.createHash('sha256').update(leaseId + ':' + oid).digest('hex');
+}
+
 const COMMANDS = ['guides', 'client', 'doctor', 'bootstrap', 'authorize', 'start', 'wait', 'status', 'resume', 'review-role', 'roles', 'choose-role', 'snapshot', 'page', 'stop', 'configure', 'forget'];
 export function parseArguments(args) {
   const [command = 'doctor', ...rest] = args;
@@ -25,7 +40,7 @@ export function parseArguments(args) {
   const options = {};
   while (rest.length) {
     const flag = rest.shift();
-    requireThat(['--after-phase', '--timeout-seconds', '--session', '--channel', '--confirm', '--account-recovered', '--role', '--ref', '--browser-session', '--request', '--origin', '--navigate', '--click', '--input-file', '--input-stdin', '--request-title'].includes(flag) && !Object.hasOwn(options, flag), 'unsupported_option');
+    requireThat(['--after-phase', '--timeout-seconds', '--session', '--channel', '--confirm', '--account-recovered', '--role', '--organization-url', '--ref', '--browser-session', '--request', '--origin', '--navigate', '--click', '--input-file', '--input-stdin', '--request-title'].includes(flag) && !Object.hasOwn(options, flag), 'unsupported_option');
     options[flag] = ['--confirm', '--account-recovered', '--input-stdin'].includes(flag) ? true : rest.shift();
     requireThat(options[flag] !== undefined, 'option_value_required');
   }
@@ -35,7 +50,7 @@ export function parseArguments(args) {
     : command === 'choose-role' ? ['--session', '--ref', '--confirm']
     : command === 'authorize' ? ['--browser-session', '--request', '--origin', '--confirm', '--account-recovered', '--role', '--request-title']
     : ['configure', 'forget'].includes(command) ? ['--confirm', '--channel', '--request-title']
-      : command === 'start' ? ['--channel', '--role', '--confirm', '--account-recovered', '--request-title'] : [];
+      : command === 'start' ? ['--channel', '--role', '--organization-url', '--confirm', '--account-recovered', '--request-title'] : [];
   requireThat(Object.keys(options).every(key => allowed.includes(key)), 'unsupported_option');
   if (options['--channel']) requireThat(['chrome', 'msedge'].includes(options['--channel']), 'unsupported_browser');
   if (options['--session']) requireThat(/^[a-f0-9-]{36}$/.test(options['--session']), 'session_invalid');
@@ -60,6 +75,10 @@ export function parseArguments(args) {
   if (command === 'choose-role') requireThat(options['--confirm'] === true && /^role:\d+:\d+$/.test(options['--ref'] || ''), 'explicit_role_choice_required');
   if (['configure', 'forget'].includes(command)) requireThat(options['--confirm'], 'explicit_confirmation_required');
   if (command === 'wait') validateWaitOptions(options);
+  if (Object.hasOwn(options, '--organization-url')) {
+    requireThat(!options['--role'], 'unsupported_option');
+    return { command, options, organizationId: organizationFromLink(options['--organization-url']) };
+  }
   return { command, options };
 }
 // An MCP transport that cannot supply stdin must receive a bounded, explicit
@@ -171,7 +190,7 @@ async function readHostedInput(stdin, kind, maximumBytes) {
 
 export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) {
   if (args.length === 1 && args[0] === "__trelio_accounts_import") return importExistingAccounts();
-  const { command, options } = parseArguments(args);
+  const { command, options, organizationId } = parseArguments(args);
   if (command === 'guides') return getInstructionGuides();
   if (command === 'wait') return waitForSessionChange(remaining =>
     run(['status', '--session', options['--session']], remaining), options);
@@ -235,6 +254,8 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
       requireThat(!options['--account-recovered'], 'account_recovery_requires_resume');
       // A new start cannot silently change an existing identity or the intent
       // of its procedure. The operator must finish that session first.
+      if (organizationId) requireThat(lease.organizationBinding === organizationBinding(lease.leaseId, organizationId),
+        'stop_existing_role_session_first');
       if (control && control.leaseId === lease.leaseId) {
         const current = await requestControl(control, { command: 'status', sessionId: lease.leaseId });
         if (options['--role']) requireThat(current.loginRole === options['--role'], 'stop_existing_role_session_first');
@@ -256,6 +277,7 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
     // in clients without that ID; the title is never persisted with the lease.
     const requestTitle = await resolveRequestTitle(options['--request-title']);
     const now = Date.now(); lease = { companyBinding: identity.account?.companyBinding ?? null, leaseId: crypto.randomUUID(), runtimeVersion: RUNTIME_VERSION, startedAt: authorization?.startedAt || now, expiresAt: authorization?.expiresAt || now + LEASE_MS, guardPid: null, authorizationRequest: authorization?.requestId || null };
+    if (organizationId) lease.organizationBinding = organizationBinding(lease.leaseId, organizationId);
     const file = path.join(liveDirectory, 'lease.json');
     await execution.withBrowserAccountState(directory, async () => {
       let vaultExists = false;
@@ -274,7 +296,10 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
       lease.guardPid = child.pid; await atomicWrite(file, JSON.stringify(lease), helper);
       child.stdin.on('error', () => {});
       child.stdin.end(`${JSON.stringify({ ...lease, identity, root, directory, liveDirectory, browserSessionModuleUrl: process.env.TRELIO_BROWSER_SESSION_MODULE_URL, helper, keyHelper, mode: command,
-        channel: options['--channel'], loginRole: loginRole(options['--role']), authorization,
+        // Reuse the explicit chooser's fresh login, never the personal browser snapshot.
+        // The numeric target travels only through the native guardian's pipe.
+        channel: options['--channel'], loginRole: organizationId ? 'manual' : loginRole(options['--role']),
+        organizationId, authorization,
         accountRecovered: options['--account-recovered'] === true,
         // Explanatory UI context is kept only in the guardian/worker pipe. It
         // never enters the lease, encrypted record or Keychain metadata.

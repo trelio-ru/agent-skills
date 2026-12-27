@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gosuslugi",
-    "version": "4.9.3",
-    "summary": "После прошлой ошибки входа можно снова войти с сохранёнными данными через Touch ID на Mac или системную разблокировку в Windows.",
+    "version": "4.10.0",
+    "summary": "По ссылке на профиль организации ЕСИА навык сам выбирает её роль при входе через Touch ID на Mac или системную разблокировку в Windows.",
     "routingSummary": "Use Gosuslugi forms, POS appeals and ESIA sign-in. For new standalone Goskey requests prefer ready MAX before starting a portal session.",
     "catalogRouting": {
       "integrationRouting": {
@@ -43,7 +43,7 @@
   },
   "connection": null,
   "runtime": {
-    "version": "3.9.3",
+    "version": "3.10.0",
     "minimumHostVersion": "3.48.0",
     "entrypoint": {
       "path": "scripts/trelio-gosuslugi.mjs",
