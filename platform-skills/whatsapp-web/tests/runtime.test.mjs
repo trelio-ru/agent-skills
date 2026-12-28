@@ -620,6 +620,25 @@ test('native guardian accepts permits after real libsignal diagnostics',{skip:pr
     await fs.rm(root,{recursive:true,force:true});}
 });
 
+test('simultaneous macOS bootstraps keep the first installed Keychain caller', {
+  skip: process.platform !== 'darwin',
+}, async t => {
+  const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'whatsapp-key-bootstrap-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  // Capture the installed inode as each bootstrap completes. Comparing only
+  // paths would miss a second rename over the binary already trusted by macOS.
+  // Hold no credentials and exercise the real compiler and probe on a cold cache.
+  const open = async () => {
+    const helper = await nativeHelper(root);
+    return { helper, inode: (await fs.stat(helper)).ino };
+  };
+  const results = await Promise.allSettled([open(), open()]);
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
+  const installed = await open();
+  for (const result of results) assert.deepEqual(result.value, installed);
+  assert.deepEqual(await fs.readdir(path.dirname(installed.helper)), ['Fippo']);
+});
+
 test('non-financial native key store reuses a synthetic key with encryption and exact identity',{skip:!['darwin','win32'].includes(process.platform)},async()=>{
   const root=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'whatsapp-key-store-'));
   const account=crypto.randomBytes(32).toString('hex');let helper,directory,created=false,key,restored;
