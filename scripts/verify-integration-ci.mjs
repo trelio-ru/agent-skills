@@ -1,5 +1,6 @@
 import {verifyHosted} from '@trelio/git-coordinator/hosted-ci';
 import {readChangedFiles, selectProviderRegressionsAtHead} from '../platform-skills/tools/select-provider-regressions.mjs';
+import {nativeGates, nativeRequirement} from './local-native-tests.mjs';
 import {localProviderTests} from './local-provider-tests.mjs';
 const [mode, sha] = process.argv.slice(2);
 if (mode !== '--prepare' || !/^[a-f0-9]{40}$/u.test(sha ?? '')) throw Error('Use --prepare SHA');
@@ -10,22 +11,14 @@ const requirements = [
 ];
 // Reuse the provider owner's selection; a queue must never invent a smaller
 // OS matrix or treat a missing dedicated workflow as a skipped success.
-const dedicated = {
-  't-bank': ['tbank-security.yml', 'Native vault and bank authentication'],
-  'email-imap-smtp': ['email-security.yml', 'Native vault and lifecycle'],
-  'gosuslugi': ['gosuslugi-security.yml', 'Native vault and lifecycle'],
-  'whatsapp-web': ['whatsapp-browser.yml', 'Persistent profile and lifecycle'],
-};
-for (const [provider, [file, name]] of Object.entries(dedicated)) {
+for (const [provider, [file]] of Object.entries(nativeGates)) {
   if (files.some(value => value.startsWith(`platform-skills/${provider}/`) || value === '.github/workflows/' + file)
     || provider === 't-bank' && files.some(value => /^platform-skills\/gosuslugi\/scripts\/(?:native|private-directory\.ps1)/u.test(value))) {
-    const nativePlatforms = provider === 'email-imap-smtp'
-      ? ['macos-15-intel', 'windows-latest'] : ['macos-latest', 'windows-latest'];
-    requirements.push({file, jobs: nativePlatforms.map(os => `${name} (${os})`)});
+    requirements.push(nativeRequirement(provider));
   }
 }
 const general = files.some(value => value === '.github/workflows/platform-skill-runtimes.yml'
-  || value.startsWith('platform-skills/') && !Object.keys(dedicated).some(id => value.startsWith(`platform-skills/${id}/`)));
+  || value.startsWith('platform-skills/') && !Object.keys(nativeGates).some(id => value.startsWith(`platform-skills/${id}/`)));
 if (general) {
   const selected = selectProviderRegressionsAtHead(files, sha);
   const jobs = ['Select changed provider regressions'];

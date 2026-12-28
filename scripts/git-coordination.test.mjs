@@ -103,7 +103,7 @@ test('tag source reuses the other OS job from the same exact PR run', async () =
   await assert.rejects(verify(), /tagged_source_missing_green_pr_gate/u);
 });
 
-test('capacity adapter retains the Python matrix, package check and exact OS', async () => {
+test('capacity adapter retains the Python matrix, package check and exact OS', async t => {
   const {localProviderTests} = await import('./local-provider-tests.mjs');
   const policy = localProviderTests([{skill: 'telegram-mtproto', language: 'python', os: 'macos-latest'}]);
   const job = {name: 'telegram-mtproto (macos-latest)', labels: ['macos-latest']};
@@ -112,12 +112,125 @@ test('capacity adapter retains the Python matrix, package check and exact OS', a
   assert.ok(!policy.supports({...job, name: 'Package builder regressions'}));
   // Record the command plan only. No network or live account is needed.
   const calls = [];
-  policy.run({job, source: process.cwd(), root: process.cwd(),
+  policy.run({job, source: process.cwd(), root: tempRoot(t),
     command: (file, args) => calls.push([file, ...args])});
   assert.ok(calls.some(row => row.includes('--check') && row.includes('platform-skills/telegram-mtproto')));
   assert.deepEqual(calls.find(row => row.includes('platform-skills/tools/verify-skill-diagnostics.mjs')),
     ['node', 'platform-skills/tools/verify-skill-diagnostics.mjs', 'telegram-mtproto']);
-  assert.ok(calls.some(row => row[0] === 'python3.11' && row.includes('venv')));
+  assert.ok(calls.some(row => row[0].endsWith('python3.11') && row.includes('venv')));
   assert.ok(calls.some(row => row.includes('platform-skills/telegram-mtproto/tests/requirements.txt')));
   assert.deepEqual(calls.at(-1).slice(1), ['-m', 'unittest', 'discover', '-s', 'platform-skills/telegram-mtproto/tests', '-p', 'test_*.py']);
+});
+
+import {nativeGates, nativeRequirement} from './local-native-tests.mjs';
+
+function tempRoot(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fippo-provider-plan-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  return root;
+}
+
+test('every dedicated Mac plan keeps the matching platform, host pin and every native suite in Actions', t => {
+  for (const [skill, [file, prefix, platform]] of Object.entries(nativeGates)) {
+    const workflow = fs.readFileSync('.github/workflows/' + file, 'utf8');
+    const {local, jobs} = nativeRequirement(skill);
+    const job = {name: jobs[0], labels: [platform]};
+    assert.ok(workflow.includes('name: ' + prefix + ' (${{ matrix.os }})'));
+    assert.ok(workflow.includes('- os: ' + platform));
+    assert.ok(local.supports(job));
+    assert.ok(!local.supports({...job, name: jobs[1], labels: ['windows-latest']}));
+    assert.ok(!local.supports({...job, name: jobs[1]}));
+    assert.ok(!local.supports({...job, labels: ['self-hosted', platform]}));
+    assert.ok(!local.supports({...job, labels: [platform === 'macos-latest' ? 'macos-15-intel' : 'macos-latest']}));
+    const calls = [];
+    local.run({job, root: tempRoot(t), source: process.cwd(), command: (program, args) => calls.push([program, ...args])});
+    const pin = /repository: trelio-ru\/agent-workspaces-runtime\s+ref: ([a-f0-9]{40})/u.exec(workflow)?.[1];
+    if (pin) assert.ok(calls.some(row => row.includes('checkout') && row.at(-1) === pin));
+    assert.ok(calls.some(row => row[0] === 'node' && row[1] === '-e'
+      && row[2].includes(platform === 'macos-15-intel' ? "'x64'" : "'arm64'")));
+    // Compare *commands*, not just test counts. Only the hosted OS probes
+    // and the Windows-only build use different executables. Fold the
+    // continued npm command and expand the same glob as the macOS shell.
+    const lines = workflow.replace(/run: >-\n((?:          [^\n]+\n)+)/gu,
+      (_, body) => 'run: ' + body.trim().replace(/\n +/gu, ' ') + '\n');
+    const expected = [...lines.matchAll(/^ +run: (.+)$/gmu)].map(m => m[1])
+      .filter(line => !/^(?:node -e |python3? -c |python3 -m |\.\/.*\.ps1$)/u.test(line))
+      .map(line => line.replace(/^python -m/u, 'python3.11 -m').replaceAll('"', ''));
+    const actual = calls.filter(row => ['node', 'npm', 'python3.11'].includes(row[0]) && !['-e','-c','-I'].includes(row[1]))
+      .map(row => row.join(' '));
+    if (skill === 'whatsapp-web') {
+      const tests = 'platform-skills/whatsapp-web/tests/';
+      const files = fs.readdirSync(tests).filter(f => f.endsWith('.test.mjs')).sort().map(f => tests + f);
+      assert.ok(files.some(f => f.endsWith('/passive-messages.test.mjs')));
+      expected[expected.length - 1] = expected.at(-1).replace(tests + '*.test.mjs', files.join(' '));
+    }
+    assert.deepEqual(actual, expected, skill);
+  }
+});
+
+test('a tag accepts only an independently confirmed local Mac result from the latest PR attempt', async t => {
+  const repo = 'trelio-ru/agent-skills', sha = 'a'.repeat(40);
+  const run = {id: 40, run_attempt: 2, head_sha: sha, status: 'completed', conclusion: 'failure',
+    actor: {type: 'User', id: 7}, repository: {full_name: repo}, head_repository: {full_name: repo},
+    event: 'pull_request', path: '.github/workflows/whatsapp-browser.yml'};
+  const {jobs: names} = nativeRequirement('whatsapp-web');
+  const check = 'https://api.github.com/repos/' + repo + '/check-runs/41';
+  const mac = {id: 41, name: names[0], labels: ['macos-latest'], run_id: run.id, run_attempt: 2, head_sha: sha,
+    check_run_url: check, status: 'completed', conclusion: 'cancelled', runner_id: 0, runner_group_id: 0,
+    steps: [], completed_at: '2026-01-01T00:00:00Z'};
+  const windows = {...mac, id: 42, name: names[1], labels: ['windows-latest'], conclusion: 'success',
+    runner_group_name: 'GitHub Actions', runner_id: 91, run_attempt: 1};
+  const receipt = {context: 'fippo/local-v1/40/2/41', state: 'success', creator: {id: 7},
+    target_url: 'https://github.com/' + repo + '/actions/runs/40/job/41',
+    description: 'Local tests passed (macos-latest) after GitHub runner shortage',
+    created_at: '2026-01-01T00:01:00Z'};
+  let shortage = true, newer = false, calls = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    const annotation = url === check + '/annotations?per_page=100';
+    if (!annotation) assert.equal(url, 'https://api.github.com/repos/' + repo + '/commits/' + sha + '/statuses?per_page=100&page=1');
+    return {ok: true, json: () => annotation ? (shortage ? [{path: '.github', annotation_level: 'failure',
+      message: 'The job was not acquired by Runner of type hosted even after multiple attempts'}] : []) : [receipt]};
+  });
+  const github = {rest:{repos:{compareCommitsWithBasehead: () => ({data:{status:'identical'}})},actions:{
+    listWorkflowRuns: () => ({data:{workflow_runs:[newer && ++calls > 1 ? {...run, id: 43} : run]}}),
+    listJobsForWorkflowRun: () => ({data:{jobs:[mac, windows], total_count:2}}),
+    getWorkflowRun: () => ({data:run}),
+  }}};
+  const verify = () => verifySourceGate(github, {repo:{owner:'trelio-ru', repo:'agent-skills'}, sha,
+    payload:{repository:{default_branch:'main'}}}, 'whatsapp-web');
+  await verify();
+  shortage = false;
+  await assert.rejects(verify(), /did not confirm/);
+  shortage = true;
+  mac.steps.push({name:'real failure'});
+  await assert.rejects(verify(), /unassigned/);
+  mac.steps.length = 0;
+  windows.conclusion = 'failure';
+  await assert.rejects(verify(), /No local equivalent/);
+  windows.conclusion = 'success';
+  receipt.creator.id = 8;
+  await assert.rejects(verify(), /Invalid local CI receipt/);
+  receipt.creator.id = 7;
+  receipt.context = 'fippo/local-v1/40/1/41';
+  await assert.rejects(verify(), /Missing local CI receipt/);
+  receipt.context = 'fippo/local-v1/40/2/41';
+  newer = true;
+  await assert.rejects(verify(), /superseded_run/);
+});
+
+test('isolated job resolves its actual Node and places the disposable Python ahead of system tools', t => {
+  const root = tempRoot(t);
+  const calls = [];
+  const {local, jobs} = nativeRequirement('email-imap-smtp');
+  local.run({root, source: process.cwd(), job:{name: jobs[0], labels:['macos-15-intel']},
+    command(file, args, env) { calls.push({file, args, env}); }});
+  const [probe] = calls;
+  assert.deepEqual(Object.keys(probe.env), ['PATH']);
+  const verify = args => spawnSync(probe.file, args, {cwd: root, env: probe.env});
+  assert.equal(verify(probe.args).status, 0);
+  assert.equal(verify([...probe.args.slice(0, -1), 'wrong-cpu']).status, 1);
+  const prepare = calls.findIndex(c => c.args.includes('venv'));
+  const diagnostics = calls.findIndex(c => c.args.includes('platform-skills/tools/verify-skill-diagnostics.mjs'));
+  assert.ok(prepare > 0 && diagnostics > prepare);
+  assert.ok(calls.slice(diagnostics).every(c => c.env.PATH.startsWith(path.join(root, 'venv', 'bin') + path.delimiter)));
 });

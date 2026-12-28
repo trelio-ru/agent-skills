@@ -1,10 +1,14 @@
 import { effectiveHostedJobs, verifyCapacityJobs } from '@trelio/git-coordinator/hosted-ci';
 
+import {nativeRequirement} from './local-native-tests.mjs';
+
 const nativePlatforms = ['macos-latest', 'windows-latest'];
 const nativeJobs = (prefix, platforms = nativePlatforms) => platforms.map(os => `${prefix} (${os})`);
 const providerGates = {
-  't-bank': [['tbank-security.yml', nativeJobs('Native vault and bank authentication')]],
-  'whatsapp-web': [['whatsapp-browser.yml', nativeJobs('Persistent profile and lifecycle')]],
+  ...Object.fromEntries(['t-bank', 'whatsapp-web'].map(skill => {
+    const {file, jobs, local} = nativeRequirement(skill);
+    return [skill, [[file, jobs, local.supports]]];
+  })),
   'telegram-mtproto': [
     ['platform-skill-runtimes.yml', nativeJobs('telegram-mtproto', ['ubuntu-latest', ...nativePlatforms])],
     ['public-source.yml', ['public-source']],
@@ -21,12 +25,13 @@ export async function verifySourceGate(github, context, skill) {
   if (!['ahead', 'identical'].includes(comparison.data.status)) throw Error('tagged_source_is_not_reachable_from_default_branch');
   const required = providerGates[skill];
   if (!required) throw Error('unexpected_tagged_skill_gate');
-  for (const [file, names] of required) {
+  for (const [file, names, supportsNative] of required) {
     const { data: inventory } = await github.rest.actions.listWorkflowRuns({
       ...context.repo, workflow_id: file, event: 'pull_request', head_sha: context.sha, per_page: 1,
     });
     const run = inventory.workflow_runs[0];
-    const providerCapacity = file === 'platform-skill-runtimes.yml' && run?.conclusion !== 'success';
+    const providerCapacity = (supportsNative || file === 'platform-skill-runtimes.yml')
+      && run?.conclusion !== 'success' && run?.repository?.full_name === 'trelio-ru/agent-skills';
     if (run?.status !== 'completed' || (!providerCapacity && run.conclusion !== 'success') || run.head_sha !== context.sha
       || run.path !== `.github/workflows/${file}` || run.event !== 'pull_request') {
       throw Error(`tagged_source_missing_green_pr_gate: ${file}`);
@@ -48,17 +53,25 @@ export async function verifySourceGate(github, context, skill) {
     // repository. Keep the release token scoped to actions/contents only.
     const local = providerCapacity ? await verifyCapacityJobs({
       repo: 'trelio-ru/agent-skills', run, pages, names,
-      supports: job => ['macos-latest', 'ubuntu-latest'].includes(job.labels?.[0])
-        && job.name === 'telegram-mtproto (' + job.labels[0] + ')',
+      supports: supportsNative ?? (job => ['macos-latest', 'ubuntu-latest'].includes(job.labels?.[0])
+        && job.name === 'telegram-mtproto (' + job.labels[0] + ')'),
       get: async endpoint => {
         const response = await fetch('https://api.github.com/' + endpoint, {redirect: 'error'});
-        if (!response.ok) throw Error('Cannot read public Telegram CI proof: ' + response.status);
+        if (!response.ok) throw Error('Cannot read public provider CI proof: ' + response.status);
         return response.json();
       },
     }) : new Set();
     for (const name of names) {
       const job = jobs.find(entry => entry.name === name);
       if (job?.status !== 'completed' || (job.conclusion !== 'success' && !local.has(job.id))) throw Error(`tagged_source_missing_required_job: ${name}`);
+    }
+    // Recheck the latest run as well as its attempt. A second pull-request
+    // run can supersede this one while the public receipts are being read.
+    if (providerCapacity) {
+      const latest = await github.rest.actions.listWorkflowRuns({
+        ...context.repo, workflow_id: file, event: 'pull_request', head_sha: context.sha, per_page: 1,
+      });
+      if (latest.data.workflow_runs[0]?.id !== run.id) throw Error('tagged_source_superseded_run');
     }
     const { data: current } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: run.id });
     if (current.run_attempt !== run.run_attempt || current.status !== 'completed' || current.conclusion !== run.conclusion) {

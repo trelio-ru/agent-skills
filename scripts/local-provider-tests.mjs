@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import {localCiNode} from './local-ci-node.mjs';
+import {localCiPython} from './local-ci-python.mjs';
 import path from 'node:path';
 
 // The matrix selected from this SHA is the only source of runnable provider
@@ -12,8 +14,9 @@ export function localProviderTests(rows) {
       const row = selected.get(job.name);
       return Boolean(row && job.labels?.[0] === row.os && ['node', 'python'].includes(row.language));
     },
-    run({job, command, root, source}) {
-      if (!process.versions.node.startsWith('22.')) throw Error('Provider CI requires Node.js 22');
+    run({job, command: execute, root, source}) {
+      let env = localCiNode({root, command: execute}, '22');
+      const command = (file, args, extra) => execute(file, args, {...env, ...extra});
       const row = selected.get(job.name), dir = 'platform-skills/' + row.skill;
       // Match the workflow checkout, including the exact shared browser
       // contract. An unrelated checkout in the user's workspace is not proof.
@@ -30,6 +33,9 @@ export function localProviderTests(rows) {
       if (row.language === 'node') {
         command('npm', ['ci', '--prefix', contract, '--ignore-scripts', '--no-audit', '--no-fund']);
       }
+      // Diagnostics invoke python3 too, so the interpreter must be selected
+      // before preparing or materializing the CLI, just as it is in Actions.
+      if (row.language === 'python') env = localCiPython({root, command: execute}, env);
       command('node', ['platform-skills/tools/prepare-provider.mjs', '--skill', row.skill, '--mode', 'prepare-test']);
       if (fs.existsSync(path.join(source, dir, 'release.json')) || !fs.existsSync(path.join(source, dir, 'remote-mcp.json'))) {
         // Same synthetic package input as the PR. No real Telegram identity.
@@ -46,15 +52,11 @@ export function localProviderTests(rows) {
         command('node', ['--test', '--test-concurrency=1', row.test_file]);
         return;
       }
-      // A fresh venv is disposable with the source tree. Use the native
-      // interpreter selected by Actions, never the operator's SDK environment.
-      const venv = path.join(root, 'venv'), python = path.join(venv, 'bin', 'python');
-      command('python3.11', ['-m', 'venv', venv]);
-      const env = {PATH: path.dirname(python) + path.delimiter + process.env.PATH};
+      const python = path.join(root, 'venv', 'bin', 'python');
       const install = ['-m', 'pip', 'install', '--disable-pip-version-check'];
-      command(python, [...install, 'tzdata>=2025.2,<2027'], env);
-      if (row.skill === 'telegram-mtproto') command(python, [...install, '-r', dir + '/tests/requirements.txt'], env);
-      command(python, ['-m', 'unittest', 'discover', '-s', dir + '/tests', '-p', 'test_*.py'], env);
+      command(python, [...install, 'tzdata>=2025.2,<2027']);
+      if (row.skill === 'telegram-mtproto') command(python, [...install, '-r', dir + '/tests/requirements.txt']);
+      command(python, ['-m', 'unittest', 'discover', '-s', dir + '/tests', '-p', 'test_*.py']);
     },
   };
 }
