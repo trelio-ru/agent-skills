@@ -202,6 +202,9 @@ export async function passiveMessage(client, packet) {
   if (client.snapshotOnly) requireThat(packet.command === 'read-reference', 'unsupported_option');
   else {
     requireThat(client.connected, 'monitor_sync_pending');
+    // Only a validated, authorized poll may initiate an offline batch.
+    // A snapshot read never connects, and an ordinary chat need not poll.
+    if (packet.command === 'monitor' && !client.notificationsReady) client.requestOfflineBatch();
     const waitCode = !client.notificationsReady ? 'monitor_offline_marker_pending'
       : client.socket.ev.isBuffering?.() ? 'monitor_buffer_pending'
       : client.pendingMessages.size ? 'monitor_delivery_pending' : null;

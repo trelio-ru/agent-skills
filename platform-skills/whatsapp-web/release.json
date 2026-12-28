@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.5.1",
-    "summary": "Исправлено ожидание синхронизации при создании и проверке подписок WhatsApp. Служебные события из другой беседы больше не задерживают проверку входящих сообщений.",
+    "version": "2.5.2",
+    "summary": "При проверке подписок WhatsApp навык сам запрашивает накопленные сообщения, если библиотека пропустила уведомление об очереди. Позиция чтения сохраняется после подтверждения синхронизации.",
     "routingSummary": "Read and watch incoming WhatsApp messages in chats and groups without clearing unread counts. Explicitly mark chats as read or manage messages, media and groups."
   },
   "connection": {
@@ -18,7 +18,7 @@
     ]
   },
   "runtime": {
-    "version": "2.5.1",
+    "version": "2.5.2",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",

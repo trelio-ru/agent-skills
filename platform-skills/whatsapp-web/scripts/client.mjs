@@ -33,7 +33,26 @@ function offlineQueue(client, generation) {
   const pending = new Map();
   const frames = new WeakMap();
   let owner;
+  let requested = false;
+  let batchFailed = false;
   const current = () => !client.closed && client.generation === generation && client.socket === owner;
+  // The authenticated socket may open before any preview, or receive a
+  // preview after a routing child. rc14 only requests the queue when the
+  // preview is first. On the first permitted monitor read, ask for exactly
+  // the same batch if the SDK hasn't already done so. The request is scoped
+  // to this socket, never accepted as proof that the queue is empty.
+  function requestBatch() {
+    if (!current() || !client.connected || client.notificationsReady) return;
+    requireThat(!batchFailed, 'provider_not_connected');
+    if (requested) return;
+    requested = true;
+    // The host retries the barrier while this write is in flight. A write
+    // failure leaves the marker unavailable. Don't retry a second time on
+    // this generation or close a shared interactive session on its behalf.
+    owner.sendNode({
+      tag: 'ib', attrs: {}, content: [{tag: 'offline_batch', attrs: {count: '100'}}],
+    }).catch(() => { batchFailed = true; });
+  }
   const finish = entry => {
     const queue = pending.get(entry.id);
     if (!queue?.delete(entry)) return false;
@@ -97,6 +116,20 @@ function offlineQueue(client, generation) {
   };
   function observe(socket) {
     owner = socket;
+    // The SDK dispatches the first child's specific event *before* CB:ib.
+    // For a leading preview it has already sent offline_batch. For a late
+    // marker feed the original frame to the SDK's own handler so the initial
+    // event buffer is released as well. Never fabricate an offline marker.
+    socket.ws?.on('CB:ib', frame => {
+      if (!current() || !Array.isArray(frame.content)) return;
+      const first = frame.content[0]?.tag;
+      if (first === 'offline_preview') requested = true;
+      if (!frame.content.some(child => child?.tag === 'offline')) return;
+      if (first !== 'offline') socket.ws.emit('CB:ib,,offline', frame);
+      // Buffered upserts enqueue their ingestion in microtasks on flush.
+      // Keep their ordering ahead of the first successful baseline.
+      queueMicrotask(() => { if (current()) client.notificationsReady = true; });
+    });
     // Register before rc14's handler because msmsg can be rejected inline.
     socket.ws?.prependListener('CB:message', received);
     // rc14's public buffer coalesces by chat/id/fromMe without participant.
@@ -117,7 +150,7 @@ function offlineQueue(client, generation) {
       return emit.call(this, event, ...args);
     };
   }
-  return { pending, logger, observe };
+  return { pending, logger, observe, requestBatch };
 }
 
 // A cursor uses the same sortable key as the page, including numeric time and a
@@ -369,6 +402,7 @@ export class WhatsAppClient {
     this.socket = socket;
     this.notificationsReady = false;
     this.pendingMessages = queue.pending;
+    this.requestOfflineBatch = queue.requestBatch;
     queue.observe(socket);
     // A refreshed login retires its socket before closing it. Queued events
     // from that socket must never revive an old QR or overwrite paired state.
@@ -383,12 +417,6 @@ export class WhatsAppClient {
       if (await this.recordConfirmation({ remoteJid: attrs.from, id: attrs.id, fromMe: true }, status, socket)) {
         await this.save(); this.wakeConfirmations();
       }
-    }));
-    // rc14 dispatches CB:ib,,offline only for the FIRST child. A compound
-    // frame can also carry an explicit offline marker later in the list.
-    // Neither offline_preview nor a buffer timeout establishes completion.
-    socket.ws?.on('CB:ib', currentEvent(({ content }) => {
-      if (Array.isArray(content) && content.some(child => child?.tag === 'offline')) this.notificationsReady = true;
     }));
     socket.ev.on('creds.update', currentEvent(async update => { Object.assign(this.data.creds, update); await this.save(); }));
     socket.ev.on('connection.update', currentEvent(async update => {

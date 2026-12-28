@@ -91,9 +91,14 @@ async function queuedDevice(t) {
   await setImmediate();
   const { ws, ev } = client.socket;
   ev.emit('connection.update', { connection: 'open' });
-  const marker = count => ws.emit('CB:ib,,offline', {
-    tag: 'ib', attrs: {}, content: [{ tag: 'offline', attrs: { count: String(count) } }],
-  });
+  // The real dispatcher emits the first child's event, then the whole
+  // frame. Calling just one of them hides missed and duplicate requests.
+  const ib = (...content) => {
+    const frame = { tag: 'ib', attrs: {}, content };
+    ws.emit('CB:ib,,' + content[0].tag, frame);
+    ws.emit('CB:ib', frame);
+  };
+  const marker = count => ib({ tag: 'offline', attrs: { count: String(count) } });
   const frame = (id, from, content, extra = {}) => ws.emit('CB:message', {
     tag: 'message', attrs: { id, from, t: '1', offline: '1', type: 'text', ...extra }, content,
   });
@@ -104,18 +109,68 @@ async function queuedDevice(t) {
     while (!client.notificationsReady || ev.isBuffering() || client.pendingMessages.size) await delay(10, undefined, { signal: t.signal });
     await setImmediate();
   };
-  return { client, ws, ev, frame, marker, plain, settled };
+  return { client, ws, ev, frame, marker, plain, settled, ib };
 }
 
 test('only an explicit offline marker finishes initial sync, including count zero', { timeout: 30000 }, async t => {
-  const { client, ws, ev, marker, settled } = await queuedDevice(t);
-  ws.emit('CB:ib', { content: [{ tag: 'offline_preview', attrs: { count: '0' } }] });
+  const { client, ib, ev, marker, settled } = await queuedDevice(t);
+  const fallback = t.mock.method(client.socket, 'sendNode', async () => {});
+  ib({ tag: 'offline_preview', attrs: { count: '0' } });
   ev.flush();
   await setImmediate();
   await assert.rejects(client.passive(scan()), { code: 'monitor_sync_pending', waitCode: 'monitor_offline_marker_pending' });
+  assert.equal(fallback.mock.callCount(), 0, 'rc14 already requested this batch');
   assert.equal(client.data.streams, undefined);
   marker(0);
   await settled();
+  assert.equal((await client.passive(scan())).baselineOnly, true);
+});
+
+for (const scenario of ['no preview', 'non-leading preview']) {
+  test('monitor asks for one offline batch with ' + scenario, { timeout: 30000 }, async t => {
+    const { client, ib, ev, settled } = await queuedDevice(t);
+    const batches = [];
+    t.mock.method(client.socket, 'sendNode', async frame => { batches.push(frame); });
+    if (scenario === 'non-leading preview') {
+      ib({tag: 'other', attrs: {}}, {tag: 'offline_preview', attrs: {count: '0'}});
+    }
+    await setImmediate();
+    assert.deepEqual(batches, []);
+    await assert.rejects(client.passive({...scan(), limit: 0}), /limit_invalid/);
+    assert.deepEqual(batches, []);
+    for (const target of [chat, group, chat]) {
+      await assert.rejects(client.passive(scan(undefined, target)), {waitCode: 'monitor_offline_marker_pending'});
+    }
+    assert.deepEqual(batches, [{tag: 'ib', attrs: {}, content: [{tag: 'offline_batch', attrs: {count: '100'}}]}]);
+    assert.equal(client.data.streams, undefined);
+    assert.ok(ev.isBuffering());
+    ib({tag: 'other', attrs: {}}, {tag: 'offline', attrs: {count: '0'}});
+    await settled();
+    assert.equal((await client.passive(scan())).baselineOnly, true);
+    assert.equal(batches.length, 1);
+  });
+}
+
+test('a failed batch cannot release the barrier or poison a new connection', async t => {
+  const {client, socket} = await device(t, {marker: false});
+  let count = 0;
+  socket.sendNode = async () => { count++; throw Error('private transport error'); };
+  await assert.rejects(client.passive(scan()), {waitCode: 'monitor_offline_marker_pending'});
+  await assert.rejects(client.passive(scan()), {code: 'provider_not_connected'});
+  assert.equal(client.data.streams, undefined);
+  assert.equal(count, 1);
+  // Reconnect with an independent emitter. Neither a delayed marker nor an
+  // old send failure may affect this connection's request and baseline.
+  const replacement = { ...socket, ev: new EventEmitter(), ws: new EventEmitter(), sendNode: async () => { count++; } };
+  client.sdk.default = () => replacement;
+  await client.connect();
+  replacement.ev.emit('connection.update', {connection: 'open'});
+  socket.ws.emit('CB:ib', {content: [{tag: 'offline'}]});
+  await setImmediate();
+  await assert.rejects(client.passive(scan()), {waitCode: 'monitor_offline_marker_pending'});
+  assert.equal(count, 2);
+  replacement.ev.emit('connection.update', {receivedPendingNotifications: true});
+  await setImmediate();
   assert.equal((await client.passive(scan())).baselineOnly, true);
 });
 
