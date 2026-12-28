@@ -52,7 +52,7 @@ export async function nativeHelper(root) {
       // Group Policy still takes precedence and native owner/DACL checks remain.
       await runPrivate(path.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(SOURCE, 'private-directory.ps1'), cache]);
-    } else await fs.mkdir(cache, { mode: 0o700 });
+    } else await fs.mkdir(cache, { recursive: true, mode: 0o700 });
   }
   await privateStat(cache, true);
   // Keep the native guardian identifiable in the user's process inventory.
@@ -60,7 +60,7 @@ export async function nativeHelper(root) {
   // a per-run LocalAuthentication or CredUI prompt.
   const executable = path.join(cache, process.platform === 'win32' ? 'native.exe' : 'Fippo');
   if (!await present(executable)) {
-    const candidate = `${executable}.${process.pid}.build`;
+    const candidate = `${executable}.${process.platform === 'darwin' ? randomUUID() : process.pid}.build`;
     try {
       if (process.platform === 'darwin') {
         await runPrivate('/usr/bin/swiftc', ['-O', '-o', candidate, source], { timeout: 120000 });
@@ -70,7 +70,14 @@ export async function nativeHelper(root) {
         await runPrivate(compiler, ['/nologo', '/target:exe', '/optimize+', '/platform:anycpu', '/codepage:65001',
           '/r:System.Security.dll', '/r:System.Web.Extensions.dll', `/out:${candidate}`, source]);
       }
-      await fs.chmod(candidate, 0o700); await fs.rename(candidate, executable);
+      await fs.chmod(candidate, 0o700);
+      if (process.platform === 'darwin') {
+        // Parallel first starts can compile different ad-hoc signatures. Once
+        // one binary creates a Keychain item, replacing it strands that item.
+        // Publish the complete file once and let every caller use the winner.
+        try { await fs.link(candidate, executable); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
+      } else await fs.rename(candidate, executable);
     } finally { await fs.rm(candidate, { force: true }); }
   }
   await privateStat(executable);
@@ -130,11 +137,43 @@ export async function atomicWrite(file, value, helper) {
     await fs.rename(temp, file);
   } finally { await fs.rm(temp, { force: true }); }
 }
+
+// The last pre-rename release (4.1.18) cached Trelio under
+// SHA-256(native-macos.swift bytes || process.arch). These are directory
+// names, not signing identities. Only the original executable can retain
+// the ad-hoc signature that macOS recorded for a particular installation.
+const previousCache = {
+  arm64: '426869c4b1466f8dd4ad789626def6bbc519891cda945b20cbe4ef7cd9fc0fea',
+  x64: 'e350015afa3842b867fbbefe3b8ba422a532d0c1a3a25f2b92937b4ee5272d25',
+}[process.arch];
+
+async function runKeyOperation(helper, args) {
+  try { return await runPrivate(helper, args); }
+  catch (error) {
+    // Keychain can be available while a pre-rename item denies Fippo's
+    // signature. Retry only this non-interactive read, under the identical
+    // service/account. The OS still authorizes the original caller. Never
+    // search other caches, rebuild it, change ACLs or retry a mutation.
+    if (process.platform !== 'darwin' || args[0] !== 'key-read' ||
+        error.code !== 'native_keychain_auth_failed' || !previousCache) throw error;
+    const directory = path.resolve(helper, '../..', previousCache);
+    const previous = path.join(directory, 'Trelio');
+    try {
+      await privateStat(directory, true);
+      await privateStat(previous);
+    } catch (statError) {
+      if (statError.code === 'ENOENT') throw error;
+      throw statError;
+    }
+    return runPrivate(previous, args);
+  }
+}
+
 export async function vaultKey(helper, directory, account, create = false) {
   const args = process.platform === 'darwin'
     ? [create ? 'key-create' : 'key-read', account]
     : [create ? 'key-create' : 'key-read', path.join(directory, 'key.dpapi'), account];
-  const encoded = await runPrivate(helper, args);
+  const encoded = await runKeyOperation(helper, args);
   try {
     requireThat(/^[A-Za-z0-9+/]{43}=\r?\n$/.test(encoded.toString()), 'native_key_invalid');
     const key = Buffer.from(encoded.toString().trim(), 'base64'); requireThat(key.length === 32, 'native_key_invalid');

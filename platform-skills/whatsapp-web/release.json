@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.5.4",
-    "summary": "Подписки WhatsApp запрашивают следующие порции накопленных событий, если сервер приостановил выдачу после первой. Позиция чтения сохраняется после подтверждения конца очереди.",
+    "version": "2.5.5",
+    "summary": "На Mac навык снова использует привязку WhatsApp, сохранённую до переименования приложения. Заново сканировать QR-код из-за обновления не нужно.",
     "routingSummary": "Read and watch incoming WhatsApp messages in chats and groups without clearing unread counts. Explicitly mark chats as read or manage messages, media and groups."
   },
   "connection": {
@@ -18,7 +18,7 @@
     ]
   },
   "runtime": {
-    "version": "2.5.4",
+    "version": "2.5.5",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",

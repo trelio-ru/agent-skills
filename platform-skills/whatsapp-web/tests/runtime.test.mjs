@@ -14,6 +14,16 @@ import { WhatsAppClient, messageView, validateRequest, providerStatus } from '..
 import { parseArguments, requestControl } from '../scripts/trelio-whatsapp.mjs';
 import { createHandoff } from '../scripts/handoff.mjs';
 import { nativeHelper, ensurePrivateDirectory, vaultKey, deleteVaultKey } from '../scripts/native.mjs';
+import { registerKeychainUpgrade } from '../../../scripts/test-support/keychain-upgrade.mjs';
+registerKeychainUpgrade({
+  vaultKey, deleteVaultKey, source: new URL('../scripts/native-macos.swift', import.meta.url),
+  fingerprint: 'fa4882992e478ce185f8859f237f5c1efed4548978fbfe50edce39d5b8866137',
+  // Cache locations from skill-whatsapp-web-v2.3.5, independent of runtime lookup.
+  oldCache: {
+    arm64: 'd9b9ec409951f7db260649f931ee6fbaf94cf18d6159f8b3077045b8cf911875',
+    x64: '185f672aa75ecd23907966b9cf627985e67ac76c4bc14c95cc32751c29046ee3',
+  },
+});
 
 const chat='12345678901@s.whatsapp.net';
 function fixture(policy='confirm') {

@@ -24,7 +24,17 @@ import {
   staticEsiaResourceAllowed,
 } from '../scripts/core.mjs';
 import { CourtPortal, launchOwnedBrowser, validatedStorage } from '../scripts/browser.mjs';
-import { keychainStatus, nativeHelper, runPrivate } from '../scripts/native.mjs';
+import { deleteVaultKey, keychainStatus, nativeHelper, runPrivate, vaultKey } from '../scripts/native.mjs';
+import { registerKeychainUpgrade } from '../../../scripts/test-support/keychain-upgrade.mjs';
+registerKeychainUpgrade({
+  vaultKey, deleteVaultKey, source: new URL('../scripts/native-macos.swift', import.meta.url),
+  fingerprint: '7843a1c0fae7be3e977333e491585083331fd5fa0ac2e23bfc72556046da7e95',
+  // Cache locations from skill-gas-pravosudie-v4.1.18, independent of runtime lookup.
+  oldCache: {
+    arm64: '426869c4b1466f8dd4ad789626def6bbc519891cda945b20cbe4ef7cd9fc0fea',
+    x64: 'e350015afa3842b867fbbefe3b8ba422a532d0c1a3a25f2b92937b4ee5272d25',
+  },
+});
 import { compileScenario, executeScenario } from '../scripts/scenario.mjs';
 import { parseArguments } from '../scripts/trelio-gas-pravosudie.mjs';
 import { newBackgroundContext } from '../scripts/windows.mjs';
@@ -365,7 +375,7 @@ test('a replaced court tab is rebound without creating or focusing another page'
 
 test('runtime release binds the common protected-snapshot contract', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
-  assert.equal(release.release.version, '4.2.0');
+  assert.equal(release.release.version, '4.2.1');
   assert.equal(release.runtime.version, RUNTIME_VERSION);
   assert.equal(release.runtime.minimumHostVersion, '3.48.0');
   assert.deepEqual(release.runtime.browserSession, {
