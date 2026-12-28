@@ -33,25 +33,55 @@ function offlineQueue(client, generation) {
   const pending = new Map();
   const frames = new WeakMap();
   let owner;
-  let requested = false;
-  let batchFailed = false;
+  let polling = false;
+  let latestBatch = 0;
+  // The raw frame comes before rc14's per-child callbacks. Retain only
+  // protocol milestones from this generation, never a node or its attrs.
+  const progress = { activation: 'idle', batch: 'idle' };
   const current = () => !client.closed && client.generation === generation && client.socket === owner;
-  // The authenticated socket may open before any preview, or receive a
-  // preview after a routing child. rc14 only requests the queue when the
-  // preview is first. On the first permitted monitor read, ask for exactly
-  // the same batch if the SDK hasn't already done so. The request is scoped
-  // to this socket, never accepted as proof that the queue is empty.
-  function requestBatch() {
-    if (!current() || !client.connected || client.notificationsReady) return;
-    requireThat(!batchFailed, 'provider_not_connected');
-    if (requested) return;
-    requested = true;
-    // The host retries the barrier while this write is in flight. A write
-    // failure leaves the marker unavailable. Don't retry a second time on
-    // this generation or close a shared interactive session on its behalf.
+  function record(change) {
+    if (current()) client.diagnostics.queue(Object.assign(progress, change));
+  }
+  function sendBatch() {
+    // A preview may overtake a previous write. Only the latest request
+    // owns the result, including when the SDK took care of it itself.
+    const attempt = ++latestBatch;
+    record({ batch: 'requested' });
     owner.sendNode({
       tag: 'ib', attrs: {}, content: [{tag: 'offline_batch', attrs: {count: '100'}}],
-    }).catch(() => { batchFailed = true; });
+    }).then(() => { if (attempt === latestBatch) record({ batch: 'sent' }); },
+      () => { if (attempt === latestBatch) record({ batch: 'failed' }); });
+  }
+  // rc14 can open after the initial active IQ failed or timed out, leaving
+  // a saved companion in passive mode. Repeat the SDK's device activation
+  // once for an authorized monitor after a failure or absent preview. This
+  // is neither an online presence update nor a read receipt. Even a valid
+  // IQ reply says nothing about the end of the pending notifications.
+  async function activate() {
+    record({ activation: 'pending' });
+    try {
+      const reply = await owner.query({
+        tag: 'iq', attrs: { to: sdk.S_WHATSAPP_NET, xmlns: 'passive', type: 'set' },
+        content: [{ tag: 'active', attrs: {} }],
+      });
+      record({ activation: reply?.tag === 'iq' && reply.attrs?.type === 'result' ? 'accepted' : 'unconfirmed' });
+    } catch {
+      record({ activation: 'rejected' });
+    }
+  }
+  function requestBatch() {
+    if (!current() || !client.connected || client.notificationsReady || progress.marker) return;
+    polling = true;
+    requireThat(progress.batch !== 'failed', 'provider_not_connected');
+    // The SDK handles login and preview independently. A preview can
+    // precede the failed IQ, even when rc14 already requested a batch.
+    if (progress.activation === 'idle' && (progress.initialActivationFailed || !progress.preview)) {
+      void activate();
+      return;
+    }
+    // Leave IPC free while the IQ is pending. If no preview arrived, the
+    // next permitted read issues exactly one fallback on the same socket.
+    if (progress.batch === 'idle' && progress.activation !== 'pending') sendBatch();
   }
   const finish = entry => {
     const queue = pending.get(entry.id);
@@ -94,6 +124,9 @@ function offlineQueue(client, generation) {
   // Leave logging silent. Match the exact incoming envelope object and only
   // the SDK's local outcome, never a sent-message ACK or raw log text.
   const logger = Object.create(client.logger);
+  logger.warn = (_details, description) => {
+    if (description === 'failed to send initial passive iq') record({ initialActivationFailed: true });
+  };
   logger.debug = observation => {
     const entry = frames.get(observation?.recv?.attrs);
     const sent = observation?.sent;
@@ -116,6 +149,12 @@ function offlineQueue(client, generation) {
   };
   function observe(socket) {
     owner = socket;
+    socket.ws?.on('frame', frame => {
+      if (!current()) return;
+      if (frame?.tag === 'success') record({ success: true });
+      if (frame?.tag === 'message' && frame.attrs?.offline && !progress.offlineMessage) record({ offlineMessage: true });
+      if (frame?.tag === 'ib') record({ ib: true });
+    });
     // The SDK dispatches the first child's specific event *before* CB:ib.
     // For a leading preview it has already sent offline_batch. For a late
     // marker feed the original frame to the SDK's own handler so the initial
@@ -123,8 +162,19 @@ function offlineQueue(client, generation) {
     socket.ws?.on('CB:ib', frame => {
       if (!current() || !Array.isArray(frame.content)) return;
       const first = frame.content[0]?.tag;
-      if (first === 'offline_preview') requested = true;
-      if (!frame.content.some(child => child?.tag === 'offline')) return;
+      const preview = frame.content.some(child => child?.tag === 'offline_preview');
+      const marker = frame.content.some(child => child?.tag === 'offline');
+      if (preview) record({ preview: true, ...(first !== 'offline_preview' && { compoundPreview: true }) });
+      if (first === 'offline_preview') { latestBatch++; record({ batch: 'requested' }); }
+      if (!marker) {
+        // A real preview can arrive *after* a speculative offline_batch.
+        // Answer the new announcement just as rc14 would for a leading
+        // child. Poll retries alone never trigger another batch.
+        if (preview && first !== 'offline_preview' && polling && client.connected &&
+            !progress.marker && !client.notificationsReady) sendBatch();
+        return;
+      }
+      record({ marker: true, ...(first !== 'offline' && { compoundMarker: true }) });
       if (first !== 'offline') socket.ws.emit('CB:ib,,offline', frame);
       // Buffered upserts enqueue their ingestion in microtasks on flush.
       // Keep their ordering ahead of the first successful baseline.

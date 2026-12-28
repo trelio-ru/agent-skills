@@ -31,6 +31,7 @@ const read = ({ messageId, revision, conversationKey }) => ({ command: 'read-ref
 // receipt fails, and no network transport or real account is available.
 async function device(t, { saved, accountScope = 'test', snapshotOnly = false, marker = true } = {}) {
   const socket = { ev: new EventEmitter(), ws: new EventEmitter(), user: { id: self }, end() {},
+    async query() { return { tag: 'iq', attrs: { type: 'result' } }; },
     readMessages() { assert.fail('unexpected read receipt'); } };
   const failures = [], snapshots = [];
   const client = new WhatsAppClient({
@@ -66,9 +67,11 @@ async function queuedDevice(t) {
   t.mock.method(WebSocketClient.prototype, 'send', function (_payload, done) { done?.(); return true; });
   t.mock.method(WebSocketClient.prototype, 'close', async function () { this.socket = null; });
   const failures = [];
+  let warn;
   const client = new WhatsAppClient({
     sdk: { ...sdk, default: options => {
       assert.equal(options.logger.level, 'silent');
+      warn = options.logger.warn;
       return sdk.default({ ...options, fireInitQueries: false,
         makeSignalRepository: (...args) => {
           const repository = sdk.DEFAULT_CONNECTION_CONFIG.makeSignalRepository(...args);
@@ -95,6 +98,7 @@ async function queuedDevice(t) {
   // frame. Calling just one of them hides missed and duplicate requests.
   const ib = (...content) => {
     const frame = { tag: 'ib', attrs: {}, content };
+    ws.emit('frame', frame);
     ws.emit('CB:ib,,' + content[0].tag, frame);
     ws.emit('CB:ib', frame);
   };
@@ -109,7 +113,7 @@ async function queuedDevice(t) {
     while (!client.notificationsReady || ev.isBuffering() || client.pendingMessages.size) await delay(10, undefined, { signal: t.signal });
     await setImmediate();
   };
-  return { client, ws, ev, frame, marker, plain, settled, ib };
+  return { client, ws, ev, frame, marker, plain, settled, ib, warn };
 }
 
 test('only an explicit offline marker finishes initial sync, including count zero', { timeout: 30000 }, async t => {
@@ -129,6 +133,7 @@ test('only an explicit offline marker finishes initial sync, including count zer
 for (const scenario of ['no preview', 'non-leading preview']) {
   test('monitor asks for one offline batch with ' + scenario, { timeout: 30000 }, async t => {
     const { client, ib, ev, settled } = await queuedDevice(t);
+    const activation = t.mock.method(client.socket, 'query', async () => ({tag: 'iq', attrs: {type: 'result'}}));
     const batches = [];
     t.mock.method(client.socket, 'sendNode', async frame => { batches.push(frame); });
     if (scenario === 'non-leading preview') {
@@ -137,11 +142,13 @@ for (const scenario of ['no preview', 'non-leading preview']) {
     await setImmediate();
     assert.deepEqual(batches, []);
     await assert.rejects(client.passive({...scan(), limit: 0}), /limit_invalid/);
+    assert.equal(activation.mock.callCount(), 0);
     assert.deepEqual(batches, []);
     for (const target of [chat, group, chat]) {
       await assert.rejects(client.passive(scan(undefined, target)), {waitCode: 'monitor_offline_marker_pending'});
     }
     assert.deepEqual(batches, [{tag: 'ib', attrs: {}, content: [{tag: 'offline_batch', attrs: {count: '100'}}]}]);
+    assert.equal(activation.mock.callCount(), scenario === 'no preview' ? 1 : 0);
     assert.equal(client.data.streams, undefined);
     assert.ok(ev.isBuffering());
     ib({tag: 'other', attrs: {}}, {tag: 'offline', attrs: {count: '0'}});
@@ -151,10 +158,88 @@ for (const scenario of ['no preview', 'non-leading preview']) {
   });
 }
 
+test('a late compound preview gets its own response and a marker wins over a pending write', async t => {
+  const { client, ib, ev, settled } = await queuedDevice(t);
+  const previous = Promise.withResolvers();
+  const activation = t.mock.method(client.socket, 'query', async () => ({ tag: 'iq', attrs: { type: 'result' } }));
+  const batches = t.mock.method(client.socket, 'sendNode', () => previous.promise);
+  await setImmediate();
+  const poll = () => assert.rejects(client.passive(scan()), { waitCode: 'monitor_offline_marker_pending' });
+  await poll();
+  assert.deepEqual(activation.mock.calls[0].arguments, [{
+    tag: 'iq', attrs: { to: sdk.S_WHATSAPP_NET, xmlns: 'passive', type: 'set' },
+    content: [{ tag: 'active', attrs: {} }],
+  }]);
+  await poll();
+  assert.equal(batches.mock.callCount(), 1);
+  const routing = { tag: 'edge_routing', attrs: {} }, preview = { tag: 'offline_preview', attrs: {} };
+  batches.mock.mockImplementation(async () => {});
+  ib(routing, preview);
+  previous.reject(Error('stale fallback'));
+  await setImmediate();
+  await poll();
+  assert.equal(batches.mock.callCount(), 2);
+  assert.equal(client.diagnostics.snapshot().queue.batch, 'sent');
+  assert.equal(client.diagnostics.snapshot().queue.compoundPreview, true);
+  assert.equal(client.diagnostics.snapshot().queue.activation, 'accepted');
+  assert.equal(client.data.streams, undefined);
+  assert.ok(ev.isBuffering());
+  ib(routing, preview, { tag: 'offline', attrs: { count: '0' } });
+  await settled();
+  assert.equal(client.diagnostics.snapshot().queue.compoundMarker, true);
+  assert.equal(batches.mock.callCount(), 2);
+  assert.equal((await client.passive(scan())).baselineOnly, true);
+});
+
+for (const leading of [true, false]) {
+  test('a preview does not hide failed device activation, leading=' + leading, async t => {
+    const { client, ib, warn, marker, settled } = await queuedDevice(t);
+    const iq = t.mock.method(client.socket, 'query', async () => ({ tag: 'iq', attrs: { type: 'result' } }));
+    const batch = t.mock.method(client.socket, 'sendNode', async () => {});
+    ib(...(leading ? [] : [{ tag: 'edge_routing', attrs: {} }]), { tag: 'offline_preview', attrs: {} });
+    warn({ err: Error('private') }, 'failed to send initial passive iq');
+    await setImmediate();
+    for (const target of [chat, group, chat]) {
+      await assert.rejects(client.passive(scan(undefined, target)), { waitCode: 'monitor_offline_marker_pending' });
+    }
+    assert.equal(iq.mock.callCount(), 1);
+    assert.equal(batch.mock.callCount(), leading ? 0 : 1);
+    assert.equal(client.diagnostics.snapshot().queue.initialActivationFailed, true);
+    assert.equal(client.data.streams, undefined);
+    marker(0);
+    await settled();
+    assert.equal((await client.passive(scan())).baselineOnly, true);
+  });
+}
+
+for (const outcome of ['rejected', 'unconfirmed']) {
+  test('activation ' + outcome + ' never fabricates sync or repeats on polling', async t => {
+    const { client, socket } = await device(t, { marker: false });
+    const activation = Promise.withResolvers();
+    const iq = t.mock.method(socket, 'query', () => activation.promise);
+    const batches = socket.sendNode = t.mock.fn(async () => {});
+    const poll = () => assert.rejects(client.passive(scan()), { waitCode: 'monitor_offline_marker_pending' });
+    await poll();
+    await poll();
+    assert.equal(client.diagnostics.snapshot().queue.activation, 'pending');
+    assert.equal(batches.mock.callCount(), 0);
+    if (outcome === 'rejected') activation.reject(Error('private'));
+    else activation.resolve(undefined);
+    await setImmediate();
+    await poll();
+    await poll();
+    assert.equal(iq.mock.callCount(), 1);
+    assert.equal(batches.mock.callCount(), 1);
+    assert.equal(client.diagnostics.snapshot().queue.activation, outcome);
+    assert.equal(client.data.streams, undefined);
+  });
+}
+
 test('a failed batch cannot release the barrier or poison a new connection', async t => {
   const {client, socket} = await device(t, {marker: false});
   let count = 0;
   socket.sendNode = async () => { count++; throw Error('private transport error'); };
+  await assert.rejects(client.passive(scan()), {waitCode: 'monitor_offline_marker_pending'});
   await assert.rejects(client.passive(scan()), {waitCode: 'monitor_offline_marker_pending'});
   await assert.rejects(client.passive(scan()), {code: 'provider_not_connected'});
   assert.equal(client.data.streams, undefined);
@@ -167,6 +252,7 @@ test('a failed batch cannot release the barrier or poison a new connection', asy
   replacement.ev.emit('connection.update', {connection: 'open'});
   socket.ws.emit('CB:ib', {content: [{tag: 'offline'}]});
   await setImmediate();
+  await assert.rejects(client.passive(scan()), {waitCode: 'monitor_offline_marker_pending'});
   await assert.rejects(client.passive(scan()), {waitCode: 'monitor_offline_marker_pending'});
   assert.equal(count, 2);
   replacement.ev.emit('connection.update', {receivedPendingNotifications: true});

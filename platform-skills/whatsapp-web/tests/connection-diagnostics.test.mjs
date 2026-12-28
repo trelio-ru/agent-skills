@@ -104,6 +104,42 @@ test('diagnostics classify only numeric disconnect reasons and known transport c
   assert.equal(disconnectEvidence({ code: 'PRIVATE_TOKEN' }).transportCode, null);
 });
 
+test('queue observations survive closure but never reconnect or share mutable state', () => {
+  const diagnostics = new ConnectionDiagnostics();
+  diagnostics.connecting();
+  assert.equal(Object.hasOwn(diagnostics.snapshot(), 'queue'), false);
+  const queue = { success: true, ib: true, preview: true, compoundPreview: true, marker: true,
+    compoundMarker: true, offlineMessage: true, initialActivationFailed: true,
+    activation: 'accepted', batch: 'sent' };
+  diagnostics.queue(queue);
+  const expected = { ...queue };
+  queue.marker = false;
+  diagnostics.snapshot().queue.preview = false;
+  diagnostics.phase('closed');
+  assert.deepEqual(diagnostics.snapshot().queue, expected);
+  diagnostics.connecting();
+  assert.equal(Object.hasOwn(diagnostics.snapshot(), 'queue'), false);
+  diagnostics.queue({ success: true });
+  assert.equal(diagnostics.snapshot().queue.marker, false);
+});
+
+test('queue diagnostics reproject only exact booleans and closed enums at both boundaries', () => {
+  const diagnostics = new ConnectionDiagnostics();
+  diagnostics.connecting();
+  const raw = { success: 'true', ib: 1, marker: { body: 'PRIVATE_BODY' }, preview: ['PRIVATE_ADDR'],
+    offlineMessage: true, activation: 'PRIVATE_IQ', batch: { data: 'PRIVATE_DATA' }, packet: 'PRIVATE_PACKET' };
+  const safe = { success: false, ib: false, marker: false, compoundMarker: false, preview: false,
+    compoundPreview: false, initialActivationFailed: false, offlineMessage: true, activation: 'idle', batch: 'idle' };
+  diagnostics.queue(raw);
+  assert.deepEqual(diagnostics.snapshot().queue, safe);
+  const receipt = { ...diagnostics.snapshot(), queue: raw };
+  assert.deepEqual(connectionDiagnosticsFields({ connectionDiagnostics: receipt }).connectionDiagnostics.queue, safe);
+  for (const [activation, batch] of [['pending', 'requested'], ['rejected', 'failed'], ['unconfirmed', 'idle']]) {
+    diagnostics.queue({ activation, batch });
+    assert.deepEqual(diagnostics.snapshot().queue, { ...safe, offlineMessage: false, activation, batch });
+  }
+});
+
 test('real connection events retain the final reason after exactly three retries without duplicate sockets', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { client, sockets, phases, close } = fixture();

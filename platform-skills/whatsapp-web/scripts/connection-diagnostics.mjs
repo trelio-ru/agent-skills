@@ -18,6 +18,8 @@ const NETWORK_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ECONNREF
 const STAGES = new Set(['connecting', 'qr_required', 'qr_refreshing', 'ready', 'reconnecting',
   'disconnected', 'relink_required', 'failed', 'closed']);
 const DNS_STATES = new Set(['not_used', 'system_resolved', 'system_failed', 'https_resolving', 'https_resolved', 'https_cache', 'https_failed']);
+const ACTIVATION_STATES = new Set(['idle', 'pending', 'accepted', 'rejected', 'unconfirmed']);
+const BATCH_STATES = new Set(['idle', 'requested', 'sent', 'failed']);
 const boundedInt = (value, max) => Number.isInteger(value) && value >= 0 && value <= max;
 const timestamp = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value));
 
@@ -44,14 +46,32 @@ function failureView(value) {
     willRetry: value.willRetry, retryDelayMs: value.willRetry ? value.retryDelayMs : 0 };
 }
 
+// Keep only observations from the current socket. A frame, an IQ response
+// or a saved receipt can carry addresses and message bodies, even inside a
+// field whose name is expected. Never coerce those values to success flags.
+function queueView(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return {
+    success: value.success === true, ib: value.ib === true,
+    preview: value.preview === true, compoundPreview: value.compoundPreview === true,
+    marker: value.marker === true, compoundMarker: value.compoundMarker === true,
+    offlineMessage: value.offlineMessage === true,
+    initialActivationFailed: value.initialActivationFailed === true,
+    activation: ACTIVATION_STATES.has(value.activation) ? value.activation : 'idle',
+    batch: BATCH_STATES.has(value.batch) ? value.batch : 'idle',
+  };
+}
+
 export function connectionDiagnosticsView(value) {
   if (value?.schemaVersion !== 1 || !STAGES.has(value.stage) ||
       !boundedInt(value.attempts, 10000) || !boundedInt(value.reconnectAttempts, 3) ||
       typeof value.pairingRestartUsed !== 'boolean') return null;
   const failures = Array.isArray(value.recentFailures) ? value.recentFailures.slice(-5).map(failureView).filter(Boolean) : [];
+  const queue = queueView(value.queue);
   return { schemaVersion: 1, stage: value.stage, attempts: value.attempts,
     reconnectAttempts: value.reconnectAttempts, maxReconnectAttempts: 3,
     pairingRestartUsed: value.pairingRestartUsed, everConnected: value.everConnected === true,
+    ...(queue ? { queue } : {}),
     ...(value.dns?.strategy === 'system_then_https' && DNS_STATES.has(value.dns.state)
       ? { dns: { strategy:'system_then_https',state:value.dns.state } } : {}),
     lastConnectedAt: timestamp(value.lastConnectedAt) ? value.lastConnectedAt : null,
@@ -83,12 +103,18 @@ export class ConnectionDiagnostics {
     this.value = { schemaVersion: 1, stage: 'connecting', attempts: 0, reconnectAttempts: 0,
       pairingRestartUsed: false, everConnected: false, lastConnectedAt: null, recentFailures: [] };
   }
-  connecting() { this.value.attempts++; this.value.stage = 'connecting'; }
+  connecting() {
+    this.value.attempts++;
+    this.value.stage = 'connecting';
+    // A previous socket's offline marker says nothing about the new queue.
+    delete this.value.queue;
+  }
   phase(stage) {
     if (STAGES.has(stage)) this.value.stage = stage;
     if (stage === 'ready') { this.value.everConnected = true; this.value.lastConnectedAt = new Date().toISOString(); }
   }
   network(value) { this.value.dns = value; }
+  queue(value) { this.value.queue = queueView(value); }
   disconnected(error, { willRetry, retryDelayMs, reconnectAttempts, pairingRestartUsed }, source = 'connection') {
     const evidence = { ...disconnectEvidence(error), source, observedAt: new Date().toISOString(),
       attempt: this.value.attempts, willRetry, retryDelayMs };
