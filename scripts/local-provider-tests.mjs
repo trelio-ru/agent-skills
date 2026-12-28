@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {runWhatsAppTests} from './local-whatsapp-tests.mjs';
 import {localCiNode} from './local-ci-node.mjs';
 import {localCiPython} from './local-ci-python.mjs';
 import path from 'node:path';
@@ -49,7 +50,10 @@ export function localProviderTests(rows) {
         if (['max-web', 'whatsapp-web'].includes(row.skill)) {
           command('npm', ['ci', '--prefix', dir, '--ignore-scripts', '--no-audit', '--no-fund']);
         }
-        command('node', ['--test', '--test-concurrency=1', row.test_file]);
+        if (row.skill === 'whatsapp-web') {
+          if (row.test_file !== dir + '/tests/*.test.mjs') throw Error('Unexpected WhatsApp suite');
+          runWhatsAppTests({root, source, command});
+        } else command('node', ['--test', '--test-concurrency=1', row.test_file]);
         return;
       }
       const python = path.join(root, 'venv', 'bin', 'python');

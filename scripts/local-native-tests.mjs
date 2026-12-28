@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {runWhatsAppTests} from './local-whatsapp-tests.mjs';
 import {localCiNode} from './local-ci-node.mjs';
 import {localCiPython} from './local-ci-python.mjs';
 import path from 'node:path';
@@ -23,7 +24,7 @@ export function nativeRequirement(skill) {
   return {file, jobs, local: {supports, run({job, source, root, command: execute}) {
     if (!supports(job)) throw Error('Wrong native provider job');
     let env = localCiNode({root, command: execute}, '22');
-    const command = (file, args) => execute(file, args, env);
+    const command = (file, args, extra) => execute(file, args, {...env, ...extra});
     const dir = 'platform-skills/' + skill;
     const node = (...args) => command('node', args);
     const tests = (...names) => names.map(name => dir + '/tests/' + name + '.test.mjs');
@@ -60,10 +61,7 @@ export function nativeRequirement(skill) {
     // These are the hosted macOS steps, including headed browser and cleanup
     // fixtures. Do not execute a shell or commands extracted from a workflow.
     if (skill === 'whatsapp-web') {
-      const all = fs.readdirSync(path.join(source, dir, 'tests'))
-        .filter(name => !name.startsWith('.') && name.endsWith('.test.mjs')).sort();
-      if (!all.length) throw Error('Missing WhatsApp native tests');
-      node('--test', '--test-concurrency=1', ...all.map(name => dir + '/tests/' + name));
+      runWhatsAppTests({root, source, command});
     } else if (skill === 'email-imap-smtp') {
       node('--test', ...tests('instruction-guides', 'webmail'));
       command('python3.11', ['-m', 'unittest', 'discover', '-s', dir + '/tests', '-p', 'test_*.py']);

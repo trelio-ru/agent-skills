@@ -234,3 +234,31 @@ test('isolated job resolves its actual Node and places the disposable Python ahe
   assert.ok(prepare > 0 && diagnostics > prepare);
   assert.ok(calls.slice(diagnostics).every(c => c.env.PATH.startsWith(path.join(root, 'venv', 'bin') + path.delimiter)));
 });
+
+import {runWhatsAppTests} from './local-whatsapp-tests.mjs';
+
+test('a failed native suite deletes only its own temporary Keychain and preserves the failure', t => {
+  const root = fs.realpathSync(tempRoot(t));
+  const calls = [];
+  // Exercise the Mac plan even on the Linux coordination runner. No command
+  // crosses this seam, so this assertion never touches a real Keychain.
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', {value: 'darwin'});
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  const home = path.join(root, 'home');
+  const key = path.join(home, 'Library/Keychains/login.keychain-db');
+  assert.throws(() => runWhatsAppTests({root, source: process.cwd(), command(file, args, env) {
+    calls.push([file, args]);
+    assert.deepEqual(env, {HOME: home});
+    if (file === 'node') throw Error('test failed');
+  }}), /test failed/);
+  assert.equal(calls[0][0], '/usr/bin/python3');
+  assert.equal(calls[0][1].at(-1), key);
+  assert.deepEqual(calls[2], ['/usr/bin/security', ['delete-keychain', key]]);
+  const attempted = [];
+  assert.throws(() => runWhatsAppTests({root, source: process.cwd(), command(file) {
+    attempted.push(file);
+    throw Error('keychain already present');
+  }}), /already present/);
+  assert.deepEqual(attempted, ['/usr/bin/python3']);
+});
