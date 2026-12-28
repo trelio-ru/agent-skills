@@ -12,14 +12,50 @@ import path from 'node:path';
 const pin = '22.23.2';
 const binaryHash = '18e387c90ab8a8400183e8bdd396376e1e875b91b4c874b894dcade7b35bf572';
 
-export function localCiNode({root, command}, required = pin) {
+// A bare interpreter supplied by npx has no npm beside it. Use the CLI
+// which started this coordinator or a standard system installation for
+// direct invocations. Never resolve a project's .bin or a PATH shim.
+function installedNpm() {
+  const unavailable = new Error('Apple Calendar local CI requires an installed npm CLI. Use npm run git:integrate.');
+  try {
+    const launcher = process.env.npm_execpath;
+    const system = ['/opt/homebrew/lib/node_modules/npm', '/usr/local/lib/node_modules/npm', '/usr/share/nodejs/npm'];
+    const entry = 'bin/npm-cli.js';
+    const candidate = launcher ?? system.map(dir => path.join(dir, entry)).find(file => fs.existsSync(file));
+    if (!candidate || !path.isAbsolute(candidate)) throw unavailable;
+    const cli = fs.realpathSync(candidate);
+    const directory = path.dirname(path.dirname(cli));
+    // Resolve both the real package and its installed command. A checkout
+    // script called npm-cli.js is not the CLI of the invoking npm run.
+    const prefix = directory === '/usr/share/nodejs/npm' ? '/usr' : path.resolve(directory, '../../..');
+    if (cli !== path.join(directory, entry) || cli.startsWith(process.cwd() + path.sep)
+      || (!system.includes(directory) && (!launcher || directory !== path.join(prefix, 'lib/node_modules/npm')))
+      || fs.realpathSync(path.join(prefix, 'bin/npm')) !== cli) throw unavailable;
+    const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
+    if (manifest.name !== 'npm' || manifest.bin?.npm !== entry) throw unavailable;
+    // npm 10 does not always export npm_config_npm_version. The invocation's
+    // CLI and interpreter are authoritative even without that optional hint.
+    if (launcher && (fs.realpathSync(process.env.npm_node_execpath) !== fs.realpathSync(process.execPath)
+      || (process.env.npm_config_npm_version && process.env.npm_config_npm_version !== manifest.version))) throw unavailable;
+    return directory;
+  } catch { throw unavailable; }
+}
+
+export function localCiNode({root, command, npmPrefix = false}, required = pin) {
   const accepts = version => required === '22' ? /^22\.\d+\.\d+$/u.test(version) : version === required;
-  const bin = path.join(root, 'ci-node');
+  const prefix = path.join(root, 'ci-node');
+  const bin = npmPrefix ? path.join(prefix, 'bin') : prefix;
   const target = path.join(bin, 'node');
-  fs.mkdirSync(bin);
-  if (accepts(process.versions.node)) {
-    // Keep the running interpreter even if another Node appears first in PATH.
-    fs.symlinkSync(process.execPath, target);
+  const npm = npmPrefix && installedNpm();
+  fs.mkdirSync(prefix);
+  if (npmPrefix) fs.mkdirSync(bin);
+  const running = accepts(process.versions.node);
+  // Apple Calendar locates npm relative to realpath(process.execPath).
+  // A symlink to a bare Node resolves back out of this job. Clone that
+  // executable into the prefix instead; never write into the npx cache.
+  if (running) {
+    if (npmPrefix) fs.copyFileSync(process.execPath, target, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+    else fs.symlinkSync(process.execPath, target);
   } else {
     const unavailable = new Error('Local CI requires an installed Node.js ' + required);
     if (process.platform !== 'darwin' || process.arch !== 'arm64' || !accepts(pin)) throw unavailable;
@@ -34,12 +70,19 @@ export function localCiNode({root, command}, required = pin) {
       if (createHash('sha256').update(fs.readFileSync(target)).digest('hex') !== binaryHash) throw unavailable;
     } catch { throw unavailable; }
   }
+  if (npmPrefix) {
+    fs.mkdirSync(path.join(prefix, 'lib/node_modules'), {recursive: true});
+    fs.symlinkSync(npm, path.join(prefix, 'lib/node_modules/npm'), 'dir');
+    // Both explicit npm ci and prepare-ci must use the same CLI and Node.
+    // The runner supplies an empty HOME. Do not forward npm configuration.
+    fs.symlinkSync(path.join(npm, 'bin/npm-cli.js'), path.join(bin, 'npm'));
+  }
   // The shared gate checks the job's OS and CPU against the coordinator.
   // Verify that npm's child PATH resolves to the selected version and CPU.
   const env = {PATH: bin + path.delimiter + process.env.PATH};
   command('node', ['-e', `
     const [version, os, arch] = process.argv.slice(1);
     if (process.versions.node !== version || process.platform !== os || process.arch !== arch) process.exit(1);
-  `, accepts(process.versions.node) ? process.versions.node : pin, process.platform, process.arch], env);
+  `, running ? process.versions.node : pin, process.platform, process.arch], env);
   return env;
 }

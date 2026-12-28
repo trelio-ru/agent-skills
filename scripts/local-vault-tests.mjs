@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// The synthetic WhatsApp tests use SecItemAdd against the default file
+// WhatsApp and Apple Calendar use SecItemAdd against the default file
 // keychain exactly like the shipped client. A blank HOME has none. Do not
 // borrow the operator's login, set a global default, or change any ACL.
 // Create only the conventional login keychain in the job's disposable HOME.
@@ -27,7 +27,13 @@ export function runWhatsAppTests({root, source, command}) {
   const files = fs.readdirSync(path.join(source, dir))
     .filter(name => !name.startsWith('.') && name.endsWith('.test.mjs')).sort();
   if (!files.length) throw Error('Missing WhatsApp native tests');
-  const test = extra => command('node', ['--test', '--test-concurrency=1', ...files.map(f => dir + '/' + f)], extra);
+  return runVaultTests({root, command, files: files.map(f => dir + '/' + f)});
+}
+
+// Keep the provider's actual test command and storage implementation. Only
+// the disposable default store differs from an Actions login session.
+export function runVaultTests({root, command, files}) {
+  const test = extra => command('node', ['--test', '--test-concurrency=1', ...files], extra);
   if (process.platform !== 'darwin') return test();
   // Resolve /var -> /private/var once, before deriving the fixture path.
   const home = path.join(fs.realpathSync(root), 'home');

@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {runWhatsAppTests} from './local-whatsapp-tests.mjs';
+import {runVaultTests, runWhatsAppTests} from './local-vault-tests.mjs';
 import {localCiNode} from './local-ci-node.mjs';
 import {localCiPython} from './local-ci-python.mjs';
 import path from 'node:path';
@@ -16,9 +16,11 @@ export function localProviderTests(rows) {
       return Boolean(row && job.labels?.[0] === row.os && ['node', 'python'].includes(row.language));
     },
     run({job, command: execute, root, source}) {
-      let env = localCiNode({root, command: execute}, '22');
-      const command = (file, args, extra) => execute(file, args, {...env, ...extra});
       const row = selected.get(job.name), dir = 'platform-skills/' + row.skill;
+      // Calendar builds its locked dependencies through Node's sibling npm.
+      // A standalone binary from the npm cache has no adjacent CLI.
+      let env = localCiNode({root, command: execute, npmPrefix: row.skill === 'apple-calendar'}, '22');
+      const command = (file, args, extra) => execute(file, args, {...env, ...extra});
       // Match the workflow checkout, including the exact shared browser
       // contract. An unrelated checkout in the user's workspace is not proof.
       const workflow = fs.readFileSync(path.join(source, '.github/workflows/platform-skill-runtimes.yml'), 'utf8');
@@ -53,6 +55,9 @@ export function localProviderTests(rows) {
         if (row.skill === 'whatsapp-web') {
           if (row.test_file !== dir + '/tests/*.test.mjs') throw Error('Unexpected WhatsApp suite');
           runWhatsAppTests({root, source, command});
+        } else if (row.skill === 'apple-calendar') {
+          // Its native vault round-trip needs a real, writable test keychain.
+          runVaultTests({root, command, files: [row.test_file]});
         } else command('node', ['--test', '--test-concurrency=1', row.test_file]);
         return;
       }

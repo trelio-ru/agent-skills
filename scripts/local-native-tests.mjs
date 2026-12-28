@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import {runWhatsAppTests} from './local-whatsapp-tests.mjs';
+import {runWhatsAppTests} from './local-vault-tests.mjs';
 import {localCiNode} from './local-ci-node.mjs';
 import {localCiPython} from './local-ci-python.mjs';
 import path from 'node:path';

@@ -235,7 +235,79 @@ test('isolated job resolves its actual Node and places the disposable Python ahe
   assert.ok(calls.slice(diagnostics).every(c => c.env.PATH.startsWith(path.join(root, 'venv', 'bin') + path.delimiter)));
 });
 
-import {runWhatsAppTests} from './local-whatsapp-tests.mjs';
+import {runWhatsAppTests} from './local-vault-tests.mjs';
+
+import {localCiNode} from './local-ci-node.mjs';
+
+test('Apple Calendar can invoke the same npm through the physical Node prefix and PATH', {skip: process.platform === 'win32'}, async t => {
+  const {localProviderTests} = await import('./local-provider-tests.mjs');
+  const root = fs.realpathSync(tempRoot(t));
+  const home = path.join(root, 'npm-home');
+  fs.mkdirSync(home);
+  // Observe the real provider plan. Run just the interpreter probe and two
+  // offline version reads, without installing anything or opening Keychain.
+  const policy = localProviderTests([{skill: 'apple-calendar', language: 'node', os: 'macos-latest'}]);
+  const job = {name: 'apple-calendar (macos-latest)', labels: ['macos-latest']};
+  const calls = [];
+  policy.run({job, root, source: process.cwd(), command(file, args, env) { calls.push({file, args, env}); }});
+  const [probe] = calls;
+  const bin = path.join(root, 'ci-node/bin');
+  assert.deepEqual(probe.env, {PATH: bin + path.delimiter + process.env.PATH});
+  const run = (file, args) => {
+    const result = spawnSync(file, args, {cwd: root, encoding: 'utf8', env: {...probe.env, HOME: home, CI: 'true'}});
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  run(probe.file, probe.args);
+  const node = run('node', ['-p', 'require("node:fs").realpathSync(process.execPath)']);
+  assert.equal(node, path.join(bin, 'node'));
+  const cli = path.resolve(path.dirname(node), '../lib/node_modules/npm/bin/npm-cli.js');
+  assert.equal(fs.realpathSync(cli), fs.realpathSync(path.join(bin, 'npm')));
+  if (process.env.npm_execpath) assert.equal(fs.realpathSync(cli), fs.realpathSync(process.env.npm_execpath));
+  const version = run(node, [cli, '--version']);
+  assert.match(version, /^\d+\.\d+\.\d+$/u);
+  assert.equal(run('npm', ['--version']), version);
+});
+
+test('an unrelated npm script cannot supply the Calendar prefix or block other providers', t => {
+  const original = process.env.npm_execpath;
+  const root = tempRoot(t);
+  const fake = path.join(root, 'npm-cli.js');
+  fs.writeFileSync(fake, 'throw Error("must not execute")');
+  try {
+    process.env.npm_execpath = fake;
+    assert.throws(() => localCiNode({root, command: assert.fail, npmPrefix: true}, process.versions.node),
+      /installed npm CLI/u);
+    const env = localCiNode({root, command() {}}, process.versions.node);
+    assert.deepEqual(env, {PATH: path.join(root, 'ci-node') + path.delimiter + process.env.PATH});
+  } finally {
+    if (original === undefined) delete process.env.npm_execpath;
+    else process.env.npm_execpath = original;
+  }
+});
+
+test('Calendar runs the exact matrix suite between creation and cleanup of its disposable Keychain', async t => {
+  const {localProviderTests} = await import('./local-provider-tests.mjs');
+  const root = fs.realpathSync(tempRoot(t));
+  const home = path.join(root, 'home');
+  const key = path.join(home, 'Library/Keychains/login.keychain-db');
+  const file = 'platform-skills/apple-calendar/tests/calendar.test.mjs';
+  const job = {name: 'apple-calendar (macos-latest)', labels: ['macos-latest']};
+  const local = localProviderTests([{skill: 'apple-calendar', language: 'node', os: 'macos-latest', test_file: file}]);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', {value: 'darwin'});
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  // Record the plan. No command in this fixture may create a real account,
+  // compile the provider or access the test runner's system storage.
+  const calls = [];
+  local.run({root, source: process.cwd(), job, command(program, args, env) {
+    calls.push({program, args, home: env.HOME});
+  }});
+  const [create, test, cleanup] = calls.slice(-3);
+  assert.deepEqual([create.program, create.args.at(-1), create.home], ['/usr/bin/python3', key, home]);
+  assert.deepEqual(test, {program: 'node', args: ['--test', '--test-concurrency=1', file], home});
+  assert.deepEqual(cleanup, {program: '/usr/bin/security', args: ['delete-keychain', key], home});
+});
 
 test('a failed native suite deletes only its own temporary Keychain and preserves the failure', t => {
   const root = fs.realpathSync(tempRoot(t));
