@@ -235,6 +235,63 @@ for (const outcome of ['rejected', 'unconfirmed']) {
   });
 }
 
+test('rc14 drains successive pages after just one preview, even with no incoming message bodies', async t => {
+  const { client, ws, ib, marker, settled } = await queuedDevice(t);
+  const inFlight = Promise.withResolvers();
+  const pages = t.mock.method(client.socket, 'sendNode', () => inFlight.promise);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  ib({ tag: 'offline_preview', attrs: {} });
+  await setImmediate();
+  const poll = () => assert.rejects(client.passive(scan()), { waitCode: 'monitor_offline_marker_pending' });
+  await poll();
+  now = 4900;
+  ws.emit('frame', { tag: 'receipt', attrs: { offline: '1' } });
+  now = 5100;
+  await poll();
+  assert.equal(pages.mock.callCount(), 0, 'server is still delivering the first page');
+  now = 9900;
+  ws.emit('frame', { tag: 'iq', attrs: {} });
+  await poll();
+  assert.equal(pages.mock.callCount(), 1);
+  now += 30000;
+  ws.emit('frame', { tag: 'notification', attrs: { offline: '1' } });
+  now += 30000;
+  await poll();
+  assert.equal(pages.mock.callCount(), 1, 'no concurrent page writes');
+  inFlight.resolve();
+  await setImmediate();
+  await poll();
+  assert.equal(pages.mock.callCount(), 1);
+  now += 5000;
+  await poll();
+  assert.equal(pages.mock.callCount(), 2);
+  assert.equal(client.data.streams, undefined, 'silence is never a baseline');
+  for (const call of pages.mock.calls) assert.deepEqual(call.arguments[0], {
+    tag: 'ib', attrs: {}, content: [{ tag: 'offline_batch', attrs: { count: '100' } }],
+  });
+  marker(200);
+  await settled();
+  now += 30000;
+  assert.equal((await client.passive(scan())).baselineOnly, true);
+  assert.equal(pages.mock.callCount(), 2, 'stop at the authentic end marker');
+});
+
+test('a failed continuation never advances the cursor or starts a retry loop', async t => {
+  const { client, ib } = await queuedDevice(t);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const pages = t.mock.method(client.socket, 'sendNode', async () => { throw Error('write failed'); });
+  ib({ tag: 'offline_preview', attrs: {} });
+  await setImmediate();
+  now += 5000;
+  await assert.rejects(client.passive(scan()), {waitCode: 'monitor_offline_marker_pending'});
+  now += 30000;
+  await assert.rejects(client.passive(scan()), {code: 'provider_not_connected'});
+  assert.equal(pages.mock.callCount(), 1);
+  assert.equal(client.data.streams, undefined);
+});
+
 test('a failed batch cannot release the barrier or poison a new connection', async t => {
   const {client, socket} = await device(t, {marker: false});
   let count = 0;

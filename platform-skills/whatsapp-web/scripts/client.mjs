@@ -22,6 +22,11 @@ const stamp = value => Number.isInteger(value?.low) && Number.isInteger(value?.h
 const knownStamp = value => { const timestamp = stamp(value); return Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : null; };
 const keyId = key => JSON.stringify([key.remoteJid, key.id, Boolean(key.fromMe), key.participant || '']);
 const CONFIRMATION_WAIT_MS = 3000;
+// rc14 requests only the first 100 offline nodes. A provider may then
+// wait for another request, without a second preview or an end marker.
+// Space these read-only requests out during an active monitor (Baileys
+// #2810). This interval never expires a read or confirms a cursor.
+const OFFLINE_PAGE_INTERVAL_MS = 5000;
 
 // Baileys rc14 signals arrival of the last offline *frame* before its serial
 // decrypt queue drains. A frame can end without a public messages.upsert:
@@ -35,6 +40,8 @@ function offlineQueue(client, generation) {
   let owner;
   let polling = false;
   let latestBatch = 0;
+  let nextPageAt = Infinity;
+  const deferPage = () => { nextPageAt = performance.now() + OFFLINE_PAGE_INTERVAL_MS; };
   // The raw frame comes before rc14's per-child callbacks. Retain only
   // protocol milestones from this generation, never a node or its attrs.
   const progress = { activation: 'idle', batch: 'idle' };
@@ -46,10 +53,15 @@ function offlineQueue(client, generation) {
     // A preview may overtake a previous write. Only the latest request
     // owns the result, including when the SDK took care of it itself.
     const attempt = ++latestBatch;
+    nextPageAt = Infinity; // Do not overlap an unfinished socket write.
     record({ batch: 'requested' });
     owner.sendNode({
       tag: 'ib', attrs: {}, content: [{tag: 'offline_batch', attrs: {count: '100'}}],
-    }).then(() => { if (attempt === latestBatch) record({ batch: 'sent' }); },
+    }).then(() => {
+      if (attempt !== latestBatch || !current()) return;
+      deferPage();
+      record({ batch: 'sent' });
+    },
       () => { if (attempt === latestBatch) record({ batch: 'failed' }); });
   }
   // rc14 can open after the initial active IQ failed or timed out, leaving
@@ -79,9 +91,13 @@ function offlineQueue(client, generation) {
       void activate();
       return;
     }
-    // Leave IPC free while the IQ is pending. If no preview arrived, the
-    // next permitted read issues exactly one fallback on the same socket.
-    if (progress.batch === 'idle' && progress.activation !== 'pending') sendBatch();
+    // A monitor can visit the same socket many times per page. The first
+    // fallback needs no preview. Continue only an announced queue, after
+    // the current page falls quiet. The existing IPC loop owns the overall
+    // deadline and revalidates the permit on each visit; no detached timer
+    // may access the account after the reader exits.
+    if (progress.activation === 'pending') return;
+    if (progress.batch === 'idle' || (progress.preview && performance.now() >= nextPageAt)) sendBatch();
   }
   const finish = entry => {
     const queue = pending.get(entry.id);
@@ -152,6 +168,9 @@ function offlineQueue(client, generation) {
     socket.ws?.on('frame', frame => {
       if (!current()) return;
       if (frame?.tag === 'success') record({ success: true });
+      // A page can consist entirely of receipts and service notifications.
+      // A keepalive or unrelated live traffic is not progress on this page.
+      if (frame?.attrs?.offline && Number.isFinite(nextPageAt)) deferPage();
       if (frame?.tag === 'message' && frame.attrs?.offline && !progress.offlineMessage) record({ offlineMessage: true });
       if (frame?.tag === 'ib') record({ ib: true });
     });
@@ -165,11 +184,15 @@ function offlineQueue(client, generation) {
       const preview = frame.content.some(child => child?.tag === 'offline_preview');
       const marker = frame.content.some(child => child?.tag === 'offline');
       if (preview) record({ preview: true, ...(first !== 'offline_preview' && { compoundPreview: true }) });
-      if (first === 'offline_preview') { latestBatch++; record({ batch: 'requested' }); }
+      if (first === 'offline_preview') {
+        latestBatch++;
+        deferPage();
+        record({ batch: 'requested' });
+      }
       if (!marker) {
         // A real preview can arrive *after* a speculative offline_batch.
         // Answer the new announcement just as rc14 would for a leading
-        // child. Poll retries alone never trigger another batch.
+        // child. A fresh preview need not wait for the page interval.
         if (preview && first !== 'offline_preview' && polling && client.connected &&
             !progress.marker && !client.notificationsReady) sendBatch();
         return;
