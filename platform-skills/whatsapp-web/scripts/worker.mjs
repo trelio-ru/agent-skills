@@ -12,6 +12,7 @@ import { WhatsAppBrowser } from './browser.mjs';
 import { browserProfile, browserStorage, forgetBrowserState, launchProfileBrowser, readBrowserState, writeBrowserState } from './profile.mjs';
 import { boundedJson, createHandoff } from './handoff.mjs';
 import { connectionRequiredAction, connectionDiagnosticsFields } from './connection-diagnostics.mjs';
+import { monitorWaitCode } from './passive-messages.mjs';
 
 // This detached process owns either the protocol vault or the ordinary browser
 // profile. The native supervisor controls lifetime in both cases; CLI invocations
@@ -201,6 +202,7 @@ try {
       }
       finally { busy=false; }
     } catch (error) { respond(400, { error: error instanceof RuntimeError ? error.code : 'operation_result_unknown', ...serviceHttpFailure(error),
+      ...(error?.code === 'monitor_sync_pending' ? { waitCode: monitorWaitCode(error.waitCode) } : {}),
       ...(error?.code === 'session_not_ready' ? connectionDiagnosticsFields(state()) : {}) }); }
   });
   server.requestTimeout = 30000; server.headersTimeout = 30000;

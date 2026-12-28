@@ -14,7 +14,7 @@ import { childEnvironment, configRoot, identityFromEnv, importExistingAccounts, 
 import { atomicWrite, createPrivateFile, ensurePrivateDirectory, nativeHelper, SOURCE, verifyPrivate, keychainStatus, verifyKeychain } from './native.mjs';
 import { bootstrap as bootstrapBrowser, dependencies as loadPlaywright } from './dependencies.mjs';
 import { validateRequest } from './client.mjs';
-import { passiveArguments } from './passive-messages.mjs';
+import { monitorWaitCode, passiveArguments } from './passive-messages.mjs';
 import { browserStorage } from './profile.mjs';
 import { connectionDiagnosticsView, connectionDiagnosticsFields } from './connection-diagnostics.mjs';
 
@@ -71,7 +71,11 @@ export function requestControl(control, packet, timeoutMs = 30000) {
           const { connectionDiagnostics: ignored, ...rest } = value;
           resolve({ ...rest, ...connectionDiagnosticsFields(value) });
         }
-          else reject(new RuntimeError(/^[a-z_]+$/.test(value.error) ? value.error : 'operation_failed', value)); }
+          else {
+            const failure = new RuntimeError(/^[a-z_]+$/.test(value.error) ? value.error : 'operation_failed', value);
+            if (failure.code === 'monitor_sync_pending') failure.waitCode = monitorWaitCode(value.waitCode);
+            reject(failure);
+          } }
         catch (error) { reject(error instanceof RuntimeError ? error : new RuntimeError('control_result_invalid')); }
       });
     });
@@ -290,18 +294,20 @@ async function runPassive(args) {
   let current = start;
   try {
     for (;;) {
+      let waitCode = 'monitor_sync_pending';
       if (current.phase === 'ready') {
         try { return await runPhysical(args, 30_000, { readerSessionId: id }); }
         catch (error) {
           // Only the pre-read synchronisation barrier is retried. A body
           // mismatch or incomplete history is final for this poll.
           if (error.code !== 'monitor_sync_pending') throw error;
+          waitCode = monitorWaitCode(error.waitCode);
         }
       } else if (['failed','closed','qr_required','relink_required','disconnected'].includes(current.phase)) {
         throw new RuntimeError(current.error === 'protocol_login_required' || current.phase === 'qr_required' ||
           current.phase === 'relink_required' ? 'protocol_login_required' : 'provider_not_connected');
       }
-      requireThat(performance.now() < deadline, 'monitor_sync_pending');
+      requireThat(performance.now() < deadline, waitCode);
       await new Promise(resolve => setTimeout(resolve, 500));
       current = await runPhysical(['status', '--session', id]);
     }

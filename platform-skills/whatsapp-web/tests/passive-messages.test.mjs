@@ -3,7 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
@@ -16,6 +16,7 @@ import { allowProtocolCommand, childEnvironment, encryptRecord, identityFromEnv,
 import { dependencyRoot } from '../scripts/dependencies.mjs';
 import { atomicWrite, deleteVaultKey, ensurePrivateDirectory, nativeHelper, vaultKey } from '../scripts/native.mjs';
 import { parseArguments } from '../scripts/trelio-whatsapp.mjs';
+import { monitorWaitCode } from '../scripts/passive-messages.mjs';
 
 const chat = '123@s.whatsapp.net', group = '456-789@g.us', self = '999:1@s.whatsapp.net';
 const incoming = (id, conversation, timestamp = 100, remoteJid = chat, participant) => ({
@@ -28,7 +29,7 @@ const read = ({ messageId, revision, conversationKey }) => ({ command: 'read-ref
 // Run Baileys' real normalization, content classification and persistence
 // format. Only the device socket is synthetic. Any attempt to issue a read
 // receipt fails, and no network transport or real account is available.
-async function device(t, { saved, accountScope = 'test', snapshotOnly = false } = {}) {
+async function device(t, { saved, accountScope = 'test', snapshotOnly = false, marker = true } = {}) {
   const socket = { ev: new EventEmitter(), ws: new EventEmitter(), user: { id: self }, end() {},
     readMessages() { assert.fail('unexpected read receipt'); } };
   const failures = [], snapshots = [];
@@ -48,11 +49,170 @@ async function device(t, { saved, accountScope = 'test', snapshotOnly = false } 
   }
   if (!snapshotOnly) {
     await client.connect();
-    socket.ev.emit('connection.update', { connection: 'open', receivedPendingNotifications: true });
+    socket.ev.emit('connection.update', { connection: 'open', receivedPendingNotifications: marker });
     await setImmediate();
   }
   return { client, socket, snapshots };
 }
+
+// Exercise the actual locked Baileys receive queue, including its event
+// consolidation and terminal no-upsert branches. No web socket is opened:
+// only the transport at the very bottom of the SDK is replaced. The sole
+// fake decrypt result models a key that the provider has already consumed.
+async function queuedDevice(t) {
+  const { WebSocketClient } = await import(new URL('./Socket/Client/websocket.js',
+    import.meta.resolve('@whiskeysockets/baileys')));
+  t.mock.method(WebSocketClient.prototype, 'connect', function () { this.socket = { readyState: 1 }; });
+  t.mock.method(WebSocketClient.prototype, 'send', function (_payload, done) { done?.(); return true; });
+  t.mock.method(WebSocketClient.prototype, 'close', async function () { this.socket = null; });
+  const failures = [];
+  const client = new WhatsAppClient({
+    sdk: { ...sdk, default: options => {
+      assert.equal(options.logger.level, 'silent');
+      return sdk.default({ ...options, fireInitQueries: false,
+        makeSignalRepository: (...args) => {
+          const repository = sdk.DEFAULT_CONNECTION_CONFIG.makeSignalRepository(...args);
+          // Missing PN mappings would issue an IQ over the deliberately
+          // disconnected test transport. Keep the fixture's PN identities.
+          repository.lidMapping.getLIDForPN = async () => undefined;
+          repository.decryptMessage = async () => { throw Error(sdk.MISSING_KEYS_ERROR_TEXT); };
+          return repository;
+        },
+      });
+    } }, pino, accountScope: 'test', permit: async () => {}, persist: async () => {},
+    onPhase() {}, onFatal: code => failures.push(code),
+  });
+  t.after(() => { client.close(); assert.deepEqual(failures, []); });
+  client.data.creds.me = { id: self, lid: '999:1@lid', name: 'synthetic' };
+  client.data.creds.accountSyncCounter = 1;
+  client.upsert(client.data.chats, [{ id: chat }, { id: group }]);
+  await client.connect();
+  // The SDK schedules its initial buffer on nextTick.
+  await setImmediate();
+  const { ws, ev } = client.socket;
+  ev.emit('connection.update', { connection: 'open' });
+  const marker = count => ws.emit('CB:ib,,offline', {
+    tag: 'ib', attrs: {}, content: [{ tag: 'offline', attrs: { count: String(count) } }],
+  });
+  const frame = (id, from, content, extra = {}) => ws.emit('CB:message', {
+    tag: 'message', attrs: { id, from, t: '1', offline: '1', type: 'text', ...extra }, content,
+  });
+  const plain = conversation => [{ tag: 'plaintext', attrs: {}, content: sdk.proto.Message.encode({ conversation }).finish() }];
+  // Wait for the actual state transition. A timer is never evidence that
+  // either the frames or the consolidated events have been handled.
+  const settled = async () => {
+    while (!client.notificationsReady || ev.isBuffering() || client.pendingMessages.size) await delay(10, undefined, { signal: t.signal });
+    await setImmediate();
+  };
+  return { client, ws, ev, frame, marker, plain, settled };
+}
+
+test('only an explicit offline marker finishes initial sync, including count zero', { timeout: 30000 }, async t => {
+  const { client, ws, ev, marker, settled } = await queuedDevice(t);
+  ws.emit('CB:ib', { content: [{ tag: 'offline_preview', attrs: { count: '0' } }] });
+  ev.flush();
+  await setImmediate();
+  await assert.rejects(client.passive(scan()), { code: 'monitor_sync_pending', waitCode: 'monitor_offline_marker_pending' });
+  assert.equal(client.data.streams, undefined);
+  marker(0);
+  await settled();
+  assert.equal((await client.passive(scan())).baselineOnly, true);
+});
+
+test('a compound marker, an open buffer and outstanding deliveries have distinct closed reasons', async t => {
+  const { client, socket } = await device(t, { marker: false });
+  socket.ws.emit('CB:ib', { content: [{ tag: 'edge_routing' }, { tag: 'offline', attrs: { count: '1' } }] });
+  socket.ev.isBuffering = () => true;
+  await setImmediate();
+  await assert.rejects(client.passive(scan()), { code: 'monitor_sync_pending', waitCode: 'monitor_buffer_pending' });
+  socket.ev.isBuffering = () => false;
+  socket.ws.emit('CB:message', { attrs: { id: 'same', from: group, participant: '111:5@lid', offline: '1' } });
+  socket.ev.emit('messages.upsert', { type: 'append', messages: [
+    incoming('same', 'different chat'), incoming('same', 'different sender', 100, group, '222@lid'),
+  ] });
+  socket.ev.emit('messages.upsert', { type: 'notify', messages: [incoming('same', 'not offline', 100, group, '111@lid')] });
+  await setImmediate();
+  await assert.rejects(client.passive(scan()), { code: 'monitor_sync_pending', waitCode: 'monitor_delivery_pending' });
+  socket.ev.emit('messages.upsert', { type: 'append', messages: [incoming('same', 'exact', 100, group, '111@lid')] });
+  await setImmediate();
+  assert.equal((await client.passive(scan())).baselineOnly, true);
+  assert.equal(monitorWaitCode('sensitive data'), 'monitor_sync_pending');
+});
+
+test('rc14 terminal frames leave gaps only in an existing affected stream, without stalling other chats', {
+  timeout: 30000,
+}, async t => {
+  const { client, frame, marker, settled, plain } = await queuedDevice(t);
+  marker(0);
+  await settled();
+  const baseline = await client.passive(scan());
+  frame('no-key', chat, [{ tag: 'enc', attrs: { type: 'msg' }, content: new Uint8Array([1]) }]);
+  frame('secret', chat, [{ tag: 'enc', attrs: { type: 'msmsg' }, content: new Uint8Array() }]);
+  frame('expired', chat, [{ tag: 'unavailable', attrs: { type: 'other' } }]);
+  frame('excluded', chat, [{ tag: 'unavailable', attrs: { type: 'bot_unavailable_fanout' } }]);
+  // A malformed certificate fails in rc14 before upsert and uses the same
+  // 500 NACK as a recoverable decrypt failure.
+  frame('broken-certificate', chat, [{ tag: 'verified_name', attrs: {}, content: Uint8Array.of(255) }, ...plain('bad')]);
+  frame('own', self, plain('own'), { recipient: chat });
+  await settled();
+  assert.equal(client.data.streams[chat].sequence, 5);
+  await assert.rejects(client.passive(scan(baseline.nextCursor)), /monitor_history_gap/);
+  const other = await client.passive(scan(undefined, group));
+  frame('secret', group, plain('actual'), { participant: '123:5@lid' });
+  await settled();
+  const page = await client.passive(scan(other.nextCursor, group));
+  assert.deepEqual(page.events.map(event => event.senderUserId), ['123@lid']);
+  const recovered = (await device(t, { saved: client.serialize() })).client;
+  await assert.rejects(recovered.passive(scan(baseline.nextCursor)), /monitor_history_gap/);
+  recovered.ingest(['no-key','secret','expired','excluded','broken-certificate'].map(id => incoming(id, 'recovered')));
+  assert.equal((await recovered.passive(scan(baseline.nextCursor))).events.length, 5);
+});
+
+test('rc14 history coalescing keeps the exact offline upsert once and excludes unrelated history', {
+  timeout: 30000,
+}, async t => {
+  const { client, ev, frame, marker, settled, plain } = await queuedDevice(t);
+  marker(0);
+  await settled();
+  const baseline = await client.passive(scan());
+  ev.buffer();
+  const upserts = [];
+  ev.on('messages.upsert', batch => upserts.push(...batch.messages));
+  ev.emit('messaging-history.set', { chats: [], contacts: [],
+    messages: [incoming('overlap','backfill'), incoming('other','only history')] });
+  frame('overlap', chat, plain('live body'));
+  await setImmediate();
+  ev.flush();
+  await settled();
+  assert.equal(upserts.length, 0);
+  const page = await client.passive(scan(baseline.nextCursor));
+  assert.equal(page.events.length, 1);
+  assert.equal((await client.passive(read(page.events[0]))).message.text, 'live body');
+  assert.deepEqual((await client.passive(scan(page.nextCursor))).events, []);
+});
+
+test('rc14 group collisions, buffered deletions and malformed envelopes are scoped to exact streams', {
+  timeout: 30000,
+}, async t => {
+  const { client, ev, frame, marker, settled, plain } = await queuedDevice(t);
+  marker(0);
+  await settled();
+  const baseline = await client.passive(scan(undefined, group));
+  ev.buffer();
+  frame('same', group, plain('first'), { participant: '321:5@lid' });
+  frame('same', group, plain('second'), { participant: '987:3@lid' });
+  frame('gone', group, plain('removed'), { participant: '987:3@lid' });
+  await setImmediate();
+  ev.emit('messages.delete', { keys: [incoming('gone', '', 1, group, '987@lid').key] });
+  ev.flush();
+  await settled();
+  const page = await client.passive(scan(baseline.nextCursor, group));
+  assert.deepEqual(page.events.map(event => event.senderUserId), ['321@lid', '987@lid']);
+  frame('broken', group, plain('no participant'));
+  await settled();
+  await assert.rejects(client.passive(scan(page.nextCursor, group)), /monitor_history_gap/);
+  assert.equal((await client.passive(scan())).baselineOnly, true);
+});
 
 test('the Windows protocol device admits only read operations while browser pairing remains separate', () => {
   for (const command of ['me','dialogs','contacts','members','read','unread','search','monitor','read-reference'])
@@ -239,14 +399,21 @@ async function stagedSocket(root) {
       import fs from 'node:fs';
       export const fetchLatestWaWebVersion = async () => ({ version: [2, 3, 4], isLatest: false });
       export default ({ auth }) => {
-        const ev = new EventEmitter();
+        const ev = new EventEmitter(), ws = new EventEmitter();
         fs.appendFileSync(${JSON.stringify(path.join(root,'connections'))}, '+');
         setImmediate(() => {
           const messages = JSON.parse(fs.readFileSync(${JSON.stringify(path.join(root,'events.json'))},'utf8'));
-          ev.emit('messages.upsert', { type: 'append', messages: messages.map(item => proto.WebMessageInfo.fromObject(item)) });
+          for (const {key} of messages) ws.emit('CB:message', { tag: 'message', attrs: {
+            id: key.id, from: key.remoteJid, offline: '1', t: '100',
+          } });
+          // Both a cold service and a shared one can be ready before its
+          // decryption queue finishes. Simulate that ordering at native IPC.
           ev.emit('connection.update', { connection: 'open', receivedPendingNotifications: true });
+          setImmediate(() => ev.emit('messages.upsert', {
+            type: 'append', messages: messages.map(item => proto.WebMessageInfo.fromObject(item)),
+          }));
         });
-        return { ev, user: auth.creds.me, end() {} };
+        return { ev, ws, user: auth.creds.me, end() {} };
       };
     `);
   }
@@ -293,8 +460,12 @@ test('native CLI uses one linked protocol device for cold polls, exact reads and
     assert.equal(result.message.text, 'synthetic body');
     assert.equal(await fs.readFile(path.join(root,'connections'),'utf8'), '++');
     await assert.rejects(fs.access(path.join(directory,'lease.json')), { code:'ENOENT' });
+    await fs.writeFile(events, JSON.stringify([incoming('synthetic-id', 'synthetic body'), incoming('borrowed', 'new')]));
     active = await invoke(['start'], owner);
-    assert.deepEqual((await invoke([...poll,'--cursor',page.nextCursor])).events, []);
+    const borrowed = await invoke([...poll,'--cursor',page.nextCursor]);
+    assert.equal(borrowed.events.length, 1);
+    assert.notEqual(borrowed.events[0].messageId, event.messageId);
+    assert.deepEqual((await invoke([...poll,'--cursor',borrowed.nextCursor])).events, []);
     assert.equal((await invoke([...exact,'--chat',chat])).message.id, event.messageId);
     assert.equal((await invoke(['status','--session',active.sessionId], owner)).phase, 'ready');
     const input = path.join(directory, 'request.json');
@@ -310,7 +481,15 @@ test('native CLI uses one linked protocol device for cold polls, exact reads and
     active = null;
   } finally {
     if (active) await invoke(['stop','--session',active.sessionId], owner).catch(() => {});
-    if (key) { key.fill(0); await deleteVaultKey(helper,directory,identityKey(identity)); }
+    if (key) {
+      key.fill(0);
+      await deleteVaultKey(helper,directory,identityKey(identity));
+      if (process.platform === 'darwin') {
+        await assert.rejects(vaultKey(helper, directory, identityKey(identity)), { code: 'native_keychain_key_missing' });
+      } else {
+        await assert.rejects(fs.access(path.join(directory, 'key.dpapi')), { code:'ENOENT' });
+      }
+    }
     await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

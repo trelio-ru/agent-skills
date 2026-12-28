@@ -23,6 +23,103 @@ const knownStamp = value => { const timestamp = stamp(value); return Number.isSa
 const keyId = key => JSON.stringify([key.remoteJid, key.id, Boolean(key.fromMe), key.participant || '']);
 const CONFIRMATION_WAIT_MS = 3000;
 
+// Baileys rc14 signals arrival of the last offline *frame* before its serial
+// decrypt queue drains. A frame can end without a public messages.upsert:
+// the SDK can fold that upsert into history, delete it in the same buffer,
+// or explicitly reject an unreadable frame. Track the outcomes, not time
+// since the last event. Never unblock an unrelated sender with the same id.
+function offlineQueue(client, generation) {
+  const { sdk } = client;
+  const pending = new Map();
+  const frames = new WeakMap();
+  let owner;
+  const current = () => !client.closed && client.generation === generation && client.socket === owner;
+  const finish = entry => {
+    const queue = pending.get(entry.id);
+    if (!queue?.delete(entry)) return false;
+    if (!queue.size) pending.delete(entry.id);
+    return true;
+  };
+  function received(node) {
+    const { attrs } = node;
+    if (!current() || !attrs?.offline || !attrs.id || typeof attrs.from !== 'string') return;
+    const me = client.data.creds.me;
+    let row;
+    try {
+      // Apply the SDK's own recipient, own-device and participant rules. This
+      // parses the envelope only. Signal state and decryption belong to Baileys.
+      row = sdk.decodeMessageNode(node, me.id, me.lid || '').fullMessage;
+      sdk.cleanMessage(row, me.id, me.lid || '');
+    } catch {
+      // rc14 rejects malformed stanzas (e.g. a group without a participant)
+      // before an upsert is possible. A known stream gets an unbridgeable
+      // gap, not an unfinishable wait shared by every chat on the device.
+      const from = sdk.jidNormalizedUser(attrs.from);
+      const stream = isChatId(from) && client.data.streams?.[from];
+      if (stream) {
+        stream.sequence++;
+        client.save().catch(error => client.fail(error));
+      }
+      return;
+    }
+    if (!isChatId(row.key.remoteJid)) return;
+    const id = keyId(row.key);
+    const entry = { id, key: row.key, timestamp: row.messageTimestamp };
+    if (!pending.has(id)) pending.set(id, new Set());
+    pending.get(id).add(entry);
+    frames.set(attrs, entry);
+  }
+
+  // rc14's sendMessageAck doesn't emit an event for these early returns.
+  // Its structured observation is local, before the encrypted socket write.
+  // Leave logging silent. Match the exact incoming envelope object and only
+  // the SDK's local outcome, never a sent-message ACK or raw log text.
+  const logger = Object.create(client.logger);
+  logger.debug = observation => {
+    const entry = frames.get(observation?.recv?.attrs);
+    const sent = observation?.sent;
+    if (!entry || !current() || observation.recv.tag !== 'message' || sent?.class !== 'message' ||
+        sent.id !== entry.key.id) return;
+    // The same response can precede an upsert (notably a retry NACK) or be
+    // the final action for an unavailable body. rc14 emits every such upsert
+    // inside messageMutex. Enqueue behind that handler without awaiting it
+    // here. An ACK on its own cannot prove the handler has finished.
+    owner.messageMutex.mutex(() => {
+      if (!current() || !finish(entry)) return;
+      // Preserve a real gap in an existing stream, across restarts. The SDK's
+      // refusal is not a deletion. Only a later exact body can fill this slot.
+      if (!entry.key.fromMe && client.data.streams?.[entry.key.remoteJid] && !client.data.messages[entry.id]) {
+        client.ingest([{ key: entry.key, messageTimestamp: entry.timestamp,
+          messageStubType: sdk.proto.WebMessageInfo.StubType.CIPHERTEXT }]);
+        client.save().catch(error => client.fail(error));
+      }
+    }).catch(error => client.fail(error));
+  };
+  function observe(socket) {
+    owner = socket;
+    // Register before rc14's handler because msmsg can be rejected inline.
+    socket.ws?.prependListener('CB:message', received);
+    // rc14's public buffer coalesces by chat/id/fromMe without participant.
+    // A group collision can lose one author, and an upsert can be folded
+    // into history. Accept each exact offline upsert before consolidation.
+    // Public events still apply final updates and deletions, and ingest()
+    // reuses the same sequence on replay. History alone is never promoted.
+    const emit = socket.ev.emit;
+    socket.ev.emit = function (event, ...args) {
+      if (current() && event === 'messages.upsert' && args[0].type === 'append' && pending.size) {
+        for (const row of args[0].messages) {
+          const entry = pending.get(keyId(row.key))?.values().next().value;
+          if (!entry) continue;
+          if (client.data.streams?.[row.key.remoteJid]) client.ingest([row]);
+          finish(entry);
+        }
+      }
+      return emit.call(this, event, ...args);
+    };
+  }
+  return { pending, logger, observe };
+}
+
 // A cursor uses the same sortable key as the page, including numeric time and a
 // deterministic identity tie-breaker. Unknown time always follows known time;
 // message IDs, unread counters and insertion order do not establish recency.
@@ -157,7 +254,7 @@ export class WhatsAppClient {
     // an address-book contact or invent a synced conversation after lookup.
     this.resolvedChats = new Map(); this.historyWaiters = new Set();
     this.data.historyRequests ||= {}; this.earlyHistory = new Map();
-    this.pendingMessages = new Set();
+    this.pendingMessages = new Map();
     this.notificationsReady = false;
     this.historyReceived = false; this.syncAt = null;
   }
@@ -193,7 +290,7 @@ export class WhatsAppClient {
       // Historical backfill can arrive after a live edit or revocation. It
       // must not restore a stale revision or count it as a second delivery.
       const previous = this.data.messages[id];
-      if (!live && (previous || this.pendingMessages.has(raw.key.id))) continue;
+      if (!live && (previous || this.pendingMessages.has(id))) continue;
       // An original upsert replay after an explicit edit or revoke cannot
       // restore the earlier content. Edits arrive via messages.update.
       if (previous?.passiveOrder && !previous.pendingDecryption &&
@@ -261,7 +358,8 @@ export class WhatsAppClient {
         await this.save();
       }
     } };
-    const socket = sdk.default({ ...(version && { version }), auth, logger: this.logger, browser: sdk.Browsers.macOS('Fippo'), agent: this.network.agent,
+    const queue = offlineQueue(this, generation);
+    const socket = sdk.default({ ...(version && { version }), auth, logger: queue.logger, browser: sdk.Browsers.macOS('Fippo'), agent: this.network.agent,
       markOnlineOnConnect: false, syncFullHistory: false, emitOwnEvents: true,
       connectTimeoutMs: 30000, defaultQueryTimeoutMs: 30000,
       maxMsgRetryCount: 0, enableAutoSessionRecreation: false, enableRecentMessageCache: false,
@@ -270,7 +368,8 @@ export class WhatsAppClient {
       getMessage: async () => undefined });
     this.socket = socket;
     this.notificationsReady = false;
-    this.pendingMessages.clear();
+    this.pendingMessages = queue.pending;
+    queue.observe(socket);
     // A refreshed login retires its socket before closing it. Queued events
     // from that socket must never revive an old QR or overwrite paired state.
     const currentEvent = fn => this.event((...args) => { if (socket === this.socket) return fn(...args); });
@@ -285,12 +384,11 @@ export class WhatsAppClient {
         await this.save(); this.wakeConfirmations();
       }
     }));
-    // Baileys emits the offline marker when all frames have arrived. Its
-    // decryption queue can still be running. Wait for the corresponding SDK
-    // upserts before advertising a baseline or closing a one-shot connection.
-    socket.ws?.on('CB:message', currentEvent(({ attrs }) => {
-      if (attrs?.offline && attrs.id && (isChatId(attrs.from) || isChatId(sdk.jidNormalizedUser(attrs.from || ''))))
-        this.pendingMessages.add(attrs.id);
+    // rc14 dispatches CB:ib,,offline only for the FIRST child. A compound
+    // frame can also carry an explicit offline marker later in the list.
+    // Neither offline_preview nor a buffer timeout establishes completion.
+    socket.ws?.on('CB:ib', currentEvent(({ content }) => {
+      if (Array.isArray(content) && content.some(child => child?.tag === 'offline')) this.notificationsReady = true;
     }));
     socket.ev.on('creds.update', currentEvent(async update => { Object.assign(this.data.creds, update); await this.save(); }));
     socket.ev.on('connection.update', currentEvent(async update => {
@@ -341,7 +439,6 @@ export class WhatsAppClient {
     for (const event of ['contacts.upsert','contacts.update']) socket.ev.on(event, currentEvent(async rows => { this.upsert(this.data.contacts,rows); await this.save(); }));
     socket.ev.on('messages.upsert', currentEvent(async update => {
       this.ingest(update.messages);
-      for (const row of update.messages) this.pendingMessages.delete(row.key?.id);
       await this.save();
     }));
     socket.ev.on('messages.update', currentEvent(async rows => {

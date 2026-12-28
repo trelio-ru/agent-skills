@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { digest, requireThat } from './core.mjs';
+import { digest, requireThat, RuntimeError } from './core.mjs';
 
 export const isChatId = value => typeof value === 'string' && /^(?:\d+@(?:s\.whatsapp\.net|lid)|\d+(?:-\d+)?@g\.us)$/.test(value);
 const hash = value => digest(JSON.stringify(value));
@@ -186,13 +186,26 @@ function readReference(client, packet) {
   requireThat(false, 'reference_not_found');
 }
 
+// The CLI retries just one pre-read IPC code. Carry the exact barrier stage
+// alongside it so the final deadline reports a closed code without any JID,
+// message counts, payload, or SDK details.
+export function monitorWaitCode(code) {
+  return ['monitor_offline_marker_pending', 'monitor_buffer_pending', 'monitor_delivery_pending'].includes(code)
+    ? code : 'monitor_sync_pending';
+}
+
 export async function passiveMessage(client, packet) {
   validatePassive(packet);
   // A cold exact reader consumes the vault committed by monitor. It never
   // opens another socket for every candidate in a page. An active worker
   // must finish synchronisation before exposing the current revision.
   if (client.snapshotOnly) requireThat(packet.command === 'read-reference', 'unsupported_option');
-  else requireThat(client.connected && client.notificationsReady && !client.socket.ev.isBuffering?.() &&
-    !client.pendingMessages.size, 'monitor_sync_pending');
+  else {
+    requireThat(client.connected, 'monitor_sync_pending');
+    const waitCode = !client.notificationsReady ? 'monitor_offline_marker_pending'
+      : client.socket.ev.isBuffering?.() ? 'monitor_buffer_pending'
+      : client.pendingMessages.size ? 'monitor_delivery_pending' : null;
+    if (waitCode) throw Object.assign(new RuntimeError('monitor_sync_pending'), { waitCode });
+  }
   return packet.command === 'monitor' ? monitor(client, packet) : readReference(client, packet);
 }

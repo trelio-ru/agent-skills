@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.5.0",
-    "summary": "Можно ждать ответа в личных и групповых чатах WhatsApp. Фоновая проверка через связанное устройство Baileys не отмечает сообщения прочитанными.",
+    "version": "2.5.1",
+    "summary": "Исправлено ожидание синхронизации при создании и проверке подписок WhatsApp. Служебные события из другой беседы больше не задерживают проверку входящих сообщений.",
     "routingSummary": "Read and watch incoming WhatsApp messages in chats and groups without clearing unread counts. Explicitly mark chats as read or manage messages, media and groups."
   },
   "connection": {
@@ -18,7 +18,7 @@
     ]
   },
   "runtime": {
-    "version": "2.5.0",
+    "version": "2.5.1",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",
