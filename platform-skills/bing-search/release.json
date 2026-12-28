@@ -2,9 +2,40 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "bing-search",
-    "version": "1.1.0",
-    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
-    "routingSummary": "Search Microsoft Bing and verify public sources in the managed browser without signing in."
+    "version": "1.1.1",
+    "summary": "Обычный поиск в Bing, DuckDuckGo, Google и Яндексе доступен без входа. Если вы не указали поисковик, агент выбирает его по задаче.",
+    "routingSummary": "Web search and public source verification are available without signing in via Bing, using the All tab or Web Mode.",
+    "catalogRouting": {
+      "integrationRouting": {
+        "family": "web_search",
+        "operation": "public_web_search",
+        "role": "alternative",
+        "priority": null,
+        "selectionRule": "choose_usable_route_per_case",
+        "primarySkillId": null,
+        "fallbackSkillId": null,
+        "fallbackWhen": [],
+        "alternativeSkillIds": [
+          "bing-search",
+          "duckduckgo-search",
+          "google-ai-search",
+          "yandex-search"
+        ],
+        "selectionCriteria": [
+          "explicit_user_choice",
+          "target_sources",
+          "region",
+          "search_features",
+          "availability"
+        ],
+        "switchWhen": [
+          "before_submission",
+          "confirmed_not_submitted"
+        ],
+        "submittedRequestRouting": "stay_on_original_route",
+        "ambiguousMutationFallback": "forbidden"
+      }
+    }
   },
   "connection": {
     "schemaVersion": 1,
@@ -15,7 +46,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.1.0",
+    "version": "1.1.1",
     "minimumHostVersion": "3.40.22",
     "entrypoint": {
       "path": "bing-search.mjs",
