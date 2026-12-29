@@ -61,6 +61,50 @@ class AccountImportTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {"schemaVersion": 1, "accounts": []})
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def check_cli_refusal(self, command, expected_status, code, **changes):
+        # A traceback violates the single-frame protocol even if a preceding
+        # JSON object happens to include the right code. Parse the entire pipe.
+        result = self.run_cli(command, {**self.environment, **changes})
+        self.assertEqual(result.returncode, expected_status)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("PRIVATE_CANARY", result.stderr)
+        self.assertNotIn(str(self.root), result.stderr)
+        refusal = json.loads(result.stderr)
+        self.assertIs(refusal["ok"], False)
+        self.assertEqual(refusal["code"], code)
+        diagnostic = refusal["diagnostic"]
+        self.assertEqual(diagnostic["code"], code)
+        self.assertEqual(diagnostic["recovery"]["retry"], "forbidden")
+        self.assertIs(diagnostic["recovery"]["diagnosticComplete"], True)
+        return diagnostic
+
+    def test_missing_interpreter_does_not_install_or_request_an_account(self):
+        for command in (["dialogs"], ["read", "--chat", "PRIVATE_CANARY"], ["monitor"]):
+            with self.subTest(command=command):
+                diagnostic = self.check_cli_refusal(command, 2, "SKILL_DEPENDENCY_MISSING")
+                self.assertEqual(diagnostic["stage"], "startup")
+                self.assertEqual(diagnostic["outcome"], "not_dispatched")
+                self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_early_import_and_selected_context_fail_without_tracebacks(self):
+        # The importer historically exits 1. Its failure must not be returned
+        # as a successful discovery of zero accounts or expose a storage path.
+        importer = ["__trelio_accounts_import"]
+        self.check_cli_refusal(importer, 1, "SKILL_HOST_CONTEXT_INVALID",
+                               TRELIO_SKILL_COMPANY_ID="../PRIVATE_CANARY")
+        missing_reference = self.selected(None)
+        del missing_reference["providerRef"]
+        for binding in ("{PRIVATE_CANARY", json.dumps(self.selected("{PRIVATE_CANARY")), json.dumps(missing_reference)):
+            self.check_cli_refusal(["dialogs"], 2, "SKILL_HOST_CONTEXT_INVALID",
+                                   TRELIO_SKILL_ACCOUNT_JSON=binding)
+        self.check_cli_refusal(importer, 1, "SKILL_HOST_CONTEXT_INVALID",
+                               TRELIO_SKILL_ACCOUNT_JSON=json.dumps(self.selected(None)))
+        self.assertEqual(list(self.root.iterdir()), [])
+        self.legacy_root.parent.mkdir(parents=True)
+        self.legacy_root.write_text("PRIVATE_CANARY", encoding="utf-8")
+        self.check_cli_refusal(importer, 1, "SKILL_ACCESS_DENIED", TRELIO_SKILL_CONNECTION_ID=self.connection)
+        self.assertEqual(self.legacy_root.read_text(encoding="utf-8"), "PRIVATE_CANARY")
+
     def test_existing_other_scope_is_neither_scanned_nor_changed(self):
         self.legacy_root.mkdir(parents=True)
         sentinel = self.legacy_root / "synthetic-state"

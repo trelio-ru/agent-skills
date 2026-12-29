@@ -38,6 +38,10 @@ test("packaged Telegram template diagnoses malformed references before credentia
   // Парсер не должен напечатать значение аргумента или перейти к авторизации.
   assertPackagedRefusals(t, skillRoot, [
     [["read-reference", "--message-id", "PRIVATE_CANARY"], "SKILL_ARGUMENTS_INVALID"],
+    // The isolated template has neither the cached interpreter nor a session.
+    // A valid read must fail at the dependency check without initiating login.
+    [["read", "--chat", "PRIVATE_CANARY"], "SKILL_DEPENDENCY_MISSING"],
+    [["policy", "show"], "SKILL_HOST_CONTEXT_INVALID"],
   ], scenarios => {
     // Устаревшая матрица соседнего релиза не доказывает исправность этого
     // шаблона даже при совпадении всех восьми кодов и структуры ответа.
@@ -160,7 +164,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
       assert.ok(source.includes(field), `Missing delivered Telegram profile contract: ${field}`);
     }
   }
-  assert.equal(releaseManifest.release.version, "2.24.0");
+  assert.equal(releaseManifest.release.version, "2.24.1");
   // Publication binds this reviewed source summary to the immutable release;
   // the catalog title/description must not become an inferred routing fallback.
   assert.match(releaseManifest.release.routingSummary, /^[\x20-\x7e]{12,180}$/u);
@@ -168,7 +172,7 @@ test("Telegram MTProto release preserves privacy, search, scheduled-message, edi
   assert.equal(Object.hasOwn(releaseManifest.release, "state"), false);
   // Catalog and executable versions advance independently. The common host's
   // original-audio admission starts at runtime 2.17.0.
-  assert.equal(releaseManifest.runtime.version, "2.25.0");
+  assert.equal(releaseManifest.runtime.version, "2.25.1");
   for (const source of [skillInstructions, connectionDocs]) {
     assert.match(source, /send --confirm --delivery-id UUID/u);
     assert.match(source, /deliveryReceipt/u);

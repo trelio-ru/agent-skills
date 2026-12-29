@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-mtproto",
-    "version": "2.24.0",
-    "summary": "Навык сообщает рантайму о поддержке подписок на новые сообщения Telegram. Совместимые обновления сохраняют позицию проверки. Проверка не меняет статус прочтения.",
+    "version": "2.24.1",
+    "summary": "При запуске Telegram можно отличить отсутствие локальной среды от ошибки привязки аккаунта. Сведения об аккаунте и пути к файлам остаются на устройстве.",
     "routingSummary": "Primary Telegram transport. Read, search, send, and manage Telegram messages, files, and chats, create and configure broadcast channels.",
     "catalogRouting": {
       "integrationRouting": {
@@ -36,7 +36,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "2.25.0",
+    "version": "2.25.1",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "trelio-telegram.py",

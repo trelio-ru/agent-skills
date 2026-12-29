@@ -2022,6 +2022,10 @@ Windows venv handoff удерживает только новую цепочку
 Job Object; native parent-death/timeout regression проверяет освобождение lock.
 Первый explicit Telegram login готовит только отсутствующий venv тем же bootstrap
 до provider auth; existing sessions и read/task/ACK admission не расширяются.
+В Telegram проверяй [причины отказа до запуска](docs/telegram-mtproto-message-workflows.md#переход-в-локальный-python)
+в реальных потоках CLI и в шаблоне без ключей. Различай отсутствие среды
+и неверный контекст аккаунта. Импорт не должен выдавать traceback или
+успешный пустой список при отказе.
 GitHub запускает проверки на нужных ОС. Если машина не назначена, применяй
 [частичный локальный прогон](docs/git-coordination.md#нехватка-машин-github).
 Переключение всего CI требует подтверждённой проблемы оплаты или квоты.

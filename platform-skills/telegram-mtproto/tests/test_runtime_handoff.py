@@ -185,6 +185,17 @@ class TelegramFirstLoginPreparationTests(unittest.TestCase):
             self.assertTrue(python.is_file())
             self.assertFalse(self.runtime.runtime_dependencies_ready(python))
 
+    def test_missing_client_module_is_distinct_from_an_incompatible_api(self):
+        # In both cases Python raises ImportError. Only an actual missing
+        # dependency should let the host project SKILL_DEPENDENCY_MISSING.
+        for issue, expected in ((ModuleNotFoundError("PRIVATE_CANARY"), "SKILL_DEPENDENCY_MISSING"),
+                                (ImportError("PRIVATE_CANARY"), None)):
+            with self.subTest(issue=type(issue).__name__), mock.patch("builtins.__import__", side_effect=issue):
+                with self.assertRaises(self.runtime.TelegramRuntimeError) as caught:
+                    self.runtime.import_telethon()
+            self.assertEqual(caught.exception.code, expected)
+            self.assertNotIn("PRIVATE_CANARY", json.dumps(caught.exception.public_payload()))
+
     def test_bootstrap_retains_safe_stage_and_category_after_mirror_failure(self):
         run = mock.Mock(side_effect=[
             subprocess.CompletedProcess([], 0, "", ""),
