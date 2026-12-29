@@ -15,6 +15,84 @@ enum ConnectionReadinessTests {
         assert(frame(ready: nil).effectiveState == "readiness_unavailable")
         assert(frame("iphone_in_use", ready: true).effectiveState == "iphone_in_use")
 
+        // На Mac, пока человек пользуется телефоном, встречаются и состояние
+        // автоподключения, и завершение сеанса. Общие заголовки без причины
+        // не должны превращать любой обрыв связи в получасовую паузу.
+        for lines in [
+            ["iPhone используется"], ["iPhone in Use"], ["iPhone is in use"],
+            ["Подключение прервано", "Видеоповтор iPhone завершен, так как iPhone сейчас используется."],
+            ["Connection Interrupted", "iPhone Mirroring ended due to iPhone use."],
+            ["Время истекло", "iPhone использовался во\u{00A0}время подключения."],
+            ["Timed Out", "iPhone Mirroring timed out due to iPhone use while connecting."],
+            ["Видеоповтор iPhone начнется, когда iPhone перестанет использоваться."],
+            ["iPhone Mirroring will connect when iPhone is no longer in use."],
+        ] { assert(classifyScreen(lines) == "iphone_in_use") }
+        assert(classifyScreen(["Connection Interrupted"]) == "interrupted")
+        assert(classifyScreen(["Время истекло"]) == "timed_out")
+        assert(classifyScreen(["На iPhone используется камера"]) != "iphone_in_use")
+        assert(classifyScreen(["iPhone Microphone in Use"]) != "iphone_in_use")
+        assert(classifyScreen(["iPhone in Use", "Passcode Required"]) == "physical_unlock_required")
+        assert(classifyScreen(["Unlock iPhone"]) == "physical_unlock_required")
+
+        func blocked(_ state: String, ready: Bool = false) -> MirrorConnectionWaitResult {
+            MirrorConnectionWaitResult(outcome: "blocked", elapsed: 3, sample: frame(state, ready: ready))
+        }
+        let busy = blocked("iphone_in_use")
+        let connected = MirrorConnectionWaitResult(outcome: "candidate", elapsed: 4, sample: frame())
+        let since = 1_800_000_000_000
+        func delay(_ result: MirrorConnectionWaitResult, after ms: Int) -> Int? {
+            nextInUseCheckSeconds(for: result, since: since, now: since + ms)
+        }
+        // Виртуальный таймер учитывает по семь секунд на проверку и повторное
+        // наблюдение. Последний запрос всё равно стартует в исходные 30 минут.
+        var elapsed = 0
+        var checks: [Int] = []
+        while let seconds = delay(busy, after: elapsed), seconds > 0 {
+            elapsed += seconds * 1_000
+            checks.append(elapsed)
+            elapsed += 7_000
+        }
+        assert(checks == [1, 2, 3, 4, 5, 10, 15, 20, 25, 30].map { $0 * 60_000 })
+        assert(delay(busy, after: 299_990) == 1)
+        assert(delay(busy, after: 620_000) == 280)
+        assert(delay(busy, after: 1_800_000) == 0)
+        assert(delay(busy, after: elapsed) == 0)
+        assert(delay(connected, after: 1_800_000) == nil)
+        assert(delay(blocked("physical_unlock_required"), after: 30_000) == nil)
+
+        // Повтор разрешён только для подтверждённой занятости. Даже если
+        // на втором кадре та же кнопка, дважды за одну проверку её не нажать.
+        for final in [connected, busy, blocked("physical_unlock_required")] {
+            var reads = 0, presses = 0
+            let result = try checkMirrorAvailability(observe: {
+                reads += 1
+                return reads == 1 ? busy : final
+            }, reconnect: { _ in presses += 1; return true })
+            assert(reads == 2 && presses == 1)
+            assert(result.sample?.screenState == final.sample?.screenState)
+        }
+        for current in [connected, blocked("physical_unlock_required"), blocked("interrupted"),
+                        blocked("iphone_in_use", ready: true),
+                        MirrorConnectionWaitResult(outcome: "timed_out", elapsed: 30, sample: busy.sample)] {
+            let result = try checkMirrorAvailability(observe: { current }, reconnect: { _ in
+                assertionFailure("Unexpected reconnect")
+                return true
+            })
+            assert(result.outcome == current.outcome)
+        }
+        var passiveReads = 0
+        let passive = try checkMirrorAvailability(observe: { passiveReads += 1; return busy },
+                                                  reconnect: { _ in false })
+        assert(passiveReads == 1 && delay(passive, after: 60_000) == 60)
+        var attempts = 0
+        do {
+            _ = try checkMirrorAvailability(observe: {
+                if attempts > 0 { throw TestFailure.capture }
+                return busy
+            }, reconnect: { _ in attempts += 1; return true })
+            assertionFailure("Failed read-back became a retry")
+        } catch TestFailure.capture { assert(attempts == 1) }
+
         var clock = 0.0
         var samples = 0
         var sampleTimes: [Double] = []

@@ -218,7 +218,9 @@ export async function runSkillRuntime(runtimeArguments = process.argv.slice(2), 
     const result = await host.withSharedAccountService({
       accountDirectory: path.join(host.browserConfigHome(), 'integrations', 'iphone-mirroring', 'device-service'),
       operation, sessionId: sessionIndex < 0 ? undefined : runtimeArguments[sessionIndex + 1],
-      changesState: input || ['retry', 'focus', 'center'].includes(command), requiresFreshObservation: input,
+      // A scheduled check can press Connect. Reserve the generation before
+      // dispatch just like retry, even if the final observation is lost.
+      changesState: input || ['retry', 'check-available', 'focus', 'center'].includes(command), requiresFreshObservation: input,
       observesResult: result => hasImage(result.native),
       start: async () => normalized(await invoke(runtimeArguments)),
       dispatch: async (op, physical) => normalized(await invoke(op === 'request'

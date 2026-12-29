@@ -61,6 +61,13 @@ enum RuntimeOutputTests {
         let lastFrame = connection["observation"] as! [String: Any]
         assert(lastFrame["output"] as? String == "/tmp/final.png")
         assert(lastFrame["connection_controls_ready"] as? Bool == false)
+        let busy = compactRuntimeOutput([
+            "action": "check-available", "next_check_seconds": 0,
+            "observation": ["screen_state": "iphone_in_use", "captured_at": 1_800_000_000_000],
+        ])
+        assert(busy["next_check_seconds"] as? Int == 0)
+        assert((busy["observation"] as? [String: Any])?["captured_at"] as? Int == 1_800_000_000_000)
+        assert(connection["next_check_seconds"] == nil)
 
         // Compact не фабрикует отрицание отправки, когда старый/аварийный
         // исполнитель не оставил такого доказательства.

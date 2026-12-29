@@ -74,14 +74,6 @@ private struct WindowRecord {
     }
 }
 
-private func normalized(_ value: String) -> String {
-    let replaced = value
-        .replacingOccurrences(of: "\u{00A0}", with: " ")
-        .replacingOccurrences(of: "\u{202F}", with: " ")
-        .lowercased()
-    return replaced.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-}
-
 private func number(_ value: Any?) -> NSNumber? {
     value as? NSNumber
 }
@@ -317,7 +309,8 @@ private func connectionSample(arguments: [String], outputURL: URL) throws -> Mir
 }
 
 private func emitConnectionResult(
-    _ source: [String: Any], arguments: [String], timeout: TimeInterval = 30, interval: TimeInterval = 1
+    _ source: [String: Any], arguments: [String], timeout: TimeInterval = 30, interval: TimeInterval = 1,
+    inUseSince: Int? = nil
 ) {
     var result = source
     // Сохраняем exact созданную lease и при start без --session. За время
@@ -342,16 +335,41 @@ private func emitConnectionResult(
         }
         _ = try withPrivateRuntimeObservation(allowMissingOutput: true) { output in
             retainedOutput = output
-            let waiting = try waitForMirrorConnection(
-                timeout: timeout, interval: interval,
-                check: {
-                    guard callerParentPID > 1, getppid() == callerParentPID else {
-                        throw MirrorError.unavailable("Вызывающий процесс завершился; ожидание подключения отменено.")
+            func checkCallerAndSession() throws {
+                guard callerParentPID > 1, getppid() == callerParentPID else {
+                    throw MirrorError.unavailable("Вызывающий процесс завершился; ожидание подключения отменено.")
+                }
+                _ = try validatedActiveSession(arguments: scopedArguments)
+            }
+            func observe() throws -> MirrorConnectionWaitResult {
+                try waitForMirrorConnection(
+                    timeout: timeout, interval: interval, check: checkCallerAndSession,
+                    sample: { try connectionSample(arguments: scopedArguments, outputURL: output) }
+                )
+            }
+            let waiting: MirrorConnectionWaitResult
+            if let inUseSince {
+                waiting = try checkMirrorAvailability(observe: observe) { frame in
+                    // Apple может сама ждать блокировки телефона. В этом режиме
+                    // кнопки нет. Не активируем окно и не имитируем клик по нему.
+                    guard let app = runningApp(), let window = workingAXWindow(for: app),
+                          let button = findReconnectButton(in: window, automatic: true) else { return false }
+                    try checkCallerAndSession()
+                    guard let record = workingWindow(for: app),
+                          "\(record.pid):\(record.id)" == frame.windowIdentity else {
+                        throw MirrorError.unavailable("Окно изменилось перед повторным подключением.")
                     }
-                    _ = try validatedActiveSession(arguments: scopedArguments)
-                },
-                sample: { try connectionSample(arguments: scopedArguments, outputURL: output) }
-            )
+                    try pressReconnectButton(button)
+                    return true
+                }
+                if let delay = nextInUseCheckSeconds(
+                    for: waiting, since: inUseSince, now: Int(Date().timeIntervalSince1970 * 1_000)
+                ) {
+                    result["next_check_seconds"] = delay
+                }
+            } else {
+                waiting = try observe()
+            }
             result.merge(waiting.json) { _, value in value }
             if let sample = waiting.sample {
                 if runtimeOutputOptions.observe {
@@ -376,6 +394,7 @@ private func emitConnectionResult(
         // и не отправляет кнопку повторно; caller всё ещё обязан сделать stop.
         result["connection_candidate"] = false
         result.removeValue(forKey: "observation")
+        result.removeValue(forKey: "next_check_seconds")
         result["connection_outcome"] = "observation_failed"
         result["verification_required"] = true
         result["connection_error"] = ["error_code": "connection_observation_failed", "error": error.localizedDescription]
@@ -404,41 +423,6 @@ private func emitActionResult(_ result: [String: Any], arguments: [String], lega
         if legacyStatus { payload["status"] = status(includeOCR: true) }
         emitJSON(payload)
     }
-}
-
-private func classifyScreen(_ lines: [String]) -> String {
-    let text = normalized(lines.joined(separator: " "))
-    if text.contains("подключение прервано") || text.contains("connection interrupted") {
-        return "interrupted"
-    }
-    if text.contains("iphone используется") || text.contains("iphone is in use") {
-        return "iphone_in_use"
-    }
-    if text.contains("iphone не найден") || text.contains("iphone not found") {
-        return "iphone_not_found"
-    }
-    if text.contains("время истекло") || text.contains("timed out") {
-        return "timed_out"
-    }
-    if text.contains("введите код-парол")
-        || text.contains("код-пароль на iphone")
-        || text.contains("разблокируйте iphone")
-        || text.contains("passcode required")
-        || text.contains("enter your passcode")
-        || text.contains("unlock your iphone") {
-        return "physical_unlock_required"
-    }
-    if text.contains("не удалось подключ") || text.contains("unable to connect") || text.contains("could not connect") {
-        return "error"
-    }
-    if text.contains("подключение:") || text.contains("connecting to") {
-        return "connecting"
-    }
-
-    // В подключённом режиме на экране может не быть распознаваемого текста
-    // (например, только обои). Поэтому отсутствие известных системных экранов
-    // является кандидатом на подключение, а не доказанным состоянием.
-    return "connected_or_unknown"
 }
 
 private func status(includeOCR: Bool) -> [String: Any] {
@@ -862,7 +846,7 @@ private func pressNavigationMenu(_ command: String, app: NSRunningApplication) t
     }
 }
 
-private func findReconnectButton(in element: AXUIElement, depth: Int = 0) -> AXUIElement? {
+private func findReconnectButton(in element: AXUIElement, depth: Int = 0, automatic: Bool = false) -> AXUIElement? {
     guard depth <= 8 else { return nil }
     let labels = [
         axString(element, kAXTitleAttribute),
@@ -872,17 +856,20 @@ private func findReconnectButton(in element: AXUIElement, depth: Int = 0) -> AXU
     // После физической разблокировки или блокировки Apple не обновляет
     // terminal overlay автоматически. На нём остаётся «Подключиться» / Connect,
     // и это то же явное действие восстановления, что «Повторить попытку».
+    // Автопроверка работает без ручного выбора элемента. Текст подсказки
+    // «Повторить попытку» сам по себе не даёт права выполнить AXPress.
     if labels.contains(where: {
-        $0.contains("повторить попытку")
-            || $0.contains("try again")
+        $0 == "повторить попытку"
+            || $0 == "try again"
             || $0 == "retry"
             || $0 == "подключиться"
             || $0 == "connect"
-    }) {
+            || (!automatic && ($0.contains("повторить попытку") || $0.contains("try again")))
+    }), !automatic || axString(element, kAXRoleAttribute) == kAXButtonRole {
         return element
     }
     for child in axChildren(element) {
-        if let match = findReconnectButton(in: child, depth: depth + 1) {
+        if let match = findReconnectButton(in: child, depth: depth + 1, automatic: automatic) {
             return match
         }
     }
@@ -897,6 +884,10 @@ private func pressRetry(_ app: NSRunningApplication) throws {
           let button = findReconnectButton(in: window) else {
         throw MirrorError.unavailable("На текущем экране не найдена AX-кнопка «Повторить попытку» или «Подключиться».")
     }
+    try pressReconnectButton(button)
+}
+
+private func pressReconnectButton(_ button: AXUIElement) throws {
     let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
     guard result == .success else {
         throw MirrorError.permission("Не удалось нажать кнопку повторного подключения (AXError \(result.rawValue)).")
@@ -1335,6 +1326,7 @@ private let usage = """
   mirrorctl type-text --x 0...1 --y 0...1 --text TEXT --session ID
   mirrorctl home | app-switcher | spotlight (--session ID | --visible)
   mirrorctl retry (--session ID | --visible)
+  mirrorctl check-available --session ID --since FIRST_CAPTURED_AT --compact --observe
   mirrorctl wait-connected [--timeout SECONDS] [--interval SECONDS]
 
 Агентский режим (совместимые дополнительные флаги):
@@ -1357,10 +1349,10 @@ private func run() throws {
     }
 
     if runtimeOutputOptions.observe {
-        let observableCommands: Set<String> = ["click", "long-press", "scroll", "type-text", "home", "app-switcher", "spotlight", "retry", "wait-connected"]
+        let observableCommands: Set<String> = ["click", "long-press", "scroll", "type-text", "home", "app-switcher", "spotlight", "retry", "check-available", "wait-connected"]
         let startsSession = command == "session" && arguments.dropFirst().first == "start"
         guard startsSession || observableCommands.contains(command) else {
-            throw MirrorError.usage("--observe доступен для session start, click, long-press, scroll, type-text, home, app-switcher, spotlight, retry и wait-connected.")
+            throw MirrorError.usage("--observe доступен для session start, click, long-press, scroll, type-text, home, app-switcher, spotlight, retry, check-available и wait-connected.")
         }
     }
 
@@ -1524,6 +1516,16 @@ private func run() throws {
         observationAfterAction = true
         try pressRetry(app)
         emitConnectionResult(["action": "retry"], arguments: arguments)
+
+    case "check-available":
+        guard try inputMode(arguments: arguments) == .hidden else {
+            throw InputSafetyError(code: "hidden_session_required", message: "Автопроверке нужна скрытая сессия.")
+        }
+        guard let since = option("--since", in: arguments).flatMap(Int.init),
+              since > 0, since <= Int(Date().timeIntervalSince1970 * 1_000) else {
+            throw MirrorError.usage("Передайте --since с captured_at первого занятого кадра в миллисекундах Unix.")
+        }
+        emitConnectionResult(["action": command], arguments: arguments, inUseSince: since)
 
     case "wait-connected":
         guard let timeout = Double(option("--timeout", in: arguments) ?? "30"),

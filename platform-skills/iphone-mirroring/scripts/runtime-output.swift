@@ -11,7 +11,7 @@ struct RuntimeOutputOptions {
     init(arguments: [String]) {
         let valuedOptions: Set<String> = [
             "--session", "--text", "--output", "--x", "--y", "--count", "--duration-ms",
-            "--direction", "--pixels", "--timeout", "--interval",
+            "--direction", "--pixels", "--timeout", "--interval", "--since",
             "--idle-timeout", "--hard-timeout", "--refresh",
         ]
         var flags = Set<String>()
@@ -43,6 +43,7 @@ func compactRuntimeOutput(_ source: [String: Any], includeOCR: Bool = false) -> 
         "output", "captured_at", "screen_state", "screen_state_error",
         "app_running", "ax_trusted", "frontmost", "connection_candidate",
         "connection_outcome", "connection_wait_seconds", "connection_controls_ready", "connection_error",
+        "next_check_seconds",
         "sessionID", "active", "process_alive", "reused", "already_stopped", "exitReason",
         "idleTimeout", "hardTimeout", "idle_remaining", "hard_remaining", "inputProtocolVersion",
         "mirrorWasRunning", "mirrorLaunchedBySupervisor",

@@ -69,9 +69,9 @@ test("release packages the cross-platform gate and every native source", async (
   const packagePaths = release.runtime.files.map((file) => file.path).sort();
 
   assert.equal(release.release.skillId, "iphone-mirroring");
-  assert.equal(release.release.version, "2.3.0");
+  assert.equal(release.release.version, "2.4.0");
   assert.equal(release.connection, null);
-  assert.equal(release.runtime.version, "2.3.0");
+  assert.equal(release.runtime.version, "2.4.0");
   assert.equal(release.runtime.entrypoint.interpreter, "node");
   assert.equal(release.runtime.entrypoint.path, "trelio-iphone-mirroring.mjs");
   assert.deepEqual(release.runtime.capabilities, ["local-session"]);
@@ -142,7 +142,7 @@ test("instructions preserve hidden-session ownership and prove cleanup", async (
   assert.doesNotMatch(instructions, /scripts\/mirrorctl\s+(?:status|session|click)/u);
 });
 
-test("locked-phone recovery reconnects once and reviews the built-in readiness result", async () => {
+test("a busy phone keeps the turn active but unlocking after restart needs the owner", async () => {
   const instructions = await readFile(path.join(skillDirectory, "SKILL.md"), "utf8");
   const inUseBranchStart = instructions.indexOf("- `iphone_in_use`");
   const unlockBranchStart = instructions.indexOf("- `physical_unlock_required`");
@@ -154,9 +154,15 @@ test("locked-phone recovery reconnects once and reviews the built-in readiness r
 
   const inUseBranch = instructions.slice(inUseBranchStart, unlockBranchStart);
   const unlockBranch = instructions.slice(unlockBranchStart, connectedBranchStart);
-  assert.match(inUseBranch, /один раз выполни `retry --session ID`/u);
-  assert.match(inUseBranch, /проверь его итоговый кадр и `connection_outcome`/u);
-  assert.match(inUseBranch, /пассивное\s+ожидание.*оставит старое состояние/ius);
+  assert.match(inUseBranch, /Не завершай ход и не проси ответа/u);
+  assert.match(inUseBranch, /clock\.sleep/u);
+  assert.match(inUseBranch, /check-available --session SESSION_ID --since MS --compact --observe/u);
+  assert.match(inUseBranch, /повторяй с исходным MS/u);
+  assert.match(inUseBranch, /1, 2, 3, 4, 5, 10, 15, 20, 25, 30-й/u);
+  assert.match(inUseBranch, /при отмене остановись/u);
+  assert.match(inUseBranch, /проверь новый кадр[\s\S]*без слепого повтора/u);
+  assert.match(inUseBranch, /next_check_seconds=0[\s\S]*закрой свою сессию[\s\S]*попроси сообщить/u);
+  assert.doesNotMatch(unlockBranch, /check-available|next_check_seconds/u);
   assert.match(unlockBranch, /выполни один `retry --session ID`/u);
   assert.match(unlockBranch, /проверь итоговый кадр и `connection_outcome`/u);
   for (const branch of [inUseBranch, unlockBranch]) assert.doesNotMatch(branch, /запусти `wait-connected`/u);
@@ -342,6 +348,7 @@ test("macOS helper sources compile and expose their bounded command surface", {
     assert.match(result.stdout, /--compact/u);
     assert.match(result.stdout, /--observe/u);
     assert.match(result.stdout, /mirrorctl long-press --x/u);
+    assert.match(result.stdout, /mirrorctl check-available --session ID --since FIRST_CAPTURED_AT/u);
     assert.match(result.stdout, /--duration-ms 800 \(500\.\.\.1000\)/u);
 
     const sessionReads = [[], ["--compact"]].map((flags) => spawnSync(
@@ -372,6 +379,9 @@ test("macOS helper sources compile and expose their bounded command surface", {
       })),
       { args: ["long-press", "--x", "0.5", "--y", "0.5", "--duration-ms"], code: "invalid_input_duration" },
       { args: ["long-press", "--x", "0.5", "--y", "0.5", "--count", "2"], code: "unsupported_input_option" },
+      { args: ["check-available", "--since", "1", "--observe"], code: "hidden_session_required" },
+      { args: ["check-available", "--since", "1", "--visible"], code: "hidden_session_required" },
+      { args: ["check-available", "--since", "1", "--session", "ended"], code: "session_not_active" },
       { args: ["home", "--session", "ended"], code: "session_not_active" },
       { args: ["type-text", "--session", "ended", "--text", "проверка"], code: "session_not_active" },
       { args: ["click", "--x", "0.5", "--y", "0.5", "--session", "ended", "--visible"], code: "input_mode_conflict" },
@@ -509,6 +519,11 @@ fi
     const first = await call(a, ['session', 'start', '--compact', '--observe']);
     const second = await call(b, ['session', 'start', '--compact', '--observe']);
     assert.notEqual(first.sessionID, second.sessionID);
+    // Both a navigation action and a potential AX reconnect invalidate the
+    // other chat's frame. Between checks that chat can still read and act.
+    await call(a, ['check-available', '--session', first.sessionID, '--since', '1', '--compact', '--observe']);
+    await assert.rejects(call(b, ['home', '--session', second.sessionID]), { code: 'BROWSER_SESSION_OBSERVATION_STALE' });
+    await call(b, ['screenshot', '--session', second.sessionID, '--compact']);
     await call(a, ['home', '--session', first.sessionID, '--compact', '--observe']);
     await assert.rejects(call(b, ['click', '--session', second.sessionID, '--x', '0.5', '--y', '0.5']), { code: 'BROWSER_SESSION_OBSERVATION_STALE' });
     await call(b, ['screenshot', '--session', second.sessionID, '--compact']);

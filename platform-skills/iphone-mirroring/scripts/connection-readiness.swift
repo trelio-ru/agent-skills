@@ -1,5 +1,60 @@
 import Foundation
 
+func normalized(_ value: String) -> String {
+    let replaced = value
+        .replacingOccurrences(of: "\u{00A0}", with: " ")
+        .replacingOccurrences(of: "\u{202F}", with: " ")
+        .lowercased()
+    return replaced.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+}
+
+func classifyScreen(_ lines: [String]) -> String {
+    let text = normalized(lines.joined(separator: " "))
+    if text.contains("введите код-парол")
+        || text.contains("код-пароль на iphone")
+        || text.contains("разблокируйте iphone")
+        || text.contains("passcode required")
+        || text.contains("enter your passcode")
+        || text.contains("unlock your iphone")
+        || lines.contains(where: { normalized($0) == "unlock iphone" }) {
+        return "physical_unlock_required"
+    }
+    // При перехвате заголовок может сообщать лишь об обрыве или тайм-ауте.
+    // Причина в пояснении Apple важнее заголовка. Отдельная строка заголовка
+    // отличает занятый телефон от «На iPhone используется камера/микрофон».
+    if lines.contains(where: { normalized($0) == "iphone используется" })
+        || text.hasPrefix("iphone используется ")
+        || text.contains("iphone сейчас используется")
+        || text.contains("iphone использовался во время подключения")
+        || text.contains("iphone перестанет использоваться")
+        || text.contains("iphone in use")
+        || text.contains("iphone is in use")
+        || text.contains("due to iphone use")
+        || text.contains("when iphone is no longer in use") {
+        return "iphone_in_use"
+    }
+    if text.contains("подключение прервано") || text.contains("connection interrupted") {
+        return "interrupted"
+    }
+    if text.contains("iphone не найден") || text.contains("iphone not found") {
+        return "iphone_not_found"
+    }
+    if text.contains("время истекло") || text.contains("timed out") {
+        return "timed_out"
+    }
+    if text.contains("не удалось подключ") || text.contains("unable to connect") || text.contains("could not connect") {
+        return "error"
+    }
+    if text.contains("подключение:") || text.contains("connecting to") {
+        return "connecting"
+    }
+
+    // В подключённом режиме на экране может не быть распознаваемого текста
+    // (например, только обои). Поэтому отсутствие известных системных экранов
+    // является кандидатом на подключение, а не доказанным состоянием.
+    return "connected_or_unknown"
+}
+
 // OCR не отличает серый кадр и фон Apple без текста от приложения iPhone.
 // Поэтому кандидат требует независимого положительного AX-сигнала: системные
 // пункты навигации включены до и после захвата exact рабочего окна.
@@ -86,4 +141,35 @@ func waitForMirrorConnection(
         nextSampleAt = now() + interval
     }
     return MirrorConnectionWaitResult(outcome: "timed_out", elapsed: now() - started, sample: last)
+}
+
+// Каждая проверка занимает очередь только на время наблюдения и, если нужно,
+// одного AXPress. Пока чат ждёт, Apple или другой владелец сессии уже могли
+// восстановить соединение. Решение принимаем по новому кадру под той же
+// блокировкой. Повторное наблюдение никогда не инициирует ещё одно нажатие.
+func checkMirrorAvailability(
+    observe: () throws -> MirrorConnectionWaitResult,
+    reconnect: (MirrorConnectionSample) throws -> Bool
+) throws -> MirrorConnectionWaitResult {
+    let current = try observe()
+    guard current.outcome == "blocked", let frame = current.sample,
+          frame.screenState == "iphone_in_use", frame.controlsReady != true,
+          try reconnect(frame) else { return current }
+    return try observe()
+}
+
+// captured_at передаётся между отдельными вызовами в миллисекундах Unix.
+// Таймер чата освобождает очередь устройства и может проснуться по сообщению.
+// Пропущенные точки не догоняем серией запросов. Ноль означает, что телефон
+// всё ещё занят после последней проверки. Другая причина завершает этот цикл.
+func nextInUseCheckSeconds(
+    for result: MirrorConnectionWaitResult, since: Int, now: Int
+) -> Int? {
+    guard result.outcome == "blocked", result.sample?.screenState == "iphone_in_use" else { return nil }
+    let elapsed = max(0, now - since)
+    for minute in [1, 2, 3, 4, 5, 10, 15, 20, 25, 30] {
+        let remaining = minute * 60_000 - elapsed
+        if remaining > 0 { return (remaining + 999) / 1_000 }
+    }
+    return 0
 }

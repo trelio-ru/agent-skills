@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "iphone-mirroring",
-    "version": "2.3.0",
-    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
+    "version": "2.4.0",
+    "summary": "Если вы взяли iPhone, агент подождёт до 30 минут и сам проверит подключение. Когда вы заблокируете телефон, он сможет продолжить работу без вашего сообщения.",
     "routingSummary": "Control a paired physical iPhone through iPhone Mirroring on Mac."
   },
   "connection": null,
   "runtime": {
-    "version": "2.3.0",
+    "version": "2.4.0",
     "minimumHostVersion": "3.31.0",
     "entrypoint": {
       "path": "trelio-iphone-mirroring.mjs",
