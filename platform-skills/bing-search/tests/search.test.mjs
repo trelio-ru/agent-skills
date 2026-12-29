@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { assertSearchScroll } from '../../../scripts/test-support/search-scroll.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { run } from '../bing-search.mjs';
 
@@ -49,6 +50,11 @@ function cli(args, env, input) {
   assert.equal(result.stderr, '');
   return { status: result.status, body: JSON.parse(result.stdout) };
 }
+
+test('scrolls the observed area using the documented command', async t => {
+  const env = await fixture(t);
+  await assertSearchScroll(new URL('../SKILL.md', import.meta.url), args => run(args, env));
+});
 
 test('opens the public home and sends one paced query, preserving operators and Unicode', async t => {
   const env = await fixture(t);

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { assertSearchScroll } from '../../../scripts/test-support/search-scroll.mjs';
 import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -42,6 +43,11 @@ async function packaged(t) {
   };
   return { exec, pkg, directory };
 }
+
+test('scrolls the observed area using the documented command', async t => {
+  const { exec } = await packaged(t);
+  await assertSearchScroll(new URL('../SKILL.md', import.meta.url), exec);
+});
 
 test('published files admit guest and typed input; the actual entrypoint delegates both modes to one host', async t => {
   const { exec, directory, pkg } = await packaged(t);
@@ -82,6 +88,7 @@ test('published files admit guest and typed input; the actual entrypoint delegat
 test('refuses argv query text and unpaced Enter; bad input has no echoed private data', async t => {
   const { exec } = await packaged(t);
   for (const args of [
+    ['scroll', '--frameId', 'frame', '--deltaY', '745'],
     ['search'], ['search', '--query', 'private'], ['type-text', '--frameId', 'frame', '--text', 'private'],
     ['key', '--frameId', 'frame', '--key', 'Enter'], ['submit', '--frameId', 'frame', '--x', '1'],
     ['setup', '--target', 'outside'], ['open', '--input-stdin'], ['setup', '--target', 'ai', '--input-stdin'],

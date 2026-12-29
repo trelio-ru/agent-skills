@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "yandex-search",
-    "version": "1.4.1",
-    "summary": "Обычный поиск в Bing, DuckDuckGo, Google и Яндексе доступен без входа. Если вы не указали поисковик, агент выбирает его по задаче.",
+    "version": "1.4.2",
+    "summary": "В инструкции уточнили, как прокручивать длинную страницу и проверять результат в нужной области.",
     "routingSummary": "Web search and public source verification are available without signing in via Yandex, with organic rankings by region and page and separate Alice AI chat.",
     "catalogRouting": {
       "integrationRouting": {
@@ -46,7 +46,7 @@
     "secretFields": []
   },
   "runtime": {
-    "version": "1.4.1",
+    "version": "1.4.2",
     "minimumHostVersion": "3.40.46",
     "entrypoint": {
       "path": "trelio-yandex-search.mjs",

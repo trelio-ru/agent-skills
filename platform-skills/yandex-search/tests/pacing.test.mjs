@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { assertSearchScroll } from '../../../scripts/test-support/search-scroll.mjs';
 import { spawnSync } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { buildRuntimePackage } from '../../tools/build-runtime-package.mjs';
@@ -64,6 +65,11 @@ test('Yandex follows shared CAPTCHA guidance and retains its exact search handof
   assert.match(policy, /Проси пройти CAPTCHA только при свежем\s+`reason=captcha_visible`/u);
   assert.match(policy, /При `ready` прочитай\s+текущую вкладку/u);
   assert.match(policy, /При `saved_unverified` открой исходный\s+запрос через `resume-search`/u);
+});
+
+test('scrolls the observed area using the documented command', async t => {
+  const { env } = await fixture(t);
+  await assertSearchScroll(new URL('../SKILL.md', import.meta.url), args => run(args, env));
 });
 
 test('signed provider preserves shared headless, pacing, manual handoff and references', async t => {
