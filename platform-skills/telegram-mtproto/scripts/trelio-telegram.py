@@ -259,6 +259,17 @@ class TelegramRuntimeError(RuntimeError):
         return payload
 
 
+class TelegramHostContextError(TelegramRuntimeError):
+    """Reject invalid local identity before connecting or reading a session.
+
+    The fixed code survives the monitor's preflight and the isolated import
+    command alike. A bad host binding is not a Telegram login refusal.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, code="SKILL_HOST_CONTEXT_INVALID")
+
+
 class PromptCancelled(TelegramRuntimeError):
     """Raised when the user intentionally cancels a local login prompt."""
 
@@ -336,7 +347,7 @@ def default_cache_home() -> Path:
 def normalize_identity_part(value: str | None, label: str) -> str:
     normalized = str(value or "").strip().lower()
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,127}", normalized):
-        raise TelegramRuntimeError(f"{label} must contain only lowercase letters, digits and hyphens.")
+        raise TelegramHostContextError(f"{label} must contain only lowercase letters, digits and hyphens.")
     return normalized
 
 
@@ -469,12 +480,12 @@ def resolve_host_identity_part(
         else None
     )
     if normalized_host is not None and normalized_cli not in (None, normalized_host):
-        raise TelegramRuntimeError(f"{label} does not match the signed runtime host identity.")
+        raise TelegramHostContextError(f"{label} does not match the signed runtime host identity.")
     if normalized_host is not None:
         return normalized_host
     if normalized_cli is not None:
         return normalized_cli
-    raise TelegramRuntimeError(f"{label} is missing from the signed runtime host identity.")
+    raise TelegramHostContextError(f"{label} is missing from the signed runtime host identity.")
 
 
 def selected_local_account() -> dict[str, Any] | None:
@@ -482,16 +493,22 @@ def selected_local_account() -> dict[str, Any] | None:
     raw = os.environ.get("TRELIO_SKILL_ACCOUNT_JSON")
     if not raw:
         return None
-    account = json.loads(raw)
-    normalize_identity_part(account.get("id"), "account id")
-    if not re.fullmatch(r"[a-f0-9]{64}", account.get("companyBinding", "")):
-        raise TelegramRuntimeError("Invalid host account binding.")
-    if account.get("providerRef") is not None:
-        owner = json.loads(account["providerRef"])
-        if set(owner) != {"company_id", "member_id", "connection_id"}:
-            raise TelegramRuntimeError("Invalid account storage reference.")
-        for key, value in owner.items():
-            normalize_identity_part(value, key)
+    # Convert only failures decoding the two host-supplied objects. Never
+    # copy the decoder's input, account label or provider reference into the
+    # CLI response. Storage and provider IO happen outside this boundary.
+    try:
+        account = json.loads(raw)
+        normalize_identity_part(account.get("id"), "account id")
+        if not re.fullmatch(r"[a-f0-9]{64}", account.get("companyBinding", "")):
+            raise TelegramHostContextError("Invalid host account binding.")
+        if account.get("providerRef") is not None:
+            owner = json.loads(account["providerRef"])
+            if set(owner) != {"company_id", "member_id", "connection_id"}:
+                raise TelegramHostContextError("Invalid account storage reference.")
+            for key, value in owner.items():
+                normalize_identity_part(value, key)
+    except (ValueError, TypeError, AttributeError) as error:
+        raise TelegramHostContextError("Invalid host account binding.") from error
     return account
 
 
@@ -528,12 +545,18 @@ def connection_root(identity: Identity) -> Path:
     # Import preserves the original protected storage location and session lock.
     # New accounts use their stable UUID, independent of names and companies.
     if identity.account:
-        if identity.account["providerRef"] is None:
+        # Only an explicit null selects new storage. A lost reference must
+        # never redirect an existing account to a new empty namespace.
+        try:
+            reference = identity.account["providerRef"]
+        except KeyError as error:
+            raise TelegramHostContextError("Missing account storage reference.") from error
+        if reference is None:
             return default_config_home() / "integrations" / SKILL_ID / "accounts" / identity.account["id"]
-        owner = json.loads(identity.account["providerRef"])
+        owner = json.loads(reference)
         return default_config_home() / "integrations" / SKILL_ID / owner["company_id"] / owner["member_id"] / owner["connection_id"]
     if identity.connection_id is None:
-        raise TelegramRuntimeError("Legacy account storage requires a connection-id.")
+        raise TelegramHostContextError("Legacy account storage requires a connection-id.")
     return (
         default_config_home()
         / "integrations"
@@ -1528,7 +1551,8 @@ def reexec_in_runtime_if_needed(command: str) -> None:
         return
     if not python.exists():
         if command != "login":
-            raise TelegramRuntimeError("Telegram runtime is not installed. Run bootstrap first.")
+            raise TelegramRuntimeError("Telegram runtime is not installed. Run bootstrap first.",
+                                       code="SKILL_DEPENDENCY_MISSING")
         # A first explicit login includes preparation of its missing dependency
         # environment through the SAME bootstrap. Source setup intentionally
         # admits only the signed login command, not a second model-selected
@@ -1537,7 +1561,8 @@ def reexec_in_runtime_if_needed(command: str) -> None:
         # existing environment/session after an uncertain attempt.
         command_bootstrap(argparse.Namespace())
         if not python.is_file():
-            raise TelegramRuntimeError("Telegram runtime preparation did not complete.")
+            raise TelegramRuntimeError("Telegram runtime preparation did not complete.",
+                                       code="SKILL_DEPENDENCY_MISSING")
     arguments = [str(python), "-I", "-B", str(Path(__file__).resolve()), *sys.argv[1:]]
     environment = dict(os.environ)
     if sys.platform == "win32":
@@ -1580,7 +1605,11 @@ def import_telethon():
         from telethon.errors import SessionPasswordNeededError
         from telethon.tl.functions.account import GetPasswordRequest
     except ImportError as error:
-        raise TelegramRuntimeError("Telethon is unavailable. Run bootstrap first.") from error
+        # A missing module is proven by the interpreter. Other import errors
+        # (e.g. an incompatible SDK API) do not prove its absence.
+        raise TelegramRuntimeError("Telethon is unavailable. Run bootstrap first.",
+                                   code="SKILL_DEPENDENCY_MISSING" if isinstance(error, ModuleNotFoundError)
+                                   else None) from error
     return TelegramClient, SessionPasswordNeededError, GetPasswordRequest
 
 
@@ -8199,7 +8228,7 @@ def import_existing_account() -> dict[str, Any]:
     # LEGACY: skill-personal-accounts-v1. Do not open SQLite or credentials.
     identity = identity_from_args(argparse.Namespace(company_id=None, member_id=None, connection_id=None), legacy_import=True)
     if identity.account:
-        raise TelegramRuntimeError("Account import requires an unselected host context.")
+        raise TelegramHostContextError("Account import requires an unselected host context.")
     # No old company connection means no exact legacy namespace to inspect.
     # Return before filesystem access; never scan another company, fabricate a
     # locator or require a new login to list/bind an existing personal account.
@@ -8212,7 +8241,7 @@ def import_existing_account() -> dict[str, Any]:
     except FileNotFoundError:
         return {"schemaVersion": 1, "accounts": []}
     if root.is_symlink() or not root.is_dir():
-        raise TelegramRuntimeError("Unsafe existing account directory.")
+        raise TelegramRuntimeError("Unsafe existing account directory.", code="SKILL_ACCESS_DENIED")
     if (root / "removed.json").exists():
         return {"schemaVersion": 1, "accounts": []}
     reference = {"company_id": identity.company_id, "member_id": identity.member_id, "connection_id": identity.connection_id}
@@ -8307,18 +8336,29 @@ def main() -> int:
         reconfigure = getattr(stream, "reconfigure", None)
         if callable(reconfigure):
             reconfigure(encoding="utf-8")
-    if sys.argv[1:] == ["guides"]:
-        # Resolve only the signed sibling module, including Python -I mode.
-        spec = importlib.util.spec_from_file_location("instruction_guides", Path(__file__).resolve().with_name("instruction_guides.py"))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        print(json.dumps(module.get_instruction_guides(), ensure_ascii=True))
-        return 0
-    if sys.argv[1:] == ["__trelio_accounts_import"]:
-        print(json.dumps(import_existing_account(), ensure_ascii=False))
-        return 0
-    parser = build_parser()
-    args = parser.parse_args()
+    try:
+        if sys.argv[1:] == ["guides"]:
+            # Resolve only the signed sibling module, including Python -I mode.
+            spec = importlib.util.spec_from_file_location("instruction_guides", Path(__file__).resolve().with_name("instruction_guides.py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            print(json.dumps(module.get_instruction_guides(), ensure_ascii=True))
+            return 0
+        if sys.argv[1:] == ["__trelio_accounts_import"]:
+            print(json.dumps(import_existing_account(), ensure_ascii=False))
+            return 0
+        parser = build_parser()
+        args = parser.parse_args()
+    except Exception as error:
+        # These commands and signed parser modules run before the provider
+        # exception handler exists. Preserve exit 1 and one complete refusal
+        # instead of letting a traceback disclose a private path. Argparse
+        # owns its SystemExit(2) and already wrote its own diagnostic.
+        failure: dict[str, Any] = {"ok": False}
+        if isinstance(error, TelegramRuntimeError) and error.code:
+            failure["code"] = error.code
+        print(json.dumps(skill_failure(failure, error)), file=sys.stderr)
+        return 1
     try:
         if args.command == "read-reference":
             validate_reference_read(args)
