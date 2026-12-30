@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 // Simulate the site's stuck loader on a failed list read, without contacting
 // ESIA or using any real organization, group, employee or login data.
 const origin = 'https://esia.gosuslugi.ru';
+export const accessPage = 'https://lk.gosuslugi.ru/org-profile/proxies/list/current';
 const groups = origin + '/profile/org/42/perms_grp';
 const endpoint = origin + '/profile/rs/orgs/42/emps/';
 const join = 'Присоединить нового сотрудника';
@@ -51,6 +52,15 @@ const markup = `<!doctype html><meta charset="utf-8">
 
 export function organizationRoute(route, url) {
   if (route.request().method() !== 'GET') return route.abort();
+  // The portal displays the link as an Angular card, without an anchor or
+  // button role. Start one step before ESIA so a missing ref cannot be
+  // hidden by the fixture navigating directly to the destination.
+  if (url.href === accessPage) return route.fulfill({ contentType: 'text/html', body: `
+    <!doctype html><meta charset="utf-8">
+    <h4>Группы доступа</h4>
+    <lk-proxies-accesses>
+      <div class="proxies-accesses__card" onclick="location.href='${groups}'"><h4>Группы доступа</h4></div>
+    </lk-proxies-accesses>` });
   if (url.href === groups) return route.fulfill({ contentType: 'text/html', body: markup });
   if (url.pathname === '/idp/rlogin') return route.fulfill({ contentType: 'text/html', body: '<p>Login</p>' });
   if (url.href.startsWith(endpoint + '2/in?')) return route.abort('blockedbyclient');
@@ -74,7 +84,17 @@ export async function organizationGroupsSmoke(portal, delivered) {
     origin + '/profile/org/../../idp/rlogin', 'https://roles.gosuslugi.ru/profile/org/42/perms_grp']) {
     await assert.rejects(portal.action({ action: 'navigate', url }), /provider_url_rejected/);
   }
-  await portal.action({ action: 'navigate', url: groups });
+  await portal.action({ action: 'navigate', url: accessPage });
+  const cards = async () => (await snapshot()).controls.filter(c => c.label === 'Группы доступа');
+  const entry = await cards();
+  assert.equal(entry.length, 1, 'only the access card, not a plain heading, opens the groups');
+  const card = portal.page.locator('lk-proxies-accesses div');
+  await card.evaluate(node => node.removeAttribute('class'));
+  await assert.rejects(portal.action({ action: 'click', ref: entry[0].ref }), /fresh_snapshot_required/);
+  await card.evaluate(node => node.className = 'proxies-accesses__card');
+  await portal.action({ action: 'click', ref: (await cards())[0].ref });
+  await portal.page.waitForURL(groups);
+  assert.equal(delivered.filter(url => url === groups).length, 1);
   assert.equal(portal.reviewContext().pageKind, 'official_public');
   await assert.rejects(portal.typeSecret(null, 'unused'), /secret_origin_rejected/);
   const find = async (tag, label, filter) => {
@@ -138,19 +158,51 @@ export async function organizationGroupsSmoke(portal, delivered) {
   // selected row. The join dialog must not erase the previous member view.
   await portal.page.evaluate(() => {
     document.body.prepend('x'.repeat(17000));
-    document.querySelector('.group-wrapper').insertAdjacentHTML('beforeend', '<div class="no-emps">Пусто</div>');
-    document.body.insertAdjacentHTML('beforeend',
-      '<my-modal-join-emps><ngx-select id="joinEmps" class="loading">Выбор</ngx-select></my-modal-join-emps>');
+    document.querySelector('.group-wrapper').insertAdjacentHTML('beforeend',
+      '<div hidden class="emps-wrapper">Старый список</div><div class="loader"><my-trobber>Загрузка</my-trobber></div>');
+    document.body.insertAdjacentHTML('beforeend', `
+      <my-modal-join-emps>
+        <ngx-select id="joinEmps" class="loading">
+          <input type="text" class="ngx-select__search" placeholder="Введите ФИО участника">
+          <div class="no-results">Результатов не найдено</div>
+        </ngx-select>
+        <button type="button" disabled>Добавить</button>
+      </my-modal-join-emps>`);
+    const picker = document.querySelector('#joinEmps');
+    picker.querySelector('input').oninput = () => picker.querySelector('.no-results').hidden = false;
+  });
+  const loading = await snapshot();
+  assert.deepEqual(loading.groupView, { members: { group: 'Первая группа', state: 'loading' }, picker: 'loading' });
+  assert.equal(loading.groupList.state, 'blocked_by_client', 'a stuck spinner cannot conceal the failed request');
+  await portal.page.evaluate(() => {
+    const row = document.querySelector('.group-wrapper .loader');
+    row.className = 'no-emps';
+    row.textContent = 'Пусто';
   });
   const empty = await snapshot();
   assert.doesNotMatch(empty.text, /Пусто/);
   assert.deepEqual(empty.groupView, { members: { group: 'Первая группа', state: 'empty' }, picker: 'loading' });
   await portal.page.evaluate(() => {
     document.querySelector('.no-emps').className = 'emps-wrapper';
+    document.querySelector('.no-results').hidden = true;
     document.querySelector('#joinEmps').classList.remove('loading');
   });
   const shown = await portal.snapshot(value => value.replaceAll('Первая группа', 'Группа'));
   assert.deepEqual(shown.groupView, { members: { group: 'Группа', state: 'shown' }, picker: 'shown' });
+  // Exercise an actual search, not just opening the modal. The displayed
+  // membership survives a local search returning no eligible candidates.
+  const search = shown.controls.find(c => c.filter === 'joinEmps' && c.tag === 'input');
+  assert.ok(search);
+  await portal.action({ action: 'fill', ref: search.ref, text: 'Тестов' });
+  const filtered = await snapshot();
+  assert.deepEqual(filtered.groupView, { members: { group: 'Первая группа', state: 'shown' },
+    picker: 'shown', candidates: 'empty' });
+  assert.doesNotMatch(JSON.stringify(filtered), /Тестов|Результатов не найдено/);
+  assert.equal(await page.getByRole('button', { name: 'Добавить' }).isDisabled(), true);
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<h2>Истек срок действия сессии</h2>'));
+  assert.equal((await snapshot()).groupView.sessionExpired, true);
+  await page.locator('h2').evaluate(node => node.hidden = true);
+  assert.equal((await snapshot()).groupView.sessionExpired, undefined);
   const ref = (await snapshot()).controls.find(control => control.label === join).ref;
   await portal.page.locator('.group-info .name').first().evaluate(node => node.textContent = 'Новая группа');
   await assert.rejects(portal.action({ action: 'click', ref }), /fresh_snapshot_required/);

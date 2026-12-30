@@ -118,14 +118,28 @@ function observeGroupLists(page) {
 // No names from the list of employees or the picker are needed here.
 function renderedGroupLists() {
   const view = {};
-  const list = document.querySelector('.group-wrapper .no-emps, .group-wrapper .emps-wrapper');
-  if (list?.getClientRects().length) {
+  // The member spinner is inside the row, whereas the candidate spinner
+  // belongs to a separate modal. An old hidden list in another row must
+  // not mask either one. These are UI observations, not a network verdict.
+  const shown = node => node?.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
+  const list = [...document.querySelectorAll('.group-wrapper :is(.no-emps,.emps-wrapper,.loader)')].find(shown);
+  if (list) {
     const name = list.closest('.group-wrapper').querySelector('.group-info .name');
     if (name) view.members = { group: name.innerText.trim().replace(/\s+/g, ' '),
-      state: list.matches('.no-emps') ? 'empty' : 'shown' };
+      state: list.matches('.loader') ? 'loading' : list.matches('.no-emps') ? 'empty' : 'shown' };
   }
   const picker = document.querySelector('my-modal-join-emps #joinEmps');
-  if (picker?.getClientRects().length) view.picker = picker.matches('.loading') ? 'loading' : 'shown';
+  if (shown(picker)) {
+    view.picker = picker.matches('.loading') ? 'loading' : 'shown';
+    // ngx-select can filter an already delivered list locally. A 200 or
+    // lack of options while still loading cannot establish an empty result.
+    // Keep the picker state independent of membership in the row beneath it.
+    if (view.picker === 'shown' && /^\s*Результатов не найдено\s*$/imu.test(picker.innerText)) view.candidates = 'empty';
+  }
+  // ESIA may overlay the expired-session dialog on the still rendered
+  // profile. Its message can follow a long list beyond the snapshot cutoff.
+  // This is diagnostic only: it never triggers a login or a repeated action.
+  if (/^\s*Ист[её]к срок действия сессии\s*$/imu.test(document.body.innerText)) view.sessionExpired = true;
   return view;
 }
 
@@ -186,7 +200,7 @@ function pageControl(node, expected = null) {
   // too, including when Angular reuses a node under a different filter.
   if (location.origin === 'https://esia.gosuslugi.ru' &&
       node.matches('.ngx-select__toggle, .ngx-select__item, .ngx-select__search')) {
-    const filter = node.closest('ngx-select:is(#orgsFilter,#sysFilter,#groupsFilter)');
+    const filter = node.closest('ngx-select:is(#orgsFilter,#sysFilter,#groupsFilter),my-modal-join-emps ngx-select#joinEmps');
     if (filter) meta.filter = filter.id;
   }
   if (node.matches('label')) {
@@ -221,7 +235,11 @@ function pageControl(node, expected = null) {
   // Keep the actual destination and unabridged caption private until a
   // review is needed. A different href, submit target or caption beyond
   // the 160-character preview invalidates the reference like a replaced node.
-  if (node.matches('a,button,span.pseudo-link,[role="button"],input[type="submit"],input[type="image"]') ||
+  // The access card is a clickable heading in the portal. Recheck its
+  // component at dispatch so a heading moved out of the card loses its ref.
+  const accessCard = location.origin === 'https://lk.gosuslugi.ru' &&
+    node.matches('lk-proxies-accesses .proxies-accesses__card h4') && fullLabel === 'Группы доступа';
+  if (accessCard || node.matches('a,button,span.pseudo-link,[role="button"],input[type="submit"],input[type="image"]') ||
       meta.filter && node.matches('.ngx-select__toggle') || node.matches('.groups-list .items .item .name')) {
     const link = node.closest('a[href]');
     const submit = ['submit', 'image'].includes(meta.type.toLowerCase()) || Boolean(node.form && node.type === 'submit');
@@ -787,7 +805,14 @@ export class Portal {
     // with another div. The individual dropdown entries are ordinary links.
     const organizationControls = 'span.pseudo-link,.groups-list .items .item .name,' +
       'ngx-select:is(#orgsFilter,#sysFilter,#groupsFilter) .ngx-select__toggle';
-    const elements = await this.page.locator(organization ? controlsSelector + ',' + organizationControls : controlsSelector).elementHandles();
+    // The link into ESIA lives on lk.gosuslugi.ru, before organizationProfile
+    // can match. Use the site's own click in this tab so its selected role
+    // and the group-list observer stay together throughout the operation.
+    const selectors = [controlsSelector];
+    if (organization) selectors.push(organizationControls);
+    if (new URL(pageUrl).origin === 'https://lk.gosuslugi.ru')
+      selectors.push('lk-proxies-accesses .proxies-accesses__card h4:text-is("Группы доступа")');
+    const elements = await this.page.locator(selectors.join(',')).elementHandles();
     const controls = [];
     for (const element of elements.slice(0, 400)) {
       if (!await element.isVisible()) { await element.dispose(); continue; }
@@ -809,7 +834,7 @@ export class Portal {
     await this.actionSafe(); requireThat(this.page.url() === pageUrl, 'fresh_snapshot_required');
     const groupList = organization && this.latestGroupList?.();
     return { origin: new URL(pageUrl).origin, text: redactOutput(text), controls, truncated: true,
-      ...(groupView?.members || groupView?.picker ? { groupView } : {}),
+      ...(organization && Object.keys(groupView).length ? { groupView } : {}),
       ...(groupList ? { groupList: { ...groupList } } : {}) };
   }
   async clickReview(target, ref, redact, offset = 0) {

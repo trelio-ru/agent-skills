@@ -82,7 +82,8 @@ test('the signed runtime guide distinguishes looking up a group from granting ac
   assert.match(text, /controls\[\]\.group/);
   // These are literal field names returned by the browser. Check the names
   // independently of the Markdown line wrapping and the checkout's LF/CRLF.
-  for (const field of ['controls[].filter', 'orgsFilter', 'sysFilter', 'groupsFilter']) {
+  for (const field of ['controls[].filter', 'orgsFilter', 'sysFilter', 'groupsFilter', 'joinEmps',
+    '/profile/org/ID/perms_grp', 'groupView.members.state', 'groupView.candidates=empty', 'groupView.sessionExpired']) {
     assert.ok(text.includes(field), field);
   }
   assert.match(text, /groupView/);

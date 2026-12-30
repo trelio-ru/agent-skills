@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { goskeyResultBrowserSmoke } from './goskey-result-browser-fixture.mjs';
-import { organizationGroupsSmoke, organizationRoute } from './organization-groups-browser-fixture.mjs';
+import { accessPage, organizationGroupsSmoke, organizationRoute } from './organization-groups-browser-fixture.mjs';
 import { Portal } from '../scripts/browser.mjs';
 
 // Exercise Portal.open itself. The transport below replaces only the final
@@ -14,7 +14,7 @@ export async function staticAssetsSmoke(browser, permit, helper) {
     await context.route('**/*', async route => {
       const url = new URL(route.request().url());
       delivered.push(url.origin + url.pathname);
-      if (url.origin === 'https://esia.gosuslugi.ru') return organizationRoute(route, url);
+      if (url.href === accessPage || url.origin === 'https://esia.gosuslugi.ru') return organizationRoute(route, url);
       // Simulate the existing role-list request, with a caller-specific
       // query that must never be copied into the choice or replayed.
       if (url.origin === 'https://roles.gosuslugi.ru') {
