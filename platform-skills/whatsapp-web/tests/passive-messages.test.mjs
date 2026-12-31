@@ -60,7 +60,7 @@ async function device(t, { saved, accountScope = 'test', snapshotOnly = false, m
 // consolidation and terminal no-upsert branches. No web socket is opened:
 // only the transport at the very bottom of the SDK is replaced. The sole
 // fake decrypt result models a key that the provider has already consumed.
-async function queuedDevice(t) {
+async function queuedDevice(t, saved) {
   const { WebSocketClient } = await import(new URL('./Socket/Client/websocket.js',
     import.meta.resolve('@whiskeysockets/baileys')));
   t.mock.method(WebSocketClient.prototype, 'connect', function () { this.socket = { readyState: 1 }; });
@@ -82,7 +82,7 @@ async function queuedDevice(t) {
           return repository;
         },
       });
-    } }, pino, accountScope: 'test', permit: async () => {}, persist: async () => {},
+    } }, pino, saved, accountScope: 'test', permit: async () => {}, persist: async () => {},
     onPhase() {}, onFatal: code => failures.push(code),
   });
   t.after(() => { client.close(); assert.deepEqual(failures, []); });
@@ -277,6 +277,41 @@ test('rc14 drains successive pages after just one preview, even with no incoming
   assert.equal(pages.mock.callCount(), 2, 'stop at the authentic end marker');
 });
 
+test('a cold poll drains offline pages even when the server skipped the preview', { timeout: 30000 }, async t => {
+  const active = await device(t);
+  const { nextCursor } = await active.client.passive(scan());
+  active.client.close();
+  // The restarted SDK has a new queue. Only the committed stream survives.
+  const { client, ws, marker, settled, frame, plain } = await queuedDevice(t, active.snapshots.at(-1));
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(client.socket, 'query', async () => ({ tag: 'iq', attrs: { type: 'result' } }));
+  const pages = t.mock.method(client.socket, 'sendNode', async () => {});
+  const poll = () => assert.rejects(client.passive(scan(nextCursor)), { waitCode: 'monitor_offline_marker_pending' });
+  await poll(); // device activation
+  await poll(); // first request without a preview
+  now += 5000;
+  ws.emit('frame', { tag: 'message', attrs: {} });
+  await poll();
+  assert.equal(pages.mock.callCount(), 1, 'live traffic alone cannot confirm a queue');
+  // A full page of service traffic can precede the first monitored message.
+  for (let i = 0; i < 100; i++) ws.emit('frame', { tag: 'receipt', attrs: { offline: '1' } });
+  now += 4999;
+  await poll();
+  assert.equal(pages.mock.callCount(), 1);
+  now++;
+  await poll();
+  assert.equal(pages.mock.callCount(), 2, 'the server is waiting for another offline_batch');
+  frame('second-page', chat, plain('after stop'));
+  marker(101);
+  await settled();
+  const result = await client.passive(scan(nextCursor));
+  assert.equal(result.events.length, 1);
+  assert.equal((await client.passive(read(result.events[0]))).message.text, 'after stop');
+  assert.deepEqual((await client.passive(scan(result.nextCursor))).events, []);
+  assert.equal(pages.mock.callCount(), 2);
+});
+
 test('a failed continuation never advances the cursor or starts a retry loop', async t => {
   const { client, ib } = await queuedDevice(t);
   let now = 0;
@@ -431,6 +466,43 @@ test('passive grammar accepts only exact chat IDs and scoped immutable reference
     assert.throws(() => parseArguments(['monitor','--chat',chat,...flags]));
   assert.throws(() => parseArguments(['read-reference', '--message-id', 'raw']), /reference_invalid/);
 });
+
+for (const source of ['phone lookup', 'evicted dialog']) {
+  test('after stop the existing stream outlives the original chat selection via ' + source, async t => {
+    const active = await device(t);
+    const target = source === 'phone lookup' ? '123456789@s.whatsapp.net' : chat;
+    if (target !== chat) {
+      active.socket.onWhatsApp = async () => [{ exists: true, jid: target }];
+      await active.client.execute({ command: 'resolve', phone: '+123456789' });
+    } else active.client.ingest([incoming('before', 'old')]);
+    assert.equal((await active.client.execute({ command: 'read', chat: target })).chatId, target);
+    const { nextCursor } = await active.client.passive(scan(undefined, target));
+    assert.deepEqual((await active.client.passive(scan(nextCursor, target))).events, []);
+    if (target === chat) {
+      // Dialog metadata is bounded independently of stream and message retention.
+      active.client.upsert(active.client.data.chats, Array.from({ length: 5000 }, (_, i) => ({ id: (1000 + i) + '@lid' })));
+      await active.client.save();
+    }
+    active.client.close();
+    const { client, socket } = await device(t, { saved: active.snapshots.at(-1) });
+    // A saved position cannot grant an ordinary lookup or a fresh watch.
+    await assert.rejects(client.execute({ command: 'read', chat: target }), /chat_not_in_synced_history/);
+    await assert.rejects(client.passive(scan(undefined, target)), /chat_not_in_synced_history/);
+    const empty = await client.passive(scan(nextCursor, target));
+    assert.equal(empty.baselineOnly, false);
+    assert.deepEqual(empty.events, []);
+    assert.equal(empty.nextCursor, nextCursor);
+    await assert.rejects(client.passive(scan(nextCursor, '333@lid')), /cursor_context_mismatch/);
+    client.ingest([incoming('after', 'new', 101, target)]);
+    const page = await client.passive(scan(empty.nextCursor, target));
+    assert.equal(page.events.length, 1);
+    assert.equal((await client.passive(read(page.events[0]))).message.text, 'new');
+    assert.deepEqual((await client.passive(scan(page.nextCursor, target))).events, []);
+    socket.ev.emit('chats.delete', [target]);
+    await setImmediate();
+    await assert.rejects(client.passive(scan(page.nextCursor, target)), /cursor_context_mismatch/);
+  });
+}
 
 test('offline append, backfill, own messages and redelivery preserve one durable stream across restarts', async t => {
   const { client, socket, snapshots } = await device(t);
@@ -611,7 +683,8 @@ async function stagedSocket(root) {
             type: 'append', messages: messages.map(item => proto.WebMessageInfo.fromObject(item)),
           }));
         });
-        return { ev, ws, user: auth.creds.me, end() {} };
+        return { ev, ws, user: auth.creds.me, end() {},
+          async onWhatsApp() { return [{ exists: true, jid: '123456789@s.whatsapp.net' }]; } };
       };
     `);
   }
@@ -674,9 +747,29 @@ test('native CLI uses one linked protocol device for cold polls, exact reads and
       await atomicWrite(input, JSON.stringify({ command:'mark-read', chat, dryRun:true, requestId:randomUUID() }), helper);
       await assert.rejects(invoke(request, owner), error => error.stderr.includes('protocol_read_only_on_windows'));
     }
+    // Only macOS supports provider phone lookup. Start the watch while
+    // its proof is in memory, then require a brand new process per poll.
+    let continuation = [...poll, '--cursor', borrowed.nextCursor];
+    if (process.platform === 'darwin') {
+      await atomicWrite(input, JSON.stringify({ command: 'resolve', phone: '+123456789' }), helper);
+      const { chatId } = await invoke(request, owner);
+      const target = ['monitor', '--chat', chatId];
+      continuation = [...target, '--cursor', (await invoke(target)).nextCursor];
+    }
     assert.equal(await fs.readFile(path.join(root,'connections'),'utf8'), '+++');
     assert.equal((await invoke(['stop','--session',active.sessionId], owner)).phase, 'closed');
     active = null;
+    await fs.writeFile(events, '[]');
+    const empty = await invoke(continuation);
+    assert.equal(empty.nextCursor, continuation.at(-1));
+    assert.deepEqual(empty.events, []);
+    await fs.writeFile(events, JSON.stringify([incoming('post-stop', 'new after stop', 101, continuation[2])]));
+    const afterStop = await invoke(continuation);
+    assert.equal(afterStop.events.length, 1);
+    continuation[continuation.length - 1] = afterStop.nextCursor;
+    assert.deepEqual((await invoke(continuation)).events, []);
+    assert.equal(await fs.readFile(path.join(root,'connections'),'utf8'), '++++++');
+    await assert.rejects(fs.access(path.join(directory,'lease.json')), { code:'ENOENT' });
   } finally {
     if (active) await invoke(['stop','--session',active.sessionId], owner).catch(() => {});
     if (key) {

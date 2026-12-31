@@ -244,6 +244,8 @@ credential fields. Отдельные human decisions и запрет replay с�
 
 - `monitor --chat JID [--limit 1..100] [--cursor TOKEN]`. Первый вызов возвращает
   начальную позицию без старых сообщений. Продолжай по точному `nextCursor`.
+  После `stop` для продолжения по курсору повторять `resolve` не нужно.
+  При удалении чата его прежний курсор перестаёт действовать.
   Учитывай `hasMore` и сохраняй курсор даже при пустой странице после удаления.
   Пропуск в локальной истории или несовпадение позиции прерывает чтение.
 - `read-reference [--chat JID] --message-id HEX --expected-revision REV --expected-conversation-key KEY`

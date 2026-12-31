@@ -39,6 +39,9 @@ function offlineQueue(client, generation) {
   const frames = new WeakMap();
   let owner;
   let polling = false;
+  // A saved device can receive offline traffic without an offline_preview.
+  // Remember only that this socket has seen a queue, never its contents.
+  let sawOfflineFrame = false;
   let latestBatch = 0;
   let nextPageAt = Infinity;
   const deferPage = () => { nextPageAt = performance.now() + OFFLINE_PAGE_INTERVAL_MS; };
@@ -92,12 +95,14 @@ function offlineQueue(client, generation) {
       return;
     }
     // A monitor can visit the same socket many times per page. The first
-    // fallback needs no preview. Continue only an announced queue, after
-    // the current page falls quiet. The existing IPC loop owns the overall
+    // fallback needs no preview. An actual offline page also proves there
+    // is a queue: the server may wait for another request before it sends
+    // the remaining messages or end marker. Neither silence nor live traffic
+    // can establish that. The existing IPC loop owns the overall
     // deadline and revalidates the permit on each visit; no detached timer
     // may access the account after the reader exits.
     if (progress.activation === 'pending') return;
-    if (progress.batch === 'idle' || (progress.preview && performance.now() >= nextPageAt)) sendBatch();
+    if (progress.batch === 'idle' || ((progress.preview || sawOfflineFrame) && performance.now() >= nextPageAt)) sendBatch();
   }
   const finish = entry => {
     const queue = pending.get(entry.id);
@@ -170,8 +175,11 @@ function offlineQueue(client, generation) {
       if (frame?.tag === 'success') record({ success: true });
       // A page can consist entirely of receipts and service notifications.
       // A keepalive or unrelated live traffic is not progress on this page.
-      if (frame?.attrs?.offline && Number.isFinite(nextPageAt)) deferPage();
-      if (frame?.tag === 'message' && frame.attrs?.offline && !progress.offlineMessage) record({ offlineMessage: true });
+      if (frame?.attrs?.offline) {
+        sawOfflineFrame = true;
+        if (Number.isFinite(nextPageAt)) deferPage();
+        if (frame.tag === 'message' && !progress.offlineMessage) record({ offlineMessage: true });
+      }
       if (frame?.tag === 'ib') record({ ib: true });
     });
     // The SDK dispatches the first child's specific event *before* CB:ib.

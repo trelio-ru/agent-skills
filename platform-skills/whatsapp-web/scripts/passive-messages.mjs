@@ -109,8 +109,13 @@ function reference(client, chat, binding, raw, { senderUserId, messageId } = ide
 }
 
 async function monitor(client, { chat, cursor, limit }) {
-  requireThat(client.exactChat(chat) === chat, 'exact_chat_id_required');
   const first = cursor === undefined;
+  // Select a known chat when starting a watch. A continuation already has
+  // an exact JID and must match the account, device, chat and generation
+  // stored in the vault below. Repeating discovery would make it depend on
+  // a process-local phone lookup (lost on stop) or evictable dialog metadata.
+  // A deleted stream still rejects the old cursor and cannot be recreated by it.
+  if (first) requireThat(client.exactChat(chat) === chat, 'exact_chat_id_required');
   client.data.streams ??= {};
   if (first && !client.data.streams[chat]) client.data.streams[chat] = { generation: randomUUID(), sequence: 0 };
   const stream = client.data.streams[chat];
