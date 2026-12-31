@@ -39,7 +39,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: trelio-ru/agent-workspaces-runtime
-          ref: 7fbd3efb64fdc6fa65bd93390526e9cd26560d98
+          ref: 6523e5da8cc1d5997c1ecc8b1369d891dd76662a
           path: _contracts/agent-workspaces-runtime
           persist-credentials: false
       - uses: actions/setup-node@v4

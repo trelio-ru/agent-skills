@@ -3832,69 +3832,42 @@ const bootstrapBrowserSession = async () => {
   return runtime.bootstrapPlaywright();
 };
 
-const requestAssistControl = (record, command, fields = {}, timeoutMs = 5_000) => new Promise((resolve, reject) => {
+// Assisted sessions use the same single-dispatch transport as native
+// workers. Only status may re-enter it. Keep the exact original record,
+// admission and deadline, even after a worker-side connection reset.
+const requestAssistControl = async (record, command, fields = {}, timeoutMs = 5_000) => {
+  const unavailable = () => new MaxRuntimeError(
+    "MAX_ASSIST_SESSION_UNAVAILABLE", "The MAX assisted-browser control channel is unavailable.",
+  );
   if (!Number.isInteger(record.port) || record.port < 1 || record.port > 65_535
-    || typeof record.token !== "string" || record.token.length < 32) {
-    reject(new MaxRuntimeError(
-      "MAX_ASSIST_SESSION_UNAVAILABLE",
-      "The MAX assisted-browser control channel is unavailable.",
-    ));
-    return;
-  }
-  const body = JSON.stringify({ command, sessionId: record.sessionId, ...fields });
-  const request = http.request({
-    hostname: "127.0.0.1",
-    port: record.port,
-    path: "/",
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${record.token}`,
-      "Content-Type": "application/json",
-      "Content-Length": Buffer.byteLength(body),
-      Host: `127.0.0.1:${record.port}`,
-    },
-    timeout: timeoutMs,
-  }, (response) => {
-    let value = "";
-    response.setEncoding("utf8");
-    response.on("data", (chunk) => {
-      value += chunk;
-      if (Buffer.byteLength(value) > 64 * 1024) request.destroy();
-    });
-    response.on("end", () => {
-      if (response.statusCode !== 200) {
-        try {
-          const failure = JSON.parse(value);
-          reject(new MaxRuntimeError(
-            failure.code || "MAX_ASSIST_SESSION_UNAVAILABLE",
-            failure.error || "The MAX assisted-browser control channel rejected the request.",
-            failure.details,
-          ));
-        } catch {
-          reject(new MaxRuntimeError(
-            "MAX_ASSIST_SESSION_UNAVAILABLE",
-            "The MAX assisted-browser control channel rejected the request.",
-          ));
-        }
-        return;
-      }
-      try {
-        resolve(JSON.parse(value));
-      } catch {
-        reject(new MaxRuntimeError(
-          "MAX_ASSIST_SESSION_UNAVAILABLE",
-          "The MAX assisted-browser control channel returned an invalid response.",
-        ));
-      }
-    });
+    || typeof record.token !== "string" || record.token.length < 32) throw unavailable();
+  const runtime = await browserSessionRuntime();
+  const send = (packet, remaining) => runtime.requestSessionControl(record, packet, {
+    timeoutMs: remaining,
+    failure: failure => new MaxRuntimeError(
+      failure.code || "MAX_ASSIST_SESSION_UNAVAILABLE",
+      failure.error || "The MAX assisted-browser control channel rejected the request.",
+      failure.details,
+    ),
   });
-  request.once("timeout", () => request.destroy(new Error("assist control timeout")));
-  request.once("error", () => reject(new MaxRuntimeError(
-    "MAX_ASSIST_SESSION_UNAVAILABLE",
-    "The MAX assisted-browser control channel is unavailable.",
-  )));
-  request.end(body);
-});
+  try {
+    if (command === "status") {
+      // Construct status from scratch so caller fields can never smuggle a
+      // replayable action into this observation-only branch.
+      return await runtime.readSessionStatus(
+        remaining => send({ command: "status", sessionId: record.sessionId }, remaining),
+        record.sessionId, performance.now() + timeoutMs,
+      );
+    }
+    return await send({ command, sessionId: record.sessionId, ...fields }, timeoutMs);
+  } catch (error) {
+    if (error instanceof MaxRuntimeError) throw error;
+    if (error.code === "control_result_invalid") throw new MaxRuntimeError(
+      "MAX_ASSIST_SESSION_UNAVAILABLE", "The MAX assisted-browser control channel returned an invalid response.",
+    );
+    throw unavailable();
+  }
+};
 
 const removeAssistSessionIfExact = (options, sessionId) => {
   const file = assistSessionPath(options);
@@ -7550,6 +7523,7 @@ const main = async () => {
 };
 
 export {
+  requestAssistControl,
   ADAPTER_VERSION,
   MEMBER_REMOVE_ACTION,
   inspectMemberRemovalSurface,

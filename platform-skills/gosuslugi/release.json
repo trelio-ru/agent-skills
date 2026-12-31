@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gosuslugi",
-    "version": "4.10.2",
-    "summary": "При поиске сотрудника в группе доступа навык распознаёт пустой результат, даже если Госуслуги скрыли список или изменили текст подсказки.",
+    "version": "4.10.3",
+    "summary": "При кратковременном обрыве связи во время ожидания навык повторно проверяет состояние той же сессии через общий механизм Fippo. Выполненные действия не повторяются.",
     "routingSummary": "Use Gosuslugi forms, POS appeals and ESIA sign-in. For new standalone Goskey requests prefer ready MAX before starting a portal session.",
     "catalogRouting": {
       "integrationRouting": {
@@ -43,8 +43,8 @@
   },
   "connection": null,
   "runtime": {
-    "version": "3.10.2",
-    "minimumHostVersion": "3.48.0",
+    "version": "3.10.3",
+    "minimumHostVersion": "3.58.0",
     "entrypoint": {
       "path": "scripts/trelio-gosuslugi.mjs",
       "interpreter": "node"

@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "telegram-web",
-    "version": "2.6.0",
-    "summary": "Навык точнее сообщает причину отказа. Проверка диагностики выполняется без запуска рабочей операции.",
+    "version": "2.6.1",
+    "summary": "При кратком обрыве связи с локальным браузером навык повторно запрашивает состояние той же сессии. Нажатия и ввод данных не повторяются.",
     "routingSummary": "Read and manage Telegram Web chats, messages and files when it is the sole route or the primary transport is unavailable for the operation.",
     "catalogRouting": {
       "integrationRouting": {
@@ -37,8 +37,8 @@
     ]
   },
   "runtime": {
-    "version": "2.6.0",
-    "minimumHostVersion": "3.31.0",
+    "version": "2.6.1",
+    "minimumHostVersion": "3.58.0",
     "entrypoint": {
       "path": "trelio-telegram-web.mjs",
       "interpreter": "node"

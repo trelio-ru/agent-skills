@@ -32,4 +32,4 @@ export const readSkillInput = async stream => {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 };
 
-export { withBrowserAccountState, browserExecutionDirectories } from '../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs';
+export { withBrowserAccountState, browserExecutionDirectories, requestSessionControl, readSessionStatus, waitForSessionChange } from '../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs';

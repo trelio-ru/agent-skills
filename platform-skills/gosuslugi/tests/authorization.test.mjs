@@ -1,3 +1,5 @@
+// Exercise the same session implementation as the signed host.
+process.env.TRELIO_BROWSER_SESSION_MODULE_URL = new URL('../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs', import.meta.url).href;
 import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -703,6 +705,7 @@ test('the native-supervised worker completes a pending callback without any cred
       { env: childEnvironment(), stdio: ['pipe', 'ignore', 'ignore'], detached: true, windowsHide: true });
       const exited = new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject); });
       child.stdin.end(JSON.stringify({ identity, root, directory, helper,
+        browserSessionModuleUrl: process.env.TRELIO_BROWSER_SESSION_MODULE_URL,
         // Intentionally impossible: a regression into vault unlock must fail,
         // never show a real OS prompt or access the user's credential storage.
         keyHelper: path.join(root, 'forbidden-key-helper'), guardPid: child.pid,

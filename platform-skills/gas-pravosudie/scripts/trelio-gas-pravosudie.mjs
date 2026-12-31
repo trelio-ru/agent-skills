@@ -7,7 +7,6 @@ import { validateWaitOptions, waitForSessionChange, withSessionContinuation, fin
 
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import http from 'node:http';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -162,53 +161,21 @@ export function requestControl(control, packet, timeoutMs = 30000) {
   requireThat(Number.isInteger(control.port) && control.port > 0 && control.port <= 65535 &&
     /^[a-f0-9]{64}$/.test(control.token) && Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= LEASE_MS,
   'local_control_invalid');
-  return new Promise((resolve, reject) => {
-    const body = JSON.stringify(packet);
-    const request = http.request({
-      hostname: '127.0.0.1',
-      port: control.port,
-      path: '/',
-      method: 'POST',
-      timeout: timeoutMs,
-      headers: {
-        Authorization: `Bearer ${control.token}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body),
-      },
-    }, response => {
-      let text = '';
-      response.setEncoding('utf8');
-      response.on('data', chunk => {
-        text += chunk;
-        if (text.length > 65536) request.destroy();
-      });
-      response.on('end', () => {
-        try {
-          const value = JSON.parse(text);
-          if (response.statusCode === 200) resolve(value);
-          else {
-            const error = new RuntimeError(/^[a-z_]{1,80}$/.test(value.error) ? value.error : 'operation_failed', value);
-            // Keep the original safe failure code and the recoverable phase
-            // across the local HTTP/CLI boundary. Copy only fixed, validated
-            // metadata; never forward raw messages or arbitrary worker fields.
-            if (value.phase === 'authorization_failed' && value.sessionId === packet.sessionId &&
-              Number.isSafeInteger(value.expiresAt) && value.requiredAction === AUTHORIZATION_FAILURE_ACTION) {
-              error.recovery = {
-                phase: value.phase, sessionId: value.sessionId,
-                expiresAt: value.expiresAt, requiredAction: AUTHORIZATION_FAILURE_ACTION,
-              };
-            }
-            reject(error);
-          }
-        } catch (error) {
-          reject(error instanceof RuntimeError ? error : new RuntimeError('control_result_invalid'));
-        }
-      });
-    });
-    request.on('timeout', () => request.destroy());
-    request.on('error', () => reject(new RuntimeError('session_unreachable')));
-    request.end(body);
-  });
+  // Descriptor validation remains synchronous. The signed host sends one
+  // packet, without retrying a command whose outcome may already be final.
+  return parallelSessionRuntime().then(host => host.requestSessionControl(control, packet, {
+    timeoutMs, ErrorType: RuntimeError, maxCharacters: 65536,
+    failure(value) {
+      const error = new RuntimeError(/^[a-z_]{1,80}$/.test(value.error) ? value.error : 'operation_failed', value);
+      // A recovery instruction is valid only for this exact request.
+      if (value.phase === 'authorization_failed' && value.sessionId === packet.sessionId &&
+        Number.isSafeInteger(value.expiresAt) && value.requiredAction === AUTHORIZATION_FAILURE_ACTION) {
+        error.recovery = { phase: value.phase, sessionId: value.sessionId,
+          expiresAt: value.expiresAt, requiredAction: AUTHORIZATION_FAILURE_ACTION };
+      }
+      return error;
+    },
+  }));
 }
 
 async function leaseAlive(lease) {

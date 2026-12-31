@@ -1,5 +1,4 @@
-import { performance } from 'node:perf_hooks';
-import { requireThat } from './core.mjs';
+import { parallelSessionRuntime, requireThat, RuntimeError } from './core.mjs';
 
 // A stopped recovery loop cannot make progress through another wait. Return its
 // diagnostic receipt once, without teaching the caller an endless continuation.
@@ -13,56 +12,23 @@ export function validateWaitOptions(options) {
   return Number(seconds) * 1000;
 }
 
-// Interactive wait and the cold subscription reader observe the same worker.
-// Only a lost *status* request is repeatable. Always re-enter the authenticated
-// status path so that each attempt checks the original lease and current
-// endpoint, rather than retaining a bearer or a socket across a worker exit.
-export async function readSessionStatus(readStatus, sessionId, deadline, {
-  now = () => performance.now(),
-  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
-  requestTimeoutMs = 30_000,
-} = {}) {
-  let failures = 0;
-  while (true) {
-    let state;
-    try {
-      state = await readStatus(Math.max(1, Math.ceil(Math.min(requestTimeoutMs, deadline - now()))));
-    } catch (error) {
-      // A dropped status response is safe to reread. Identity, permissions,
-      // cancellation and provider refusals are never treated as transient.
-      if (error.code !== 'session_unreachable' || ++failures > 3 || now() >= deadline) throw error;
-      await sleep(Math.min(250 * failures, Math.max(0, deadline - now())));
-      if (now() >= deadline) throw error;
-      continue;
-    }
-    requireThat(state?.sessionId === sessionId, 'exact_session_required');
-    requireThat(/^[a-z][a-z_]{0,63}$/.test(state.phase || ''), 'local_state_invalid');
-    return state;
-  }
+// A cold poll uses the same status-only recovery as interactive wait, but
+// the original synchronisation deadline includes any previous queue work.
+export async function readSessionStatus(readStatus, sessionId, deadline, clock) {
+  const host = await parallelSessionRuntime();
+  return host.readSessionStatus(readStatus, sessionId, deadline, { ...clock, ErrorType: RuntimeError });
 }
 
-// Waiting never starts a new session or renews the native lease. Retain
-// the interactive command's short per-request timeout and overall budget.
-export async function waitForSessionChange(readStatus, options, {
-  now = () => performance.now(),
-  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
-} = {}) {
-  const timeoutMs = validateWaitOptions(options), deadline = now() + timeoutMs;
-  const sessionId = options['--session'], afterPhase = options['--after-phase'];
-  while (true) {
-    const state = await readSessionStatus(readStatus, sessionId, deadline, { now, sleep, requestTimeoutMs: 1000 });
-    const changed = state.phase !== afterPhase;
-    const complete = COMPLETE.has(state.phase);
-    const timedOut = !changed && !complete && now() >= deadline;
-    if (changed || complete || timedOut) {
-      return { ...state, wait: { changed, timedOut },
-        // These are provider arguments, not a new host route. The caller keeps
-        // the same signed localAction and any selected --local-account UUID.
-        ...(!complete ? { continuation: { arguments: ['wait', '--session', sessionId,
-          '--after-phase', state.phase, '--timeout-seconds', '30'] } } : {}) };
-    }
-    await sleep(Math.min(500, Math.max(0, deadline - now())));
-  }
+// The host owns timing, exact-session checks and bounded status recovery.
+// Only this provider knows which phases require a different continuation.
+export async function waitForSessionChange(readStatus, options, clock) {
+  const timeoutMs = validateWaitOptions(options);
+  const host = await parallelSessionRuntime();
+  const state = await host.waitForSessionChange(readStatus, {
+    ...clock, sessionId: options['--session'], afterPhase: options['--after-phase'],
+    timeoutMs, ErrorType: RuntimeError, complete: COMPLETE,
+  });
+  return withSessionContinuation(state);
 }
 
 export function withSessionContinuation(state) {

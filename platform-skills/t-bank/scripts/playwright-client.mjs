@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks';
 import { configRoot, LEASE_MS, requireThat, RuntimeError, serviceHttpFailure, tIdAuthUrl, UUID } from './core.mjs';
 import { nativeHelper, ensurePrivateDirectory, nativeRequestTitleInput } from './native.mjs';
 import { boundedJson } from './prompt.mjs';
-import { browserSessionDirectory, requestLocal } from './transport.mjs';
+import { browserSessionDirectory, requestPermit } from './transport.mjs';
 import { ServiceFlow } from './t-id-flow.mjs';
 import { createAuthorizationBroker } from './authorization.mjs';
 import { PlaywrightAuthorizationFlow } from './playwright-flow.mjs';
@@ -68,8 +68,7 @@ export async function createTIdAuthorization(page, options = {}) {
       // Each secret character/action also crosses the actual native guardian.
       // A paused JS caller, changed wall clock or a still-alive stale PID cannot
       // extend its authority. This callback never grants process ownership.
-      const permission = await requestLocal(nativeControl, { command: 'authorization-permit', sessionId: nativeControl.leaseId },
-        { timeout: 3000, limit: 4096 });
+      const permission = await requestPermit(nativeControl);
       requireThat(permission?.permitted === true, 'native_permit_required');
     }
   }
@@ -116,8 +115,7 @@ export async function createTIdAuthorization(page, options = {}) {
       if (packet.command === 'claim') {
         requireThat(packet.nativeControl?.leaseId === packet.authorizationLease, 'native_permit_required');
         // Validate the bounded callback through its native permit before claim.
-        const permission = await requestLocal(packet.nativeControl, { command: 'authorization-permit', sessionId: packet.authorizationLease },
-          { timeout: 3000, limit: 4096 });
+        const permission = await requestPermit(packet.nativeControl);
         requireThat(permission?.permitted === true, 'native_permit_required');
       }
       const result = await broker.handle(packet);

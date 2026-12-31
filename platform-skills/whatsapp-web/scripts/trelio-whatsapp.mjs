@@ -6,7 +6,6 @@ import { getInstructionGuides } from './instruction-guides.mjs';
 import { readSessionStatus, validateWaitOptions, waitForSessionChange, withSessionContinuation, finishedReceiptPhase } from './session-wait.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -51,39 +50,21 @@ async function optionalJson(file, helper) {
 export function requestControl(control, packet, timeoutMs = 30000) {
   requireThat(Number.isInteger(control.port) && control.port > 0 && control.port <= 65535 &&
     /^[a-f0-9]{64}$/.test(control.token), 'local_control_invalid');
-  return new Promise((resolve, reject) => {
-    const body = JSON.stringify(packet);
-    // The worker is short-lived. A pooled loopback socket can be retired
-    // while the CLI is checking the lease between status and the actual
-    // read. Use a fresh connection, including for the final stop request.
-    const req = http.request({ hostname: '127.0.0.1', port: control.port, path: '/', method: 'POST', timeout: timeoutMs, agent: false,
-      headers: { Authorization: `Bearer ${control.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, res => {
-      let text = ''; res.setEncoding('utf8');
-      let bytes = 0;
-      res.on('data', chunk => {
-        bytes += Buffer.byteLength(chunk);
-        if (bytes > 1024 * 1024) { reject(new RuntimeError('control_result_too_large')); res.destroy(); req.destroy(); return; }
-        text += chunk;
-      });
-      // Destroyed/partial responses do not emit end. Always settle the caller
-      // without retrying a mutation whose server-side outcome is unknown.
-      res.on('aborted', () => reject(new RuntimeError('control_result_incomplete')));
-      res.on('error', () => reject(new RuntimeError('control_result_incomplete')));
-      res.on('end', () => {
-        try { const value = JSON.parse(text); if (res.statusCode === 200) {
-          const { connectionDiagnostics: ignored, ...rest } = value;
-          resolve({ ...rest, ...connectionDiagnosticsFields(value) });
-        }
-          else {
-            const failure = new RuntimeError(/^[a-z_]+$/.test(value.error) ? value.error : 'operation_failed', value);
-            if (failure.code === 'monitor_sync_pending') failure.waitCode = monitorWaitCode(value.waitCode);
-            reject(failure);
-          } }
-        catch (error) { reject(error instanceof RuntimeError ? error : new RuntimeError('control_result_invalid')); }
-      });
-    });
-    req.on('timeout', () => req.destroy()); req.on('error', () => reject(new RuntimeError('session_unreachable'))); req.end(body);
-  });
+  // Descriptor validation remains synchronous. The signed host sends one
+  // packet, without retrying a command whose outcome may already be final.
+  return parallelSessionRuntime().then(host => host.requestSessionControl(control, packet, {
+    timeoutMs, ErrorType: RuntimeError, maxBytes: 1024 * 1024,
+    // Keep only the reviewed diagnostic projection from the worker.
+    success(value) {
+      const { connectionDiagnostics: ignored, ...rest } = value;
+      return { ...rest, ...connectionDiagnosticsFields(value) };
+    },
+    failure(value) {
+      const error = new RuntimeError(/^[a-z_]+$/.test(value.error) ? value.error : 'operation_failed', value);
+      if (error.code === 'monitor_sync_pending') error.waitCode = monitorWaitCode(value.waitCode);
+      return error;
+    },
+  }));
 }
 async function leaseAlive(lease) {
   if (!lease.guardPid) return Date.now() < lease.startedAt + 30000;

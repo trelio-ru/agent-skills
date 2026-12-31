@@ -16,4 +16,4 @@ export const BROWSER_EXECUTION_SESSIONS_API = 'trelio.browser-execution-sessions
 export const browserExecutionDirectory = (directory, environment = process.env) =>
   environment.TRELIO_TEST_SESSION_DIRECTORY || directory;
 
-export { withBrowserAccountState, browserExecutionDirectories } from '../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs';
+export { withBrowserAccountState, browserExecutionDirectories, requestSessionControl, readSessionStatus, waitForSessionChange } from '../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs';

@@ -36,6 +36,14 @@ jobs:
         run: |
           node platform-skills/tools/report-instruction-budget.mjs --strict
           node --test platform-skills/tools/skill-source-metadata.test.mjs platform-skills/tools/catalog-requirements.test.mjs
+      - name: Check out the signed session API for cross-provider tests
+        if: steps.selection.outputs.instruction_only != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: trelio-ru/agent-workspaces-runtime
+          ref: 6523e5da8cc1d5997c1ecc8b1369d891dd76662a
+          path: _contracts/agent-workspaces-runtime
+          persist-credentials: false
       - name: Test the public boundary and package contracts
         if: steps.selection.outputs.instruction_only != 'true'
         run: node --test platform-skills/tools/*.test.mjs

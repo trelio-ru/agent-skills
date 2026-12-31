@@ -2,14 +2,14 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "gas-pravosudie",
-    "version": "4.2.1",
-    "summary": "На Mac навык снова открывает сессии ГАС «Правосудие», сохранённые до переименования приложения.",
+    "version": "4.2.2",
+    "summary": "При кратковременном обрыве связи во время ожидания навык повторно проверяет состояние той же сессии через общий механизм Fippo. Выполненные действия не повторяются.",
     "routingSummary": "Work with Russian court cases and electronic filings through GAS Pravosudie with delegated ESIA sign-in."
   },
   "connection": null,
   "runtime": {
-    "version": "1.1.1",
-    "minimumHostVersion": "3.48.0",
+    "version": "1.1.2",
+    "minimumHostVersion": "3.58.0",
     "entrypoint": {
       "path": "scripts/trelio-gas-pravosudie.mjs",
       "interpreter": "node"

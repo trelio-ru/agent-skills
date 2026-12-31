@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.5.7",
-    "summary": "После остановки рабочей сессии фоновая проверка WhatsApp повторно запрашивает готовность локального процесса, если связь с ним прервалась. Краткий обрыв во время запуска больше не срывает весь опрос.",
+    "version": "2.5.8",
+    "summary": "Ожидание готовности WhatsApp при запуске и фоновой проверке после stop теперь использует общий механизм Fippo. При обрыве связи повторяется только запрос состояния.",
     "routingSummary": "Read and watch incoming WhatsApp messages in chats and groups without clearing unread counts. Explicitly mark chats as read or manage messages, media and groups."
   },
   "connection": {
@@ -18,8 +18,8 @@
     ]
   },
   "runtime": {
-    "version": "2.5.7",
-    "minimumHostVersion": "3.35.0",
+    "version": "2.5.8",
+    "minimumHostVersion": "3.58.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",
       "interpreter": "node"

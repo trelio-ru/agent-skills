@@ -44,7 +44,7 @@ export class EsiaAuthorizer {
       requestId: this.config.authorization.requestId,
       authorizationLease: this.config.leaseId,
       ...extra,
-    });
+    }, { browserSessionModuleUrl: this.config.browserSessionModuleUrl });
   }
   async claim() {
     const result = await this.call('claim', {
@@ -426,7 +426,7 @@ export class EsiaAuthorizer {
           requestId: this.config.authorization.requestId,
           authorizationLease: this.config.leaseId,
         },
-        { timeout: 1500 },
+        { timeout: 1500, browserSessionModuleUrl: this.config.browserSessionModuleUrl },
       ).catch(() => {});
   }
 }

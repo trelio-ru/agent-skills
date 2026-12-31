@@ -1,3 +1,5 @@
+// Exercise the same session implementation as the signed host.
+process.env.TRELIO_BROWSER_SESSION_MODULE_URL = new URL('../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs', import.meta.url).href;
 import { registerInstructionGuideContract } from "../../tools/instruction-guide-contract.mjs";
 registerInstructionGuideContract(new URL("../", import.meta.url));
 import { readSkillInstructions } from "../../tools/read-skill-instructions.mjs";
@@ -239,7 +241,7 @@ test("Telegram Web assisted control reads a bounded loopback status", async () =
     request.on("end", () => {
       assert.deepEqual(JSON.parse(body), { command: "status", sessionId });
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: true, phase: "active" }));
+      response.end(JSON.stringify({ ok: true, phase: "active", sessionId }));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -247,7 +249,7 @@ test("Telegram Web assisted control reads a bounded loopback status", async () =
     const result = await requestAssistControl({
       sessionId, token, port: server.address().port,
     }, "status");
-    assert.deepEqual(result, { ok: true, phase: "active" });
+    assert.deepEqual(result, { ok: true, phase: "active", sessionId });
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -745,9 +747,9 @@ test("Telegram Web release manifest and instructions publish the global search c
     "utf8",
   );
 
-  assert.equal(release.release.version, "2.6.0");
-  assert.equal(release.runtime.version, "2.6.0");
-  assert.equal(release.runtime.minimumHostVersion, "3.31.0");
+  assert.equal(release.release.version, "2.6.1");
+  assert.equal(release.runtime.version, "2.6.1");
+  assert.equal(release.runtime.minimumHostVersion, "3.58.0");
   assert.deepEqual(release.runtime.browserSession, {
     apiVersion: 1,
     sessionClass: "messenger-profile",

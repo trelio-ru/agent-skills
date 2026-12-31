@@ -1,3 +1,5 @@
+// Exercise the same session implementation as the signed host.
+process.env.TRELIO_BROWSER_SESSION_MODULE_URL = new URL('../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs', import.meta.url).href;
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';

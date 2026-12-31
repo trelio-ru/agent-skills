@@ -6,7 +6,6 @@ import { getInstructionGuides } from './instruction-guides.mjs';
 import { validateWaitOptions, waitForSessionChange, withSessionContinuation, finishedReceiptPhase } from './session-wait.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -103,20 +102,11 @@ async function optionalJson(file, helper) {
 export function requestControl(control, packet, timeoutMs = 30000) {
   requireThat(Number.isInteger(control.port) && control.port > 0 && control.port <= 65535 &&
     /^[a-f0-9]{64}$/.test(control.token) && Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= LEASE_MS, 'local_control_invalid');
-  return new Promise((resolve, reject) => {
-    const body = JSON.stringify(packet);
-    const req = http.request({ hostname: '127.0.0.1', port: control.port, path: '/', method: 'POST', timeout: timeoutMs,
-      headers: { Authorization: `Bearer ${control.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, res => {
-      let text = ''; res.setEncoding('utf8');
-      res.on('data', chunk => { text += chunk; if (text.length > 65536) req.destroy(); });
-      res.on('end', () => {
-        try { const value = JSON.parse(text); if (res.statusCode === 200) resolve(value);
-          else reject(new RuntimeError(/^[a-z_]+$/.test(value.error) ? value.error : 'operation_failed', value)); }
-        catch (error) { reject(error instanceof RuntimeError ? error : new RuntimeError('control_result_invalid')); }
-      });
-    });
-    req.on('timeout', () => req.destroy()); req.on('error', () => reject(new RuntimeError('session_unreachable'))); req.end(body);
-  });
+  // Descriptor validation remains synchronous. The signed host sends one
+  // packet, without retrying a command whose outcome may already be final.
+  return parallelSessionRuntime().then(host => host.requestSessionControl(control, packet, {
+    timeoutMs, ErrorType: RuntimeError, maxCharacters: 65536,
+  }));
 }
 async function leaseAlive(lease) {
   if (!lease.guardPid) return Date.now() < lease.startedAt + 30000;

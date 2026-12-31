@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { UUID, requireThat, RuntimeError, serviceHttpFailure } from './core.mjs';
+import { parallelSessionRuntime, UUID, requireThat, RuntimeError, serviceHttpFailure } from './core.mjs';
 import { verifyPrivate } from './native.mjs';
 
 // This descriptor is a local control capability, not a provider credential.
@@ -48,7 +48,7 @@ export async function readAuthorization(root, identity, session, requestId, orig
   );
   return request;
 }
-export function requestLocal(control, packet, { timeout = 30000, limit = 65536 } = {}) {
+function validateControl(control) {
   requireThat(
     Number.isInteger(control.port) &&
       control.port > 0 &&
@@ -56,6 +56,27 @@ export function requestLocal(control, packet, { timeout = 30000, limit = 65536 }
       /^[a-f0-9]{64}$/.test(control.token),
     'local_control_invalid',
   );
+}
+
+// The guardian receives the trusted module URL via its private configuration,
+// not from the peer, an authorization packet or the browser environment.
+export function requestLocal(control, packet, { timeout = 30000, limit = 65536, browserSessionModuleUrl } = {}) {
+  validateControl(control);
+  const env = browserSessionModuleUrl ? { TRELIO_BROWSER_SESSION_MODULE_URL: browserSessionModuleUrl } : process.env;
+  return parallelSessionRuntime(env).then(host => host.requestSessionControl(control, packet, {
+    timeoutMs: timeout, maxBytes: limit, ErrorType: RuntimeError,
+  }));
+}
+
+// A standalone Playwright caller can run outside the host entirely. Its
+// callback only checks the live native permit, never issues worker commands.
+// Do not import a module path supplied by an untrusted peer or require the
+// caller to inherit host variables. Hosted callers use the shared transport.
+export function requestPermit(control) {
+  const packet = { command: 'authorization-permit', sessionId: control.leaseId };
+  const timeout = 3000, limit = 4096;
+  if (process.env.TRELIO_BROWSER_SESSION_MODULE_URL) return requestLocal(control, packet, { timeout, limit });
+  validateControl(control);
   return new Promise((resolve, reject) => {
     const body = JSON.stringify(packet);
     const req = http.request(
@@ -63,7 +84,7 @@ export function requestLocal(control, packet, { timeout = 30000, limit = 65536 }
         hostname: '127.0.0.1',
         port: control.port,
         path: '/',
-        method: 'POST',
+        method: 'POST', agent: false,
         timeout,
         headers: {
           Host: `127.0.0.1:${control.port}`,
@@ -75,9 +96,12 @@ export function requestLocal(control, packet, { timeout = 30000, limit = 65536 }
       (res) => {
         let result = '';
         res.setEncoding('utf8');
+        const incomplete = () => reject(new RuntimeError('control_result_incomplete'));
+        res.once('aborted', incomplete);
+        res.once('error', incomplete);
         res.on('data', (chunk) => {
           result += chunk;
-          if (Buffer.byteLength(result) > limit) req.destroy();
+          if (Buffer.byteLength(result) > limit) { incomplete(); res.destroy(); }
         });
         res.on('end', () => {
           try {
@@ -90,7 +114,6 @@ export function requestLocal(control, packet, { timeout = 30000, limit = 65536 }
         });
       },
     );
-    // No retries: a lost response to a credential input or click is ambiguous.
     req.on('timeout', () => req.destroy());
     req.on('error', () => reject(new RuntimeError('session_unreachable')));
     req.end(body);
