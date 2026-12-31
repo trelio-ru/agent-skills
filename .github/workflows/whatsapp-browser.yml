@@ -43,6 +43,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # The real CLI loads private account state through the host. Its source
+      # imports the locked crypto packages bundled into the signed runtime.
+      - name: Install exact host dependencies for native account tests
+        run: npm ci --prefix _contracts/agent-workspaces-runtime --ignore-scripts --no-audit --no-fund
       - name: Build exact shared Windows private-state worker
         if: runner.os == 'Windows'
         shell: powershell

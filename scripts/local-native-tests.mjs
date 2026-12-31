@@ -40,8 +40,8 @@ export function nativeRequirement(skill) {
     if (skill === 'email-imap-smtp') {
       env = localCiPython({root, command: execute}, env);
     } else {
-      // The dedicated WhatsApp suite uses a different contract from the
-      // general provider matrix. Never fetch HEAD or a sibling working tree.
+      // Read the pin from this dedicated job so the capacity fallback always
+      // tests its exact dependencies, even if the general matrix later moves.
       const workflow = fs.readFileSync(path.join(source, '.github/workflows', file), 'utf8');
       const contract = '_contracts/agent-workspaces-runtime';
       const pin = /repository: trelio-ru\/agent-workspaces-runtime\s+ref: ([0-9a-f]{40})\s+path: _contracts\/agent-workspaces-runtime/u.exec(workflow)?.[1];
@@ -49,10 +49,13 @@ export function nativeRequirement(skill) {
       command('git', ['init', '-q', contract]);
       command('git', ['-C', contract, 'fetch', '--quiet', '--depth=1', 'https://github.com/trelio-ru/agent-workspaces-runtime.git', pin]);
       command('git', ['-C', contract, 'checkout', '-q', '--detach', pin]);
+      // Account-state reads load additional host modules on demand. An
+      // isolated checkout needs the same locked inputs as the hosted job.
+      ci(contract);
       if (skill === 'whatsapp-web') {
         ci(dir, '--prefer-offline', '--fetch-retries=3', '--fetch-timeout=30000',
           '--fetch-retry-mintimeout=1000', '--fetch-retry-maxtimeout=5000');
-      } else ci(contract);
+      }
     }
 
     node('platform-skills/tools/build-runtime-package.mjs', '--skill-dir', dir, '--check');
