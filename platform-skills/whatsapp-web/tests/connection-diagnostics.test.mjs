@@ -7,7 +7,7 @@ import pino from 'pino';
 import { WhatsAppClient } from '../scripts/client.mjs';
 import { RuntimeError } from '../scripts/core.mjs';
 import { requestControl } from '../scripts/trelio-whatsapp.mjs';
-import { waitForSessionChange, withSessionContinuation } from '../scripts/session-wait.mjs';
+import { readSessionStatus, waitForSessionChange, withSessionContinuation } from '../scripts/session-wait.mjs';
 import { ConnectionDiagnostics, disconnectEvidence, connectionDiagnosticsFields, connectionRequiredAction } from '../scripts/connection-diagnostics.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -217,6 +217,57 @@ test('receipt, exception and HTTP boundaries reproject only bounded safe evidenc
       assert.deepEqual(connectionDiagnosticsFields(error), safe); return true;
     });
   } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('a dropped local status is retried within its original budget and only for the same worker', async () => {
+  const sessionId = '10000000-0000-4000-8000-000000000001';
+  let time = 0;
+  const clock = { now: () => time, sleep: async ms => { time += ms; } };
+  const attempts = [];
+  const lost = async remaining => {
+    attempts.push(remaining);
+    throw new RuntimeError('session_unreachable');
+  };
+  await assert.rejects(readSessionStatus(lost, sessionId, 60_000, clock), /session_unreachable/);
+  assert.deepEqual(attempts, [30_000, 30_000, 30_000, 30_000]);
+  assert.equal(time, 1500);
+  attempts.length = 0;
+  await assert.rejects(readSessionStatus(lost, sessionId, time + 400, clock), /session_unreachable/);
+  assert.deepEqual(attempts, [400, 150]);
+  assert.equal(time, 1900);
+
+  attempts.length = 0;
+  await assert.rejects(readSessionStatus(async remaining => {
+    if (!attempts.length) return lost(remaining);
+    return { phase: 'ready', sessionId: 'other' };
+  }, sessionId, 10_000, clock), /exact_session_required/);
+  for (const code of ['control_result_incomplete', 'control_rejected', 'no_active_session', 'session_not_ready']) {
+    let calls = 0;
+    await assert.rejects(readSessionStatus(async () => {
+      calls++;
+      throw new RuntimeError(code);
+    }, sessionId, 10_000, clock), { code });
+    assert.equal(calls, 1);
+  }
+});
+
+test('local status and the following read never share an idle socket', async () => {
+  const sockets = new Set();
+  const server = http.createServer((request, response) => {
+    sockets.add(request.socket);
+    request.resume();
+    response.end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const endpoint = { port: server.address().port, token: 'a'.repeat(64) };
+    await requestControl(endpoint, { command: 'status' });
+    await requestControl(endpoint, { command: 'monitor' });
+    assert.equal(sockets.size, 2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('terminal connection failures finish wait with diagnostics instead of another pending loop', async () => {

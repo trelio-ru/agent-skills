@@ -2,8 +2,8 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "whatsapp-web",
-    "version": "2.5.6",
-    "summary": "После остановки рабочей сессии подписка продолжает проверять чат с сохранённой позиции, даже если его нет в списке диалогов. Навык дочитывает накопленные события и без предварительного уведомления WhatsApp.",
+    "version": "2.5.7",
+    "summary": "После остановки рабочей сессии фоновая проверка WhatsApp повторно запрашивает готовность локального процесса, если связь с ним прервалась. Краткий обрыв во время запуска больше не срывает весь опрос.",
     "routingSummary": "Read and watch incoming WhatsApp messages in chats and groups without clearing unread counts. Explicitly mark chats as read or manage messages, media and groups."
   },
   "connection": {
@@ -18,7 +18,7 @@
     ]
   },
   "runtime": {
-    "version": "2.5.6",
+    "version": "2.5.7",
     "minimumHostVersion": "3.35.0",
     "entrypoint": {
       "path": "scripts/trelio-whatsapp.mjs",

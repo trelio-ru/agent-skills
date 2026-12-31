@@ -13,33 +13,44 @@ export function validateWaitOptions(options) {
   return Number(seconds) * 1000;
 }
 
-/**
- * Observe one already-started procedure. The injected reader is the provider's
- * ordinary authenticated status path: waiting never calls resume/start, reads
- * input fields, renews a lease or retries a mutation. A monotonic call budget is
- * separate from the original native deadline, which remains authoritative.
- */
+// Interactive wait and the cold subscription reader observe the same worker.
+// Only a lost *status* request is repeatable. Always re-enter the authenticated
+// status path so that each attempt checks the original lease and current
+// endpoint, rather than retaining a bearer or a socket across a worker exit.
+export async function readSessionStatus(readStatus, sessionId, deadline, {
+  now = () => performance.now(),
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  requestTimeoutMs = 30_000,
+} = {}) {
+  let failures = 0;
+  while (true) {
+    let state;
+    try {
+      state = await readStatus(Math.max(1, Math.ceil(Math.min(requestTimeoutMs, deadline - now()))));
+    } catch (error) {
+      // A dropped status response is safe to reread. Identity, permissions,
+      // cancellation and provider refusals are never treated as transient.
+      if (error.code !== 'session_unreachable' || ++failures > 3 || now() >= deadline) throw error;
+      await sleep(Math.min(250 * failures, Math.max(0, deadline - now())));
+      if (now() >= deadline) throw error;
+      continue;
+    }
+    requireThat(state?.sessionId === sessionId, 'exact_session_required');
+    requireThat(/^[a-z][a-z_]{0,63}$/.test(state.phase || ''), 'local_state_invalid');
+    return state;
+  }
+}
+
+// Waiting never starts a new session or renews the native lease. Retain
+// the interactive command's short per-request timeout and overall budget.
 export async function waitForSessionChange(readStatus, options, {
   now = () => performance.now(),
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
 } = {}) {
   const timeoutMs = validateWaitOptions(options), deadline = now() + timeoutMs;
   const sessionId = options['--session'], afterPhase = options['--after-phase'];
-  let failures = 0;
   while (true) {
-    let state;
-    try {
-      state = await readStatus(Math.max(1, Math.ceil(Math.min(1000, deadline - now()))));
-      failures = 0;
-    } catch (error) {
-      // A dropped status response is safe to reread. Identity, permissions,
-      // cancellation and provider refusals are never treated as transient.
-      if (error.code !== 'session_unreachable' || ++failures > 3 || now() >= deadline) throw error;
-      await sleep(Math.min(250 * failures, Math.max(0, deadline - now())));
-      continue;
-    }
-    requireThat(state?.sessionId === sessionId, 'exact_session_required');
-    requireThat(/^[a-z][a-z_]{0,63}$/.test(state.phase || ''), 'local_state_invalid');
+    const state = await readSessionStatus(readStatus, sessionId, deadline, { now, sleep, requestTimeoutMs: 1000 });
     const changed = state.phase !== afterPhase;
     const complete = COMPLETE.has(state.phase);
     const timedOut = !changed && !complete && now() >= deadline;

@@ -3,7 +3,7 @@ import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
 const skillFailure = prepareDiagnostics(import.meta.url);
 import { parallelSessionRuntime } from './core.mjs';
 import { getInstructionGuides } from './instruction-guides.mjs';
-import { validateWaitOptions, waitForSessionChange, withSessionContinuation, finishedReceiptPhase } from './session-wait.mjs';
+import { readSessionStatus, validateWaitOptions, waitForSessionChange, withSessionContinuation, finishedReceiptPhase } from './session-wait.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
@@ -53,7 +53,10 @@ export function requestControl(control, packet, timeoutMs = 30000) {
     /^[a-f0-9]{64}$/.test(control.token), 'local_control_invalid');
   return new Promise((resolve, reject) => {
     const body = JSON.stringify(packet);
-    const req = http.request({ hostname: '127.0.0.1', port: control.port, path: '/', method: 'POST', timeout: timeoutMs,
+    // The worker is short-lived. A pooled loopback socket can be retired
+    // while the CLI is checking the lease between status and the actual
+    // read. Use a fresh connection, including for the final stop request.
+    const req = http.request({ hostname: '127.0.0.1', port: control.port, path: '/', method: 'POST', timeout: timeoutMs, agent: false,
       headers: { Authorization: `Bearer ${control.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } }, res => {
       let text = ''; res.setEncoding('utf8');
       let bytes = 0;
@@ -307,9 +310,14 @@ async function runPassive(args) {
         throw new RuntimeError(current.error === 'protocol_login_required' || current.phase === 'qr_required' ||
           current.phase === 'relink_required' ? 'protocol_login_required' : 'provider_not_connected');
       }
+      await new Promise(resolve => setTimeout(resolve, Math.min(500, Math.max(0, deadline - performance.now()))));
+      // After the last interactive stop the first poll starts its own
+      // worker. A dropped local status exchange used to enter finally and
+      // tear it down before monitor ran. Retry only this observation, on
+      // the same session and inside the original synchronisation deadline.
       requireThat(performance.now() < deadline, waitCode);
-      await new Promise(resolve => setTimeout(resolve, 500));
-      current = await runPhysical(['status', '--session', id]);
+      current = await readSessionStatus(remaining =>
+        runPhysical(['status', '--session', id], remaining), id, deadline);
     }
   } finally {
     if (!start.reused && current.phase !== 'closed') await runPhysical(['stop', '--session', id]);

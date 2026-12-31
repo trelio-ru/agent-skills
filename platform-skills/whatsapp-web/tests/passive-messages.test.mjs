@@ -700,7 +700,7 @@ test('native CLI uses one linked protocol device for cold polls, exact reads and
     TRELIO_BROWSER_SESSION_MODULE_URL: new URL('../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs', import.meta.url).href };
   const identity = identityFromEnv(env), directory = storageDirectory(root, identity);
   const cli = fileURLToPath(new URL('../scripts/trelio-whatsapp.mjs', import.meta.url));
-  const invoke = async (args, owner) => JSON.parse((await promisify(execFile)(process.execPath, [cli,...args], {
+  const invoke = async (args, owner, nodeOptions = []) => JSON.parse((await promisify(execFile)(process.execPath, [...nodeOptions,cli,...args], {
     env: owner ? { ...env, TRELIO_SKILL_RUNTIME_SESSION_ID: owner } : env, timeout: 180000, windowsHide: true,
   })).stdout);
   const poll = ['monitor','--chat',chat,'--limit','100'];
@@ -760,7 +760,25 @@ test('native CLI uses one linked protocol device for cold polls, exact reads and
     assert.equal((await invoke(['stop','--session',active.sessionId], owner)).phase, 'closed');
     active = null;
     await fs.writeFile(events, '[]');
-    const empty = await invoke(continuation);
+    // A cold CLI must observe the new worker before dispatching monitor.
+    // Break the first loopback request in that CLI only. No control key,
+    // request body or response leaves the process. The very same native
+    // worker must complete this poll, with no second device connection.
+    const interrupt = path.join(root, 'interrupt.cjs');
+    const interrupted = path.join(root, 'interrupted');
+    await fs.writeFile(interrupt, `
+      const channel = require('node:diagnostics_channel').channel('http.client.request.start');
+      function disconnect({ request }) {
+        if (request.host !== '127.0.0.1') return;
+        channel.unsubscribe(disconnect);
+        require('node:fs').writeFileSync(${JSON.stringify(interrupted)}, 'once');
+        request.destroy();
+      }
+      channel.subscribe(disconnect);
+    `);
+    const empty = await invoke(continuation, undefined, ['--require', interrupt]);
+    assert.equal(await fs.readFile(interrupted, 'utf8'), 'once');
+    assert.equal(await fs.readFile(path.join(root,'connections'),'utf8'), '++++');
     assert.equal(empty.nextCursor, continuation.at(-1));
     assert.deepEqual(empty.events, []);
     await fs.writeFile(events, JSON.stringify([incoming('post-stop', 'new after stop', 101, continuation[2])]));
