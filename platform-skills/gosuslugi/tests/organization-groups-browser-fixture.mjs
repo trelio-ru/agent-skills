@@ -164,12 +164,22 @@ export async function organizationGroupsSmoke(portal, delivered) {
       <my-modal-join-emps>
         <ngx-select id="joinEmps" class="loading">
           <input type="text" class="ngx-select__search" placeholder="Введите ФИО участника">
-          <div class="no-results">Результатов не найдено</div>
         </ngx-select>
         <button type="button" disabled>Добавить</button>
       </my-modal-join-emps>`);
+    // ngx-select mounts the menu on focus. With an empty source collection
+    // the component still builds the no-match row, but keeps the menu out of
+    // layout. Its text therefore exists in textContent and not in innerText.
     const picker = document.querySelector('#joinEmps');
-    picker.querySelector('input').oninput = () => picker.querySelector('.no-results').hidden = false;
+    document.querySelector('#orgsFilter').insertAdjacentHTML('beforeend', `
+      <ul class="ngx-select__choices"><li class="ngx-select__item_no-found">Нет ведомств</li></ul>`);
+    const input = picker.querySelector('input');
+    input.onfocus = () => picker.insertAdjacentHTML('beforeend', `
+      <ul class="ngx-select__choices dropdown-menu" role="menu" style="display:none">
+        <li class="ngx-select__item ngx-select__item_no-found dropdown-header">Результатов не найдено</li>
+      </ul>`);
+    input.onblur = () => picker.querySelector('ul').remove();
+    input.focus();
   });
   const loading = await snapshot();
   assert.deepEqual(loading.groupView, { members: { group: 'Первая группа', state: 'loading' }, picker: 'loading' });
@@ -184,7 +194,7 @@ export async function organizationGroupsSmoke(portal, delivered) {
   assert.deepEqual(empty.groupView, { members: { group: 'Первая группа', state: 'empty' }, picker: 'loading' });
   await portal.page.evaluate(() => {
     document.querySelector('.no-emps').className = 'emps-wrapper';
-    document.querySelector('.no-results').hidden = true;
+    document.querySelector('#joinEmps input').blur();
     document.querySelector('#joinEmps').classList.remove('loading');
   });
   const shown = await portal.snapshot(value => value.replaceAll('Первая группа', 'Группа'));
@@ -194,11 +204,28 @@ export async function organizationGroupsSmoke(portal, delivered) {
   const search = shown.controls.find(c => c.filter === 'joinEmps' && c.tag === 'input');
   assert.ok(search);
   await portal.action({ action: 'fill', ref: search.ref, text: 'Тестов' });
+  const menu = page.locator('#joinEmps .ngx-select__choices');
+  assert.equal(await menu.isVisible(), false);
+  assert.equal(await menu.locator('li').textContent(), 'Результатов не найдено');
   const filtered = await snapshot();
   assert.deepEqual(filtered.groupView, { members: { group: 'Первая группа', state: 'shown' },
     picker: 'shown', candidates: 'empty' });
   assert.doesNotMatch(JSON.stringify(filtered), /Тестов|Результатов не найдено/);
   assert.equal(await page.getByRole('button', { name: 'Добавить' }).isDisabled(), true);
+  // A local filter can change the row without any new GET. A different
+  // caption must still work, and an ordinary option with the old caption
+  // must immediately clear the empty state.
+  await menu.evaluate(list => {
+    list.style.display = 'block';
+    list.querySelector('li').textContent = 'No matches';
+  });
+  assert.equal((await snapshot()).groupView.candidates, 'empty');
+  await menu.evaluate(list => {
+    list.innerHTML = '<li><a class="ngx-select__item">Результатов не найдено</a></li>';
+  });
+  assert.equal((await snapshot()).groupView.candidates, undefined);
+  await page.locator('#joinEmps input').blur();
+  assert.equal((await snapshot()).groupView.candidates, undefined);
   await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<h2>Истек срок действия сессии</h2>'));
   assert.equal((await snapshot()).groupView.sessionExpired, true);
   await page.locator('h2').evaluate(node => node.hidden = true);

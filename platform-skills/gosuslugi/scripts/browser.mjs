@@ -128,13 +128,17 @@ function renderedGroupLists() {
     if (name) view.members = { group: name.innerText.trim().replace(/\s+/g, ' '),
       state: list.matches('.loader') ? 'loading' : list.matches('.no-emps') ? 'empty' : 'shown' };
   }
-  const picker = document.querySelector('my-modal-join-emps #joinEmps');
+  const picker = document.querySelector('my-modal-join-emps ngx-select#joinEmps');
   if (shown(picker)) {
     view.picker = picker.matches('.loading') ? 'loading' : 'shown';
-    // ngx-select can filter an already delivered list locally. A 200 or
-    // lack of options while still loading cannot establish an empty result.
-    // Keep the picker state independent of membership in the row beneath it.
-    if (view.picker === 'shown' && /^\s*Результатов не найдено\s*$/imu.test(picker.innerText)) view.candidates = 'empty';
+    // ngx-select mounts the menu on focus and adds this row only when
+    // filtering yields no matches. With an empty source it can hide the
+    // entire menu, so neither its layout nor its caption is a reliable signal.
+    // The same row may exist while ESIA is still fetching employees. Once
+    // loading ends, local filtering can change the result without another GET.
+    if (view.picker === 'shown' && picker.querySelector('.ngx-select__choices .ngx-select__item_no-found')) {
+      view.candidates = 'empty';
+    }
   }
   // ESIA may overlay the expired-session dialog on the still rendered
   // profile. Its message can follow a long list beyond the snapshot cutoff.
