@@ -239,7 +239,25 @@ export async function runSkillRuntime(runtimeArguments = process.argv.slice(2), 
   } catch (error) {
     // Preserve the reviewed native refusal exactly, without putting its body
     // in an exception or a durable service record. Host refusals are static.
-    if (lastNative?.code) { process.stdout.write(lastNative.stdout); process.stderr.write(lastNative.stderr); return lastNative.code; }
+    if (lastNative?.code) {
+      // На старте Apple может оставить только приветствие. Сохраняем
+      // нативную подсказку и штатный код выхода, а для хоста добавляем
+      // общую диагностику авторизации. Команд на телефоне ещё не было.
+      // Ошибки после ввода идут как есть, включая неизвестный исход.
+      let refusal;
+      if (operation === 'start' && lastNative.code === 3) {
+        try { refusal = JSON.parse(lastNative.stderr); } catch { /* Не классифицируем текст ошибки. */ }
+      }
+      if (refusal?.screen_state === 'welcome_only') {
+        process.stderr.write(JSON.stringify(skillFailure({
+          ...refusal, reason: 'authentication_required', outcome: 'not_dispatched',
+        })) + '\n');
+      } else {
+        process.stdout.write(lastNative.stdout);
+        process.stderr.write(lastNative.stderr);
+      }
+      return lastNative.code;
+    }
     if (error?.code === 'BROWSER_SESSION_OBSERVATION_STALE') throw new IphoneMirroringRuntimeError(error.code, 'Другой чат изменил экран iPhone. Получите свежий screenshot перед вводом.');
     if (error?.code === 'BROWSER_SESSION_UNREGISTERED_SERVICE') throw new IphoneMirroringRuntimeError(error.code,
       'Открыта сессия прежнего runtime или без привязки к чату. Завершите её в исходном чате, затем запустите новую сессию.');

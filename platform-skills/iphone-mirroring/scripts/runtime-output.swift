@@ -30,6 +30,22 @@ struct RuntimeOutputOptions {
     }
 }
 
+// При вводе подсказка может прийти вместе с результатом действия. Оставляем
+// оба факта и показываем инструкцию один раз, в том числе в compact без OCR.
+func withMirrorSetupAdvice(_ source: [String: Any]) -> [String: Any] {
+    let frames = [source] + ["observation", "status", "observation_error"].compactMap {
+        source[$0] as? [String: Any]
+    }
+    for frame in frames {
+        if let state = frame["screen_state"] as? String, let setup = MirrorSetup(rawValue: state) {
+            var result = source
+            result["user_message"] = setup.message
+            return result
+        }
+    }
+    return source
+}
+
 // Сокращается только служебная часть успешного ответа. Ошибки целиком проходят
 // наружу: неизвестный новый diagnostic field нельзя потерять вместе с фактом
 // частичного ввода или неудачного возврата фокуса. Отсутствующее доказательство
@@ -43,7 +59,7 @@ func compactRuntimeOutput(_ source: [String: Any], includeOCR: Bool = false) -> 
         "output", "captured_at", "screen_state", "screen_state_error",
         "app_running", "ax_trusted", "frontmost", "connection_candidate",
         "connection_outcome", "connection_wait_seconds", "connection_controls_ready", "connection_error",
-        "next_check_seconds",
+        "next_check_seconds", "user_message",
         "sessionID", "active", "process_alive", "reused", "already_stopped", "exitReason",
         "idleTimeout", "hardTimeout", "idle_remaining", "hard_remaining", "inputProtocolVersion",
         "mirrorWasRunning", "mirrorLaunchedBySupervisor",
@@ -84,11 +100,13 @@ func addingRuntimeObservation(
     do {
         result["observation"] = try capture()
     } catch {
-        result["observation_error"] = [
+        var failure: [String: Any] = [
             "error_code": "observation_failed",
             "error": error.localizedDescription,
             "verification_required": true,
         ]
+        if let setup = error as? MirrorSetup { failure["screen_state"] = setup.rawValue }
+        result["observation_error"] = failure
     }
     return result
 }

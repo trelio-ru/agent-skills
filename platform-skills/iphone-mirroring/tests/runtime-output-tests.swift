@@ -99,6 +99,31 @@ enum RuntimeOutputTests {
         assert(failedCapture["observation"] == nil)
         assert((failedCapture["observation_error"] as? [String: Any])?["verification_required"] as? Bool == true)
 
+        // Подсказка доходит до чата даже без снимка. Не заменяем ею исход
+        // уже отправленного действия и не придумываем ID или успешный кадр.
+        let lostWindow = addingRuntimeObservation(to: partial) { throw MirrorSetup.welcome }
+        for response: [String: Any] in [
+            ["screen_state": "welcome_only", "app_running": true],
+            ["screen_state": "pairing_required", "connection_outcome": "blocked", "sessionID": "lease"],
+            ["status": ["screen_state": "welcome_only"]],
+            ["observation": ["screen_state": "pairing_required"]],
+            lostWindow,
+        ] {
+            let advised = withMirrorSetupAdvice(response)
+            for output in [advised, compactRuntimeOutput(advised)] {
+                let message = output["user_message"] as! String
+                assert(message.contains("Видеоповтор iPhone") && message.contains("на Mac"))
+                assert(message.contains("на самом телефоне") && message.contains("заблокируйте"))
+                assert(output["sessionID"] as? String == response["sessionID"] as? String)
+                assert(output["events_posted"] as? Bool == response["events_posted"] as? Bool)
+                assert(output["verification_required"] as? Bool == response["verification_required"] as? Bool)
+                assert(output["output"] == nil)
+            }
+        }
+        for state in ["working_window_not_found", "app_not_running", "iphone_in_use", "physical_unlock_required"] {
+            assert(withMirrorSetupAdvice(["screen_state": state])["user_message"] == nil)
+        }
+
         var unusedDirectory: URL?
         let noFrame = try withPrivateRuntimeObservation(allowMissingOutput: true) { output in
             unusedDirectory = output.deletingLastPathComponent()

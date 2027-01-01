@@ -78,6 +78,7 @@ if [[ ! -x "${binary_path}" || ! -x "${supervisor_path}" || ! -x "${guardian_pat
     -import-objc-header "${bridge_header}" \
     "${supervisor_source}" \
     "${input_safety_source}" \
+    "${connection_readiness_source}" \
     "${temporary_bridge_object}" \
     -o "${temporary_supervisor}"
 

@@ -168,8 +168,18 @@ private func activateBundle(_ identifier: String) throws {
 }
 
 private func isWelcomeWindow(_ record: WindowRecord) -> Bool {
-    let title = normalized(record.title)
-    return title.contains("добро пожаловать") || title.contains("welcome")
+    record.layer == 0 && MirrorSetup.isWelcomeTitle(record.title)
+}
+
+// Проверяем приветствие при отсутствии рабочего окна. Список AX дополняет
+// WindowServer, если заголовок скрыт или ещё недоступен в одном из API.
+private func mirrorWindowSetup(for app: NSRunningApplication, records: [WindowRecord]? = nil) -> MirrorSetup? {
+    let titles = (records ?? windows(for: app.processIdentifier)).filter { $0.layer == 0 }.map(\.title)
+    let axTitles = axWindows(for: app.processIdentifier).compactMap { window -> String? in
+        guard axString(window, kAXRoleAttribute) == kAXWindowRole else { return nil }
+        return axString(window, kAXTitleAttribute)
+    }
+    return MirrorSetup.windowState(titles: titles + axTitles)
 }
 
 private func isWorkingWindow(_ record: WindowRecord, app: NSRunningApplication) -> Bool {
@@ -181,8 +191,8 @@ private func isWorkingWindow(_ record: WindowRecord, app: NSRunningApplication) 
     return accepted.contains(title)
 }
 
-private func workingWindow(for app: NSRunningApplication) -> WindowRecord? {
-    windows(for: app.processIdentifier)
+private func workingWindow(for app: NSRunningApplication, records: [WindowRecord]? = nil) -> WindowRecord? {
+    (records ?? windows(for: app.processIdentifier))
         .filter { isWorkingWindow($0, app: app) }
         .sorted {
             if $0.isOnscreen != $1.isOnscreen { return $0.isOnscreen }
@@ -202,6 +212,7 @@ private func waitForWorkingWindow(for app: NSRunningApplication, timeout: TimeIn
         }
         Thread.sleep(forTimeInterval: 0.2)
     }
+    if let setup = mirrorWindowSetup(for: app) { throw setup }
     throw MirrorError.timeout("Не найдено точное рабочее окно «\(russianWindowTitle)» за \(Int(timeout)) с.")
 }
 
@@ -253,7 +264,8 @@ private func screenshotPayload(arguments: [String], outputURL: URL) throws -> [S
     return runtimeScreenshotPayload(
         command: arguments.first ?? "screenshot", output: outputURL.path,
         capturedAt: Int(Date().timeIntervalSince1970 * 1_000),
-        screenState: classifyScreen(lines), window: record.json, recognizedText: lines
+        screenState: classifyScreen(lines, controlsReady: connectionControlsReady(app)),
+        window: record.json, recognizedText: lines
     )
 }
 
@@ -291,7 +303,7 @@ private func connectionSample(arguments: [String], outputURL: URL) throws -> Mir
     // Отсутствие AXEnabled отличается от disabled: неподдерживаемый API не
     // даёт разрешения считать отсутствие текста успешным подключением.
     let ready: Bool? = before == nil || after == nil ? nil : before == true && after == true
-    let rawState = classifyScreen(lines)
+    let rawState = classifyScreen(lines, controlsReady: ready)
     let sample = MirrorConnectionSample(
         screenState: rawState, controlsReady: ready,
         windowIdentity: "\(record.pid):\(record.id)", observation: [:]
@@ -395,9 +407,19 @@ private func emitConnectionResult(
         result["connection_candidate"] = false
         result.removeValue(forKey: "observation")
         result.removeValue(forKey: "next_check_seconds")
-        result["connection_outcome"] = "observation_failed"
         result["verification_required"] = true
-        result["connection_error"] = ["error_code": "connection_observation_failed", "error": error.localizedDescription]
+        // Окно могло смениться прямо во время снимка. Пока жива именно
+        // наша сессия, отличаем переход к настройке Apple от ошибки захвата.
+        // Не возвращаем PNG предыдущего кадра и не теряем sessionID для stop.
+        if let state = activeSessionState(), sessionID(in: state) == option("--session", in: scopedArguments),
+           let app = runningApp(), number(state["mirrorPID"])?.int32Value == app.processIdentifier,
+           let setup = mirrorWindowSetup(for: app) {
+            result["connection_outcome"] = "blocked"
+            result["screen_state"] = setup.rawValue
+        } else {
+            result["connection_outcome"] = "observation_failed"
+            result["connection_error"] = ["error_code": "connection_observation_failed", "error": error.localizedDescription]
+        }
     }
     emitJSON(result)
 }
@@ -437,13 +459,14 @@ private func status(includeOCR: Bool) -> [String: Any] {
 
     let records = windows(for: app.processIdentifier)
     let welcome = records.filter(isWelcomeWindow)
-    guard let working = workingWindow(for: app) else {
+    guard let working = workingWindow(for: app, records: records) else {
+        let setup = mirrorWindowSetup(for: app, records: records)
         return [
             "bundle_id": bundleIdentifier,
             "app_running": true,
             "pid": Int(app.processIdentifier),
             "frontmost": freshFrontmostPID() == app.processIdentifier,
-            "screen_state": welcome.isEmpty ? "working_window_not_found" : "welcome_only",
+            "screen_state": setup?.rawValue ?? "working_window_not_found",
             "ax_trusted": AXIsProcessTrusted(),
             "welcome_windows": welcome.map(\.json),
         ]
@@ -464,7 +487,11 @@ private func status(includeOCR: Bool) -> [String: Any] {
     result["ax_text"] = accessibilityLines
 
     guard includeOCR else {
-        result["screen_state"] = "not_checked"
+        if let setup = MirrorSetup.prompt(accessibilityLines), connectionControlsReady(app) != true {
+            result["screen_state"] = setup.rawValue
+        } else {
+            result["screen_state"] = "not_checked"
+        }
         return result
     }
 
@@ -476,11 +503,11 @@ private func status(includeOCR: Bool) -> [String: Any] {
         try capture(working, to: temporaryURL)
         let lines = try recognizeText(in: temporaryURL)
         result["recognized_text"] = lines
-        result["screen_state"] = classifyScreen(accessibilityLines + lines)
+        result["screen_state"] = classifyScreen(accessibilityLines + lines, controlsReady: connectionControlsReady(app))
     } catch {
         result["screen_state"] = accessibilityLines.isEmpty
             ? "unknown"
-            : classifyScreen(accessibilityLines)
+            : classifyScreen(accessibilityLines, controlsReady: connectionControlsReady(app))
         result["screen_state_error"] = error.localizedDescription
     }
     return result
@@ -1139,6 +1166,16 @@ private func startHiddenSession(arguments: [String]) throws -> [String: Any] {
     ), state["status"] as? String == "active" else {
         if process.isRunning { process.terminate() }
         let state = readJSONObject(at: sessionStateURL)
+        // После cleanup окна может уже не быть. Доверяем только завершению
+        // запущенного нами supervisor, не тексту ошибок из журнала.
+        if let state, sessionID(in: state) != newSessionID {
+            // Не пересылаем причину чужого завершения даже как текст ошибки.
+            throw MirrorError.unavailable("Не получен итог запуска текущей сессии Видеоповтора.")
+        }
+        if let state, state["status"] as? String == "ended",
+           let reason = state["exitReason"] as? String, let setup = MirrorSetup(rawValue: reason) {
+            throw setup
+        }
         let reason = state?["exitReason"] as? String ?? staleSessionLogTail()
         throw MirrorError.unavailable(
             reason.isEmpty
@@ -1293,8 +1330,9 @@ private func stopHiddenSession(arguments: [String]) throws -> [String: Any] {
 }
 
 private func emitJSON(_ object: [String: Any], to handle: FileHandle = .standardOutput) {
+    let result = withMirrorSetupAdvice(object)
     let payload = runtimeOutputOptions.compact
-        ? compactRuntimeOutput(object, includeOCR: runtimeOutputOptions.includeOCR) : object
+        ? compactRuntimeOutput(result, includeOCR: runtimeOutputOptions.includeOCR) : result
     var options: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
     if !runtimeOutputOptions.compact { options.insert(.prettyPrinted) }
     guard JSONSerialization.isValidJSONObject(payload),
@@ -1552,6 +1590,13 @@ private enum MirrorControl {
     static func main() {
         do {
             try run()
+        } catch let setup as MirrorSetup {
+            // До создания сессии сохраняем прежний отказ unavailable (3).
+            // Не выдаём фиктивный sessionID и не запускаем повторный захват.
+            emitError(["error": setup.message, "error_type": "unavailable", "exit_code": 3,
+                       "screen_state": setup.rawValue, "connection_outcome": "blocked",
+                       "connection_candidate": false])
+            exit(3)
         } catch let error as InputSafetyError {
             var payload = error.details
             payload["error"] = error.message

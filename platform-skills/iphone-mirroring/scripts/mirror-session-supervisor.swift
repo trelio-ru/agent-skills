@@ -116,15 +116,6 @@ private enum SupervisorError: LocalizedError {
     }
 }
 
-private func normalized(_ value: String) -> String {
-    value
-        .replacingOccurrences(of: "\u{00A0}", with: " ")
-        .replacingOccurrences(of: "\u{202F}", with: " ")
-        .lowercased()
-        .split(whereSeparator: { $0.isWhitespace })
-        .joined(separator: " ")
-}
-
 private func number(_ value: Any?) -> NSNumber? { value as? NSNumber }
 
 private func rect(_ value: Any?) -> CGRect? {
@@ -206,6 +197,22 @@ private func axWindows(pid: pid_t) -> [AXUIElement] {
         windows.append(candidate)
     }
     return windows
+}
+
+// У фонового приложения AX и WindowServer могут опубликовать заголовки
+// в разное время. Не принимаем панель другого процесса или служебный слой
+// за окно настройки и не переключаем фокус для диагностики.
+private func mirrorWindowSetup(pid: pid_t) -> MirrorSetup? {
+    let titles = rawWindowDictionaries(.optionAll).compactMap { record -> String? in
+        guard number(record[kCGWindowOwnerPID as String])?.int32Value == pid,
+              number(record[kCGWindowLayer as String])?.intValue == 0 else { return nil }
+        return record[kCGWindowName as String] as? String
+    }
+    let axTitles = axWindows(pid: pid).compactMap { window -> String? in
+        guard axString(window, kAXRoleAttribute) == kAXWindowRole else { return nil }
+        return axString(window, kAXTitleAttribute)
+    }
+    return MirrorSetup.windowState(titles: titles + axTitles)
 }
 
 private func workingAXWindow(pid: pid_t) -> AXUIElement? {
@@ -453,7 +460,17 @@ private final class SessionSupervisor: @unchecked Sendable {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.10))
             }
         } catch {
-            requestStop("error: \(error.localizedDescription)")
+            // При холодном запуске CLI ещё не получил сессию, а cleanup
+            // сейчас закроет запущенное нами приложение. Сохраняем причину
+            // до закрытия, только для ошибки подготовки окна того же PID.
+            // Ни заголовки, ни произвольный текст исключения не нужны CLI
+            // для распознавания этого состояния.
+            if state.status == "starting", let mirrorPID,
+               let setup = mirrorWindowSetup(pid: mirrorPID) {
+                requestStop(setup.rawValue)
+            } else {
+                requestStop("error: \(error.localizedDescription)")
+            }
             throw error
         }
     }

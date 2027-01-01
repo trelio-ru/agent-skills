@@ -3,7 +3,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
-  readFile, realpath,
+  readFile, readdir, realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -69,9 +69,9 @@ test("release packages the cross-platform gate and every native source", async (
   const packagePaths = release.runtime.files.map((file) => file.path).sort();
 
   assert.equal(release.release.skillId, "iphone-mirroring");
-  assert.equal(release.release.version, "2.4.0");
+  assert.equal(release.release.version, "2.4.1");
   assert.equal(release.connection, null);
-  assert.equal(release.runtime.version, "2.4.0");
+  assert.equal(release.runtime.version, "2.4.1");
   assert.equal(release.runtime.entrypoint.interpreter, "node");
   assert.equal(release.runtime.entrypoint.path, "trelio-iphone-mirroring.mjs");
   assert.deepEqual(release.runtime.capabilities, ["local-session"]);
@@ -166,6 +166,18 @@ test("a busy phone keeps the turn active but unlocking after restart needs the o
   assert.match(unlockBranch, /выполни один `retry --session ID`/u);
   assert.match(unlockBranch, /проверь итоговый кадр и `connection_outcome`/u);
   for (const branch of [inUseBranch, unlockBranch]) assert.doesNotMatch(branch, /запусти `wait-connected`/u);
+});
+
+test("setup calls for immediate guidance, no busy wait and a fresh check after pairing", async () => {
+  const instructions = await readFile(path.join(skillDirectory, "SKILL.md"), "utf8");
+  const setup = instructions.split("## Настройка Видеоповтора")[1].split("## Подключение")[0];
+  assert.match(setup, /welcome_only.*pairing_required/u);
+  assert.match(setup, /сразу передай пользователю\s+`user_message`/u);
+  assert.match(setup, /по расписанию/u);
+  assert.match(setup, /на Mac[\s\S]+на телефоне[\s\S]+заблокировать/u);
+  assert.match(setup, /Не нажимай `retry`, не жди 30 минут/u);
+  assert.match(setup, /Без `sessionID` не вызывай stop/u);
+  assert.match(setup, /свежему кадру[\s\S]+результат прерванного действия/u);
 });
 
 test("native retry recognizes Apple's terminal Connect action", async () => {
@@ -306,10 +318,12 @@ test("macOS helper sources compile and expose their bounded command surface", {
   // signed release reaches production.
   const built = buildRuntimePackage(skillDirectory);
   const runtimePackage = JSON.parse(built.packageBytes.toString("utf8"));
-  const materializedRoot = await mkdtemp(path.join(
+  // На macOS /var — символьная ссылка. Для каталога состояния даём
+  // хосту реальный путь, как при штатной материализации пакета.
+  const materializedRoot = await realpath(await mkdtemp(path.join(
     tmpdir(),
     "trelio-iphone-mirroring-test-",
-  ));
+  )));
 
   try {
     for (const file of runtimePackage.files) {
@@ -360,6 +374,61 @@ test("macOS helper sources compile and expose their bounded command surface", {
     assert.equal(JSON.parse(sessionReads[1].stdout).active, false);
     assert.equal(sessionReads[1].stdout.trim().split("\n").length, 1);
     assert.ok(sessionReads[1].stdout.length < sessionReads[0].stdout.length);
+
+    // Отказ происходит раньше первого кадра. Исполняем упакованный Node,
+    // штатную очередь хоста и собранный Swift CLI. Подменяем только процесс
+    // виртуального дисплея, чтобы не открывать приложение и не трогать пару.
+    const cache = path.join(nativeTemp, "codex-iphone-mirroring");
+    const cli = path.join(cache, (await readdir(cache)).find(name => /^mirrorctl-[a-f0-9]{64}$/u.test(name)));
+    const fakeSupervisor = path.join(nativeTemp, "synthetic-supervisor");
+    const runStart = (reason, id, flags) => {
+      const code = `
+        import { spawn } from 'node:child_process';
+        import { runSkillRuntime } from ${JSON.stringify(pathToFileURL(entrypoint).href)};
+        process.exitCode = await runSkillRuntime(['session', 'start', ...${JSON.stringify(flags)}], {
+          spawnProcess: (_, [, ...args], options) => spawn(${JSON.stringify(cli)}, args, options),
+        });
+      `;
+      return spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+        cwd: materializedRoot, encoding: "utf8", timeout: 10_000,
+        env: {
+          ...isolatedEnvironment, TRELIO_CONFIG_HOME: nativeTemp,
+          TRELIO_EXECUTION_SESSION_MODULE_URL: new URL('../../../_contracts/agent-workspaces-runtime/host-runtime/scripts/trelio-browser-session.mjs', import.meta.url).href,
+          TRELIO_SKILL_RUNTIME_SESSION_ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          IPHONE_MIRRORING_SUPERVISOR_PATH: fakeSupervisor,
+          IPHONE_MIRRORING_SESSION_DIR: path.join(nativeTemp, "synthetic-session"),
+          TEST_EXIT_REASON: reason, TEST_OTHER_ID: id,
+        },
+      });
+    };
+    await writeFile(fakeSupervisor, `#!/bin/zsh
+printf '{"sessionID":"%s","status":"ended","exitReason":"%s"}' "\${TEST_OTHER_ID:-$4}" "$TEST_EXIT_REASON" > "$2/state.json"
+`, { mode: 0o700 });
+    for (const flags of [[], ["--compact", "--observe"]]) {
+      const start = runStart("welcome_only", "", flags);
+      assert.equal(start.status, 3, start.stderr);
+      assert.equal(start.stdout, "");
+      const failure = JSON.parse(start.stderr);
+      assert.equal(failure.screen_state, "welcome_only");
+      assert.equal(failure.user_message, failure.error);
+      assert.equal(failure.connection_outcome, "blocked");
+      assert.equal(failure.connection_candidate, false);
+      assert.equal(failure.diagnostic.code, "SKILL_AUTHENTICATION_REQUIRED");
+      assert.equal(failure.diagnostic.outcome, "not_dispatched");
+      assert.equal(failure.diagnostic.recovery.retry, "forbidden");
+      assert.equal(failure.sessionID, undefined);
+      assert.equal(failure.observation, undefined);
+    }
+    // Подстрока в произвольной ошибке и чужая завершённая сессия не
+    // подтверждают, что именно сейчас Apple запросила настройку.
+    for (const [reason, id] of [["error: welcome_only", ""], ["welcome_only", "other"]]) {
+      const start = runStart(reason, id, ["--compact"]);
+      assert.equal(start.status, 3, start.stderr);
+      const failure = JSON.parse(start.stderr);
+      assert.equal(failure.screen_state, undefined);
+      assert.equal(failure.user_message, undefined);
+      if (id) assert.doesNotMatch(failure.error, /welcome_only/u);
+    }
 
     // A private, empty lease directory keeps these executable checks entirely
     // separate from any live session on the developer's Mac. Every command
@@ -465,6 +534,7 @@ test("compact output and one-shot observation preserve input evidence and privat
     const compile = spawnSync("/usr/bin/xcrun", [
       "swiftc", "-parse-as-library", "-warnings-as-errors",
       path.join(skillDirectory, "scripts", "runtime-output.swift"),
+      path.join(skillDirectory, "scripts", "connection-readiness.swift"),
       path.join(testDirectory, "runtime-output-tests.swift"),
       "-o", binary,
     ], { encoding: "utf8", timeout: 50_000 });

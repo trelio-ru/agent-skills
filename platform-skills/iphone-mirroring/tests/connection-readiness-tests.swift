@@ -34,6 +34,29 @@ enum ConnectionReadinessTests {
         assert(classifyScreen(["iPhone in Use", "Passcode Required"]) == "physical_unlock_required")
         assert(classifyScreen(["Unlock iPhone"]) == "physical_unlock_required")
 
+        // Первый отказ ещё виден в рабочем окне. Такое же сообщение внутри
+        // уже открытого приложения iPhone не должно останавливать работу.
+        for lines in [
+            ["iPhone не\u{00A0}включен", "Включить iPhone"],
+            ["iPhone Not Enabled"], ["Enable iPhone"], ["Включить iPhone"],
+        ] {
+            assert(classifyScreen(lines, controlsReady: false) == "pairing_required")
+            assert(classifyScreen(lines, controlsReady: true) == "connected_or_unknown")
+        }
+        assert(classifyScreen(["Turn on Mac Bluetooth to connect."]) == "connected_or_unknown")
+        assert(classifyScreen(["Включить микрофон iPhone"]) == "connected_or_unknown")
+        assert(classifyScreen(["Unable to Connect to iPhone"]) == "error")
+        // При повторном старте supervisor видит заголовок до закрытия
+        // приложения. Одновременно открытое рабочее окно важнее приветствия.
+        for title in ["Добро пожаловать в\u{00a0}Видеоповтор iPhone!", "Welcome to iPhone Mirroring"] {
+            assert(MirrorSetup.windowState(titles: [title]) == .welcome)
+            assert(MirrorSetup.windowState(titles: [title, "Видеоповтор iPhone"]) == nil)
+            assert(MirrorSetup.windowState(titles: ["iPhone Mirroring", title]) == nil)
+            assert(classifyScreen([title], controlsReady: false) == "welcome_only")
+        }
+        assert(MirrorSetup.windowState(titles: []) == nil)
+        assert(MirrorSetup.windowState(titles: ["", "Settings"]) == nil)
+
         func blocked(_ state: String, ready: Bool = false) -> MirrorConnectionWaitResult {
             MirrorConnectionWaitResult(outcome: "blocked", elapsed: 3, sample: frame(state, ready: ready))
         }
@@ -62,7 +85,7 @@ enum ConnectionReadinessTests {
 
         // Повтор разрешён только для подтверждённой занятости. Даже если
         // на втором кадре та же кнопка, дважды за одну проверку её не нажать.
-        for final in [connected, busy, blocked("physical_unlock_required")] {
+        for final in [connected, busy, blocked("physical_unlock_required"), blocked("pairing_required")] {
             var reads = 0, presses = 0
             let result = try checkMirrorAvailability(observe: {
                 reads += 1
@@ -72,6 +95,7 @@ enum ConnectionReadinessTests {
             assert(result.sample?.screenState == final.sample?.screenState)
         }
         for current in [connected, blocked("physical_unlock_required"), blocked("interrupted"),
+                        blocked("welcome_only"), blocked("pairing_required"),
                         blocked("iphone_in_use", ready: true),
                         MirrorConnectionWaitResult(outcome: "timed_out", elapsed: 30, sample: busy.sample)] {
             let result = try checkMirrorAvailability(observe: { current }, reconnect: { _ in
@@ -79,6 +103,7 @@ enum ConnectionReadinessTests {
                 return true
             })
             assert(result.outcome == current.outcome)
+            assert(delay(result, after: 60_000) == nil || current.sample?.screenState == "iphone_in_use")
         }
         var passiveReads = 0
         let passive = try checkMirrorAvailability(observe: { passiveReads += 1; return busy },
@@ -149,7 +174,7 @@ enum ConnectionReadinessTests {
             assert(unavailable.json["connection_candidate"] as? Bool == false)
         }
 
-        for state in ["iphone_in_use", "physical_unlock_required", "interrupted", "iphone_not_found", "timed_out", "error", "app_not_running", "welcome_only"] {
+        for state in ["iphone_in_use", "physical_unlock_required", "interrupted", "iphone_not_found", "timed_out", "error", "app_not_running", "welcome_only", "pairing_required"] {
             clock = 0; samples = 0
             let blocked = try waitForMirrorConnection(
                 now: { clock }, sleep: { clock += $0 }, check: {}, sample: {

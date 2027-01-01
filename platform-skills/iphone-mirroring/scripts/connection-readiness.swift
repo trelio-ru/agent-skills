@@ -8,7 +8,58 @@ func normalized(_ value: String) -> String {
     return replaced.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
 
-func classifyScreen(_ lines: [String]) -> String {
+// У Apple есть два разных признака одной ручной настройки. При первом
+// отказе ещё видно рабочее окно с предложением включить iPhone. При
+// следующем запуске может остаться только отдельное окно приветствия.
+// Оба случая возможны и на новом Mac, поэтому причину сброса не угадываем.
+enum MirrorSetup: String, LocalizedError {
+    case welcome = "welcome_only"
+    case enable = "pairing_required"
+
+    var message: String {
+        "Нужно настроить сопряжение iPhone с Mac для Видеоповтора. Откройте «Видеоповтор iPhone» на Mac и завершите настройку по подсказкам Apple. Если потребуется код-пароль iPhone, введите его на самом телефоне. Затем заблокируйте iPhone, оставьте рядом с Mac и дождитесь экрана телефона на Mac."
+    }
+
+    var errorDescription: String? { message }
+
+    static func isWelcomeTitle(_ title: String) -> Bool {
+        let value = normalized(title)
+        return value.contains("добро пожаловать") || value.contains("welcome")
+    }
+
+    // Окно приветствия иногда сосуществует с рабочим. Для диагностики
+    // берём только заголовки окон ScreenContinuity текущего запуска.
+    // Вспомогательные панели и пустой список сами по себе ничего не доказывают.
+    static func windowState(titles: [String]) -> MirrorSetup? {
+        let names = titles.map(normalized)
+        guard !names.contains("видеоповтор iphone"), !names.contains("iphone mirroring"),
+              titles.contains(where: isWelcomeTitle) else { return nil }
+        return .welcome
+    }
+
+    // Локализованные заголовки и кнопка Apple. Отдельное слово «включить»,
+    // запрос разблокировки и обычный обрыв связи не означают потерю пары.
+    static func prompt(_ lines: [String]) -> MirrorSetup? {
+        for line in lines {
+            switch normalized(line) {
+            case "iphone not enabled", "iphone не включен", "iphone не включён",
+                 "enable iphone", "включить iphone":
+                return .enable
+            case "welcome to iphone mirroring", "добро пожаловать в видеоповтор iphone!",
+                 "добро пожаловать в видеоповтор iphone":
+                return .welcome
+            default: continue
+            }
+        }
+        return nil
+    }
+}
+
+func classifyScreen(_ lines: [String], controlsReady: @autoclosure () -> Bool? = nil) -> String {
+    // В работающем приложении на телефоне могут встретиться те же слова.
+    // Для обычного снимка меню AX читаем только при совпадении с подсказкой,
+    // при ожидании соединения используем уже полученный результат проверки.
+    if let setup = MirrorSetup.prompt(lines), controlsReady() != true { return setup.rawValue }
     let text = normalized(lines.joined(separator: " "))
     if text.contains("введите код-парол")
         || text.contains("код-пароль на iphone")
@@ -106,7 +157,7 @@ func waitForMirrorConnection(
     let deadline = started + timeout
     let terminalStates: Set<String> = [
         "interrupted", "iphone_in_use", "iphone_not_found", "timed_out", "error",
-        "physical_unlock_required", "app_not_running", "welcome_only",
+        "physical_unlock_required", "app_not_running", MirrorSetup.welcome.rawValue, MirrorSetup.enable.rawValue,
     ]
     var last: MirrorConnectionSample?
     var candidateIdentity: String?
