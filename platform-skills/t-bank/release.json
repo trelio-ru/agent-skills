@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "t-bank",
-    "version": "2.4.3",
-    "summary": "Навык поддерживает вход и работу в кабинете на основном и резервном сайтах Т-Банка. Когда банк предлагает создать код для быстрого входа на устройстве, навык один раз выбирает «Не сейчас». При сбое входа агент сообщает причину и не просит подтвердить вход.",
+    "version": "2.4.4",
+    "summary": "На экране «Придумайте код» навык выбирает «Не сейчас», даже если банк изменил пояснение или убрал кнопку установки. При ошибке запуска навык сообщает, на каком этапе остановился вход.",
     "routingSummary": "Read personal T-Bank accounts and perform explicitly authorized banking operations."
   },
   "connection": null,
   "runtime": {
-    "version": "1.4.3",
+    "version": "1.4.4",
     "minimumHostVersion": "3.58.0",
     "entrypoint": {
       "path": "scripts/trelio-t-bank.mjs",

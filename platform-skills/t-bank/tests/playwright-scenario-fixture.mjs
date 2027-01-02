@@ -41,8 +41,19 @@ export async function testCabinetReturn(browser, permit) {
               '<script>localStorage.setItem("fixture","saved");document.cookie="fixture=one; Secure; Path=/"</script>');
           }
           if (url !== login) return route.abort();
-          // Банк загружает пояснение после заголовка и оставляет одно
-          // маскированное поле. Нажатие настраивать PIN здесь недопустимо.
+          // У предложения может не быть пояснения и кнопки установки.
+          // Прежде упоминание пароля или другая форма под диалогом
+          // немедленно возвращали security_challenge. Контрол без href
+          // дополнительно проверяет отказ без доступной роли link.
+          if (outcome === 'on-reserve' || outcome === 'to-reserve') {
+            const offer = outcome === 'on-reserve'
+              ? '<input name="phone"><p>Введите пароль</p><div role="dialog"><h1>Придумайте код</h1>' +
+                '<p>Вместо пароля и СМС</p><input name="password" type="password" maxlength="4">' +
+                '<a id="decline"><span>Не сейчас</span></a></div>'
+              : '<h1>Придумайте код</h1><button id="decline">Не сейчас</button>';
+            return html(offer + '<script>decline.onclick=async()=>{await witness();location.assign("' + destination + '")}</script>');
+          }
+          // Остальные варианты используют загружаемый с CDN текст формы.
           return html('<h1>Придумайте код</h1><p id="detail"></p>' +
             '<input type="password" maxlength="4"><button>Установить</button>' +
             '<form method="post" action="' + destination + '"><button id="decline">Не сейчас</button></form>' +

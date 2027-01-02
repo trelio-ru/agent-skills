@@ -2,11 +2,24 @@ import { parallelSessionRuntime, requireThat, RuntimeError } from './core.mjs';
 
 const COMPLETE = new Set(['ready', 'configured', 'forgotten', 'authorized', 'closed', 'failed', 'authorization_failed']);
 
+// Квитанция остаётся доступной после закрытия браузера. В ней допустимы
+// только названия этапов, без исходного сообщения Playwright, URL или DOM.
+const failureReasons = new Set(['auth_navigation_blocked', 'browser_launch_failed',
+  'browser_context_failed', 'browser_state_restore_failed', 'bank_navigation_failed',
+  'bank_navigation_timeout', 'bank_navigation_interrupted', 'account_initialization_failed']);
+export function safeFailureReason(reason) {
+  return failureReasons.has(reason) ? reason : null;
+}
+
 // Статус описывает наблюдение, а не предполагаемое действие банка. Только
 // распознанная форма кода допускает подсказку о его вводе. В остальных случаях
 // агент не должен придумывать подтверждение по одному признаку user_required.
 export function manualLoginAction(reason, delegated) {
   switch (reason) {
+    case 'quick_pin_login_fields':
+      return 'Рядом с предложением создать код осталась форма входа. Проверьте состояние этого окна без повторного ввода данных.';
+    case 'quick_pin_other_prompt':
+      return 'В форме создания кода есть признаки дополнительной проверки. Уточните, какой шаг виден в этом окне, без передачи кода или пароля.';
     case 'quick_pin_unavailable':
       return 'Предложение быстрого входа осталось открытым. Если доступно «Не сейчас», выберите его без установки кода, затем вызовите resume.';
     case 'quick_pin_result_unresolved':

@@ -23,7 +23,7 @@ import { needsAuthorization, validatedPagePacket, workingPageUrl } from '../scri
 import { compileScenario, executeScenario, MAX_SCRIPT_BYTES } from '../scripts/scenario.mjs';
 import { safeAuthLabels, authEvidence } from '../development/live-login-observations.mjs';
 import { resolveRequestTitle } from '../scripts/chat-title.mjs';
-import { manualLoginAction } from '../scripts/session-wait.mjs';
+import { manualLoginAction, safeFailureReason } from '../scripts/session-wait.mjs';
 import { assertPackagedRefusals } from '../../../scripts/test-support/packaged-refusals.mjs';
 
 test('packaged T-Bank distinguishes a rejected request from an invalid authorization origin', t => {
@@ -384,8 +384,35 @@ test('unrecognized six-cell layouts neither type TOTP nor consume the submission
   }
 });
 
+test('a replaced first document continues on the bank form without another navigation', async () => {
+  for (const [url, failure, expected] of [
+    ['https://id.tbank-online.com/auth/step', new Error('net::ERR_ABORTED'), true],
+    ['https://www.tbank.ru/mybank/', Object.assign(new Error(), { name: 'TimeoutError' }), true],
+    ['about:blank', new Error('net::ERR_ABORTED'), false],
+    ['https://id.tbank.ru.example/auth/step', new Error('net::ERR_ABORTED'), false],
+    ['https://id.tbank.ru/auth/step', new Error('net::ERR_CERT_AUTHORITY_INVALID'), false],
+  ]) {
+    const portal = new Portal({}, async () => {}, {});
+    let visits = 0, waits = 0;
+    portal.page = { url: () => url, goto: async () => { visits++; throw failure; },
+      waitForLoadState: async () => { waits++; } };
+    if (expected) await portal.openCabinet();
+    else await assert.rejects(portal.openCabinet(), err => err === failure);
+    assert.equal(waits, Number(expected));
+    assert.equal(visits, 1);
+    assert.equal(safeFailureReason(portal.openStage), portal.openStage);
+  }
+  assert.equal(safeFailureReason('https://example.test/?state=private'), null);
+});
+
 test('quick PIN wording can change without turning setup into login, OTP or a second submission', async () => {
   for (const text of [
+    'Придумайте код',
+    'Придумайте код из 4 цифр. Он заменит пароль и СМС при входе.',
+    'Придумайте код. Входите на этом устройстве без пароля.',
+    'Пароль. Придумайте код. Забыли пароль?',
+    'Придумайте код. Если код забыт, введите пароль.',
+    'Придумайте код. Смена пароля доступна в профиле.',
     'Придумайте код для быстрого входа на этом устройстве',
     'Установите код для входа на этом устройстве',
     'Придумайте код. Код действует только для входа на этом устройстве.',
@@ -415,10 +442,10 @@ test('the creation heading alone never authorizes declining a security step', as
   const reasons = [];
   portal.onPhase = (_phase, reason) => reasons.push(reason);
   portal.page.getByRole = () => ({ or() { return this; }, filter() { return this; },
-    count: async () => 1, isEnabled: async () => true, click: () => assert.fail('incomplete offer') });
+    count: async () => 0, isEnabled: async () => true, click: () => assert.fail('incomplete offer') });
   assert.equal(await portal.authenticate(synthetic), false);
   assert.equal(state.waits, 30);
-  assert.equal(reasons.at(-1), 'unknown_auth_screen');
+  assert.equal(reasons.at(-1), 'quick_pin_unavailable');
 });
 
 test('a generic pause is not evidence that T-Bank asked to confirm a login', () => {
@@ -465,33 +492,33 @@ test('optional quick PIN is declined once; mandatory or mixed security prompts r
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const offer = 'Придумайте код. Для быстрого входа в личный кабинет. Работает только в том браузере, где был установлен';
-  for (const { suffix = '', choices = 1, install = 1, enabled = true, explicitLogin = false } of [
+  for (const { suffix = '', choices = 1, enabled = true, explicitLogin = false } of [
     {}, { suffix: '. Подтвердите новое устройство' }, { suffix: '. CAPTCHA' }, { suffix: '. Подтвердите платёж' },
-    { suffix: '. Введите код из SMS' }, { suffix: '. Введите пароль' }, { suffix: '. Подтвердите вход' },
+    { suffix: '. Введите код из SMS' }, { suffix: '. Введите пароль', explicitLogin: true }, { suffix: '. Подтвердите вход' },
     { suffix: '. Введите код быстрого доступа' }, { suffix: '. Код из приложения' },
     { suffix: '. Код из сообщения' }, { suffix: '. Код из генератора' },
     { suffix: '. Разрешите доступ к данным' }, { suffix: '. Код из генератора одноразовых паролей' },
     { suffix: '. Push-уведомление' }, { suffix: '. Введите код для входа на этом устройстве' },
-    { choices: 0 }, { choices: 2 }, { install: 0 }, { enabled: false }, { explicitLogin: true },
+    { choices: 0 }, { choices: 2 }, { enabled: false }, { explicitLogin: true },
   ]) {
     let clicks = 0, waits = 0; const phases = [];
     const portal = new Portal({}, async () => {}, { onPhase: (phase, reason) => phases.push({ phase, reason }), persist: () => assert.fail('must not persist') });
     const decline = { or() { return this; }, filter() { return this; }, count: async () => choices, isEnabled: async () => enabled,
       click: async () => { clicks++; throw new RuntimeError('synthetic_ambiguous_click'); } };
-    portal.page = { url: () => 'https://id.tbank.ru/auth/step', getByRole: (_role, { name }) => name === 'Установить'
-      ? { filter() { return this; }, count: async () => install } : decline,
+    portal.page = { url: () => 'https://id.tbank.ru/auth/step',
+      getByRole: (_role, { name }) => { assert.equal(name, 'Не сейчас'); return decline; },
       waitForTimeout: async ms => { now += ms; waits++; } };
     // Four visual cells can be driven by one generic masked input, which also
     // matches the broad password selector used by the regular login flow.
     portal.inspectAuth = async () => ({ text: offer + suffix, challenge: 'manual', hasExplicitLogin: explicitLogin,
       password: { count: async () => 1 }, username: { count: async () => 0 }, code: { count: async () => 1 } });
-    if (!suffix && choices === 1 && install === 1 && enabled && !explicitLogin) {
+    if (!suffix && choices === 1 && enabled && !explicitLogin) {
       await assert.rejects(portal.authenticate(synthetic), error => error.code === 'synthetic_ambiguous_click');
       assert.equal(await portal.authenticate(synthetic), false, 'resume must not click twice after an ambiguous result');
       assert.equal(clicks, 1);
     } else { assert.equal(await portal.authenticate(synthetic), false); assert.equal(clicks, 0); }
     const security = Boolean(suffix || explicitLogin);
-    assert.deepEqual(phases.at(-1), { phase: 'user_required', reason: security ? 'security_challenge'
+    assert.deepEqual(phases.at(-1), { phase: 'user_required', reason: explicitLogin ? 'quick_pin_login_fields' : suffix ? 'quick_pin_other_prompt'
       : clicks ? 'quick_pin_result_unresolved' : 'quick_pin_unavailable' });
     assert.equal(waits, security ? 0 : 30);
   }
@@ -823,7 +850,7 @@ test('start reuses the running exact lease; new calls cannot renew or use a prev
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
   assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.58.0');
-  assert.equal(release.release.version, '2.4.3');
+  assert.equal(release.release.version, '2.4.4');
 });
 test('client obtains its controller from the common host before any native or credential I/O', {
   skip: !['darwin', 'win32'].includes(process.platform),

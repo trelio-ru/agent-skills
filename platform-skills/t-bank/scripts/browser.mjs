@@ -72,6 +72,7 @@ export class Portal {
     this.storageOrigins = new Set();
   }
   async open(state) {
+    this.openStage = 'browser_context_failed';
     await this.permit();
     // Never launchPersistentContext and never storageState({path}). Chrome's
     // empty launcher profile is not used for browsing or credential entry.
@@ -129,14 +130,28 @@ export class Portal {
     this.context.on('page', this.authPage);
     this.page = await this.context.newPage();
     this.page.setDefaultTimeout(10000);
+    this.openStage = 'browser_state_restore_failed';
     await restoreOriginStorage(this.context, seed, this.permit);
+    await this.openCabinet();
+    this.openStage = null;
+  }
+  async openCabinet() {
+    this.openStage = 'bank_navigation_failed';
     try {
       await this.page.goto(cabinetEntry, { waitUntil: 'domcontentloaded', timeout: 30000 });
     } catch (error) {
-      // Если запрос отменил фильтр, сохраняем явную причину вместо сырого
-      // сообщения Chromium. Остальные ошибки навигации обрабатываются как обычно.
       this.assertDocumentAvailable();
-      throw error;
+      // Стартуем с about:blank. При смене сайта банк может отменить первый
+      // документ до DOMContentLoaded, хотя новая форма уже загрузилась.
+      // Проверяем только текущую вкладку. Второй goto потерял бы переход.
+      const interrupted = error.name === 'TimeoutError' || /net::ERR_ABORTED|interrupted by another navigation/i.test(error.message);
+      if (!interrupted) throw error;
+      this.openStage = error.name === 'TimeoutError' ? 'bank_navigation_timeout' : 'bank_navigation_interrupted';
+      const current = this.page.url();
+      if (!authOrigin(current) && !bankPageUrl(current)) throw error;
+      // Успех перехода не даёт доступ к кабинету. Обычный цикл ниже всё
+      // равно проверяет форму, срок, домен и признаки состоявшегося входа.
+      await this.page.waitForLoadState('domcontentloaded', { timeout: 10000 });
     }
     this.assertDocumentAvailable();
   }
@@ -166,12 +181,25 @@ export class Portal {
       await code.count() > 0 && /введите.{0,60}код|код.{0,60}(смс|sms|приложени|аутентификатор|TOTP|генератор(?:а|е|ом)?\s+одноразовых\s+паролей)|подтвердите вход/i.test(text);
     const login = await namedPhone.count() ? namedPhone : this.page.locator('input[type="tel"]:visible');
     const challenge = challengeKind(text, hasCode);
-    // The regular login detector also sees a generic masked PIN input as a
-    // password field. Only fields explicitly marked for credentials disqualify
-    // the optional PIN screen. This does not change where secrets can be typed.
-    const hasExplicitLogin = challenge === 'manual' && Boolean(await namedPhone.count() || await username.count() ||
-      await this.page.locator('input[autocomplete="current-password"]:visible,input[name="password"]:visible').count());
-    return { text, login, password, username, code, challenge, hasExplicitLogin };
+    // Банк может разметить короткий PIN как password, в том числе с именем
+    // поля пароля. Исключение действует только при выборе отказа на уже
+    // распознанной форме. Селектор ввода сохранённого пароля не меняется.
+    let pinScope = this.page, pinText = text;
+    if (challenge === 'manual' && /придумайте\s+код/iu.test(text) && /не\s+сейчас/iu.test(text)) {
+      // Когда под диалогом осталась предыдущая форма входа или в подвале
+      // видны подсказки о пароле, оцениваем текст и поля вместе с действием
+      // в одном контейнере. Без обособленной формы используем документ.
+      const panels = this.page.locator('form:visible,dialog:visible,[role="dialog"]:visible')
+        .filter({ hasText: /придумайте\s+код/iu }).filter({ hasText: /не\s+сейчас/iu });
+      if (await panels.count() === 1) {
+        pinScope = panels;
+        pinText = await panels.innerText();
+      }
+    }
+    const hasExplicitLogin = challenge === 'manual' && Boolean(await pinScope.locator(
+      'input:is([autocomplete="tel"],[name="phone"],[name="phoneNumber"],[autocomplete="username"],[name="login"],[aria-label="Логин"]):visible,' +
+      'input:is([autocomplete="current-password"],[name="password"]):not([maxlength="4"]):not([maxlength="1"]):visible').count());
+    return { text, login, password, username, code, challenge, hasExplicitLogin, pinText, pinScope };
   }
   async typeSecret(locator, value, delay) {
     await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');
@@ -217,7 +245,7 @@ export class Portal {
       // Human input may outlive the short automatic redirect wait, but neither
       // this loop nor resume can extend the original 30-minute session lease.
       const current = await this.inspectAuth();
-      if (/неверн.*(пароль|код)|неправильн.*(пароль|код)|слишком много/i.test(current.text)) {
+      if (/неверн.*(пароль|код)|неправильн.*(пароль|код)|слишком много/i.test(current.pinText ?? current.text)) {
         this.onPhase('user_required', 'provider_rejected_credentials'); return false;
       }
       if (!authOrigin(this.page.url()) || current.challenge !== challenge) return true;
@@ -236,7 +264,7 @@ export class Portal {
       // Пока собирались признаки, сайт мог начать переход. На устаревшем
       // документе нельзя вводить данные, нажимать кнопку и доказывать вход.
       this.assertDocumentAvailable();
-      if (/неверн.*(пароль|код)|неправильн.*(пароль|код)|слишком много/i.test(current.text)) {
+      if (/неверн.*(пароль|код)|неправильн.*(пароль|код)|слишком много/i.test(current.pinText ?? current.text)) {
         this.onPhase('user_required', 'provider_rejected_credentials'); return false;
       }
       if (!authOrigin(this.page.url())) {
@@ -272,14 +300,26 @@ export class Portal {
         if (current.challenge === 'manual') {
           // A single masked input may draw all four PIN cells. Only explicit
           // login fields disqualify this offer. Never read or fill its inputs.
-          const pin = quickPinStage(current.text);
+          const scope = current.pinScope ?? this.page;
+          const pinText = current.pinText ?? current.text;
+          const pin = quickPinStage(pinText);
           if (current.hasExplicitLogin !== false || !pin) {
-            this.onPhase('user_required', 'security_challenge'); return false;
+            // Не выдаём текст страницы. Фиксированная причина различает
+            // конфликт с другим шагом и отсутствие предложения как такового.
+            const reason = /придумайте\s+код/iu.test(pinText)
+              ? current.hasExplicitLogin ? 'quick_pin_login_fields' : 'quick_pin_other_prompt'
+              : 'security_challenge';
+            this.onPhase('user_required', reason); return false;
           }
-          const decline = this.page.getByRole('button', { name: 'Не сейчас', exact: true })
-            .or(this.page.getByRole('link', { name: 'Не сейчас', exact: true })).filter({ visible: true });
-          const install = this.page.getByRole('button', { name: 'Установить', exact: true }).filter({ visible: true });
-          const canDecline = pin === 'offer' && !this.quickPin.sent && await install.count() === 1 &&
+          let decline = scope.getByRole('button', { name: 'Не сейчас', exact: true })
+            .or(scope.getByRole('link', { name: 'Не сейчас', exact: true })).filter({ visible: true });
+          // У ссылки без href нет роли link. Берём точную видимую подпись
+          // только при отсутствии ролевого контрола. Две кнопки неоднозначны
+          // и не дают права выбрать первую. При смене DOM сам locator всё
+          // равно связан с надписью отказа и не указывает на соседнее действие.
+          if (pin === 'offer' && !this.quickPin.sent && !await decline.count() && /не\s+сейчас/iu.test(pinText))
+            decline = scope.getByText(/^не\s+сейчас$/iu).filter({ visible: true });
+          const canDecline = pin === 'offer' && !this.quickPin.sent &&
             await decline.count() === 1 && await decline.isEnabled();
           if (canDecline) {
             await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');

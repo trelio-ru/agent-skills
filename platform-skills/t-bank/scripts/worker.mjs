@@ -12,12 +12,14 @@ import { boundedJson, createPrompt } from './prompt.mjs';
 import { compileScenario, executeScenario } from './scenario.mjs';
 import { newBackgroundContext } from './windows.mjs';
 import { TIdAuthorizer } from './t-id-authorizer.mjs';
-import { manualLoginAction } from './session-wait.mjs';
+import { manualLoginAction, safeFailureReason } from './session-wait.mjs';
 
 const SAFE_AUTH_PHASE_REASONS = new Set([
   'provider_rejected_credentials',
   'consent_required',
   'security_challenge',
+  'quick_pin_login_fields',
+  'quick_pin_other_prompt',
   'quick_pin_unavailable',
   'quick_pin_result_unresolved',
   'manual_code_required',
@@ -56,6 +58,7 @@ async function permit(op = 'permit', extra = {}) {
 }
 let stopping = false, config, server, owned, portal, localPage, localContext, prompt, key, record, phase = 'starting';
 let phaseReason = null;
+let initializationStage = 'account_initialization_failed';
 let busy = false, finalError = null, finalHttpFailure = {};
 const token = crypto.randomBytes(32).toString('hex');
 const state = () => ({ sessionId: config.leaseId, phase, expiresAt: config.expiresAt,
@@ -78,7 +81,8 @@ async function setPhase(next, reason = null) {
   // Only fixed control-flow reasons may leave the private worker. They explain
   // why T-ID stopped without exposing headings, DOM, credentials or OTP data.
   phaseReason = next === 'user_required' && SAFE_AUTH_PHASE_REASONS.has(reason) ? reason
-    : finalError === 'unexpected_provider_origin' && portal?.navigationBlocked ? 'auth_navigation_blocked' : null;
+    : finalError === 'unexpected_provider_origin' && portal?.navigationBlocked ? 'auth_navigation_blocked'
+    : finalError === 'initialization_failed' ? safeFailureReason(portal?.openStage ?? initializationStage) : null;
   await atomicWrite(path.join(config.liveDirectory || config.directory, 'status.json'), JSON.stringify(state()), config.helper);
 }
 // Shared ciphertext stays in the account vault; the host serializes only
@@ -238,7 +242,11 @@ async function initialize() {
     await authenticate();
     return;
   }
+  // Если Chrome не открылся, отказ ещё не связан со страницей или паролем
+  // банка. После запуска состояние уточняет сама вкладка в Portal.open.
+  initializationStage = 'browser_launch_failed';
   owned = await launchOwnedBrowser({ playwright: await loadPlaywright(config.root), permit, channel: config.channel });
+  initializationStage = 'account_initialization_failed';
   owned.server.on('close', () => { void stop(); });
   if (!record || config.mode === 'configure') {
     await setPhase('credentials_required'); const credentials = await input('credentials');

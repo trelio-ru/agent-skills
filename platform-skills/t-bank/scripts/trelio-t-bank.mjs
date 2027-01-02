@@ -3,7 +3,7 @@ import { prepareDiagnostics } from '../../tools/skill-diagnostics.mjs';
 const skillFailure = prepareDiagnostics(import.meta.url);
 import { parallelSessionRuntime } from './core.mjs';
 import { getInstructionGuides } from './instruction-guides.mjs';
-import { validateWaitOptions, waitForSessionChange, withSessionContinuation, finishedReceiptPhase } from './session-wait.mjs';
+import { validateWaitOptions, waitForSessionChange, withSessionContinuation, finishedReceiptPhase, safeFailureReason } from './session-wait.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -261,7 +261,7 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
       // После очистки браузера сохраняем причину отказа именно этой сессии.
       // Остальные данные прежнего окна не относятся к завершённой сессии.
       ...(last?.sessionId === lease.leaseId && last.error ? { error: last.error, ...serviceHttpFailure(last),
-        ...(last.reason === 'auth_navigation_blocked' ? { reason: last.reason } : {}) } : {}) };
+        ...(safeFailureReason(last.reason) ? { reason: last.reason } : {}) } : {}) };
   }
   if (command === 'status' && (!lease || !control)) {
     const last = await optionalJson(path.join(liveDirectory, 'status.json'), helper);
