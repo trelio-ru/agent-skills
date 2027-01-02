@@ -2,6 +2,41 @@ import { parallelSessionRuntime, requireThat, RuntimeError } from './core.mjs';
 
 const COMPLETE = new Set(['ready', 'configured', 'forgotten', 'authorized', 'closed', 'failed', 'authorization_failed']);
 
+// Хост уже различает недопустимый адрес и неготовую сессию. Уточнение
+// относится к конкретному переходу в этом браузере, как и причины остановки
+// на PIN. Не выдаём цель запроса, параметры возврата или тело ошибки.
+export function cabinetFailureReason(error, cabinetReturn) {
+  if (error === 'unexpected_provider_origin' && cabinetReturn === 'blocked') return 'auth_navigation_blocked';
+  if (error === 'session_not_ready' && cabinetReturn === 'checking') return 'bank_return_unverified';
+  return null;
+}
+
+// Статус описывает наблюдение, а не предполагаемое действие банка. Только
+// распознанная форма кода допускает подсказку о его вводе. В остальных случаях
+// агент не должен придумывать подтверждение по одному признаку user_required.
+export function manualLoginAction(reason, delegated) {
+  switch (reason) {
+    case 'quick_pin_unavailable':
+      return 'Предложение быстрого входа осталось открытым. Если доступно «Не сейчас», выберите его без установки кода, затем вызовите resume.';
+    case 'quick_pin_result_unresolved':
+      return 'После «Не сейчас» переход не завершился. Проверьте то же окно без повторного нажатия и установки кода, затем вызовите resume.';
+    case 'provider_rejected_credentials':
+      return 'На странице входа показана ошибка введённых данных или лимит попыток. Не повторяйте отправку.';
+    case 'consent_required':
+      return 'В открытом окне T‑ID нужно выбрать, какие данные передать. Решение принимает пользователь.';
+    case 'manual_code_required':
+    case 'totp_not_configured':
+      return 'Введите запрошенный код в открытом окне T‑ID. После этого вызовите resume.';
+    case 'totp_result_unresolved':
+      return 'Результат отправки кода пока неизвестен. Не вводите его повторно.';
+    case 'auth_timeout':
+      return 'Истекло время ожидания входа. Открытие кабинета не подтверждено.';
+    default:
+      return delegated ? 'Автовход остановился. Уточните, какой шаг показан в окне T‑ID, без передачи кода или пароля.'
+        : 'Автовход остановился. Уточните, какой заголовок виден в окне Т‑Банка, без передачи кода или пароля.';
+  }
+}
+
 export function validateWaitOptions(options) {
   requireThat(/^[a-f0-9-]{36}$/.test(options['--session'] || ''), 'exact_session_required');
   requireThat(/^[a-z][a-z_]{0,63}$/.test(options['--after-phase'] || ''), 'wait_phase_required');

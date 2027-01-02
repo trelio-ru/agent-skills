@@ -23,6 +23,7 @@ import { needsAuthorization, validatedPagePacket, workingPageUrl } from '../scri
 import { compileScenario, executeScenario, MAX_SCRIPT_BYTES } from '../scripts/scenario.mjs';
 import { safeAuthLabels, authEvidence } from '../development/live-login-observations.mjs';
 import { resolveRequestTitle } from '../scripts/chat-title.mjs';
+import { manualLoginAction } from '../scripts/session-wait.mjs';
 import { assertPackagedRefusals } from '../../../scripts/test-support/packaged-refusals.mjs';
 
 test('packaged T-Bank distinguishes a rejected request from an invalid authorization origin', t => {
@@ -341,6 +342,55 @@ test('unrecognized six-cell layouts neither type TOTP nor consume the submission
   }
 });
 
+test('quick PIN wording can change without turning setup into login, OTP or a second submission', async () => {
+  for (const text of [
+    'Придумайте код для быстрого входа на этом устройстве',
+    'Установите код для входа на этом устройстве',
+    'Придумайте код. Код действует только для входа на этом устройстве.',
+    'Создайте ПИН-код для быстрого доступа',
+    'Придумайте код. Для быстрого входа в личный кабинет. Код работает только в том браузере, где создан.',
+    'Задайте постоянный код, чтобы входить в этом браузере',
+  ]) {
+    const { portal, state } = manualCodePortal({ text, afterWait: value => {
+      assert.equal(value.waits, 1);
+      value.url = 'https://www.tbank.ru/mybank/';
+      value.text = 'Счета. Выйти';
+    } });
+    let skipped = 0;
+    portal.page.getByRole = (_role, { name }) => ({
+      or() { return this; }, filter() { return this; }, count: async () => 1, isEnabled: async () => true,
+      click: async () => { assert.equal(name, 'Не сейчас'); skipped++; },
+    });
+    assert.equal(await portal.authenticate(synthetic), true, text);
+    assert.equal(skipped, 1);
+    assert.deepEqual(state.phases, ['authenticating', 'ready']);
+  }
+});
+
+test('the creation heading alone never authorizes declining a security step', async t => {
+  let now = 1; t.mock.method(Date, 'now', () => now);
+  const { portal, state } = manualCodePortal({ text: 'Придумайте код', afterWait: () => { now += 500; } });
+  const reasons = [];
+  portal.onPhase = (_phase, reason) => reasons.push(reason);
+  portal.page.getByRole = () => ({ or() { return this; }, filter() { return this; },
+    count: async () => 1, isEnabled: async () => true, click: () => assert.fail('incomplete offer') });
+  assert.equal(await portal.authenticate(synthetic), false);
+  assert.equal(state.waits, 30);
+  assert.equal(reasons.at(-1), 'unknown_auth_screen');
+});
+
+test('a generic pause is not evidence that T-Bank asked to confirm a login', () => {
+  for (const reason of [null, 'unknown_auth_screen', 'security_challenge', 'auth_timeout']) {
+    for (const delegated of [true, false]) {
+      const action = manualLoginAction(reason, delegated);
+      assert.doesNotMatch(action, /подтвердите|ручную проверку|введите код|напишите.*готово|не сейчас/iu);
+    }
+  }
+  assert.match(manualLoginAction('quick_pin_unavailable'), /Не сейчас/);
+  assert.match(manualLoginAction('quick_pin_result_unresolved'), /без повторного/);
+  assert.match(manualLoginAction('manual_code_required', true), /Введите запрошенный код/);
+});
+
 // The same optional offer can span several browser frames on either side
 // of the click. A stale offer proves neither a new challenge nor readiness.
 for (const delayed of ['mount', 'enable', 'return']) test(`quick PIN waits for delayed ${delayed} without a second click`, async () => {
@@ -376,6 +426,10 @@ test('optional quick PIN is declined once; mandatory or mixed security prompts r
   for (const { suffix = '', choices = 1, install = 1, enabled = true, explicitLogin = false } of [
     {}, { suffix: '. Подтвердите новое устройство' }, { suffix: '. CAPTCHA' }, { suffix: '. Подтвердите платёж' },
     { suffix: '. Введите код из SMS' }, { suffix: '. Введите пароль' }, { suffix: '. Подтвердите вход' },
+    { suffix: '. Введите код быстрого доступа' }, { suffix: '. Код из приложения' },
+    { suffix: '. Код из сообщения' }, { suffix: '. Код из генератора' },
+    { suffix: '. Разрешите доступ к данным' }, { suffix: '. Код из генератора одноразовых паролей' },
+    { suffix: '. Push-уведомление' }, { suffix: '. Введите код для входа на этом устройстве' },
     { choices: 0 }, { choices: 2 }, { install: 0 }, { enabled: false }, { explicitLogin: true },
   ]) {
     let clicks = 0, waits = 0; const phases = [];
@@ -727,7 +781,7 @@ test('start reuses the running exact lease; new calls cannot renew or use a prev
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
   assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.58.0');
-  assert.equal(release.release.version, '2.4.1');
+  assert.equal(release.release.version, '2.4.2');
 });
 test('client obtains its controller from the common host before any native or credential I/O', {
   skip: !['darwin', 'win32'].includes(process.platform),
@@ -776,6 +830,17 @@ test('status and stop report a dead supervisor as closed without calling its sta
       sessionId: lease.leaseId, phase: 'closed', expiresAt: lease.expiresAt, requiredAction: null,
     });
     await assert.rejects(run([command, '--session', crypto.randomUUID()]), /exact_session_required/);
+  }
+  // Даже если guardian успел закрыть окно до следующего status, агенту
+  // нужна причина остановки. Никакие данные страницы из записи не выдаются.
+  for (const [error, reason] of [['unexpected_provider_origin', 'auth_navigation_blocked'],
+    ['session_not_ready', 'bank_return_unverified']]) {
+    await atomicWrite(path.join(directory, 'status.json'), JSON.stringify({
+      sessionId: lease.leaseId, phase: 'failed', error, reason, url: 'synthetic-only',
+    }), helper);
+    assert.deepEqual(await run(['status', '--session', lease.leaseId]), {
+      sessionId: lease.leaseId, phase: 'closed', expiresAt: lease.expiresAt, requiredAction: null, error, reason,
+    });
   }
   assert.equal(requests, 0, 'the old port may already belong to another process');
 });

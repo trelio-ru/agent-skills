@@ -369,7 +369,7 @@ test('delegated T-ID waits for a usable quick PIN link and a delayed callback wi
     const queries = Object.fromEntries(Object.keys(packet.queries).map(key => [key, { count: 0 }]));
     queries.code.count = 4;
     queries.declinepinlink = { count: 1, fields: [{ disabled: observations === 1 }] };
-    return { text: 'Придумайте код. Для быстрого входа в личный кабинет. Работает только в том браузере', queries };
+    return { text: observations === 1 ? 'Придумайте код' : 'Придумайте код для быстрого входа на этом устройстве', queries };
   };
   assert.equal(await authorizer.authenticate({}), true);
   assert.deepEqual(clicks, ['Не сейчас']);

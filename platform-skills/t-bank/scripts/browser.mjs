@@ -1,13 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { authOrigin, bankPageUrl, challengeKind, childEnvironment, isQuickPinOffer, officialUrl, providerRequestAllowed, QuickPinTransition, requireThat, RuntimeError, segmentedTotpFields, tIdNationalPhone, totpCode } from './core.mjs';
+import { authOrigin, bankPageUrl, challengeKind, childEnvironment, quickPinStage, officialUrl, providerRequestAllowed, QuickPinTransition, requireThat, RuntimeError, segmentedTotpFields, tIdNationalPhone, totpCode } from './core.mjs';
 import { installLockedNpm, playwrightNpmFiles, playwrightVersion } from './dependency-mirror-npm.mjs';
 import { describeControl, needsAuthorization, protectedControl, validatedPagePacket, workingPageUrl } from './page-actions.mjs';
 import { isOwnedPage, newBackgroundContext } from './windows.mjs';
 import { collectOriginStorage, restoreOriginStorage } from './storage.mjs';
 
 export const PLAYWRIGHT_VERSION = playwrightVersion;
+const cabinetEntry = 'https://www.tbank.ru/mybank/';
 export function dependenciesDirectory(root) { return path.join(root, 'runtimes', 't-bank', `playwright-${PLAYWRIGHT_VERSION}`); }
 export async function loadPlaywright(root) {
   const base = dependenciesDirectory(root), require = createRequire(path.join(base, 'entry.cjs'));
@@ -98,7 +99,25 @@ export class Portal {
         !(request.isNavigationRequest() && frame === this.page.mainFrame());
       if (cabinetResource) return route.fallback();
       if (!providerRequestAllowed({ url: request.url(), navigation: request.isNavigationRequest(), method: request.method(),
-        resourceType: request.resourceType() })) return route.abort('blockedbyclient');
+        resourceType: request.resourceType() })) {
+        // Одиночный отказ CDN, iframe или всплывающего окна не характеризует
+        // вход. Только замена основного документа прерывает работу с формой.
+        if (!this.page || frame !== this.page.mainFrame() || !request.isNavigationRequest())
+          return route.abort('blockedbyclient');
+        const target = new URL(request.url());
+        const from = this.page.url();
+        // Никаких запросов к запасному домену, переноса параметров или
+        // подмены origin через route.continue. После перехода из формы банка
+        // узнаём исход входа единственным чтением исходного кабинета.
+        const canCheck = !this.cabinetReturn && request.method() === 'GET' &&
+          target.origin === 'https://www.tbank-online.com' && !target.username && !target.password &&
+          (authOrigin(from) || bankPageUrl(from));
+        this.cabinetReturn = canCheck ? 'pending' : 'blocked';
+        // Оставляем исходный документ до проверки, без страницы ошибки Chrome.
+        // Захватываем завершение именно текущего goto. Поздний ответ на
+        // abort предыдущего перехода не должен завершить контрольное чтение.
+        return route.abort('aborted').finally(this.finishBlockedVisit);
+      }
       return route.fallback();
     };
     await this.context.route('**/*', this.authRoute);
@@ -120,17 +139,45 @@ export class Portal {
     this.page = await this.context.newPage();
     this.page.setDefaultTimeout(10000);
     await restoreOriginStorage(this.context, seed, this.permit);
-    await this.page.goto('https://www.tbank.ru/mybank/', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await this.visitCabinet();
+  }
+  async visitCabinet() {
+    // При мгновенном location.replace браузер может отменить загрузку
+    // исходного документа, так и не прислав DOMContentLoaded. Синхронизируем
+    // только эту навигацию с фактическим отказом нашего сетевого фильтра.
+    // Не оставляем слушатель на будущие переходы и не повторяем запрос.
+    const blocked = Promise.withResolvers();
+    this.finishBlockedVisit = blocked.resolve;
+    try {
+      await Promise.race([
+        this.page.goto(cabinetEntry, { waitUntil: 'domcontentloaded', timeout: 30000 }),
+        blocked.promise,
+      ]);
+    } catch (error) {
+      this.assertDocumentAvailable();
+      if (this.cabinetReturn !== 'pending') throw error;
+    } finally { this.finishBlockedVisit = null; }
     this.assertDocumentAvailable();
   }
   assertDocumentAvailable() {
+    requireThat(this.cabinetReturn !== 'blocked', 'unexpected_provider_origin');
     const failure = this.documentHttp?.failure(this.page);
     if (failure) throw new RuntimeError('service_http_error', { httpStatus: failure.httpStatus, httpOrigin: failure.origin });
   }
   async inspectAuth() {
-    this.assertDocumentAvailable();
     await this.permit();
+    if (this.cabinetReturn === 'pending') {
+      // Выполняем чтение вне обработчика запроса. К этому моменту решение
+      // об отмене принято, и повторный переход уже не может запустить цикл.
+      this.cabinetReturn = 'checking';
+      await this.visitCabinet();
+    }
+    this.assertDocumentAvailable();
     requireThat(officialUrl(this.page.url()), 'unexpected_provider_origin');
+    // Возврат на форму после контрольного GET не доказывает завершение
+    // входа. Не начинаем второй цикл пароля, OTP или пропуска PIN даже
+    // из внутреннего цикла ожидания кода в банке.
+    requireThat(this.cabinetReturn !== 'checking' || !authOrigin(this.page.url()), 'session_not_ready');
     const text = (await this.page.locator('body').innerText({ timeout: 10000 })).replace(/\s+/g, ' ');
     const namedPhone = this.page.locator('input[autocomplete="tel"]:visible,input[name="phone"]:visible,input[name="phoneNumber"]:visible');
     const password = this.page.locator('input[type="password"]:not([autocomplete="one-time-code"]):not([inputmode="numeric"]):visible,input[autocomplete="current-password"]:visible,input[name="password"]:visible');
@@ -200,7 +247,7 @@ export class Portal {
       // this loop nor resume can extend the original 30-minute session lease.
       const current = await this.inspectAuth();
       if (/неверн.*(пароль|код)|неправильн.*(пароль|код)|слишком много/i.test(current.text)) {
-        this.onPhase('user_required'); return false;
+        this.onPhase('user_required', 'provider_rejected_credentials'); return false;
       }
       if (!authOrigin(this.page.url()) || current.challenge !== challenge) return true;
       await this.page.waitForTimeout(500);
@@ -215,8 +262,12 @@ export class Portal {
     this.onPhase('authenticating'); let end = Date.now() + 90000;
     while (Date.now() < end) {
       const current = await this.inspectAuth();
+      // Пока собирались признаки, сайт мог начать переход. На устаревшем
+      // документе нельзя вводить данные, нажимать кнопку и доказывать вход.
+      if (this.cabinetReturn === 'pending') continue;
+      this.assertDocumentAvailable();
       if (/неверн.*(пароль|код)|неправильн.*(пароль|код)|слишком много/i.test(current.text)) {
-        this.onPhase('user_required'); return false;
+        this.onPhase('user_required', 'provider_rejected_credentials'); return false;
       }
       if (!authOrigin(this.page.url())) {
         if (bankPageUrl(this.page.url()) && !await current.password.count() && !await current.username.count() &&
@@ -242,25 +293,29 @@ export class Portal {
             if (!href || !bankPageUrl(new URL(href, this.page.url()).href)) { accountNavigation = false; break; }
           }
           if (visibleLogout || accountNavigation) {
-            await this.persist(await this.storage()); this.authenticated = true; this.onPhase('ready'); return true;
+            const storage = await this.storage();
+            if (this.cabinetReturn === 'pending') continue;
+            this.assertDocumentAvailable();
+            await this.persist(storage); this.authenticated = true; this.onPhase('ready'); return true;
           }
         }
       } else {
         if (current.challenge === 'manual') {
           // A single masked input may draw all four PIN cells. Only explicit
           // login fields disqualify this offer. Never read or fill its inputs.
-          if (current.hasExplicitLogin !== false || !isQuickPinOffer(current.text)) {
+          const pin = quickPinStage(current.text);
+          if (current.hasExplicitLogin !== false || !pin) {
             this.onPhase('user_required', 'security_challenge'); return false;
           }
           const decline = this.page.getByRole('button', { name: 'Не сейчас', exact: true })
             .or(this.page.getByRole('link', { name: 'Не сейчас', exact: true })).filter({ visible: true });
           const install = this.page.getByRole('button', { name: 'Установить', exact: true }).filter({ visible: true });
-          const canDecline = !this.quickPin.sent && await install.count() === 1 &&
+          const canDecline = pin === 'offer' && !this.quickPin.sent && await install.count() === 1 &&
             await decline.count() === 1 && await decline.isEnabled();
           if (canDecline) {
             await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');
           }
-          const reason = await this.quickPin.advance(canDecline, () => decline.click());
+          const reason = await this.quickPin.advance(canDecline, () => decline.click(), pin);
           if (reason) { this.onPhase('user_required', reason); return false; }
           await this.page.waitForTimeout(500); continue;
         }
@@ -335,7 +390,7 @@ export class Portal {
       }
       await this.page.waitForTimeout(500);
     }
-    this.onPhase('user_required'); return false;
+    this.onPhase('user_required', 'auth_timeout'); return false;
   }
   async storage() {
     await this.permit();

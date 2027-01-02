@@ -1,4 +1,4 @@
-import { challengeKind, isQuickPinOffer, QuickPinTransition, requireThat, RuntimeError, segmentedTotpFields, totpCode, TRANSITION_GRACE_MS } from './core.mjs';
+import { challengeKind, quickPinStage, QuickPinTransition, requireThat, RuntimeError, segmentedTotpFields, totpCode, TRANSITION_GRACE_MS } from './core.mjs';
 import { requestLocal } from './transport.mjs';
 
 const css = (value) => ({ css: value, visible: true });
@@ -260,16 +260,17 @@ export class TIdAuthorizer {
         if (challenge === 'manual') {
           // Keep the delegated page's existing four-field requirement for
           // the click. The fields may mount late or vanish before the heading.
-          if (q.phone.count || hasPassword || q.username.count || !isQuickPinOffer(current.text))
+          const pin = quickPinStage(current.text);
+          if (q.phone.count || hasPassword || q.username.count || !pin)
             return this.manual('security_challenge');
           const buttonVisible = q.declinepinbutton.count === 1;
           const decline = buttonVisible ? q.declinepinbutton : q.declinepinlink;
-          const canDecline = q.code.count === 4 && q.declinepinbutton.count + q.declinepinlink.count === 1 &&
+          const canDecline = pin === 'offer' && q.code.count === 4 && q.declinepinbutton.count + q.declinepinlink.count === 1 &&
             decline.fields?.[0]?.disabled === false;
           const reason = await this.quickPin.advance(canDecline, async () => {
             this.markTransition();
             await this.click(buttonVisible ? declinePinButton : declinePinLink, 'Не сейчас');
-          });
+          }, pin);
           if (reason) return this.manual(reason);
         } else if (challenge === 'totp' || challenge === 'user_code') {
           if (this.codeSent) {

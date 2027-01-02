@@ -12,6 +12,7 @@ import { boundedJson, createPrompt } from './prompt.mjs';
 import { compileScenario, executeScenario } from './scenario.mjs';
 import { newBackgroundContext } from './windows.mjs';
 import { TIdAuthorizer } from './t-id-authorizer.mjs';
+import { cabinetFailureReason, manualLoginAction } from './session-wait.mjs';
 
 const SAFE_AUTH_PHASE_REASONS = new Set([
   'provider_rejected_credentials',
@@ -68,20 +69,16 @@ const state = () => ({ sessionId: config.leaseId, phase, expiresAt: config.expir
   requiredAction: ({
     unlock_required: 'Подтвердите разблокировку в системном окне.', credentials_required: 'Переключитесь на локальную страницу Т-Банка и введите данные. Окно открыто в фоне.',
     code_required: 'Переключитесь на уже открытое окно Т‑Банка и подтвердите код. Вход продолжится автоматически.',
-    user_required: phaseReason === 'quick_pin_unavailable'
-      ? 'Предложение быстрого входа осталось открытым. Если доступно «Не сейчас», выберите его без установки кода, затем вызовите resume.'
-      : phaseReason === 'quick_pin_result_unresolved'
-      ? 'После «Не сейчас» переход не завершился. Проверьте то же окно без повторного нажатия и установки кода, затем вызовите resume.'
-      : config.authorization
-      ? 'Продолжите код, проверку или выбор передаваемых данных в уже открытом окне T‑ID, затем вызовите resume.'
-      : 'Продолжите ручную проверку в том же окне Т‑Банка, затем вызовите resume.',
+    user_required: finalError ? 'Автовход остановлен из-за ошибки. Уточните причину по полю error без повторной отправки данных.'
+      : manualLoginAction(phaseReason, Boolean(config.authorization)),
     failed: 'Операция остановлена. Проверьте безопасный код ошибки, не повторяйте отправку автоматически.' })[phase] || null,
   ...(finalError ? { error: finalError, ...serviceHttpFailure({ ...finalHttpFailure, code: finalError }) } : {}) });
 async function setPhase(next, reason = null) {
   phase = next;
   // Only fixed control-flow reasons may leave the private worker. They explain
   // why T-ID stopped without exposing headings, DOM, credentials or OTP data.
-  phaseReason = next === 'user_required' && SAFE_AUTH_PHASE_REASONS.has(reason) ? reason : null;
+  phaseReason = next === 'user_required' && SAFE_AUTH_PHASE_REASONS.has(reason) ? reason
+    : cabinetFailureReason(finalError, portal?.cabinetReturn);
   await atomicWrite(path.join(config.liveDirectory || config.directory, 'status.json'), JSON.stringify(state()), config.helper);
 }
 // Shared ciphertext stays in the account vault; the host serializes only
@@ -161,8 +158,12 @@ async function authenticate() {
     if (stopping) return;
     finalError = error instanceof RuntimeError ? error.code : 'provider_result_unknown';
     finalHttpFailure = serviceHttpFailure(error);
-    await setPhase(finalError === 'service_http_error' ? 'failed' : 'user_required'); await closePrompt();
-    if (finalError === 'service_http_error') await stop();
+    // После отклонённого перехода продолжение на прежней форме может
+    // повторить действие. Сохраняем точный код и закрываем только эту сессию.
+    const terminal = finalError === 'service_http_error' || finalError === 'unexpected_provider_origin' ||
+      Boolean(cabinetFailureReason(finalError, portal.cabinetReturn));
+    await setPhase(terminal ? 'failed' : 'user_required'); await closePrompt();
+    if (terminal) await stop();
   } finally { busy = false; }
 }
 async function initialize() {

@@ -3,7 +3,77 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Portal } from '../scripts/browser.mjs';
+import { cabinetFailureReason } from '../scripts/session-wait.mjs';
 import { compileScenario, executeScenario } from '../scripts/scenario.mjs';
+
+// Воспроизводим весь путь через настоящие Portal.open и route. Нижний слой
+// подменяет все серверы, в том числе ошибочный адрес, без выхода в сеть.
+// Важны и конечная фаза, и то, какие запросы вообще дошли до этого слоя.
+export async function testCabinetReturn(browser, permit) {
+  const entry = 'https://www.tbank.ru/mybank/';
+  const login = 'https://id.tbank.ru/auth/step';
+  const alternate = 'https://www.tbank-online.com/mybank/?state=synthetic-only';
+  for (const outcome of ['ready', 'login', 'loop', 'foreign', 'post']) {
+    const requests = [], phases = [];
+    let reads = 0, saved = 0, skipped = 0;
+    const fixture = {
+      newBrowserCDPSession: () => browser.newBrowserCDPSession(),
+      newContext: async options => {
+        const context = await browser.newContext(options);
+        await context.route('**/*', async route => {
+          const request = route.request();
+          if (!request.isNavigationRequest()) return route.abort();
+          requests.push([request.method(), request.url()]);
+          const html = body => route.fulfill({ contentType: 'text/html; charset=utf-8', body });
+          if (request.url() === entry) {
+            if (++reads === 1) return html('<p>Вход</p>');
+            if (outcome === 'ready') return html('<h1>Счета</h1><button>Выйти</button>');
+            if (outcome === 'login') return html('<script>location.replace("/auth/login/")</script>');
+            return html('<script>location.replace("' + alternate + '")</script>');
+          }
+          if (request.url() === 'https://www.tbank.ru/auth/login/')
+            return html('<input name="password" type="password">');
+          if (request.url() !== login) return route.abort();
+          const destination = outcome === 'foreign' ? 'https://www.tbank-online.com.example/mybank/' : alternate;
+          // Назначение кода появляется после заголовка. Отправка формы на
+          // запасной домен и переход по похожему имени не дают права на GET.
+          return html('<h1>Придумайте код</h1><p id="detail"></p>' +
+            '<input type="password" maxlength="4"><button>Установить</button>' +
+            '<form method="post" action="' + destination + '"><button id="decline">Не сейчас</button></form>' +
+            '<script>setTimeout(()=>detail.innerText="Для быстрого входа на этом устройстве",700);' +
+            'decline.onclick=async e=>{e.preventDefault();await witness();' +
+            (outcome === 'post' ? 'document.forms[0].submit()' : 'location.assign("' + destination + '")') +
+            '}</script>');
+        });
+        return context;
+      },
+    };
+    const bank = new Portal(fixture, permit, {
+      onPhase: phase => phases.push(phase), persist: async () => { saved++; },
+    });
+    bank.typeSecret = () => assert.fail('no new login or PIN input during the cabinet check');
+    try {
+      await bank.open(null);
+      await bank.page.exposeFunction('witness', () => { skipped++; });
+      await bank.page.goto(login);
+      if (outcome === 'ready') assert.equal(await bank.authenticate({}), true);
+      else await assert.rejects(bank.authenticate({}), error => {
+        assert.equal(cabinetFailureReason(error.code, bank.cabinetReturn),
+          outcome === 'login' ? 'bank_return_unverified' : 'auth_navigation_blocked',
+          JSON.stringify({ outcome, reads, skipped, name: error.name, stage: bank.cabinetReturn,
+            operation: error.stack?.split('\n').find(line => line.includes('at Portal.'))?.trim() }));
+        return true;
+      });
+      assert.equal(skipped, 1);
+      assert.equal(saved, outcome === 'ready' ? 1 : 0);
+      assert.deepEqual(phases, outcome === 'ready' ? ['authenticating', 'ready'] : ['authenticating']);
+      const expected = [entry, login];
+      if (!['foreign', 'post'].includes(outcome)) expected.push(entry);
+      if (outcome === 'login') expected.push('https://www.tbank.ru/auth/login/');
+      assert.deepEqual(requests, expected.map(url => ['GET', url]), outcome);
+    } finally { await bank.close(); }
+  }
+}
 
 /** Real Playwright, synthetic bank/partner/download responses only. */
 export async function testPlaywrightScenarios(browser, nativePermit, root) {

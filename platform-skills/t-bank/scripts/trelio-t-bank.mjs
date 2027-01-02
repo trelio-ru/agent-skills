@@ -258,7 +258,10 @@ export async function run(args, statusTimeoutMs = 30000, stdin = process.stdin) 
     // old control bearer there, and never remove ciphertext as crash cleanup.
     const last = await optionalJson(path.join(liveDirectory, 'status.json'), helper);
     return { sessionId: lease.leaseId, phase: command === 'status' ? finishedReceiptPhase(last, lease.leaseId) : 'closed', expiresAt: lease.expiresAt, requiredAction: null,
-      ...(last?.sessionId === lease.leaseId && last.error ? { error: last.error, ...serviceHttpFailure(last) } : {}) };
+      // После очистки браузера сохраняем причину именно этого возврата.
+      // Остальные данные прежнего окна не относятся к завершённой сессии.
+      ...(last?.sessionId === lease.leaseId && last.error ? { error: last.error, ...serviceHttpFailure(last),
+        ...(['auth_navigation_blocked', 'bank_return_unverified'].includes(last.reason) ? { reason: last.reason } : {}) } : {}) };
   }
   if (command === 'status' && (!lease || !control)) {
     const last = await optionalJson(path.join(liveDirectory, 'status.json'), helper);

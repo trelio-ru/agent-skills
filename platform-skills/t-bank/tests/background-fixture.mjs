@@ -11,7 +11,10 @@ export function assertBackground(browserPid, phase) {
     const front = execFileSync('/usr/bin/lsappinfo', ['front'], { encoding: 'utf8' }).trim();
     assert.match(front, /^ASN:[a-f0-9x-]+:$/i);
     const info = execFileSync('/usr/bin/lsappinfo', ['info', '-only', 'pid', front], { encoding: 'utf8' });
-    const match = info.match(/"pid"=(\d+)/); assert.ok(match);
+    // lsappinfo может вернуть компактное поле "pid"=123 или строку
+    // «pid = 123 !cgsConnection ...». В обоих случаях сравниваем реальный
+    // PID переднего приложения с PID браузера, без догадок по имени окна.
+    const match = info.match(/^\s*(?:"pid"|pid)\s*=\s*(\d+)\b/m); assert.ok(match);
     pid = Number(match[1]);
   } else if (process.platform === 'win32') {
     const source = 'using System; using System.Runtime.InteropServices; public class FocusProbe { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); }';

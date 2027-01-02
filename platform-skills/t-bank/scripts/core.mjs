@@ -5,7 +5,7 @@ import os from 'node:os';
 
 export const LEASE_MS = 30 * 60 * 1000;
 export const SKILL = 't-bank';
-export const RUNTIME_VERSION = '1.4.1';
+export const RUNTIME_VERSION = '1.4.2';
 
 export async function prepareCallerController(env = process.env) {
   const url = String(env.TRELIO_BROWSER_SESSION_MODULE_URL || '');
@@ -243,6 +243,13 @@ export function providerRequestAllowed({ url, navigation, method, resourceType }
     ['script', 'stylesheet', 'image', 'font', 'media'].includes(resourceType);
 }
 
+// Отдельно распознаём назначение формы и право нажать отказ. Разметка PIN
+// бывает похожа на пароль или OTP, а заголовок появляется раньше кнопок.
+// Уже на этом этапе исключаем ввод сохранённых данных в форму создания кода.
+const createPin = /(?:придумайте|создайте|задайте|установите)\s+(?:постоянный\s+)?(?:пин[- ]?|pin[- ]?)?код(?![а-яё])/iu;
+const pinPurpose = /быстр(?:ого|ый)\s+(?:вход|доступ)|(?:для\s+входа|входить|входите).{0,65}(?:устройств|браузер)|(?:устройстве|браузере).{0,65}(?:для\s+входа|входить)/iu;
+const protectedStep = /captcha|капч|робот|восстановлен|смен[аи] пароля|заблокирован|нов(?:ое|ого|ому|ом)\s+устройств|подтвердите.*устройств|предупреждение.*безопасност|подтвердите.*(плат[её]ж|перевод)|код.*(оплат|списани|плат[её]ж|перевод)/iu;
+
 // Presence of a seed does not turn an SMS challenge into TOTP. Ambiguous
 // challenge text always asks the human instead of guessing a second factor.
 export function challengeKind(text, hasCodeInput) {
@@ -250,7 +257,8 @@ export function challengeKind(text, hasCodeInput) {
   // authenticator is explicit TOTP evidence only beside a real code input;
   // SMS and sensitive-operation guards still take precedence over that hint.
   text = text.replace(/\s+/g, ' ');
-  if (/captcha|капч|робот|восстановлен|смен[аи] пароля|заблокирован|нов(?:ое|ого|ому|ом)\s+устройств|подтвердите.*устройств|придумайте.*код|быстрого входа|предупреждение.*безопасност|подтвердите.*(плат[её]ж|перевод)|код[\s\S]*(оплат|списани|плат[её]ж|перевод)/i.test(text)) return 'manual';
+  if (protectedStep.test(text) || createPin.test(text) ||
+      /придумайте.*код|быстрого входа|код быстрого доступа/iu.test(text)) return 'manual';
   if (hasCodeInput && /код|подтвердите вход/i.test(text)) {
     if (/смс|sms|сообщени[ея].*(номер|телефон)/i.test(text)) return 'user_code';
     // The live six-field form calls the authenticator an «приложение для
@@ -263,16 +271,16 @@ export function challengeKind(text, hasCodeInput) {
   return 'none';
 }
 
-// Both sign-in paths observe the same T-ID page. Remove only the offer's
-// own words before checking for a second prompt, even if its OTP field has
-// not mounted yet. A PIN shown beside a security step is never optional here.
-export function isQuickPinOffer(text) {
-  const otherText = text.replace(/придумайте\s+код|для\s+быстрого\s+входа\s+в\s+личный\s+кабинет/gi, '');
-  return /придумайте\s+код/i.test(text) &&
-    /для\s+быстрого\s+входа\s+в\s+личный\s+кабинет/i.test(text) &&
-    /работает\s+только\s+в\s+том\s+браузере/i.test(text) &&
-    challengeKind(otherText, true) === 'none' &&
-    !/парол|(?:переда|соглас|разреш).{0,80}(?:доступ|данн)/i.test(otherText);
+// Обоим путям входа нужна пара признаков: создание нового кода и его
+// назначение. Пояснение «Код работает только ...» может меняться или вообще
+// отсутствовать. Слово «код» в нём не доказывает запрос одноразового кода.
+// Проверки, согласия и ввод существующего PIN имеют приоритет над отказом.
+export function quickPinStage(text) {
+  text = text.replace(/\s+/g, ' ');
+  if (!createPin.test(text) || protectedStep.test(text) ||
+      /парол|введите|подтверд|повторите|одноразов|смс|sms|totp|аутентификатор|из приложения|код из (?:сообщени|генератор)|push|пуш|биометри|(?:переда|соглас|разреш|выбер).{0,80}(?:доступ|данн|сведен)/iu.test(text)) return null;
+  // Только заголовка достаточно для ожидания, но не для нажатия.
+  return pinPurpose.test(text) ? 'offer' : 'loading';
 }
 
 export const TRANSITION_GRACE_MS = 15_000;
@@ -285,12 +293,15 @@ export class QuickPinTransition {
   sent = false;
   deadline = 0;
 
-  async advance(canDecline, click) {
+  async advance(canDecline, click, pin) {
     const now = Date.now();
     if (this.sent) return now < this.deadline ? null : 'quick_pin_result_unresolved';
     if (!canDecline) {
       this.deadline ||= now + TRANSITION_GRACE_MS;
-      return now < this.deadline ? null : 'quick_pin_unavailable';
+      if (now < this.deadline) return null;
+      // Без пояснения о быстром входе нельзя рекомендовать пропустить
+      // неизвестный шаг, даже если заголовок похож на настройку PIN.
+      return pin === 'loading' ? 'unknown_auth_screen' : 'quick_pin_unavailable';
     }
 
     // A failed click can still have reached the bank. Keep this guard across

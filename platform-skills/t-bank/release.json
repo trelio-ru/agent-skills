@@ -2,13 +2,13 @@
   "schemaVersion": 2,
   "release": {
     "skillId": "t-bank",
-    "version": "2.4.1",
-    "summary": "При кратковременном обрыве связи во время ожидания навык повторно проверяет состояние той же сессии через общий механизм Fippo. Выполненные действия не повторяются.",
+    "version": "2.4.2",
+    "summary": "Когда банк предлагает создать код для быстрого входа на устройстве, навык один раз выбирает «Не сейчас». Если переход на другой адрес заблокирован, навык проверяет, открылся ли кабинет, без повторного ввода данных. При сбое агент сообщает причину и не просит подтвердить вход.",
     "routingSummary": "Read personal T-Bank accounts and perform explicitly authorized banking operations."
   },
   "connection": null,
   "runtime": {
-    "version": "1.4.1",
+    "version": "1.4.2",
     "minimumHostVersion": "3.58.0",
     "entrypoint": {
       "path": "scripts/trelio-t-bank.mjs",

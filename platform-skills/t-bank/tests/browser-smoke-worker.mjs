@@ -9,7 +9,7 @@ import { loadPlaywright, launchOwnedBrowser, Portal } from '../scripts/browser.m
 import { createPrompt } from '../scripts/prompt.mjs';
 import { guardianConfig, totpCode } from '../scripts/core.mjs';
 import { testBankActions } from './page-actions-fixture.mjs';
-import { testPlaywrightScenarios } from './playwright-scenario-fixture.mjs';
+import { testCabinetReturn, testPlaywrightScenarios } from './playwright-scenario-fixture.mjs';
 
 // Explicit synthetic GUI regression. Every provider request is intercepted;
 // this file neither opens a real account nor touches an existing browser profile.
@@ -67,6 +67,8 @@ try {
   owned = await launchOwnedBrowser({ playwright: await loadPlaywright(config.root), permit });
   const browserPid = owned.server.process().pid;
   assertBackground(browserPid, 'launch');
+  await checkpoint('cabinet-return');
+  await testCabinetReturn(owned.browser, permit);
   await checkpoint('background-storage');
   await testBackgroundStorage(owned.browser, permit, browserPid);
   const local = await newBackgroundContext(owned.browser, { viewport: null, serviceWorkers: 'block' });
