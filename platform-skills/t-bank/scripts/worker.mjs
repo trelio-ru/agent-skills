@@ -18,6 +18,7 @@ const SAFE_AUTH_PHASE_REASONS = new Set([
   'provider_rejected_credentials',
   'consent_required',
   'security_challenge',
+  'existing_pin_required',
   'quick_pin_login_fields',
   'quick_pin_other_prompt',
   'quick_pin_unavailable',

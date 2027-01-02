@@ -456,6 +456,7 @@ test('a generic pause is not evidence that T-Bank asked to confirm a login', () 
     }
   }
   assert.match(manualLoginAction('quick_pin_unavailable'), /Не сейчас/);
+  assert.match(manualLoginAction('existing_pin_required'), /ранее созданному коду/);
   assert.match(manualLoginAction('quick_pin_result_unresolved'), /без повторного/);
   assert.match(manualLoginAction('manual_code_required', true), /Введите запрошенный код/);
 });

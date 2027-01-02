@@ -11,11 +11,14 @@ import { compileScenario, executeScenario } from '../scripts/scenario.mjs';
 export async function testCabinetReturn(browser, permit) {
   const entry = 'https://www.tbank.ru/mybank/';
   const reserve = 'https://www.tbank-online.com';
-  for (const outcome of ['to-reserve', 'on-reserve', 'to-primary', 'post', 'challenge', 'foreign']) {
+  for (const outcome of ['to-reserve', 'on-reserve', 'to-primary', 'post', 'challenge', 'foreign',
+    'pin-route', 'pin-widget', 'pin-existing', 'pin-conflict']) {
     const requests = [], phases = [];
-    let storage, skipped = 0;
+    let storage, skipped = 0, reason;
     const primaryLogin = ['to-reserve', 'foreign'].includes(outcome);
-    const login = primaryLogin ? 'https://id.tbank.ru/auth/step' :
+    const login = outcome === 'pin-route' ? 'https://id.tbank.ru/auth/set-pin/context' :
+      outcome === 'pin-existing' ? 'https://id.tbank.ru/auth/step?return=/auth/set-pin/' :
+      primaryLogin ? 'https://id.tbank.ru/auth/step' :
       outcome === 'on-reserve' ? reserve + '/auth/login/' : 'https://id.tbank-online.com/auth/step';
     const origin = outcome === 'to-primary' ? 'https://www.tbank.ru' : reserve;
     const destination = outcome === 'foreign' ? reserve + '.example/mybank/' :
@@ -41,6 +44,28 @@ export async function testCabinetReturn(browser, permit) {
               '<script>localStorage.setItem("fixture","saved");document.cookie="fixture=one; Secure; Path=/"</script>');
           }
           if (url !== login) return route.abort();
+          // Ни одного знакомого слова в заголовке или на кнопке. Проверяем
+          // две независимые подсказки банка, смену порядка действий, позднее
+          // появление кнопки, а также настоящее поле password под диалогом.
+          if (outcome.startsWith('pin-')) {
+            const decline = '<button type="button" id="decline" automation-id="cancel-button"><em>В другой раз</em></button>';
+            const widget = '<section automation-id="pin-code-wrapper">' +
+              '<input type="password" automation-id="pin-code-input-0"></section>';
+            const install = '<button type="button" automation-id="button-submit">Продолжить</button>';
+            const panel = outcome === 'pin-route'
+              ? '<section><h2>Быстрее в следующий раз</h2><aside>' + decline + '</aside></section>'
+              : '<input type="password" name="password"><div role="dialog">' +
+                '<h2>Вход в одно касание</h2><p>Больше не нужен пароль или код из СМС</p>' +
+                (outcome === 'pin-existing' ? '<form automation-id="pin-form">' + widget + '</form>' : widget) +
+                (outcome === 'pin-conflict' ? '<input autocomplete="one-time-code">' : '') +
+                '<footer>' + install + '<span id="actions"></span></footer></div>';
+            return html(panel + '<script>' +
+              'function connect(){document.getElementById("decline").onclick=async()=>{await witness();location.assign("' + destination + '")}}' +
+              (outcome === 'pin-route' ? 'connect()' :
+                'setTimeout(()=>{actions.innerHTML=' + JSON.stringify(decline) + ';connect()},' +
+                (outcome === 'pin-widget' ? 800 : 0) + ')') +
+              '</script>');
+          }
           // У предложения может не быть пояснения и кнопки установки.
           // Прежде упоминание пароля или другая форма под диалогом
           // немедленно возвращали security_challenge. Контрол без href
@@ -66,13 +91,23 @@ export async function testCabinetReturn(browser, permit) {
       },
     };
     const bank = new Portal(fixture, permit, {
-      onPhase: phase => phases.push(phase), persist: async state => { storage = state; },
+      onPhase: (phase, why) => { phases.push(phase); reason = why; }, persist: async state => { storage = state; },
     });
     bank.typeSecret = () => assert.fail('never type a secret into a quick PIN offer');
     try {
       await bank.open(null);
       await bank.page.exposeFunction('witness', () => { skipped++; });
       await bank.page.goto(login);
+      if (outcome === 'pin-existing' || outcome === 'pin-conflict') {
+        // Здесь та же кнопка уже видна. Ввод старого PIN и смешанный запрос
+        // одноразового кода не должны приводить ни к клику, ни к вводу.
+        await bank.page.locator('#decline').waitFor();
+        assert.equal(await bank.authenticate({}), false);
+        assert.equal(reason, outcome === 'pin-existing' ? 'existing_pin_required' : 'quick_pin_other_prompt');
+        assert.equal(skipped, 0);
+        assert.equal(storage, undefined);
+        continue;
+      }
       if (outcome === 'foreign') {
         await assert.rejects(bank.authenticate({}), error => error.code === 'unexpected_provider_origin');
         assert.equal(bank.navigationBlocked, true);

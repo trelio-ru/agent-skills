@@ -60,6 +60,57 @@ export async function launchOwnedBrowser({ playwright, permit, channel = process
   } catch { await server.kill().catch(() => {}); throw new RuntimeError('browser_ownership_failed'); }
 }
 
+// У компонента ввода один automation-id и при создании PIN, и при входе
+// с уже заданным PIN. Во втором случае тоже встречается cancel-button.
+// Сначала различаем шаги приложения. Ни порядок кнопок, ни CSS-классы,
+// ни число ячеек не говорят, можно ли отказаться от создания кода.
+const pinWidget = ':is([automation-id="pin-code-wrapper"],input[automation-id^="pin-code-input-"],[automation-id="input-pwa-pin"]):visible';
+const pinCancel = '[automation-id="cancel-button"]:visible';
+async function inspectPin(page, text, challenge) {
+  const url = page.url();
+  if (!authOrigin(url)) return null;
+  // Разбираем только сегмент пути. Возвратный URL в query может вести
+  // на другую форму и ничего не говорит о текущем действии.
+  const path = new URL(url).pathname.split('/');
+  const existing = path.includes('pin') || await page.locator('[automation-id="pin-form"]:visible').count() > 0;
+  if (existing) return { existing: true };
+  const setupRoute = path.includes('set-pin');
+  const widget = await page.locator(pinWidget).count() > 0;
+  if (!setupRoute && !widget && challenge !== 'manual') return null;
+
+  // Если диалог открыт поверх предыдущей формы, ищем назначение,
+  // поля и действие в нём. У некоторых шаблонов кнопки вынесены за
+  // пределы form. Тогда рассматриваем общий диалог или документ.
+  let scope = page;
+  const marked = setupRoute || widget;
+  if (marked || /придумайте\s+код/iu.test(text) && /не\s+сейчас/iu.test(text)) {
+    for (const selector of ['dialog:visible,[role="dialog"]:visible', 'form:visible']) {
+      const containers = page.locator(selector);
+      let panels = marked
+        ? containers.filter({ has: page.locator(pinWidget) })
+        : containers.filter({ hasText: /придумайте\s+код/iu }).filter({ hasText: /не\s+сейчас/iu });
+      // В диалоге поле монтируется раньше нижнего ряда кнопок. Его граница
+      // уже отделяет форму от прежнего пароля в основном документе.
+      if (marked && selector === 'form:visible') panels = panels.filter({ has: page.locator(pinCancel) });
+      if (await panels.count() === 1) { scope = panels; break; }
+    }
+  }
+  const pinText = scope === page ? text : await scope.innerText();
+  // На общем адресе SPA виджет PIN и действие установки определяют этап
+  // ещё до появления отказа. На маршруте set-pin установка может вообще
+  // не отображаться. Нажать можно только отдельное действие отказа.
+  const cancel = scope.locator(pinCancel);
+  const hasCancel = marked && await cancel.count() > 0;
+  const setup = setupRoute || widget &&
+    await scope.locator('[automation-id="button-submit"]:visible').count() > 0;
+  const conflict = marked && await scope.locator(
+    ':is([automation-id="otp-form"],[automation-id="reset-button"],input[autocomplete="one-time-code"]):visible').count() > 0;
+  const hasExplicitLogin = await scope.locator(
+    'input:is([autocomplete="tel"],[name="phone"],[name="phoneNumber"],[autocomplete="username"],[name="login"],[aria-label="Логин"]):visible,' +
+    'input:is([autocomplete="current-password"],[name="password"]):not([automation-id^="pin-code-input-"]):not([maxlength="4"]):not([maxlength="1"]):visible').count() > 0;
+  return { pinText, pinScope: scope, hasExplicitLogin, setup, widget, conflict, cancel: hasCancel ? cancel : null };
+}
+
 export class Portal {
   constructor(browser, permit, { onPhase, persist }) {
     this.browser = browser; this.permit = permit; this.onPhase = onPhase; this.persist = persist;
@@ -181,25 +232,10 @@ export class Portal {
       await code.count() > 0 && /введите.{0,60}код|код.{0,60}(смс|sms|приложени|аутентификатор|TOTP|генератор(?:а|е|ом)?\s+одноразовых\s+паролей)|подтвердите вход/i.test(text);
     const login = await namedPhone.count() ? namedPhone : this.page.locator('input[type="tel"]:visible');
     const challenge = challengeKind(text, hasCode);
-    // Банк может разметить короткий PIN как password, в том числе с именем
-    // поля пароля. Исключение действует только при выборе отказа на уже
-    // распознанной форме. Селектор ввода сохранённого пароля не меняется.
-    let pinScope = this.page, pinText = text;
-    if (challenge === 'manual' && /придумайте\s+код/iu.test(text) && /не\s+сейчас/iu.test(text)) {
-      // Когда под диалогом осталась предыдущая форма входа или в подвале
-      // видны подсказки о пароле, оцениваем текст и поля вместе с действием
-      // в одном контейнере. Без обособленной формы используем документ.
-      const panels = this.page.locator('form:visible,dialog:visible,[role="dialog"]:visible')
-        .filter({ hasText: /придумайте\s+код/iu }).filter({ hasText: /не\s+сейчас/iu });
-      if (await panels.count() === 1) {
-        pinScope = panels;
-        pinText = await panels.innerText();
-      }
-    }
-    const hasExplicitLogin = challenge === 'manual' && Boolean(await pinScope.locator(
-      'input:is([autocomplete="tel"],[name="phone"],[name="phoneNumber"],[autocomplete="username"],[name="login"],[aria-label="Логин"]):visible,' +
-      'input:is([autocomplete="current-password"],[name="password"]):not([maxlength="4"]):not([maxlength="1"]):visible').count());
-    return { text, login, password, username, code, challenge, hasExplicitLogin, pinText, pinScope };
+    // Даже если заголовок заменён или ещё не загрузился, поле PIN не
+    // должно попасть в ветку ввода телефона, пароля или одноразового кода.
+    const pin = await inspectPin(this.page, text, challenge);
+    return { text, login, password, username, code, challenge: pin ? 'manual' : challenge, ...pin };
   }
   async typeSecret(locator, value, delay) {
     await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');
@@ -298,33 +334,45 @@ export class Portal {
         }
       } else {
         if (current.challenge === 'manual') {
-          // A single masked input may draw all four PIN cells. Only explicit
-          // login fields disqualify this offer. Never read or fill its inputs.
+          if (current.existing) {
+            this.onPhase('user_required', 'existing_pin_required'); return false;
+          }
+          // Одна маска может рисовать все четыре ячейки. Ни число полей,
+          // ни их значения для выбора действия не нужны.
           const scope = current.pinScope ?? this.page;
           const pinText = current.pinText ?? current.text;
-          const pin = quickPinStage(pinText);
+          const pin = current.conflict ? null : quickPinStage(pinText, current);
           if (current.hasExplicitLogin !== false || !pin) {
             // Не выдаём текст страницы. Фиксированная причина различает
             // конфликт с другим шагом и отсутствие предложения как такового.
-            const reason = /придумайте\s+код/iu.test(pinText)
+            const reason = current.setup || /придумайте\s+код/iu.test(pinText)
               ? current.hasExplicitLogin ? 'quick_pin_login_fields' : 'quick_pin_other_prompt'
               : 'security_challenge';
             this.onPhase('user_required', reason); return false;
           }
-          let decline = scope.getByRole('button', { name: 'Не сейчас', exact: true })
+          let decline = current.cancel ?? scope.getByRole('button', { name: 'Не сейчас', exact: true })
             .or(scope.getByRole('link', { name: 'Не сейчас', exact: true })).filter({ visible: true });
           // У ссылки без href нет роли link. Берём точную видимую подпись
           // только при отсутствии ролевого контрола. Две кнопки неоднозначны
           // и не дают права выбрать первую. При смене DOM сам locator всё
           // равно связан с надписью отказа и не указывает на соседнее действие.
-          if (pin === 'offer' && !this.quickPin.sent && !await decline.count() && /не\s+сейчас/iu.test(pinText))
+          if (!current.cancel && pin === 'offer' && !this.quickPin.sent && !await decline.count() && /не\s+сейчас/iu.test(pinText))
             decline = scope.getByText(/^не\s+сейчас$/iu).filter({ visible: true });
           const canDecline = pin === 'offer' && !this.quickPin.sent &&
             await decline.count() === 1 && await decline.isEnabled();
-          if (canDecline) {
-            await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');
-          }
-          const reason = await this.quickPin.advance(canDecline, () => decline.click(), pin);
+          // У другого шага тоже может быть cancel-button. Если банк сменит
+          // форму во время проверки допуска, нельзя перенести клик на неё.
+          // Привязываемся к показанному узлу до обращения к native guardian.
+          const before = this.page.url();
+          const node = canDecline && current.cancel ? await decline.elementHandle() : null;
+          let reason;
+          try {
+            if (canDecline) {
+              await this.permit(); requireThat(authOrigin(this.page.url()), 'secret_origin_rejected');
+              if (this.page.url() !== before || node && !await node.isVisible()) continue;
+            }
+            reason = await this.quickPin.advance(canDecline, () => (node ?? decline).click(), pin);
+          } finally { await node?.dispose().catch(() => {}); }
           if (reason) { this.onPhase('user_required', reason); return false; }
           await this.page.waitForTimeout(500); continue;
         }

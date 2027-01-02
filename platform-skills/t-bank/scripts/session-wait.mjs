@@ -16,6 +16,8 @@ export function safeFailureReason(reason) {
 // агент не должен придумывать подтверждение по одному признаку user_required.
 export function manualLoginAction(reason, delegated) {
   switch (reason) {
+    case 'existing_pin_required':
+      return 'Т‑Банк открыл вход по ранее созданному коду. Введите его в окне банка или выберите там другой способ входа, затем вызовите resume.';
     case 'quick_pin_login_fields':
       return 'Рядом с предложением создать код осталась форма входа. Проверьте состояние этого окна без повторного ввода данных.';
     case 'quick_pin_other_prompt':
@@ -23,7 +25,7 @@ export function manualLoginAction(reason, delegated) {
     case 'quick_pin_unavailable':
       return 'Предложение быстрого входа осталось открытым. Если доступно «Не сейчас», выберите его без установки кода, затем вызовите resume.';
     case 'quick_pin_result_unresolved':
-      return 'После «Не сейчас» переход не завершился. Проверьте то же окно без повторного нажатия и установки кода, затем вызовите resume.';
+      return 'После отказа от настройки переход не завершился. Проверьте то же окно без повторного нажатия и установки кода, затем вызовите resume.';
     case 'provider_rejected_credentials':
       return 'На странице входа показана ошибка введённых данных или лимит попыток. Не повторяйте отправку.';
     case 'consent_required':
