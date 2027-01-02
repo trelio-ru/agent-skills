@@ -199,6 +199,48 @@ test('actual challenge decides SMS vs TOTP; a code is never preemptively request
     'Введите код из приложения для аутентификации для подтверждения платежа'])
     assert.equal(challengeKind(text, true), 'manual');
 });
+test('primary and reserve bank hosts agree on navigation, credentials, storage and the cabinet', () => {
+  for (const domain of ['tbank.ru', 'tbank-online.com']) {
+    const www = 'https://www.' + domain, id = 'https://id.' + domain;
+    const request = { url: 'https://' + domain + '/mybank/', method: 'GET', resourceType: 'document', navigation: true };
+    assert.equal(providerRequestAllowed(request), true);
+    assert.equal(providerRequestAllowed({ ...request, method: 'POST' }), false);
+    assert.equal(authOrigin('https://' + domain + '/auth/login/'), false);
+    for (const origin of [www, id]) {
+      assert.equal(providerRequestAllowed({ ...request, url: origin + '/auth/login/' }), true);
+      assert.equal(authOrigin(origin + '/auth/login/'), true);
+      assert.equal(authOrigin(origin + '/mybank/'), false);
+      assert.equal(workingPageUrl(origin + '/auth/login/'), false);
+    }
+    assert.equal(workingPageUrl(id + '/mybank/'), false);
+    assert.equal(workingPageUrl(www + '/mybank/'), true);
+    assert.equal(needsAuthorization({ action: 'navigate', url: www + '/mybank/operations/' }), false);
+    assert.equal(needsAuthorization({ action: 'navigate', url: www + '/mybank/transfer/' }), true);
+    // Делегированная авторизация привязана к issuer, выбранному вызывающим
+    // сервисом. Резервный кабинет не меняет этот внешний OAuth-контракт.
+    assert.equal(tIdAuthUrl(id + '/auth/authorize'), domain === 'tbank.ru');
+    const state = { cookies: [domain, '.' + domain, 'www.' + domain, 'id.' + domain].map(domain => ({ domain })),
+      origins: [{ origin: www }, { origin: id }] };
+    assert.deepEqual(validatedStorage(state), state);
+  }
+  for (const host of ['cdn.tbank-online.com', 'fallback-cdn.tbank-online.com',
+    'sso-captcha-0.t-static.ru', 'sso-forms-prod.t-static-online.com']) {
+    const script = { url: 'https://' + host + '/index.js', method: 'GET', resourceType: 'script', navigation: false };
+    assert.equal(providerRequestAllowed(script), true);
+    assert.equal(providerRequestAllowed({ ...script, resourceType: 'stylesheet' }), true);
+    assert.equal(providerRequestAllowed({ ...script, navigation: true }), false);
+    assert.equal(providerRequestAllowed({ ...script, method: 'POST' }), false);
+    assert.equal(authOrigin('https://' + host + '/auth/step'), false);
+  }
+  for (const origin of ['https://www.tbank-online.com.example', 'https://any.tbank-online.com', 'http://www.tbank-online.com',
+    'https://x@www.tbank-online.com', 'https://id.tbank-online.com:8443', 'https://id-tbank-online.com']) {
+    assert.equal(authOrigin(origin + '/auth/login/'), false);
+    assert.equal(workingPageUrl(origin + '/mybank/'), false);
+    assert.throws(() => validatedStorage({ cookies: [], origins: [{ origin }] }), /storage_state_origin_rejected/);
+  }
+  assert.throws(() => validatedStorage({ cookies: [{ domain: '.tbank-online.com.example' }], origins: [] }));
+});
+
 test('CDN exceptions permit only static resources, never navigation or credential submission', () => {
   const resource = { url: 'https://cdn.tbank.ru/app.js', navigation: false, method: 'GET', resourceType: 'script' };
   assert.equal(providerRequestAllowed(resource), true);
@@ -781,7 +823,7 @@ test('start reuses the running exact lease; new calls cannot renew or use a prev
 test('runtime version is tied to the immutable package manifest', async () => {
   const release = JSON.parse(await fs.readFile(new URL('../release.json', import.meta.url), 'utf8'));
   assert.equal(release.runtime.version, RUNTIME_VERSION); assert.equal(release.runtime.minimumHostVersion, '3.58.0');
-  assert.equal(release.release.version, '2.4.2');
+  assert.equal(release.release.version, '2.4.3');
 });
 test('client obtains its controller from the common host before any native or credential I/O', {
   skip: !['darwin', 'win32'].includes(process.platform),
@@ -833,15 +875,13 @@ test('status and stop report a dead supervisor as closed without calling its sta
   }
   // Даже если guardian успел закрыть окно до следующего status, агенту
   // нужна причина остановки. Никакие данные страницы из записи не выдаются.
-  for (const [error, reason] of [['unexpected_provider_origin', 'auth_navigation_blocked'],
-    ['session_not_ready', 'bank_return_unverified']]) {
-    await atomicWrite(path.join(directory, 'status.json'), JSON.stringify({
-      sessionId: lease.leaseId, phase: 'failed', error, reason, url: 'synthetic-only',
-    }), helper);
-    assert.deepEqual(await run(['status', '--session', lease.leaseId]), {
-      sessionId: lease.leaseId, phase: 'closed', expiresAt: lease.expiresAt, requiredAction: null, error, reason,
-    });
-  }
+  const error = 'unexpected_provider_origin', reason = 'auth_navigation_blocked';
+  await atomicWrite(path.join(directory, 'status.json'), JSON.stringify({
+    sessionId: lease.leaseId, phase: 'failed', error, reason, url: 'synthetic-only',
+  }), helper);
+  assert.deepEqual(await run(['status', '--session', lease.leaseId]), {
+    sessionId: lease.leaseId, phase: 'closed', expiresAt: lease.expiresAt, requiredAction: null, error, reason,
+  });
   assert.equal(requests, 0, 'the old port may already belong to another process');
 });
 test('bank native storage and guardian copies cannot drift from the reviewed Gosuslugi primitives', async () => {

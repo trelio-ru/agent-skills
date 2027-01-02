@@ -405,33 +405,39 @@ cancel или ошибка закрывают private listener/descriptor и з�
 
 ## Контур автоматического входа
 
-До handoff main-frame navigation и сетевые запросы страницы входа ограничены
-exact HTTPS `www.tbank.ru`/`id.tbank.ru`; посторонние popup закрываются, downloads
-отменяются. Ресурсы, XHR и iframe исходной страницы `/mybank/` разрешены уже
+Прямой вход начинается на `https://www.tbank.ru/mybank/`. Банк может выбрать
+[официальный резервный сайт](https://www.banki.ru/services/questions-answers/question/1139777/).
+Оба домена, `tbank.ru` и `tbank-online.com`, используют одинаковые роли
+на точных HTTPS-адресах. Кабинет и рабочая вкладка доступны на `www`,
+личный вход — на `www` и `id` только по путям `/auth` и `/auth/…`.
+Адрес без поддомена разрешён для GET-перехода на сайт. Это не расширяет
+допуск делегированного T‑ID, который связан с прежним издателем `id.tbank.ru`.
+Сторонние popup закрываются, downloads отменяются до передачи управления.
+Ресурсы, XHR и iframe исходной страницы `/mybank/` разрешены уже
 с первой загрузки кабинета, чтобы bootstrap чата не зависел от первого script.
 Возврат на auth document сразу восстанавливает строгий ресурсный фильтр.
 Это не расширяет origins для сохранённого пароля/TOTP и не даёт агенту доступ
 к приватной авторизации. Автоматический reload кабинета не выполняется.
 
-Если при прямом входе страница авторизации или кабинета пытается перейти
-основным документом по GET на `https://www.tbank-online.com`, фильтр отменяет
-переход до отправки запроса. После проверки допуска runtime один раз открывает
-фиксированный `https://www.tbank.ru/mybank/` без переноса пути или параметров.
-Действуют все обычные признаки готовности. Возврат на форму завершает
-попытку с `session_not_ready` и причиной `bank_return_unverified` без повторного
-ввода. Повторный уход на этот домен, POST и иные запрещённые переходы основного
-документа прерывают попытку с `unexpected_provider_origin` и причиной
+При переходе между сайтами браузер сохраняет исходный метод и адрес банка.
+Навык не открывает заново стартовую страницу и не сбрасывает признаки
+отправки. Оба кабинета требуют одинаковых доказательств входа. Состояние
+сохраняется с родными доменами cookie и точными origin каждого хранилища.
+Запрещённые переходы основного документа завершают попытку
+с `unexpected_provider_origin` и причиной
 `auth_navigation_blocked`. Статус сохраняет причину после закрытия окна.
-Отказ отдельному ресурсу или iframe не запускает проверку кабинета.
+Отказ отдельному ресурсу или iframe сам по себе не прерывает вход.
 
 Для static resources
 разрешены exact `cdn.tbank.ru`, `acdn.tbank.ru`, `static.tbank.ru`,
-`imgproxy.cdn-tinkoff.ru` и `sso-forms-prod.t-static.ru`, только GET/HEAD
-script/style/image/font/media. Последний обслуживает код, стили и шрифты
-публичной формы `id.tbank.ru`; соседние поддомены не получают разрешения:
-navigation, POST, fetch/XHR на CDN не разрешены. Определение SMS/TOTP
+`cdn.tbank-online.com`, `fallback-cdn.tbank-online.com`,
+`imgproxy.cdn-tinkoff.ru`, `sso-captcha-0.t-static.ru`,
+`sso-forms-prod.t-static.ru` и `sso-forms-prod.t-static-online.com`,
+только GET/HEAD script/style/image/font/media. Последние два обслуживают
+код, стили и шрифты публичных форм входа. Соседние поддомены не получают разрешения.
+Переходы, POST и fetch/XHR на CDN не разрешены. Определение SMS/TOTP
 учитывает наличие настоящего code input, а не рекламу входа по коду рядом с
-телефоном. Credentials вводятся по символам только на `/auth/...` этих origins.
+телефоном. Данные входа вводятся по символам только на `/auth/...` хостов `www` и `id`.
 Для российского телефона T‑ID вводятся десять национальных цифр, после чего
 private adapter принимает только их либо exact форму с provider-owned `7` и
 лишь затем разрешает submit.
@@ -506,7 +512,9 @@ Full URL/query, OAuth result и тело ответа не выдаются. Tra
 
 Maintainer может диагностировать публичную загрузку командой
 `node platform-skills/t-bank/development/run-public-bootstrap.mjs` из source
-checkout. Она использует production request policy, fresh headed context и
+checkout с закреплённым для тестов `_contracts/agent-workspaces-runtime`.
+Ключ `--reserve` проверяет переход в той же пустой вкладке на резервный сайт.
+Команда использует production request policy, fresh headed context и
 native guardian без vault, cookies, credentials, login submit или screenshot.
 Вывод ограничен структурными счётчиками, origin/type/status и public static
 asset paths; query/fragment, non-static paths, body и raw errors не выводятся.

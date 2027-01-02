@@ -5,7 +5,7 @@ import os from 'node:os';
 
 export const LEASE_MS = 30 * 60 * 1000;
 export const SKILL = 't-bank';
-export const RUNTIME_VERSION = '1.4.2';
+export const RUNTIME_VERSION = '1.4.3';
 
 export async function prepareCallerController(env = process.env) {
   const url = String(env.TRELIO_BROWSER_SESSION_MODULE_URL || '');
@@ -197,11 +197,25 @@ export function normalizeCredentials(value) {
   return { login, password: value.password, totp: normalizeTotp(value.totp), username: value.username || null };
 }
 
+// Основной сайт и официальный резерв используют одинаковые роли www и id.
+// Из одной пары доменов выводим правила кабинета, личного входа и хранения.
+// Проверяем полные имена: соседний сервис банка не получает доступ к паролю.
+const bankDomains = ['tbank.ru', 'tbank-online.com'];
+const cabinetHosts = new Set(bankDomains.map(domain => 'www.' + domain));
+const loginHosts = new Set([...cabinetHosts, ...bankDomains.map(domain => 'id.' + domain)]);
+const cookieHosts = new Set([...bankDomains, ...loginHosts]);
+
+export function bankCookieDomain(domain) {
+  // Cookie браузера сохраняет свой собственный domain. Никогда не копируем
+  // данные с одного сайта на другой даже в пределах одного аккаунта.
+  return typeof domain === 'string' && cookieHosts.has(domain.replace(/^\./, ''));
+}
+
 export function officialUrl(value) {
   try {
     const u = new URL(value);
     return u.protocol === 'https:' && !u.username && !u.password && !u.port &&
-      ['www.tbank.ru', 'id.tbank.ru'].includes(u.hostname);
+      loginHosts.has(u.hostname);
   } catch { return false; }
 }
 export function authOrigin(value) {
@@ -210,17 +224,19 @@ export function authOrigin(value) {
 }
 
 // Delegated T‑ID is intentionally narrower than the bank's own login flow.
-// Saved credentials may authenticate the personal cabinet on both supported
-// bank origins, while a relying-party OAuth transaction must begin on the
-// documented T‑ID authorization host and may never bind to www.tbank.ru.
+// The external service's callback contract remains bound to the original
+// T-ID issuer. A personal cabinet mirror cannot authorize that service.
 export function tIdAuthUrl(value) {
   try { return authOrigin(value) && new URL(value).origin === 'https://id.tbank.ru'; }
   catch { return false; }
 }
 
+export function cabinetUrl(value) {
+  return officialUrl(value) && cabinetHosts.has(new URL(value).hostname);
+}
+
 export function bankPageUrl(value) {
-  try { const url = new URL(value); return officialUrl(value) && url.hostname === 'www.tbank.ru' && /^\/mybank(?:\/|$)/.test(url.pathname); }
-  catch { return false; }
+  return cabinetUrl(value) && /^\/mybank(?:\/|$)/.test(new URL(value).pathname);
 }
 
 // Resource hosts cannot become navigation/credential origins. Only bank CDN
@@ -229,14 +245,29 @@ export function resourceUrl(value) {
   if (officialUrl(value)) return true;
   try { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
     ['cdn.tbank.ru', 'acdn.tbank.ru', 'static.tbank.ru', 'imgproxy.cdn-tinkoff.ru',
-      // The public id.tbank.ru login page loads its form bundle and styles
-      // here. This exact host is a static dependency, never an auth/API origin.
-      'sso-forms-prod.t-static.ru'].includes(url.hostname); }
+      // Резервная форма загружает стили и код со своего CDN. Эти адреса
+      // не входят в loginHosts, на них нельзя отправить форму или открыть её.
+      'cdn.tbank-online.com', 'fallback-cdn.tbank-online.com',
+      // Та же форма загружает клиент штатной проверки банка. Разрешаем
+      // загрузить ресурс, решение самой проверки остаётся за пользователем.
+      'sso-captcha-0.t-static.ru',
+      // Без этой пары на id открывается пустой документ. Обе формы входа
+      // загружают отсюда свои скрипты и стили, но не отправляют сюда данные.
+      'sso-forms-prod.t-static.ru', 'sso-forms-prod.t-static-online.com'].includes(url.hostname); }
   catch { return false; }
 }
 
 export function providerRequestAllowed({ url, navigation, method, resourceType }) {
   if (officialUrl(url)) return true;
+  // Адрес без www перенаправляет в кабинет. Разрешение открыть такой адрес
+  // не делает его местом ввода пароля и не меняет границы состояния origin.
+  if (navigation && method === 'GET') {
+    try {
+      const target = new URL(url);
+      return target.protocol === 'https:' && !target.username && !target.password && !target.port &&
+        bankDomains.includes(target.hostname);
+    } catch { return false; }
+  }
   // A static CDN exception is not an extra form/API endpoint. In particular,
   // POST/beacon/fetch cannot deliver authentication data to a resource host.
   return !navigation && resourceUrl(url) && ['GET', 'HEAD'].includes(method) &&

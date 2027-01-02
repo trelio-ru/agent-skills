@@ -139,5 +139,5 @@ context. После результата/отмены выполнить `stop -
 Refs связаны с URL/metadata и погашаются до browser-вызова, включая ошибку
 после возможного действия. `fill` поддерживает input/textarea/contenteditable;
 `select` – native select; `check` – checkbox/radio; `press` – Enter, Tab,
-Escape, Space, ArrowDown/ArrowUp. Эти помощники работают на `www.tbank.ru`
+Escape, Space, ArrowDown/ArrowUp. Эти помощники работают на `www.tbank.ru` и `www.tbank-online.com`
 вне auth/OTP/card-secret screens; для остальных UI используется `script`.

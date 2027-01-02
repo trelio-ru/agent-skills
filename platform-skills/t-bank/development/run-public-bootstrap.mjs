@@ -19,7 +19,9 @@ try {
   { detached: true, windowsHide: true, env: childEnvironment(), stdio: ['pipe', 'ignore', 'ignore'] });
   const exited = new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject); });
   child.stdin.on('error', () => {});
-  child.stdin.end(`${JSON.stringify({ root, file })}\n`);
+  // Выбор только между двумя публичными страницами банка. Запрос другого
+  // сайта через аргумент или импорт состояния пользователя здесь не нужен.
+  child.stdin.end(`${JSON.stringify({ root, file, reserve: process.argv.includes('--reserve') })}\n`);
   await exited;
   const result = await fs.readFile(file, 'utf8');
   if (Buffer.byteLength(result) > 65536) throw Error('public_probe_result_too_large');

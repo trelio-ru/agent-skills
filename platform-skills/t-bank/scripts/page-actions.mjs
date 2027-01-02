@@ -1,4 +1,4 @@
-import { authOrigin, bankPageUrl, officialUrl, requireThat } from './core.mjs';
+import { authOrigin, bankPageUrl, cabinetUrl, requireThat } from './core.mjs';
 
 // This is a per-call assertion by the agent, not stored consent and not a
 // substitute for the user's instruction. Nothing here enables a writable
@@ -27,8 +27,7 @@ export function validatedPagePacket(packet) {
 }
 
 export function workingPageUrl(value) {
-  try { return officialUrl(value) && new URL(value).hostname === 'www.tbank.ru' && !authOrigin(value); }
-  catch { return false; }
+  return cabinetUrl(value) && !authOrigin(value);
 }
 
 export function readOnlyNavigation(value) {

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { authOrigin, bankPageUrl, challengeKind, childEnvironment, quickPinStage, officialUrl, providerRequestAllowed, QuickPinTransition, requireThat, RuntimeError, segmentedTotpFields, tIdNationalPhone, totpCode } from './core.mjs';
+import { authOrigin, bankCookieDomain, bankPageUrl, challengeKind, childEnvironment, quickPinStage, officialUrl, providerRequestAllowed, QuickPinTransition, requireThat, RuntimeError, segmentedTotpFields, tIdNationalPhone, totpCode } from './core.mjs';
 import { installLockedNpm, playwrightNpmFiles, playwrightVersion } from './dependency-mirror-npm.mjs';
 import { describeControl, needsAuthorization, protectedControl, validatedPagePacket, workingPageUrl } from './page-actions.mjs';
 import { isOwnedPage, newBackgroundContext } from './windows.mjs';
@@ -42,8 +42,8 @@ export function validatedStorage(state) {
   if (!state) return { cookies: [], origins: [] };
   requireThat(Array.isArray(state.cookies) && Array.isArray(state.origins), 'storage_state_invalid');
   requireThat(state.cookies.length <= 2000 && state.origins.length <= 100, 'storage_state_invalid');
-  for (const cookie of state.cookies) requireThat(typeof cookie.domain === 'string' &&
-    ['tbank.ru', 'www.tbank.ru', 'id.tbank.ru'].includes(cookie.domain.replace(/^\./, '')), 'storage_state_origin_rejected');
+  for (const cookie of state.cookies)
+    requireThat(bankCookieDomain(cookie.domain), 'storage_state_origin_rejected');
   for (const origin of state.origins) requireThat(officialUrl(origin.origin) && new URL(origin.origin).origin === origin.origin, 'storage_state_origin_rejected');
   return state;
 }
@@ -104,19 +104,10 @@ export class Portal {
         // вход. Только замена основного документа прерывает работу с формой.
         if (!this.page || frame !== this.page.mainFrame() || !request.isNavigationRequest())
           return route.abort('blockedbyclient');
-        const target = new URL(request.url());
-        const from = this.page.url();
-        // Никаких запросов к запасному домену, переноса параметров или
-        // подмены origin через route.continue. После перехода из формы банка
-        // узнаём исход входа единственным чтением исходного кабинета.
-        const canCheck = !this.cabinetReturn && request.method() === 'GET' &&
-          target.origin === 'https://www.tbank-online.com' && !target.username && !target.password &&
-          (authOrigin(from) || bankPageUrl(from));
-        this.cabinetReturn = canCheck ? 'pending' : 'blocked';
-        // Оставляем исходный документ до проверки, без страницы ошибки Chrome.
-        // Захватываем завершение именно текущего goto. Поздний ответ на
-        // abort предыдущего перехода не должен завершить контрольное чтение.
-        return route.abort('aborted').finally(this.finishBlockedVisit);
+        // Разрешённый адрес банк выбирает сам, со своими параметрами и
+        // цепочкой возврата. Здесь остаётся только отказ чужому документу.
+        this.navigationBlocked = true;
+        return route.abort('aborted');
       }
       return route.fallback();
     };
@@ -139,45 +130,25 @@ export class Portal {
     this.page = await this.context.newPage();
     this.page.setDefaultTimeout(10000);
     await restoreOriginStorage(this.context, seed, this.permit);
-    await this.visitCabinet();
-  }
-  async visitCabinet() {
-    // При мгновенном location.replace браузер может отменить загрузку
-    // исходного документа, так и не прислав DOMContentLoaded. Синхронизируем
-    // только эту навигацию с фактическим отказом нашего сетевого фильтра.
-    // Не оставляем слушатель на будущие переходы и не повторяем запрос.
-    const blocked = Promise.withResolvers();
-    this.finishBlockedVisit = blocked.resolve;
     try {
-      await Promise.race([
-        this.page.goto(cabinetEntry, { waitUntil: 'domcontentloaded', timeout: 30000 }),
-        blocked.promise,
-      ]);
+      await this.page.goto(cabinetEntry, { waitUntil: 'domcontentloaded', timeout: 30000 });
     } catch (error) {
+      // Если запрос отменил фильтр, сохраняем явную причину вместо сырого
+      // сообщения Chromium. Остальные ошибки навигации обрабатываются как обычно.
       this.assertDocumentAvailable();
-      if (this.cabinetReturn !== 'pending') throw error;
-    } finally { this.finishBlockedVisit = null; }
+      throw error;
+    }
     this.assertDocumentAvailable();
   }
   assertDocumentAvailable() {
-    requireThat(this.cabinetReturn !== 'blocked', 'unexpected_provider_origin');
+    requireThat(!this.navigationBlocked, 'unexpected_provider_origin');
     const failure = this.documentHttp?.failure(this.page);
     if (failure) throw new RuntimeError('service_http_error', { httpStatus: failure.httpStatus, httpOrigin: failure.origin });
   }
   async inspectAuth() {
     await this.permit();
-    if (this.cabinetReturn === 'pending') {
-      // Выполняем чтение вне обработчика запроса. К этому моменту решение
-      // об отмене принято, и повторный переход уже не может запустить цикл.
-      this.cabinetReturn = 'checking';
-      await this.visitCabinet();
-    }
     this.assertDocumentAvailable();
     requireThat(officialUrl(this.page.url()), 'unexpected_provider_origin');
-    // Возврат на форму после контрольного GET не доказывает завершение
-    // входа. Не начинаем второй цикл пароля, OTP или пропуска PIN даже
-    // из внутреннего цикла ожидания кода в банке.
-    requireThat(this.cabinetReturn !== 'checking' || !authOrigin(this.page.url()), 'session_not_ready');
     const text = (await this.page.locator('body').innerText({ timeout: 10000 })).replace(/\s+/g, ' ');
     const namedPhone = this.page.locator('input[autocomplete="tel"]:visible,input[name="phone"]:visible,input[name="phoneNumber"]:visible');
     const password = this.page.locator('input[type="password"]:not([autocomplete="one-time-code"]):not([inputmode="numeric"]):visible,input[autocomplete="current-password"]:visible,input[name="password"]:visible');
@@ -264,7 +235,6 @@ export class Portal {
       const current = await this.inspectAuth();
       // Пока собирались признаки, сайт мог начать переход. На устаревшем
       // документе нельзя вводить данные, нажимать кнопку и доказывать вход.
-      if (this.cabinetReturn === 'pending') continue;
       this.assertDocumentAvailable();
       if (/неверн.*(пароль|код)|неправильн.*(пароль|код)|слишком много/i.test(current.text)) {
         this.onPhase('user_required', 'provider_rejected_credentials'); return false;
@@ -294,7 +264,6 @@ export class Portal {
           }
           if (visibleLogout || accountNavigation) {
             const storage = await this.storage();
-            if (this.cabinetReturn === 'pending') continue;
             this.assertDocumentAvailable();
             await this.persist(storage); this.authenticated = true; this.onPhase('ready'); return true;
           }
@@ -402,7 +371,7 @@ export class Portal {
     // become part of the bank's persistent vault. They expire with this one
     // browser. Preserve the original, exact bank-only encrypted namespace.
     return validatedStorage({
-      cookies: state.cookies.filter(cookie => ['tbank.ru', 'www.tbank.ru', 'id.tbank.ru'].includes(cookie.domain.replace(/^\./, ''))),
+      cookies: state.cookies.filter(cookie => bankCookieDomain(cookie.domain)),
       origins: state.origins.filter(origin => officialUrl(origin.origin)),
     });
   }
@@ -528,7 +497,7 @@ export class Portal {
     // A manual bank check stays in the same protected browser. Showing it
     // does not inspect or submit its fields and does not extend the lease.
     await this.clearControls(); await this.page.bringToFront();
-    return { ok: true, requiredAction: 'Выполните проверку в текущем окне Т-Банка, затем продолжите со свежего snapshot.' };
+    return { ok: true, requiredAction: 'Открыто текущее окно Т-Банка. Уточните состояние входа через status той же сессии.' };
   }
   async close() { this.documentHttp?.dispose(); await this.context?.close(); }
 }

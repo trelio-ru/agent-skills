@@ -1,4 +1,7 @@
 import readline from 'node:readline';
+// У анонимной диагностики нет личного хоста. Используем тот же закреплённый
+// наблюдатель HTTP, с которым CI проверяет настоящую политику Portal.open.
+import '../tests/http-host-fixture.mjs';
 import fs from 'node:fs/promises';
 import { loadPlaywright, launchOwnedBrowser, Portal } from '../scripts/browser.mjs';
 import { providerRequestAllowed } from '../scripts/core.mjs';
@@ -46,8 +49,16 @@ try {
   };
   const portal = new Portal(owned.browser, permit, { onPhase: () => {}, persist: () => { throw Error('not_allowed'); } });
   await portal.open(null);
-  await portal.page.waitForTimeout(20000);
-  const surface = await portal.page.evaluate(() => ({ bodyChildren: document.body?.children.length ?? 0,
+  // Переходим в той же пустой вкладке через установленный фильтр. Так видны
+  // и отказ перехода с основного сайта, и отсутствие скриптов на резервном.
+  if (config.reserve) {
+    observations.clear();
+    await portal.page.goto('https://www.tbank-online.com/mybank/', { waitUntil: 'domcontentloaded' });
+  }
+  // Переключение на резерв может занимать большую часть минуты. Как только
+  // отрисовалось поле, снимем счётчики, не читая ни метки, ни значения.
+  await portal.page.locator('input:visible').first().waitFor({ timeout: 20000 }).catch(() => {});
+  const surface = await portal.page.evaluate(() => ({ origin: location.origin, bodyChildren: document.body?.children.length ?? 0,
     textLength: document.body?.innerText.length ?? 0, inputs: document.querySelectorAll('input').length }));
   await fs.writeFile(config.file, JSON.stringify({ surface, requests: [...observations.values()] }), { mode: 0o600 });
 } catch (error) {

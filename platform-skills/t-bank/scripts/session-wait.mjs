@@ -2,15 +2,6 @@ import { parallelSessionRuntime, requireThat, RuntimeError } from './core.mjs';
 
 const COMPLETE = new Set(['ready', 'configured', 'forgotten', 'authorized', 'closed', 'failed', 'authorization_failed']);
 
-// Хост уже различает недопустимый адрес и неготовую сессию. Уточнение
-// относится к конкретному переходу в этом браузере, как и причины остановки
-// на PIN. Не выдаём цель запроса, параметры возврата или тело ошибки.
-export function cabinetFailureReason(error, cabinetReturn) {
-  if (error === 'unexpected_provider_origin' && cabinetReturn === 'blocked') return 'auth_navigation_blocked';
-  if (error === 'session_not_ready' && cabinetReturn === 'checking') return 'bank_return_unverified';
-  return null;
-}
-
 // Статус описывает наблюдение, а не предполагаемое действие банка. Только
 // распознанная форма кода допускает подсказку о его вводе. В остальных случаях
 // агент не должен придумывать подтверждение по одному признаку user_required.

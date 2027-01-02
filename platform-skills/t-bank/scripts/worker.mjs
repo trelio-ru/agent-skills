@@ -12,7 +12,7 @@ import { boundedJson, createPrompt } from './prompt.mjs';
 import { compileScenario, executeScenario } from './scenario.mjs';
 import { newBackgroundContext } from './windows.mjs';
 import { TIdAuthorizer } from './t-id-authorizer.mjs';
-import { cabinetFailureReason, manualLoginAction } from './session-wait.mjs';
+import { manualLoginAction } from './session-wait.mjs';
 
 const SAFE_AUTH_PHASE_REASONS = new Set([
   'provider_rejected_credentials',
@@ -78,7 +78,7 @@ async function setPhase(next, reason = null) {
   // Only fixed control-flow reasons may leave the private worker. They explain
   // why T-ID stopped without exposing headings, DOM, credentials or OTP data.
   phaseReason = next === 'user_required' && SAFE_AUTH_PHASE_REASONS.has(reason) ? reason
-    : cabinetFailureReason(finalError, portal?.cabinetReturn);
+    : finalError === 'unexpected_provider_origin' && portal?.navigationBlocked ? 'auth_navigation_blocked' : null;
   await atomicWrite(path.join(config.liveDirectory || config.directory, 'status.json'), JSON.stringify(state()), config.helper);
 }
 // Shared ciphertext stays in the account vault; the host serializes only
@@ -160,8 +160,7 @@ async function authenticate() {
     finalHttpFailure = serviceHttpFailure(error);
     // После отклонённого перехода продолжение на прежней форме может
     // повторить действие. Сохраняем точный код и закрываем только эту сессию.
-    const terminal = finalError === 'service_http_error' || finalError === 'unexpected_provider_origin' ||
-      Boolean(cabinetFailureReason(finalError, portal.cabinetReturn));
+    const terminal = finalError === 'service_http_error' || finalError === 'unexpected_provider_origin';
     await setPhase(terminal ? 'failed' : 'user_required'); await closePrompt();
     if (terminal) await stop();
   } finally { busy = false; }
